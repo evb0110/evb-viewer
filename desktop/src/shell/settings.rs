@@ -309,15 +309,20 @@ impl AnnotationStyles {
             ink_thickness: clamp_finite(
                 Some(self.ink_thickness),
                 defaults.ink_thickness,
-                1.0,
-                24.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
-            text_size: clamp_finite(Some(self.text_size), defaults.text_size, 8.0, 72.0),
+            text_size: clamp_finite(
+                Some(self.text_size),
+                defaults.text_size,
+                TEXT_SIZE_MIN,
+                TEXT_SIZE_MAX,
+            ),
             shape_stroke_width: clamp_finite(
                 Some(self.shape_stroke_width),
                 defaults.shape_stroke_width,
-                1.0,
-                10.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
         }
     }
@@ -386,20 +391,20 @@ impl AnnotationStyles {
             ink_thickness: clamp_finite(
                 obj.get("inkThickness").and_then(Value::as_f64),
                 defaults.ink_thickness,
-                1.0,
-                24.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
             text_size: clamp_finite(
                 obj.get("textSize").and_then(Value::as_f64),
                 defaults.text_size,
-                8.0,
-                72.0,
+                TEXT_SIZE_MIN,
+                TEXT_SIZE_MAX,
             ),
             shape_stroke_width: clamp_finite(
                 obj.get("shapeStrokeWidth").and_then(Value::as_f64),
                 defaults.shape_stroke_width,
-                1.0,
-                10.0,
+                STROKE_WIDTH_MIN,
+                STROKE_WIDTH_MAX,
             ),
         }
     }
@@ -428,21 +433,72 @@ impl AnnotationStyles {
     }
 }
 
-/// Stable's sidebar width bounds (`SIDEBAR.MIN_WIDTH`, `MAX_WIDTH`, `DEFAULT_WIDTH`, W34).
+/// Shared annotation stroke-width and text-size limits (matching `native/pdf-page-ops`).
+pub const STROKE_WIDTH_MIN: f64 = 0.5;
+pub const STROKE_WIDTH_MAX: f64 = 200.0;
+pub const TEXT_SIZE_MIN: f64 = 4.0;
+pub const TEXT_SIZE_MAX: f64 = 512.0;
+
+/// Shared upper bound for resizable docked side panels (dynamically clamped to pane width).
+pub const PANEL_WIDTH_MAX: f64 = 1200.0;
+
+/// Sidebar width bounds (`SIDEBAR.MIN_WIDTH`, `DEFAULT_WIDTH`, W34).
 pub const SIDEBAR_WIDTH_MIN: f64 = 220.0;
-pub const SIDEBAR_WIDTH_MAX: f64 = 520.0;
+pub const SIDEBAR_WIDTH_MAX: f64 = PANEL_WIDTH_MAX;
 pub const SIDEBAR_WIDTH_DEFAULT: f64 = 272.0;
 
-/// Assistant panel width bounds (`320..=560`, `24 rem` default = 384 px, matching
-/// Stable's `useAssistantPanelResize.ts`, W34 / R07.7).
+/// Assistant panel width bounds (`320..=PANEL_WIDTH_MAX`, `24 rem` default = 384 px).
 pub const ASSISTANT_WIDTH_MIN: f64 = 320.0;
-pub const ASSISTANT_WIDTH_MAX: f64 = 560.0;
+pub const ASSISTANT_WIDTH_MAX: f64 = PANEL_WIDTH_MAX;
 pub const ASSISTANT_WIDTH_DEFAULT: f64 = 384.0;
 
 pub fn clamp_panel_width(value: Option<f64>, min: f64, max: f64, default: f64) -> f64 {
     match value {
         Some(v) if v.is_finite() && v > 0.0 => v.round().clamp(min, max),
         _ => default,
+    }
+}
+
+/// `defaultViewerPrompt` in Next's `settings.json`: tracks interactive profile starts and
+/// "Not Now" toast dismissals (time and count) beside `suppressDefaultViewerPrompt`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultViewerPromptState {
+    pub starts: u32,
+    pub dismissals: u32,
+    pub last_dismissed_at_ms: Option<i64>,
+}
+
+impl DefaultViewerPromptState {
+    fn from_json(value: &Value) -> Self {
+        let Some(obj) = value.as_object() else {
+            return Self::default();
+        };
+        let starts = obj
+            .get("starts")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let dismissals = obj
+            .get("dismissals")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        let last_dismissed_at_ms = obj.get("lastDismissedAtMs").and_then(Value::as_i64);
+        Self {
+            starts,
+            dismissals,
+            last_dismissed_at_ms,
+        }
+    }
+
+    fn to_json(self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("starts".to_owned(), self.starts.into());
+        obj.insert("dismissals".to_owned(), self.dismissals.into());
+        if let Some(ts) = self.last_dismissed_at_ms {
+            obj.insert("lastDismissedAtMs".to_owned(), ts.into());
+        }
+        Value::Object(obj)
     }
 }
 
@@ -482,6 +538,10 @@ pub struct Preferences {
     pub agent_mcp: bool,
     /// `suppressUnencryptedSaveNotice`: skip confirmation before saving decrypted PDFs (M18).
     pub suppress_unencrypted_save_notice: bool,
+    /// `suppressDefaultViewerPrompt`: never ask again to set EVB Viewer Next as default.
+    pub suppress_default_viewer_prompt: bool,
+    /// `defaultViewerPrompt`: start count plus dismissal count and timestamp for the default-app offer.
+    pub default_viewer_prompt: DefaultViewerPromptState,
     /// `penTabletMode`: pen draws while mouse selects (A7).
     pub pen_tablet_mode: bool,
     /// `annotationKeepActive`: keep the armed annotation tool active after creating an annotation.
@@ -578,6 +638,10 @@ impl Preferences {
             assistant: data["assistantPanelEnabled"] == true,
             agent_mcp: data["agentMcpEnabled"] == true,
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
+            suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
+            default_viewer_prompt: DefaultViewerPromptState::from_json(
+                &data["defaultViewerPrompt"],
+            ),
             pen_tablet_mode: data["penTabletMode"] == true,
             annotation_keep_active: data["annotationKeepActive"] == true,
             pen_pressure: data["penPressure"]
@@ -708,9 +772,9 @@ impl Preferences {
 #[derive(Clone)]
 pub struct UpdateEdit(pub ReleaseTag);
 
-/// Typed edits for every Stable preference Next keeps in `settings.json` (C8 storage PR,
-/// handoff 4). Excludes `suppressDefaultViewerPrompt`, `usageCountEnabled` (D29), and
-/// `clientDiagnosticsPreference` (W13, section 5).
+/// Typed edits for preferences Next keeps in `settings.json` (C8 storage PR,
+/// handoff 4). Excludes `usageCountEnabled` (D29) and `clientDiagnosticsPreference`
+/// (W13, section 5).
 #[derive(Clone, Debug, PartialEq)]
 #[allow(
     dead_code,
@@ -734,6 +798,8 @@ pub enum PreferenceEdit {
     OptimizePdfOnSaveAs(bool),
     AssistantPanelEnabled(bool),
     SuppressUnencryptedSaveNotice(bool),
+    SuppressDefaultViewerPrompt(bool),
+    DefaultViewerPrompt(DefaultViewerPromptState),
     PenTabletMode(bool),
     AnnotationKeepActive(bool),
     SidebarWidth(f64),
@@ -1163,6 +1229,14 @@ impl Settings {
                 store.active.suppress_unencrypted_save_notice = suppress;
                 store.data["suppressUnencryptedSaveNotice"] = suppress.into();
             }
+            PreferenceEdit::SuppressDefaultViewerPrompt(suppress) => {
+                store.active.suppress_default_viewer_prompt = suppress;
+                store.data["suppressDefaultViewerPrompt"] = suppress.into();
+            }
+            PreferenceEdit::DefaultViewerPrompt(state) => {
+                store.active.default_viewer_prompt = state;
+                store.data["defaultViewerPrompt"] = state.to_json();
+            }
             PreferenceEdit::PenTabletMode(enabled) => {
                 store.active.pen_tablet_mode = enabled;
                 store.data["penTabletMode"] = enabled.into();
@@ -1227,6 +1301,10 @@ impl Settings {
 
     pub fn settled(&self) -> bool {
         self.writable && !self.saving && !self.pending && self.proposed.is_none()
+    }
+
+    pub fn can_persist(&self) -> bool {
+        self.writable && self.path.is_some()
     }
 
     /// A skip is effective only after its snapshot commits.
@@ -1653,9 +1731,9 @@ mod tests {
                     squiggly_opacity: 0.6,
                     ink_opacity: 0.85,
                     shape_opacity: 0.95,
-                    ink_thickness: 50.0,
-                    text_size: 4.0,
-                    shape_stroke_width: 15.0,
+                    ink_thickness: 500.0,
+                    text_size: 2.0,
+                    shape_stroke_width: 500.0,
                 },
                 cx,
             );
@@ -1679,18 +1757,18 @@ mod tests {
         assert_eq!(styles.squiggly_opacity, 0.6);
         assert_eq!(styles.ink_opacity, 0.85);
         assert_eq!(styles.shape_opacity, 0.95);
-        assert_eq!(styles.ink_thickness, 24.0);
-        assert_eq!(styles.text_size, 8.0);
-        assert_eq!(styles.shape_stroke_width, 10.0);
+        assert_eq!(styles.ink_thickness, STROKE_WIDTH_MAX);
+        assert_eq!(styles.text_size, TEXT_SIZE_MIN);
+        assert_eq!(styles.shape_stroke_width, STROKE_WIDTH_MAX);
 
         // Verify camelCase keys on disk.
         let on_disk = &reloaded.data["annotationStyles"];
         assert_eq!(on_disk["highlightColor"], "#aabbcc");
         assert!(on_disk["underlineColor"].is_null());
         assert!(on_disk["shapeFillColor"].is_null());
-        assert_eq!(on_disk["inkThickness"], 24.0);
-        assert_eq!(on_disk["textSize"], 8.0);
-        assert_eq!(on_disk["shapeStrokeWidth"], 10.0);
+        assert_eq!(on_disk["inkThickness"], STROKE_WIDTH_MAX);
+        assert_eq!(on_disk["textSize"], TEXT_SIZE_MIN);
+        assert_eq!(on_disk["shapeStrokeWidth"], STROKE_WIDTH_MAX);
     }
 
     #[gpui::test]
@@ -1709,7 +1787,10 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(initial);
             Settings::set_preference(PreferenceEdit::SidebarWidth(340.4), cx);
-            Settings::set_preference(PreferenceEdit::AssistantWidth(999.0), cx);
+            Settings::set_preference(
+                PreferenceEdit::AssistantWidth(ASSISTANT_WIDTH_MAX + 500.0),
+                cx,
+            );
         });
         cx.run_until_parked();
 

@@ -18,7 +18,7 @@ use super::{
     checkpoint::{NotReopened, PaneState, Stored, Workspace},
     close::{Confirmations, Decision, Scope},
     document::SharedDocument,
-    layout::{Direction, Node, Orientation, SASH},
+    layout::{Direction, Node, Orientation},
     model::{Model, Pane, Removed, new_id},
     session,
     tab_menu::{self, TabCommand},
@@ -45,11 +45,11 @@ use crate::{
 };
 use futures::channel::oneshot;
 use gpui::{
-    Along, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity,
-    EntityId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollHandle, Styled,
-    Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowOptions, canvas, div, point,
-    prelude::*, px, relative, size, svg,
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
+    FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollHandle, Styled, Subscription,
+    Window, WindowBounds, WindowHandle, WindowId, WindowOptions, canvas, div, point, prelude::*,
+    px, relative, size, svg,
 };
 use serde_json::json;
 use std::{
@@ -409,7 +409,6 @@ pub struct WorkspaceWindow {
     split_menu_pane: Option<String>,
     /// The pane edge a dragged tab would split now, previewed on that pane.
     split_preview: Option<(String, Direction)>,
-    dragging: Option<String>,
     /// The title the platform window shows now.
     title: String,
     /// How the window was built: the system's title bar or the drawn title row.
@@ -475,10 +474,11 @@ fn pane_title_row_reserve_end(
 /// The length a split shares between its two sides, and the length each side gets. The layout puts
 /// edges on device pixels, so the lengths are whole ones.
 fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
-    let available = f64::from(f32::from(length) - SASH).max(0.0);
+    let gap = window.pixel_snap(px(ui::Sash::GAP));
+    let available = f64::from(f32::from(length - gap)).max(0.0);
     let share = Node::clamp_ratio_for_size(ratio, available) as f32;
-    let first = window.pixel_snap(length * share);
-    let second = length - first - window.pixel_snap(px(SASH));
+    let first = window.pixel_snap(px(available as f32 * share));
+    let second = length - first - gap;
     (available, first, second.max(px(0.)))
 }
 
@@ -603,6 +603,8 @@ impl WorkspaceWindow {
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
                 ui::motion::follow_system(cx);
+                let settings_shown = workspace.has_visible_settings_page(cx);
+                crate::default_app::refresh_on_activation(settings_shown, cx);
                 session::set_front(window.window_handle(), cx);
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
@@ -665,7 +667,6 @@ impl WorkspaceWindow {
             split_direction: Direction::Right,
             split_menu_pane: None,
             split_preview: None,
-            dragging: None,
             // The first frame names the window.
             title: String::new(),
             frame: Frame::System,
@@ -889,7 +890,7 @@ impl WorkspaceWindow {
         self.tabs.get(tab).filter(|_| !self.moving(tab))
     }
 
-    pub(super) fn active_viewer(&self) -> Option<&Entity<Viewer>> {
+    pub(crate) fn active_viewer(&self) -> Option<&Entity<Viewer>> {
         self.interactive_viewer(self.model.active_tab()?)
     }
 
@@ -1705,6 +1706,90 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    fn has_visible_settings_page(&self, cx: &App) -> bool {
+        self.model.panes.iter().any(|pane| {
+            pane.active
+                .as_ref()
+                .and_then(|tab| self.tabs.get(tab))
+                .is_some_and(|viewer| viewer.read(cx).is_settings_page())
+        })
+    }
+
+    /// Reports `(has_rested_document, has_other_notice_or_dialog)` for the default-app offer rule.
+    pub(super) fn default_app_offer_readiness(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let has_rested_document = self.model.panes.iter().any(|pane| {
+            pane.active
+                .as_ref()
+                .and_then(|tab| self.tabs.get(tab))
+                .is_some_and(|viewer| viewer.read(cx).has_rested_document())
+        });
+        let has_other_notice_or_dialog = !self.notices.is_empty()
+            || !self.toasts.read(cx).is_empty()
+            || self
+                .tabs
+                .values()
+                .any(|viewer| viewer.read(cx).dialog_kind().is_some())
+            || crate::assistant::panel::has_open_guide(
+                window.window_handle().window_id().as_u64(),
+                cx,
+            );
+        (has_rested_document, has_other_notice_or_dialog)
+    }
+
+    /// Shows the non-intrusive default-app offer toast with Set as Default (primary),
+    /// Don't Ask Again, and X = Not Now.
+    pub(crate) fn show_default_app_offer(&mut self, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("dialogs.defaultViewer.title").to_owned();
+        let description = strings.text("dialogs.defaultViewer.messageNext").to_owned();
+        let set_label = strings.text("dialogs.defaultViewer.setDefault").to_owned();
+        let dont_ask_label = strings
+            .text("dialogs.defaultViewer.dontAskAgain")
+            .to_owned();
+        let toast_id = crate::default_app::OFFER_TOAST_ID;
+        let toasts_set = self.toasts.downgrade();
+        let toasts_dont_ask = self.toasts.downgrade();
+        let item = ui::ToastItem::new(toast_id, ui::ToastTone::Info, title)
+            .description(description)
+            .lifetime(ui::ToastLifetime::Persistent)
+            .action(
+                ui::ToastAction::new("set-default", set_label, move |_, cx| {
+                    let _ = toasts_set.update(cx, |host, cx| {
+                        host.remove(toast_id, cx);
+                    });
+                    crate::default_app::answer_offer(
+                        crate::default_app::OfferAnswer::SetAsDefault,
+                        cx,
+                    );
+                })
+                .primary(),
+            )
+            .action(ui::ToastAction::new(
+                "dont-ask-again",
+                dont_ask_label,
+                move |_, cx| {
+                    let _ = toasts_dont_ask.update(cx, |host, cx| {
+                        host.remove(toast_id, cx);
+                    });
+                    crate::default_app::answer_offer(
+                        crate::default_app::OfferAnswer::DontAskAgain,
+                        cx,
+                    );
+                },
+            ))
+            .on_dismiss(move |_, cx| {
+                crate::default_app::answer_offer(crate::default_app::OfferAnswer::NotNow, cx);
+            });
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn remove_default_app_offer(&mut self, cx: &mut Context<Self>) {
+        self.toasts.update(cx, |host, cx| {
+            host.remove(crate::default_app::OFFER_TOAST_ID, cx);
+        });
+    }
+
     fn sync_toasts(&self, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
         let mut items = Vec::new();
@@ -2503,7 +2588,7 @@ impl WorkspaceWindow {
 
     /// Opens the title-row split-view menu (`PaneSplitMenu.vue`) for `pane_id`
     /// anchored below its split button via C3 `ui::Menu`.
-    pub(super) fn open_split_menu(
+    pub(crate) fn open_split_menu(
         &mut self,
         pane_id: &str,
         window: &mut Window,
@@ -2722,7 +2807,7 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(super) fn choose_split_another_view_for_test(
+    pub(crate) fn choose_split_another_view_for_test(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2733,15 +2818,30 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(super) fn split_ids_for_test(&self) -> Vec<String> {
+    pub(crate) fn set_split_direction_for_test(&mut self, direction: Direction) {
+        self.split_direction = direction;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn split_ids_for_test(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.split_bounds.keys().cloned().collect();
         ids.sort();
         ids
     }
 
     #[cfg(test)]
-    pub(super) fn split_ratio_for_test(&self, split_id: &str) -> Option<f64> {
+    pub(crate) fn split_ratio_for_test(&self, split_id: &str) -> Option<f64> {
         self.model.layout.ratio(split_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn split_available_for_test(&self, split_id: &str) -> Option<f32> {
+        let (orientation, bounds) = self.split_bounds.get(split_id)?;
+        let len = match orientation {
+            Orientation::Horizontal => f32::from(bounds.size.width),
+            Orientation::Vertical => f32::from(bounds.size.height),
+        };
+        Some((len - ui::Sash::GAP).max(0.0))
     }
 
     #[cfg(test)]
@@ -2759,25 +2859,25 @@ impl WorkspaceWindow {
         } else {
             f64::from(bounds.size.height)
         };
-        let available = (axis - f64::from(SASH)).max(0.0);
+        let available = (axis - f64::from(ui::Sash::GAP)).max(0.0);
         let share = Node::clamp_ratio_for_size(ratio, available) as f32;
         let center = if horizontal {
             point(
-                bounds.origin.x + bounds.size.width * share + px(SASH * 0.5),
+                bounds.origin.x + px(available as f32 * share) + px(ui::Sash::GAP * 0.5),
                 bounds.origin.y + bounds.size.height * 0.5,
             )
         } else {
             point(
                 bounds.origin.x + bounds.size.width * 0.5,
-                bounds.origin.y + bounds.size.height * share + px(SASH * 0.5),
+                bounds.origin.y + px(available as f32 * share) + px(ui::Sash::GAP * 0.5),
             )
         };
         Some(center)
     }
 
     #[cfg(test)]
-    pub(super) fn is_split_dragging_for_test(&self) -> bool {
-        self.dragging.is_some()
+    pub(super) fn is_split_dragging_for_test(&self, cx: &App) -> bool {
+        ui::Sash::is_any_dragging(cx)
     }
 
     #[cfg(test)]
@@ -3739,7 +3839,7 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .child(self.top_strips_element(first, first_width, window, cx)),
                     )
-                    .child(div().flex_none().w(px(SASH)).bg(theme.border))
+                    .child(div().flex_none().w(px(ui::Sash::GAP)).bg(theme.border))
                     .child(div().flex_1().min_w_0().child(self.top_strips_element(
                         second,
                         second_width,
@@ -3836,12 +3936,8 @@ impl WorkspaceWindow {
             }
             let moving = self.moving(tab);
             let unsaved = reader.unsaved(cx);
-            // Stable's busy mark: another tab's document is being written or read as a whole.
-            let busy = !shown
-                && reader.shared().is_some_and(|shared| {
-                    let doc = shared.read(cx);
-                    doc.saving || doc.paging || doc.correcting || doc.ocr.active()
-                });
+            // Stable's busy mark: another tab's document is being written or read as a whole (after 300 ms).
+            let busy = !shown && reader.tab_busy_shown(cx);
             let working = crate::assistant::runtime::working(tab, reader, cx);
             let mut label = if moving {
                 format!("{title} · {}", strings.text("tabs.moving"))
@@ -4676,7 +4772,6 @@ impl WorkspaceWindow {
                 first,
                 second,
             } => {
-                let theme = Theme::new(cx.global::<Settings>().active.dark);
                 let horizontal = *orientation == Orientation::Horizontal;
                 let axis = if horizontal { size.width } else { size.height };
                 let (available_size, first_length, second_length) =
@@ -4692,7 +4787,6 @@ impl WorkspaceWindow {
                 let entity = cx.entity();
                 let split = id.clone();
                 let orientation = *orientation;
-                let dragging = self.dragging.as_ref() == Some(id);
                 let bounds = canvas(
                     move |bounds, _, cx| {
                         entity.update(cx, |workspace, _| {
@@ -4718,72 +4812,59 @@ impl WorkspaceWindow {
                     window,
                     cx,
                 ));
-                let drag = id.clone();
-                let key_split = id.clone();
-                let current_ratio = *ratio;
-                let divider = ui::Sash {
-                    axis: if horizontal {
-                        gpui::Axis::Horizontal
-                    } else {
-                        gpui::Axis::Vertical
-                    },
-                    at: f32::from(first_length),
-                    gap: SASH,
-                    // The tabs of a lower pane start right at the divider and keep their full height.
-                    reach: if horizontal {
-                        [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH]
-                    } else {
-                        [ui::Sash::REACH, 0.0]
-                    },
-                    line: SASH,
-                    rest: theme.border,
-                    hover: theme.primary.opacity(0.6),
-                    active: theme.primary.opacity(0.6),
-                    dragging,
-                }
-                .grip(gpui::SharedString::from(format!("divider-{id}")))
-                .keyboard_control(theme)
-                .aria_label(
+                let sash_axis = if horizontal {
+                    gpui::Axis::Horizontal
+                } else {
+                    gpui::Axis::Vertical
+                };
+                let (min_ratio, max_ratio) = Node::split_ratio_bounds(available_size);
+                let min_px = (min_ratio * available_size) as f32;
+                let max_px = (max_ratio * available_size) as f32;
+                let default_px = (0.5 * available_size) as f32;
+                let split_id = id.clone();
+                let workspace = cx.entity();
+                let divider = ui::Sash::new(
+                    gpui::SharedString::from(format!("divider-{id}")),
                     cx.global::<Settings>()
                         .active
                         .strings
                         .text("menu.resizeEditorPanes")
                         .to_owned(),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        if event.click_count >= 2 {
-                            workspace.dragging = None;
-                            if workspace.model.layout.reset_ratio(&drag) {
+                    sash_axis,
+                    f32::from(first_length),
+                    ui::SashPanel::Before,
+                    if horizontal {
+                        [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel]
+                    } else {
+                        // The tabs of a lower pane start right at the divider and keep their full height.
+                        [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Tabs]
+                    },
+                    f32::from(first_length),
+                    min_px..=max_px,
+                    default_px,
+                    move |next_px, change, _, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            if available_size <= 0.0 {
+                                return;
+                            }
+                            let next_ratio = if (next_px - default_px).abs() < 0.01
+                                && change == ui::SashChange::Finished
+                            {
+                                0.5
+                            } else {
+                                Node::clamp_ratio_for_size(
+                                    f64::from(next_px) / available_size,
+                                    available_size,
+                                )
+                            };
+                            workspace.model.layout.set_ratio(&split_id, next_ratio);
+                            if change == ui::SashChange::Finished {
                                 workspace.schedule_checkpoint(cx);
                             }
                             cx.notify();
-                            return;
-                        }
-                        workspace.dragging = Some(drag.clone());
-                        cx.notify();
-                    }),
-                )
-                .on_key_down(cx.listener(
-                    move |workspace, event: &gpui::KeyDownEvent, _, cx| {
-                        let m = event.keystroke.modifiers;
-                        let next = Node::step_ratio_for_key(
-                            current_ratio,
-                            available_size,
-                            horizontal,
-                            event.keystroke.key.as_str(),
-                            m.alt || m.control || m.platform,
-                        );
-                        if let Some(next_ratio) = next {
-                            workspace.model.layout.set_ratio(&key_split, next_ratio);
-                            workspace.schedule_checkpoint(cx);
-                            cx.notify();
-                            cx.stop_propagation();
-                        }
+                        });
                     },
-                ));
+                );
                 div()
                     .relative()
                     .flex()
@@ -4792,49 +4873,12 @@ impl WorkspaceWindow {
                     .size_full()
                     .child(bounds)
                     .child(first)
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(horizontal, |d| d.w(px(SASH)).h_full())
-                            .when(!horizontal, |d| d.h(px(SASH)).w_full()),
-                    )
+                    .child(ui::Sash::placeholder(sash_axis))
                     .child(second)
                     .child(divider)
                     .into_any_element()
             }
         }
-    }
-
-    /// Follows the drag of a divider between two panes.
-    fn split_drag(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let split = self.dragging.clone()?;
-        let (orientation, bounds) = *self.split_bounds.get(&split)?;
-        let axis = match orientation {
-            Orientation::Horizontal => gpui::Axis::Horizontal,
-            Orientation::Vertical => gpui::Axis::Vertical,
-        };
-        Some(
-            ui::follow_drag(
-                axis,
-                cx.listener(move |workspace, event: &MouseMoveEvent, _, cx| {
-                    let offset = f32::from((event.position - bounds.origin).along(axis));
-                    let available = (f32::from(bounds.size.along(axis)) - SASH).max(0.0);
-                    if available > 0.0 {
-                        let available = f64::from(available);
-                        let ratio =
-                            Node::clamp_ratio_for_size(f64::from(offset) / available, available);
-                        workspace.model.layout.set_ratio(&split, ratio);
-                        cx.notify();
-                    }
-                }),
-                cx.listener(|workspace, _: &(), _, cx| {
-                    workspace.dragging = None;
-                    workspace.schedule_checkpoint(cx);
-                    cx.notify();
-                }),
-            )
-            .into_any_element(),
-        )
     }
 }
 
@@ -5173,7 +5217,6 @@ impl Render for WorkspaceWindow {
                 w.merge_into(target, window, cx);
             }
         }))
-        .children(self.split_drag(cx))
         .on_mouse_up(
             MouseButton::Middle,
             cx.listener(|workspace, _, _, _| {

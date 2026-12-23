@@ -253,6 +253,12 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    #[cfg(test)]
+    pub(super) fn recent_query(&self, cx: &App) -> String {
+        let (search, _) = self.recent_search.as_ref().unwrap();
+        search.read(cx).text(cx).to_owned()
+    }
+
     pub(super) fn new(cx: &mut Context<Viewer>) -> Self {
         Self {
             dialog: None,
@@ -360,6 +366,14 @@ impl Controls {
 
     pub(super) fn take_menu_stale(&mut self) -> bool {
         std::mem::take(&mut self.menu_stale)
+    }
+
+    pub(super) fn dismiss_start_after_open(&mut self) {
+        if self.start_page_shown {
+            self.start_page_shown = false;
+            self.recent_search = None;
+            self.recent_scroll = gpui::ScrollHandle::new();
+        }
     }
 
     /// The open menu's layer, above the view.
@@ -516,8 +530,10 @@ impl Viewer {
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
-        self.controls.recent_search = None;
-        self.controls.recent_scroll = gpui::ScrollHandle::new();
+        if !self.controls.start_page_shown {
+            self.controls.recent_search = None;
+            self.controls.recent_scroll = gpui::ScrollHandle::new();
+        }
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;

@@ -32,8 +32,25 @@ use serde_json::json;
 use std::time::Instant;
 
 #[cfg(test)]
-mod tests {
-    use super::search::Excerpt;
+pub(super) mod tests {
+    use super::{Hit, search::Excerpt};
+
+    pub(crate) fn hit(page: u32, ordinal: usize, start: usize, text: &str) -> Hit {
+        Hit {
+            page_number: page,
+            page_match_index: ordinal,
+            match_index: ordinal,
+            start_offset: start,
+            end_offset: start + text.len(),
+            excerpt: Excerpt {
+                prefix: false,
+                suffix: false,
+                before: String::new(),
+                matched: text.into(),
+                after: String::new(),
+            },
+        }
+    }
 
     /// A DjVu match low on a tall page comes into view from the same page,
     /// another page and a turned one, continuous or one page at a time, and
@@ -99,20 +116,7 @@ mod tests {
                     let found = viewer.found_mut().unwrap();
                     // Page 1's head word, its foot word, then page 3's foot word.
                     for (index, (page, start)) in [(1, 0), (1, 4), (3, 4)].into_iter().enumerate() {
-                        found.results.push(super::Hit {
-                            page_number: page,
-                            page_match_index: index,
-                            match_index: index,
-                            start_offset: start,
-                            end_offset: start + 3,
-                            excerpt: Excerpt {
-                                prefix: false,
-                                suffix: false,
-                                before: String::new(),
-                                matched: "hit".into(),
-                                after: String::new(),
-                            },
-                        });
+                        found.results.push(hit(page, index, start, "hit"));
                     }
                     cx.notify();
                 })
@@ -184,20 +188,11 @@ mod tests {
         super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
             viewer.toggle_sidebar(window, cx);
             viewer.run_search("", cx);
-            viewer.found_mut().unwrap().results.push(super::Hit {
-                page_number: 1,
-                page_match_index: 0,
-                match_index: 0,
-                start_offset: 0,
-                end_offset: 3,
-                excerpt: Excerpt {
-                    prefix: false,
-                    suffix: false,
-                    before: String::new(),
-                    matched: "hit".into(),
-                    after: String::new(),
-                },
-            });
+            viewer
+                .found_mut()
+                .unwrap()
+                .results
+                .push(hit(1, 0, 0, "hit"));
             let mut event = ScrollEvent {
                 delta: ScrollDelta::Lines(point(0., -1.)),
                 ..Default::default()
@@ -782,20 +777,7 @@ mod tests {
                 if let Some(found) = viewer.found_mut() {
                     // The list shows the matches of a query.
                     found.query.text = "sample".into();
-                    found.results.push(super::Hit {
-                        page_number: 1,
-                        page_match_index: 0,
-                        match_index: 0,
-                        start_offset: 0,
-                        end_offset: 6,
-                        excerpt: Excerpt {
-                            prefix: false,
-                            suffix: false,
-                            before: String::new(),
-                            matched: "sample".into(),
-                            after: String::new(),
-                        },
-                    });
+                    found.results.push(hit(1, 0, 0, "sample"));
                     found.current = Some(0);
                 }
                 cx.notify();
@@ -1601,6 +1583,15 @@ impl Viewer {
             "windowLen": found.results.len()})
     }
 
+    /// The page of a chosen match still to be brought into view.
+    pub(super) fn page_to_reveal(&self) -> Option<usize> {
+        let found = self.found().filter(|found| found.reveal)?;
+        found
+            .results
+            .get(found.current?)
+            .map(|hit| hit.page_number as usize)
+    }
+
     /// Scrolls the current match into view once its page's text is here.
     /// Returns whether the view moved.
     pub(super) fn reveal_match(&mut self) -> bool {
@@ -1650,6 +1641,7 @@ impl Viewer {
             scroll.left = geometry.reveal_left(scroll, number, across);
             if scroll != self.scroll {
                 moved = true;
+                self.hold_for_jump(page);
                 self.scroll = scroll;
                 self.geometry = Some(geometry);
                 self.rested = false;

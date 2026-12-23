@@ -63,7 +63,7 @@ pub(crate) fn read_viewer_data<S: ByteSource>(source: S, len: u64, tail: &[u8]) 
     evb_read_viewer_data(&mut session, tail)
 }
 
-pub(crate) fn evb_read_viewer_data<S: ByteSource>(
+pub fn evb_read_viewer_data<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     tail: &[u8],
 ) -> Result<Vec<u8>> {

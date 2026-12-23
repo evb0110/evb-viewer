@@ -8,10 +8,6 @@ use serde::{Deserialize, Serialize};
 pub const MIN_RATIO: f64 = 0.15;
 /// Stable's minimum usable editor pane size (`EDITOR_PANE_MIN_SIZE_PX`, R15.5).
 pub const EDITOR_PANE_MIN_SIZE_PX: f64 = 320.0;
-/// Stable's keyboard step for resizing editor panes (`PANE_SPLIT_KEYBOARD_STEP_RATIO`, R15.5).
-pub const KEYBOARD_STEP_RATIO: f64 = 0.02;
-/// The width of the divider between two panes.
-pub const SASH: f32 = 4.;
 /// Checkpoints hold at most this many panes (`workspaceCheckpoint.ts`).
 pub const MAX_PANES: usize = 32;
 /// The deepest split a checkpoint decodes.
@@ -228,28 +224,6 @@ impl Node {
         }
     }
 
-    /// Resets `split_id` to equal halves (`0.5`). Returns `true` when the ratio changed.
-    pub fn reset_ratio(&mut self, split_id: &str) -> bool {
-        if let Self::Split {
-            id,
-            ratio: current,
-            first,
-            second,
-            ..
-        } = self
-        {
-            if id == split_id {
-                let changed = (*current - 0.5).abs() > f64::EPSILON;
-                *current = 0.5;
-                changed
-            } else {
-                first.reset_ratio(split_id) || second.reset_ratio(split_id)
-            }
-        } else {
-            false
-        }
-    }
-
     /// Whether `pane` touches the layout's top, left and right edges: the top
     /// panes' strips make the title row, which keeps the window controls at its
     /// two ends.
@@ -309,32 +283,6 @@ impl Node {
             0.5
         }
     }
-
-    /// Keyboard resize handler matching Stable's `EditorPanesGrid.vue`:
-    /// declines Alt/Ctrl/Cmd-modified strokes, steps by `KEYBOARD_STEP_RATIO`
-    /// (0.02, unmodified or Shift), maps `Home`/`End` to the resolved min/max
-    /// bounds, and clamps to `split_ratio_bounds(available_size)`.
-    pub fn step_ratio_for_key(
-        ratio: f64,
-        available_size: f64,
-        horizontal: bool,
-        key: &str,
-        alt_ctrl_or_meta: bool,
-    ) -> Option<f64> {
-        if alt_ctrl_or_meta {
-            return None;
-        }
-        let (min_ratio, max_ratio) = Self::split_ratio_bounds(available_size);
-        let current = Self::clamp_ratio_for_size(ratio, available_size);
-        let next = match (horizontal, key) {
-            (true, "left") | (false, "up") => current - KEYBOARD_STEP_RATIO,
-            (true, "right") | (false, "down") => current + KEYBOARD_STEP_RATIO,
-            (_, "home") => min_ratio,
-            (_, "end") => max_ratio,
-            _ => return None,
-        };
-        Some(next.clamp(min_ratio, max_ratio))
-    }
 }
 
 #[cfg(test)]
@@ -343,52 +291,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn split_bounds_and_keyboard_steps_match_stable_r15_5() {
+    fn split_bounds_match_stable_r15_5() {
         let approx = |a: f64, b: f64| (a - b).abs() < 1e-4;
         // 600 px (< 640 px): locked to equal halves 0.50 / 0.50.
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 600.0, true, "home", false).unwrap(),
-            0.50
-        ));
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 600.0, true, "end", false).unwrap(),
-            0.50
-        ));
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 600.0, true, "right", false).unwrap(),
-            0.50
-        ));
-        // 800 px: min = 320/800 = 0.40, max = 0.60; step = 0.02 (Shift does not change step).
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 800.0, true, "home", false).unwrap(),
-            0.40
-        ));
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 800.0, true, "end", false).unwrap(),
-            0.60
-        ));
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 800.0, true, "right", false).unwrap(),
-            0.52
-        ));
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 800.0, false, "up", false).unwrap(),
-            0.48
-        ));
+        assert_eq!(Node::split_ratio_bounds(600.0), (0.5, 0.5));
+        // 800 px: min = 320/800 = 0.40, max = 0.60.
+        let (min, max) = Node::split_ratio_bounds(800.0);
+        assert!(approx(min, 0.40) && approx(max, 0.60));
         // 1,200 px: min = 320/1200 = 0.2667, max = 0.7333.
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 1200.0, true, "home", false).unwrap(),
-            320.0 / 1200.0
-        ));
-        assert!(approx(
-            Node::step_ratio_for_key(0.5, 1200.0, true, "end", false).unwrap(),
-            1.0 - 320.0 / 1200.0
-        ));
-        // Alt/Ctrl/Cmd modifiers are declined without changing ratio.
-        assert_eq!(
-            Node::step_ratio_for_key(0.5, 800.0, true, "right", true),
-            None
-        );
+        let (min, max) = Node::split_ratio_bounds(1200.0);
+        assert!(approx(min, 320.0 / 1200.0) && approx(max, 1.0 - 320.0 / 1200.0));
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! the drafts and checkpoints durable and the windows come back on the next start.
 mod history;
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 pub use history::{
     clear_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view, recent_entries,
     recent_files, recent_load_failed, remember_view, remove_recent, retry_recent,
@@ -657,7 +657,7 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
 /// remain (macOS W21 Dock reopen and windowless File > New Tab).
 pub fn reopen(cx: &mut App) {
     if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
+        let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
         return;
     }
     if !cx.has_global::<Session>() {
@@ -690,12 +690,18 @@ pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'stat
     .detach();
 }
 
+fn activate_if_inactive(window: &gpui::Window) {
+    if !window.is_window_active() {
+        window.activate_window();
+    }
+}
+
 /// Runs a reader/workspace command in the front workspace window.
 pub fn run_in_window(action: crate::shell::commands::Action, cx: &mut App) {
     with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
-                window.activate_window();
+                activate_if_inactive(window);
                 workspace.dispatch_viewer_action(
                     action,
                     crate::shell::commands::Origin::Platform,
@@ -741,11 +747,38 @@ pub fn show_about(cx: &mut App) {
     with_front_window(cx, |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
-                window.activate_window();
+                activate_if_inactive(window);
                 workspace.show_about(window, cx);
             });
         }
     });
+}
+
+/// Returns the target workspace window and its `(has_rested_document, has_other_notice_or_dialog)`
+/// state for evaluating the default-app offer toast.
+pub(crate) fn default_app_offer_target(cx: &mut App) -> Option<(WorkspaceHandle, bool, bool)> {
+    if !cx.has_global::<Session>() {
+        return None;
+    }
+    let handle = front(cx).or_else(|| workspaces(cx).into_iter().next())?;
+    let (has_rested, has_blocker) = handle
+        .update(cx, |workspace, window, cx| {
+            workspace.default_app_offer_readiness(window, cx)
+        })
+        .ok()?;
+    Some((handle, has_rested, has_blocker))
+}
+
+/// Removes any open default-app offer toast from all workspace windows without triggering X.
+pub(crate) fn remove_default_app_offer(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.remove_default_app_offer(cx);
+        });
+    }
 }
 
 fn target_window(
@@ -813,7 +846,7 @@ pub(crate) fn present_in(
                     window,
                     cx,
                 );
-                window.activate_window();
+                activate_if_inactive(window);
             });
         }
         None => {
@@ -853,7 +886,7 @@ pub(crate) fn open_prepared_in(
         Some(handle) => {
             let _ = handle.update(cx, |workspace, window, cx| {
                 workspace.open_prepared(path, new_tab, target_pane.as_deref(), window, cx);
-                window.activate_window();
+                activate_if_inactive(window);
             });
         }
         None => {
@@ -932,7 +965,7 @@ fn open_shared_in(
             let _ = handle.update(cx, |workspace, window, cx| {
                 workspace.clear_open_failure(source, cx);
                 workspace.open_shared(document, target_pane.as_deref(), window, cx);
-                window.activate_window();
+                activate_if_inactive(window);
             });
         }
         None => {

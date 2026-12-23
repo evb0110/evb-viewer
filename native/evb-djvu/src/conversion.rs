@@ -4,7 +4,10 @@ mod layers;
 mod pdf;
 
 use crate::{Document, Error, Result};
-use evb_native_support::job::Host;
+use evb_native_support::{
+    batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
+    job::Host,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -100,6 +103,8 @@ pub fn convert_with_resolver(
             Ok(())
         },
         None,
+        1,
+        decoded_batch_budget(None),
     )?;
     Ok(ConversionResult {
         pdf: bytes,
@@ -130,6 +135,8 @@ pub fn convert_to_file(
             Ok(())
         },
         None,
+        1,
+        decoded_batch_budget(None),
     )
 }
 
@@ -153,6 +160,8 @@ pub fn convert_part(
             Ok(())
         },
         None,
+        host.workers(),
+        decoded_batch_budget(host.memory_mb()),
     )?;
     Ok(result.source_text_not_preserved)
 }
@@ -184,9 +193,12 @@ pub fn convert_job(
             Ok(())
         },
         options.resumable.then_some(host as &dyn Host),
+        host.workers(),
+        decoded_batch_budget(host.memory_mb()),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run<W: Write>(
     input: &[u8],
     options: &ConversionOptions,
@@ -195,6 +207,8 @@ fn run<W: Write>(
     output: &mut W,
     reset: impl Fn(&mut W) -> Result<()>,
     scratch: Option<&dyn Host>,
+    workers: usize,
+    budget_bytes: u64,
 ) -> Result<ConversionResult<()>> {
     let mut doc = Document::open(input)?;
     let pages: Vec<_> = if let Some(selection) = &options.page_numbers {
@@ -233,33 +247,68 @@ fn run<W: Write>(
         }
         reset(output)?;
         let mut pdf = pdf::Pdf::new(BufWriter::new(&mut *output), options.max_output_bytes)?;
-        for (i, &number) in pages.iter().enumerate() {
-            let key = format!("djvu-{strategy:?}-{number}");
-            let cached = scratch
-                .map(|host| host.scratch(&key))
-                .transpose()?
-                .flatten();
-            let (encoded, had_text) = if let Some(data) = cached {
-                layers::Page::restore(&data)?
-            } else {
-                let page = doc.page(number, &mut read)?;
+        let subsample = options.subsample.max(1);
+        let report_source_text = options.report_source_text;
+        let sub = u64::from(subsample);
+        run_ordered_batch(
+            pages.iter().copied().enumerate(),
+            workers,
+            budget_bytes,
+            |(index, number)| -> Result<_> {
+                let key = format!("djvu-{strategy:?}-{number}");
+                if let Some(data) = scratch
+                    .map(|host| host.scratch(&key))
+                    .transpose()?
+                    .flatten()
+                {
+                    let (encoded, had_text) = layers::Page::restore(&data)?;
+                    return Ok(BatchStep::Ready((
+                        index,
+                        number,
+                        Box::new(encoded),
+                        had_text,
+                    )));
+                }
+                let page = Box::new(doc.page(number, &mut read)?.clone());
+                let (w, h, _) = crate::dimensions(&page);
+                let weight = (w as u64)
+                    .div_ceil(sub)
+                    .saturating_mul((h as u64).div_ceil(sub))
+                    .saturating_mul(4);
+                Ok(BatchStep::Work {
+                    input: (index, number, key, page),
+                    weight,
+                })
+            },
+            |(index, number, key, page), _| -> Result<_> {
                 // Damaged text does not prevent a visual export, but still warrants a warning.
-                let had_text = options.report_source_text
+                let had_text = report_source_text
                     && page.text_layer_shared().map_or(true, |layer| {
                         layer.is_some_and(|l| !l.text.trim().is_empty())
                     });
-                let encoded = layers::encode(page, strategy, options.subsample.max(1))?;
-                if let Some(host) = scratch {
+                let encoded = layers::encode(&page, strategy, subsample)?;
+                Ok((index, number, key, Box::new(encoded), had_text))
+            },
+            |out| {
+                let (index, number, key, encoded, had_text) = match out {
+                    BatchOutput::Ready((index, number, encoded, had_text)) => {
+                        (index, number, None, encoded, had_text)
+                    }
+                    BatchOutput::Worked((index, number, key, encoded, had_text)) => {
+                        (index, number, Some(key), encoded, had_text)
+                    }
+                };
+                if let (Some(host), Some(key)) = (scratch, key) {
                     host.checkpoint(&key, &encoded.checkpoint(had_text)?)?;
                 }
-                (encoded, had_text)
-            };
-            source_text_not_preserved |= had_text;
-            pdf.page(number, encoded)?;
-            if i + 1 < pages.len() {
-                checkpoint(i as u32 + 1)?;
-            }
-        }
+                source_text_not_preserved |= had_text;
+                pdf.page(number, *encoded)?;
+                if index + 1 < pages.len() {
+                    checkpoint(index as u32 + 1)?;
+                }
+                Ok(())
+            },
+        )?;
         pdf.finish(&doc, &metadata, options.preserve_bookmarks)?;
         checkpoint(total)?;
         Ok(ConversionResult {

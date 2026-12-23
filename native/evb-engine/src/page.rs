@@ -29,6 +29,8 @@ pub(super) fn image_budget(
     evb_pdf_tile::ImageBudget::new(bytes, cancelled)
         .with_scan_bytes(320 << 20)
         .with_cache_bytes(image_cache_bytes(memory_mb))
+        // Drawing one very long path takes ten times its instructions.
+        .with_content_bytes(bytes / 4)
 }
 
 /// The host supplies its effective job allowance, including any low-memory

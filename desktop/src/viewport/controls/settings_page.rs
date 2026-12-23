@@ -537,6 +537,47 @@ fn shortcuts_content(
         .into_any_element()
 }
 
+/// Secondary action button styled for the Settings page (32 px tall, `strong_border`).
+fn settings_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    theme: Theme,
+    palette: &tokens::Palette,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
+    let btn = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .gap(px(tokens::SPACE_LG * scale))
+        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+        .px(px(tokens::SPACE_9XL * scale))
+        .py(px(tokens::SPACE_XS * scale))
+        .rounded(px(tokens::CONTROL_RADIUS))
+        .bg(rgba(palette.bg))
+        .border_1()
+        .border_color(theme.strong_border)
+        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.text);
+    if enabled {
+        btn.keyboard_control(theme)
+            .hover(move |s| s.bg(theme.hover))
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
+    } else {
+        btn.opacity(tokens::OPACITY_DISABLED)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+    }
+}
+
 impl Viewer {
     pub(crate) fn is_settings_page(&self) -> bool {
         self.controls.settings_page.is_some()
@@ -546,11 +587,13 @@ impl Viewer {
         if self.combine_busy() {
             return;
         }
+        self.close_menu(window, cx);
         self.controls.dialog = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
         if self.controls.settings_page.is_none() {
             self.controls.settings_page = Some(SettingsPage::new(window, cx));
+            crate::default_app::settings_page_opened(cx);
         } else if let Some(page) = &self.controls.settings_page {
             window.focus(&page.search.focus_handle(cx), cx);
         }
@@ -947,35 +990,24 @@ impl Viewer {
                                 .child(error_message),
                         )
                         .child(
-                            div()
-                                .id("settings-page-retry")
-                                .debug_selector(|| "settings-page-retry".into())
-                                .role(Role::Button)
-                                .aria_label(retry_label.clone())
-                                .keyboard_control(theme)
-                                .px(px(tokens::SPACE_6XL * scale))
-                                .py(px(tokens::SPACE_LG * scale))
-                                .rounded(px(tokens::CONTROL_RADIUS))
-                                .bg(rgba(palette.bg))
-                                .border_1()
-                                .border_color(theme.strong_border)
-                                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .hover(move |s| s.bg(theme.hover))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                    Settings::reload(cx);
-                                    if let Some(page) = viewer.controls.settings_page.as_mut() {
-                                        page.sync_author_from_settings(window, cx);
-                                        if cx.global::<Settings>().error.is_none() {
-                                            window.focus(&page.search.focus_handle(cx), cx);
-                                        }
+                            settings_button(
+                                "settings-page-retry",
+                                retry_label.clone(),
+                                true,
+                                theme,
+                                &palette,
+                                scale,
+                            )
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                Settings::reload(cx);
+                                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                                    page.sync_author_from_settings(window, cx);
+                                    if cx.global::<Settings>().error.is_none() {
+                                        window.focus(&page.search.focus_handle(cx), cx);
                                     }
-                                }))
-                                .child(retry_label),
+                                }
+                            }))
+                            .child(retry_label),
                         ),
                 )
                 .into_any_element();
@@ -1042,6 +1074,7 @@ impl Viewer {
                     )
                 });
             let back_label = t("about.backToViewer");
+            let bleed = ui::focus_ring_bleed(scale);
             let main = div()
                 .id("settings-about-page")
                 .debug_selector(|| "settings-about-page".into())
@@ -1050,6 +1083,9 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .mx(-bleed)
+                .px(bleed)
+                .py(bleed)
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
                     if let Some(page) = viewer.controls.settings_page.as_mut() {
                         page.about_open = false;
@@ -1129,45 +1165,29 @@ impl Viewer {
                                 .border_color(theme.border)
                                 .flex()
                                 .child(
-                                    div()
-                                        .id("settings-about-back")
-                                        .debug_selector(|| "settings-about-back".into())
-                                        .role(Role::Button)
-                                        .aria_label(back_label.clone())
-                                        .keyboard_control(theme)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(tokens::SPACE_MD * scale))
-                                        .px(px(tokens::SPACE_9XL * scale))
-                                        .py(px(tokens::SPACE_MD * scale))
-                                        .rounded(px(tokens::CONTROL_RADIUS))
-                                        .bg(rgba(palette.bg))
-                                        .border_1()
-                                        .border_color(theme.strong_border)
-                                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
-                                        .map(crate::ui::navigation_cursor)
-                                        .hover(move |s| s.bg(theme.hover))
-                                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                                            window.prevent_default()
-                                        })
-                                        .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                            if let Some(page) =
-                                                viewer.controls.settings_page.as_mut()
-                                            {
-                                                page.about_open = false;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(
-                                            svg()
-                                                .path("ph:arrow-left")
-                                                .size(px(tokens::CONTROL_ICON_SM * scale))
-                                                .flex_none()
-                                                .text_color(theme.text),
-                                        )
-                                        .child(back_label),
+                                    settings_button(
+                                        "settings-about-back",
+                                        back_label.clone(),
+                                        true,
+                                        theme,
+                                        &palette,
+                                        scale,
+                                    )
+                                    .map(crate::ui::navigation_cursor)
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                        if let Some(page) = viewer.controls.settings_page.as_mut() {
+                                            page.about_open = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("ph:arrow-left")
+                                            .size(px(tokens::CONTROL_ICON_SM * scale))
+                                            .flex_none()
+                                            .text_color(theme.text),
+                                    )
+                                    .child(back_label),
                                 ),
                         ),
                 )
@@ -1316,6 +1336,11 @@ impl Viewer {
         let title_bar_label = t("settings.systemTitleBar");
         let author_label = t("settings.author");
         let author_desc = t("settings.authorDescription");
+        let default_app_status = crate::default_app::status(cx);
+        let default_app_label = t("settings.defaultViewer");
+        let default_app_desc = t("settings.defaultViewerDescription");
+        let default_app_already = t("settings.defaultViewerAlreadyDefault");
+        let default_app_set = t("dialogs.defaultViewer.setDefault");
         let scale_choices = UI_SCALE_KEYS.map(&t);
         let locales = language_options();
         let mut general_labels = vec![
@@ -1329,6 +1354,16 @@ impl Viewer {
             &author_label,
             &author_desc,
         ];
+        if default_app_status != crate::default_app::Status::Unknown {
+            general_labels.push(&default_app_label);
+            general_labels.push(&default_app_desc);
+            general_labels.push(match default_app_status {
+                crate::default_app::Status::Default => &default_app_already,
+                crate::default_app::Status::NotDefault | crate::default_app::Status::Unknown => {
+                    &default_app_set
+                }
+            });
+        }
         general_labels.extend(scale_choices.iter().map(String::as_str));
         general_labels.extend(locales.iter().map(|option| option.label.as_ref()));
         if matches_query(&query, &general_labels) {
@@ -1410,6 +1445,50 @@ impl Viewer {
                 )
                 .into_any_element();
             general_rows.push(form_row(author_label, author_control, Some(author_desc)));
+
+            match default_app_status {
+                crate::default_app::Status::Unknown => {}
+                crate::default_app::Status::Default => {
+                    let status_control = div()
+                        .id("settings-default-app-status")
+                        .debug_selector(|| "settings-default-app-status".to_owned())
+                        .role(Role::Status)
+                        .aria_label(default_app_already.clone())
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .text_color(theme.strong)
+                        .whitespace_normal()
+                        .child(default_app_already)
+                        .into_any_element();
+                    general_rows.push(form_row(
+                        default_app_label,
+                        status_control,
+                        Some(default_app_desc),
+                    ));
+                }
+                crate::default_app::Status::NotDefault => {
+                    let busy = crate::default_app::is_setting(cx);
+                    let btn = settings_button(
+                        "settings-default-app-set",
+                        default_app_set.clone(),
+                        !busy,
+                        theme,
+                        &palette,
+                        scale,
+                    )
+                    .when(!busy, |btn| {
+                        btn.on_click(|_: &ClickEvent, _, cx| {
+                            crate::default_app::request_make_default(cx);
+                        })
+                    })
+                    .child(default_app_set);
+                    let button_control = div().flex().items_center().child(btn).into_any_element();
+                    general_rows.push(form_row(
+                        default_app_label,
+                        button_control,
+                        Some(default_app_desc),
+                    ));
+                }
+            }
 
             sections.push(section_band(
                 "settings-section-general",
@@ -1831,40 +1910,43 @@ impl Viewer {
                               primary: bool,
                               enabled: bool,
                               command: update::Command| {
-                let mut btn = div()
-                    .id(id)
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .px(px(tokens::SPACE_9XL * scale))
-                    .py(px(tokens::SPACE_MD * scale))
-                    .rounded(px(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(if primary { theme.primary } else { theme.border })
-                    .when(primary, |s| s.bg(theme.primary))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if primary { primary_fg } else { theme.text })
-                    .child(label);
-                if enabled {
-                    btn = btn
-                        .keyboard_control(theme)
-                        .hover(move |s| {
-                            if primary {
-                                s.bg(primary_hover).border_color(primary_hover)
-                            } else {
-                                s.bg(theme.hover)
-                            }
-                        })
-                        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                            window.prevent_default()
-                        })
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            update::perform(command, cx);
-                        });
+                let mut btn = if primary {
+                    let b = div()
+                        .id(id)
+                        .debug_selector(move || id.to_owned())
+                        .role(Role::Button)
+                        .aria_label(label.clone())
+                        .flex()
+                        .items_center()
+                        .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
+                        .px(px(tokens::SPACE_9XL * scale))
+                        .py(px(tokens::SPACE_XS * scale))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .bg(theme.primary)
+                        .border_1()
+                        .border_color(theme.primary)
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .line_height(relative(tokens::LINE_HEIGHT_TEXT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(primary_fg);
+                    if enabled {
+                        b.keyboard_control(theme)
+                            .hover(move |s| s.bg(primary_hover).border_color(primary_hover))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                    } else {
+                        b.opacity(tokens::OPACITY_DISABLED)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                    }
                 } else {
-                    btn = btn
-                        .opacity(tokens::OPACITY_DISABLED)
-                        .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                    settings_button(id, label.clone(), enabled, theme, &palette, scale)
+                }
+                .child(label);
+                if enabled {
+                    btn = btn.on_click(move |_: &ClickEvent, _, cx| {
+                        update::perform(command, cx);
+                    });
                 }
                 btn.into_any_element()
             };
@@ -2036,44 +2118,28 @@ impl Viewer {
                             ),
                     )
                 });
-            let open_about_btn = div()
-                .id("settings-open-about")
-                .debug_selector(|| "settings-open-about".into())
-                .role(Role::Button)
-                .aria_label(open_about_label.clone())
-                .keyboard_control(theme)
-                .flex()
-                .items_center()
-                .gap(px(tokens::SPACE_LG * scale))
-                .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
-                .px(px(tokens::SPACE_9XL * scale))
-                .py(px(tokens::SPACE_XS * scale))
-                .rounded(px(tokens::CONTROL_RADIUS))
-                .bg(rgba(palette.bg))
-                .border_1()
-                .border_color(theme.strong_border)
-                .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                .line_height(relative(tokens::LINE_HEIGHT_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .hover(move |s| s.bg(theme.hover))
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default()
-                })
-                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    if let Some(page) = viewer.controls.settings_page.as_mut() {
-                        page.about_open = true;
-                        cx.notify();
-                    }
-                }))
-                .child(open_about_label)
-                .child(
-                    svg()
-                        .path("ph:arrow-right")
-                        .size(px(tokens::CONTROL_ICON_SM * scale))
-                        .flex_none()
-                        .text_color(theme.text),
-                );
+            let open_about_btn = settings_button(
+                "settings-open-about",
+                open_about_label.clone(),
+                true,
+                theme,
+                &palette,
+                scale,
+            )
+            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                if let Some(page) = viewer.controls.settings_page.as_mut() {
+                    page.about_open = true;
+                    cx.notify();
+                }
+            }))
+            .child(open_about_label)
+            .child(
+                svg()
+                    .path("ph:arrow-right")
+                    .size(px(tokens::CONTROL_ICON_SM * scale))
+                    .flex_none()
+                    .text_color(theme.text),
+            );
             sections.push(section_band(
                 "settings-section-about",
                 about_title,
@@ -2132,19 +2198,9 @@ impl Viewer {
                     ),
             );
 
-        let ring_bleed = tokens::FOCUS_RING_WIDTH * scale + 1.0;
-        let mut bands = div()
-            .id("settings-grid")
+        let mut bands = ui::focus_ring_scroll_y("settings-grid", scale)
             .debug_selector(|| "settings-grid".into())
-            .flex()
-            .flex_col()
             .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .mx(px(-ring_bleed))
-            .px(px(ring_bleed))
-            .overflow_hidden()
-            .overflow_y_scroll()
             .track_scroll(&page.scroll);
 
         if sections.is_empty() {
@@ -2839,6 +2895,14 @@ mod tests {
             "settings.aboutTitle",
             "settings.openAbout",
             "settings.aboutDescription",
+            "settings.defaultViewer",
+            "settings.defaultViewerDescription",
+            "settings.defaultViewerAlreadyDefault",
+            "dialogs.defaultViewer.title",
+            "dialogs.defaultViewer.messageNext",
+            "dialogs.defaultViewer.setDefault",
+            "dialogs.defaultViewer.dontAskAgain",
+            "dialogs.defaultViewer.setFailed",
             "settings.shortcuts",
             "settings.shortcutsDescription",
             "about.eyebrow",
@@ -2896,6 +2960,18 @@ mod tests {
                 !strings.text("settings.aboutDescription").contains("Sentry"),
                 "{code}"
             );
+            for next_key in [
+                "dialogs.defaultViewer.messageNext",
+                "dialogs.defaultViewer.setFailed",
+                "settings.defaultViewerDescription",
+                "settings.defaultViewerAlreadyDefault",
+            ] {
+                assert!(
+                    strings.text(next_key).contains("EVB Viewer Next"),
+                    "{code} {next_key} must name EVB Viewer Next: {}",
+                    strings.text(next_key)
+                );
+            }
             for key in keys {
                 let text = strings.text(key);
                 assert!(
@@ -2965,6 +3041,98 @@ mod tests {
             grid.left(),
             general.left()
         );
+        let _ = view;
+    }
+
+    #[gpui::test]
+    fn settings_general_default_app_row_renders_all_three_states(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::default_app::install_for_test(true, crate::default_app::Status::Unknown, cx);
+            crate::workspace::session::install(
+                Some(dir.path().to_path_buf()),
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 900.0),
+                cx,
+            );
+            // Suppressing the toast must never hide or disable the Settings row.
+            Settings::set_preference(PreferenceEdit::SuppressDefaultViewerPrompt(true), cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer =
+                Viewer::new(options.clone(), "tab-settings-default".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+
+        // 1. Unknown: row is hidden.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-default-app-set").is_none(),
+            "Unknown must hide the Set as Default button"
+        );
+        assert!(
+            cx.debug_bounds("settings-default-app-status").is_none(),
+            "Unknown must hide the already-default status text"
+        );
+
+        // 2. NotDefault: Set as Default button is shown even when the toast was suppressed.
+        cx.update(|_, cx| {
+            crate::default_app::set_status_for_test(crate::default_app::Status::NotDefault, cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-default-app-set").is_some(),
+            "NotDefault must render the Set as Default button"
+        );
+        let set_btn_bounds = cx
+            .debug_bounds("settings-default-app-set")
+            .expect("Set as Default button bounds");
+        let about_btn_bounds = cx
+            .debug_bounds("settings-open-about")
+            .expect("Open About button bounds");
+        assert!(
+            (f32::from(set_btn_bounds.size.height) - f32::from(about_btn_bounds.size.height)).abs()
+                < 0.5,
+            "Set as Default and Open About must share the same 32 px button height: set={} about={}",
+            f32::from(set_btn_bounds.size.height),
+            f32::from(about_btn_bounds.size.height),
+        );
+        assert!(
+            cx.debug_bounds("settings-default-app-status").is_none(),
+            "NotDefault must not render the already-default status text"
+        );
+
+        // 3. Default: already-default text is shown and button disappears.
+        cx.update(|_, cx| {
+            crate::default_app::set_status_for_test(crate::default_app::Status::Default, cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-default-app-set").is_none(),
+            "Default must hide the Set as Default button"
+        );
+        assert!(
+            cx.debug_bounds("settings-default-app-status").is_some(),
+            "Default must render the already-default status text"
+        );
+
         let _ = view;
     }
 }

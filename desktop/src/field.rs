@@ -802,6 +802,11 @@ impl Field {
         cx.notify();
     }
 
+    /// Where the selection starts and where the caret is.
+    pub(crate) fn caret(&self) -> (usize, usize) {
+        (self.anchor, self.head)
+    }
+
     #[cfg(test)]
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only

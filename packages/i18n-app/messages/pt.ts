@@ -1528,9 +1528,11 @@ export default {
         defaultViewer: {
             title: 'Visualizador padrão',
             message: 'Deseja definir o EVB Viewer como aplicação padrão para ficheiros PDF e DjVu?',
+            messageNext: 'Deseja definir o EVB Viewer Next como aplicação padrão para ficheiros PDF e DjVu?',
             setDefault: 'Definir como padrão',
             notNow: 'Agora não',
             dontAskAgain: 'Não perguntar novamente',
+            setFailed: 'Não foi possível definir o EVB Viewer Next como aplicação padrão.',
             instructionsTitle: 'Como definir como padrão',
             instructionsMac:
                 '1. Clique com o botão direito num ficheiro PDF no Finder\n2. Selecione "Obter informações"\n3. Em "Abrir com", selecione EVB Viewer\n4. Clique em "Alterar tudo"\n\nRepita para ficheiros .djvu se necessário.',
@@ -2209,6 +2211,9 @@ export default {
         themeDark: 'Escuro',
         language: 'Idioma',
         systemTitleBar: 'Usar a barra de título do sistema nas novas janelas',
+        defaultViewer: 'Aplicação padrão',
+        defaultViewerDescription: 'Abrir ficheiros PDF e DjVu no EVB Viewer Next por predefinição.',
+        defaultViewerAlreadyDefault: 'O EVB Viewer Next é a sua aplicação padrão para PDF e DjVu.',
         uiScale: 'Tamanho da interface',
         uiScaleDescription: 'Auto adapta-se em ecrãs Windows com escala acima de 100%. Escolha uma predefinição para substituir.',
         uiScaleAuto: 'Auto',

@@ -29,6 +29,23 @@ foreach ($ext in 'pdf','djvu','djv','jp2') {
     }
 }
 
+# Next is offered beside the default, never as the default.
+$capabilities = 'HKCU:\Software\com.evb.viewer.next\Capabilities'
+$registered = 'HKCU:\Software\RegisteredApplications'
+$listed = @(foreach ($ext in 'pdf','djvu','djv','jp2') {
+    $offers = "HKCU:\Software\Classes\.$ext\OpenWithProgids"
+    $command = "HKCU:\Software\Classes\EVBViewerNext.$ext\shell\open\command"
+    if ((Test-Path -LiteralPath $offers) -and (Get-Item -LiteralPath $offers).GetValueNames() -contains "EVBViewerNext.$ext") { "$ext offer" }
+    if (Test-Path -LiteralPath $command) {
+        if ((Get-Item -LiteralPath $command).GetValue('') -ne ('"' + $Executable + '" "%1"')) { throw "Incorrect open command for $ext" }
+        "$ext command"
+    }
+})
+if ((Test-Path -LiteralPath $registered) -and (Get-Item -LiteralPath $registered).GetValue('EVB Viewer Next')) { $listed += 'default apps' }
+if (Test-Path -LiteralPath $capabilities) { $listed += 'capabilities' }
+$expected = if ($Version -eq 'absent') { 0 } else { 10 }
+if ($listed.Count -ne $expected) { throw "Unexpected file type registration: $($listed -join ', ')" }
+
 if ($Version -eq 'absent') {
     foreach ($path in @($install, $remove, $Executable, $Uninstaller)) {
         if (Test-Path -LiteralPath $path) { throw "Unexpected installation at $path" }

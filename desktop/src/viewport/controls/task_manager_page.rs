@@ -17,12 +17,12 @@ use crate::{
         self, CacheSummary, EndAction, ProcessKind, ReportContext, RowDescriptor, RowSample,
         Sampler, Snapshot, SortColumn, SortState,
     },
-    ui::{self, ProgressBar, TooltipExt as _, tokens},
+    ui::{self, Kept, ProgressBar, TooltipExt as _, tokens},
     workspace::session,
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, KeyDownEvent, Role,
-    ScrollHandle, SharedString, Task, Window, div, prelude::*, px, rgba, svg,
+    ScrollHandle, SharedString, Window, div, prelude::*, px, rgba, svg,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -40,9 +40,9 @@ pub(super) struct TaskManagerPage {
     scroll: ScrollHandle,
     /// The last sample's processor times, taken by the sample that runs.
     sampler: Sampler,
-    /// The next sample, waiting or running.
-    sample_task: Option<Task<()>>,
-    snapshot: Option<Snapshot>,
+    /// Background-sampled snapshot; keeps the previous sample painted while the next ticks.
+    snapshot: Kept<u64, Snapshot>,
+    next_sample_key: u64,
     report_context: ReportContext,
     sort: SortState,
     pointer_over_table: bool,
@@ -148,6 +148,7 @@ fn all_workspaces(cx: &App) -> Vec<crate::workspace::window::WorkspaceHandle> {
 /// Call it outside `update_window`: it reads every window's `Workspace`.
 fn collect_sampling_inputs(
     cx: &App,
+    self_viewer: Option<(gpui::EntityId, Option<crate::viewport::TaskManagerDocInfo>)>,
 ) -> (
     Vec<RowDescriptor>,
     CacheSummary,
@@ -175,7 +176,11 @@ fn collect_sampling_inputs(
         let Ok(ws) = ws_handle.read(cx) else { continue };
         let (_, tabs) = ws.agent_tabs();
         for (_, _, _, viewer) in tabs {
-            let Some(info) = viewer.read(cx).task_manager_doc_info(cx) else {
+            let info = match &self_viewer {
+                Some((id, info)) if viewer.entity_id() == *id => info.clone(),
+                _ => viewer.read(cx).task_manager_doc_info(cx),
+            };
+            let Some(info) = info else {
                 continue;
             };
             total_page_cpu = total_page_cpu.saturating_add(info.tile_breakdown.page_cpu_bytes);
@@ -467,7 +472,7 @@ impl Viewer {
 
     pub(crate) fn pause_task_manager_sampling(&mut self) {
         if let Some(page) = self.controls.task_manager_page.as_mut() {
-            page.sample_task = None;
+            page.snapshot.cancel_pending();
         }
     }
 
@@ -494,44 +499,49 @@ impl Viewer {
         let Some(page) = self.controls.task_manager_page.as_mut() else {
             return;
         };
-        if !self.pane_visible || page.sample_task.is_some() {
+        if !self.pane_visible || page.snapshot.is_waiting() {
             return;
         }
-        let first = page.snapshot.is_none();
-        page.sample_task = Some(cx.spawn(async move |this, cx| {
-            if !first {
-                cx.background_executor().timer(SAMPLE_INTERVAL).await;
-            }
-            let (descriptors, caches, report_context, files) =
-                cx.update(|cx| collect_sampling_inputs(cx));
-            let Ok(Some(mut sampler)) = this.update(cx, |viewer, _| {
-                let page = viewer.controls.task_manager_page.as_mut()?;
-                Some(std::mem::take(&mut page.sampler))
-            }) else {
-                return;
-            };
-            let (sampler, snapshot) = cx
-                .background_executor()
-                .spawn(async move {
-                    let snapshot = sampler.sample(descriptors, caches, &files);
-                    (sampler, snapshot)
-                })
-                .await;
-            let _ = this.update(cx, |viewer, cx| {
+        let delay = page.snapshot.shown().is_some().then_some(SAMPLE_INTERVAL);
+        page.next_sample_key = page.next_sample_key.wrapping_add(1);
+        let key = page.next_sample_key;
+        page.snapshot.load_staged(
+            key,
+            delay,
+            None,
+            cx,
+            |viewer| {
+                viewer
+                    .controls
+                    .task_manager_page
+                    .as_mut()
+                    .map(|p| &mut p.snapshot)
+            },
+            |viewer, _, cx| {
+                let self_info = (cx.entity_id(), viewer.task_manager_doc_info(cx));
+                let (descriptors, caches, report_context, files) =
+                    collect_sampling_inputs(cx, Some(self_info));
                 let Some(page) = viewer.controls.task_manager_page.as_mut() else {
-                    return;
+                    return crate::ui::kept::Stage::Cancel;
                 };
+                let sampler = std::mem::take(&mut page.sampler);
+                crate::ui::kept::Stage::Read((sampler, descriptors, caches, report_context, files))
+            },
+            |(mut sampler, descriptors, caches, report_context, files)| {
+                let snapshot = sampler.sample(descriptors, caches, &files);
+                (sampler, report_context, snapshot)
+            },
+            |viewer, _, (sampler, report_context, snapshot), _| {
+                let page = viewer.controls.task_manager_page.as_mut()?;
                 page.sampler = sampler;
                 page.report_context = report_context;
-                page.snapshot = Some(snapshot);
-                page.sample_task = None;
                 #[cfg(test)]
                 {
                     page.sample_ticks += 1;
                 }
-                cx.notify();
-            });
-        }));
+                Some(snapshot)
+            },
+        );
     }
 
     pub(super) fn task_manager_key(
@@ -554,7 +564,7 @@ impl Viewer {
                 let Some(page) = self.controls.task_manager_page.as_mut() else {
                     return false;
                 };
-                let Some(snapshot) = page.snapshot.as_ref() else {
+                let Some(snapshot) = page.snapshot.shown() else {
                     return false;
                 };
                 let ordered = page.sort.ordered_indices(
@@ -664,7 +674,7 @@ impl Viewer {
         let Some(page) = self.controls.task_manager_page.as_mut() else {
             return;
         };
-        let Some(snapshot) = page.snapshot.as_ref() else {
+        let Some(snapshot) = page.snapshot.shown() else {
             return;
         };
         let mut ctx = page.report_context.clone();
@@ -704,6 +714,7 @@ impl Viewer {
             selected_row,
             notice,
             scroll_handle,
+            measured,
         ) = {
             let page = self
                 .controls
@@ -712,14 +723,14 @@ impl Viewer {
                 .expect("task_manager_page present");
             let ordered = page
                 .snapshot
-                .as_ref()
+                .shown()
                 .map(|snap| {
                     page.sort
                         .ordered_indices(&snap.rows, now, page.pointer_over_table)
                 })
                 .unwrap_or_default();
             (
-                page.snapshot.clone(),
+                page.snapshot.shown().cloned(),
                 ordered,
                 page.sort.column,
                 page.sort.descending,
@@ -727,6 +738,7 @@ impl Viewer {
                 page.selected_row.clone(),
                 page.current_notice().map(str::to_owned),
                 page.scroll.clone(),
+                page.snapshot.shown().is_some() || page.snapshot.waiting_shown(),
             )
         };
 
@@ -869,7 +881,7 @@ impl Viewer {
                 })
                 .on_click(cx.listener(move |viewer, _, _, cx| {
                     if let Some(page) = viewer.controls.task_manager_page.as_mut()
-                        && let Some(snap) = page.snapshot.as_ref()
+                        && let Some(snap) = page.snapshot.shown()
                     {
                         page.sort.toggle_column(col, Instant::now(), &snap.rows);
                         cx.notify();
@@ -1295,6 +1307,7 @@ impl Viewer {
             });
 
         let table_card = div()
+            .debug_selector(|| "tm-table".into())
             .w_full()
             .rounded(s(tokens::RADIUS))
             .border_1()
@@ -1519,9 +1532,12 @@ impl Viewer {
             .flex()
             .flex_col()
             .child(header)
-            .child(section_header)
-            .child(table_card)
-            .child(lower_section);
+            // No table of zeros for the moment before the first sample.
+            .when(measured, |el| {
+                el.child(section_header)
+                    .child(table_card)
+                    .child(lower_section)
+            });
 
         div()
             .id("task-manager-page")
@@ -1655,13 +1671,20 @@ mod tests {
             cx.run_until_parked();
             viewer.read_with(cx, |v, _| {
                 let page = v.controls.task_manager_page.as_ref().unwrap();
-                (page.sample_ticks, page.sample_task.is_some())
+                (page.sample_ticks, page.snapshot.is_waiting())
             })
         };
         cx.update(|window, cx| {
             viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+            window.draw(cx).clear(cx);
         });
+        assert!(cx.debug_bounds("task-manager-page").is_some());
+        assert!(
+            cx.debug_bounds("tm-table").is_none(),
+            "a table of zeros before the first sample"
+        );
         assert_eq!(state(&mut cx), (1, true));
+        assert!(cx.debug_bounds("tm-table").is_some());
         cx.executor().advance_clock(SAMPLE_INTERVAL);
         assert_eq!(state(&mut cx), (2, true));
 
@@ -1710,7 +1733,7 @@ mod tests {
             v.controls
                 .task_manager_page
                 .as_ref()
-                .and_then(|page| page.snapshot.as_ref())
+                .and_then(|page| page.snapshot.shown())
                 .is_some()
         }));
         assert!(cx.debug_bounds("task-manager-page").is_some());
@@ -1764,5 +1787,34 @@ mod tests {
             viewer.update(cx, |v, cx| v.close_task_manager_page(window, cx));
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn task_manager_controls_stay_stable_across_every_frame_during_sampling(
+        cx: &mut TestAppContext,
+    ) {
+        install_test_app(cx);
+        let handle = cx.open_window(size(px(900.), px(640.)), |window, cx| {
+            Viewer::new(test_options(), "tm-every-frame".into(), window, cx)
+        });
+        let viewer = handle.entity(cx).unwrap();
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, cx| {
+            viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let selectors = ["task-manager-page", "tm-free-memory", "tm-copy-report"];
+        let frames = crate::ui::kept::assert_stable_across_frames_with_clock(
+            &mut cx,
+            &selectors,
+            Some(SAMPLE_INTERVAL + Duration::from_millis(40)),
+            |_| {},
+        );
+        assert!(
+            frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
+            "expected Task Manager controls present across sampling frames: {frames:?}"
+        );
     }
 }

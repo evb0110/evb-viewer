@@ -632,7 +632,7 @@ impl Viewer {
             .py(px(8.))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&field_focus, cx);
+                crate::ui::focus_on_press(&field_focus, window, cx);
             })
             .child(draft.field.clone());
         #[cfg(target_os = "linux")]
@@ -647,48 +647,31 @@ impl Viewer {
             })
         };
 
-        let resize_grip = div()
-            .id("note-resize-grip")
-            .debug_selector(|| "note-resize-grip".into())
-            .absolute()
-            .right_0()
-            .bottom_0()
-            .size(px(14.))
-            .cursor(CursorStyle::ResizeUpLeftDownRight)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if let Some(draft) = &mut viewer.editor.draft {
-                        draft.window.grab = None;
-                        draft.window.resize = Some(ResizeGrab {
-                            origin,
-                            start_pointer: event.position,
-                            start_size: frame.size,
-                        });
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let grip_ink = note_theme.text_secondary;
-                        for inset in [4.5_f32, 8.5_f32] {
-                            let p0 = point(bounds.right() - px(inset), bounds.bottom() - px(1.5));
-                            let p1 = point(bounds.right() - px(1.5), bounds.bottom() - px(inset));
-                            let mut path = PathBuilder::stroke(px(0.75));
-                            path.add_polygon(&[p0, p1], false);
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, grip_ink);
-                            }
-                        }
-                    },
-                )
-                .size_full(),
-            );
+        let corner = offset + point(frame.size.width, frame.size.height);
+        let resize_grip = ui::handle::element(
+            "note-resize-grip",
+            corner,
+            Point::default(),
+            ui::handle::resize_cursor(1.0, 1.0),
+            Theme::new(cx.global::<Settings>().active.dark).primary,
+        )
+        .debug_selector(|| "note-resize-grip".into())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                if let Some(draft) = &mut viewer.editor.draft {
+                    draft.window.grab = None;
+                    draft.window.resize = Some(ResizeGrab {
+                        origin,
+                        start_pointer: event.position,
+                        start_size: frame.size,
+                    });
+                    cx.notify();
+                }
+            }),
+        );
 
         let note = div()
             .on_children_prepainted(move |bounds, _, cx| {
@@ -731,8 +714,7 @@ impl Viewer {
                         .truncate()
                         .child(message),
                 )
-            })
-            .child(resize_grip);
+            });
 
         let card_bounds = Bounds {
             origin,
@@ -801,7 +783,7 @@ impl Viewer {
                             |_, _, _| {},
                             move |_, _, window, _| {
                                 window.set_window_cursor_style(if resizing {
-                                    CursorStyle::ResizeUpLeftDownRight
+                                    ui::handle::resize_cursor(1.0, 1.0)
                                 } else {
                                     CursorStyle::ClosedHand
                                 });
@@ -829,6 +811,7 @@ impl Viewer {
                 .children(connector)
                 .children(new_pin)
                 .child(note)
+                .child(resize_grip)
                 .into_any_element(),
         )
     }

@@ -194,9 +194,15 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
         .child(note(t("settings.agentMcpSetupDescription")))
         .child(details_card);
 
+    let spin_checking = runtime::checking_indicator_shown(cx);
+    let checking_icon = if spin_checking {
+        "ph:circle-notch"
+    } else {
+        "ph:dots-three"
+    };
     let (status_icon, status_color, status) = match (&g.codex, &g.registration, g.busy) {
         (_, _, true) => (
-            "ph:circle-notch",
+            checking_icon,
             theme.dimmed,
             t("settings.agentMcpStatusStarting"),
         ),
@@ -229,7 +235,7 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             ),
         ),
         (Some(_), None, _) => (
-            "ph:circle-notch",
+            checking_icon,
             theme.dimmed,
             t("settings.agentMcpStatusStarting"),
         ),

@@ -10,7 +10,7 @@ use evb_pdf_reader::{
     types::{PageTreeResolver, PdfRect},
 };
 use evb_pdf_tile::{
-    SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
+    ImageBudget, SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use std::io::Write;
@@ -153,7 +153,7 @@ impl Page {
         if size.width.max(size.height) > max_edge || pixels == 0 || pixels > max_pixels {
             return Err(too_large("Image exceeds the export raster limit"));
         }
-        let mut pdf = SinglePageSlice::open(slice)?;
+        let mut pdf = SinglePageSlice::open_with_image_budget(slice, ImageBudget::for_job())?;
         let s = self.unit * dpi as f64 / 72.;
         let PdfRect { x1, x2, y1, y2 } = self.view;
         let transform = match self.rotation {

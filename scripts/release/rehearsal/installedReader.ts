@@ -330,7 +330,8 @@ export async function installedReader(directory: string, { platform }: INativeTa
                 JSON.parse(await output('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist])),
             );
             assert.equal(info.CFBundleExecutable, binary);
-            assert.equal(info.CFBundleDocumentTypes, undefined);
+            const types = v.parse(v.array(v.looseObject({ LSHandlerRank: v.literal('Alternate') })), info.CFBundleDocumentTypes);
+            assert.ok(types.length > 0, 'Finder cannot offer Next under Open With');
             assert.equal(info.CFBundleURLTypes, undefined);
         } else if (platform === 'win32') {
             await windowsRegistration(version);
@@ -338,7 +339,7 @@ export async function installedReader(directory: string, { platform }: INativeTa
             assert.equal(await realpath('/usr/bin/evb-viewer-next'), executable);
             const desktop = await readFile('/usr/share/applications/evb-viewer-next.desktop', 'utf8');
             assert.ok(desktop.split('\n').includes('Exec="' + executable + '" %U'));
-            assert.doesNotMatch(desktop, /^MimeType=.+/mu);
+            assert.match(desktop, /^MimeType=application\/pdf;image\/vnd\.djvu;/mu);
         }
     }
 

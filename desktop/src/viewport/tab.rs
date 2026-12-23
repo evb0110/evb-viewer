@@ -29,8 +29,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, AppContext, Axis, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Role, Styled, Subscription, Task, Window, div, prelude::*, px,
+    Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Role,
+    Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::{path::PathBuf, time::Instant};
@@ -42,9 +42,6 @@ pub const SIDEBAR_DOCK_THRESHOLD: f32 = 548.0;
 /// Minimum horizontal space kept for the document canvas beside a docked
 /// sidebar (`PDF_SIDEBAR_MIN_VIEWER_WIDTH` in Stable).
 pub const SIDEBAR_MIN_DOCUMENT_WIDTH: f32 = 320.0;
-const SIDEBAR_SASH_WIDTH: f32 = 6.0;
-const SIDEBAR_KEY_STEP: f32 = 16.0;
-const SIDEBAR_KEY_STEP_LARGE: f32 = 48.0;
 
 /// Whether a viewer pane of `pane_width` logical pixels shows the sidebar as
 /// an overlay instead of docking it beside the pages.
@@ -58,7 +55,7 @@ pub fn sidebar_is_overlay(pane_width: f32) -> bool {
 pub fn docked_sidebar_width(logical_width: f32, pane_width: f32, scale: f32) -> f32 {
     let desired = logical_width.clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32) * scale;
     if pane_width >= SIDEBAR_DOCK_THRESHOLD {
-        let max_width = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
+        let max_width = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - ui::Sash::GAP).max(0.0);
         desired.min(max_width)
     } else {
         desired
@@ -345,10 +342,6 @@ pub(super) struct Sidebar {
     pub focuses: super::find::Focuses,
     /// The Bookmarks tab's selection, collapsed entries and rename (M18).
     pub outline: super::bookmarks::Outline,
-    /// Active pointer resize drag `(start_x, start_width)` (W34).
-    pub dragging: Option<(Pixels, f32)>,
-    /// Live logical width during a drag; persisted only on drag end.
-    pub live_width: Option<f32>,
     /// Collapsible "Number Pages" footer disclosure state in `Panel::Pages`.
     pub numbering_open: bool,
     /// Where the Number Pages fields are scrolled to in a low window.
@@ -371,8 +364,6 @@ impl Sidebar {
             found: None,
             focuses: super::find::Focuses::new(cx),
             outline: Default::default(),
-            dragging: None,
-            live_width: None,
             numbering_open: false,
             numbering_scroll: Default::default(),
             numbering: None,
@@ -393,9 +384,21 @@ struct ColdTab {
     zoom_scale: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SashKey(pub(super) u64);
+
+impl Default for SashKey {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tab {
     pub id: String,
+    pub(super) sash_key: SashKey,
     shared: Option<Entity<SharedDocument>>,
     from_disk: bool,
     attached: bool,
@@ -1104,9 +1107,18 @@ impl Viewer {
                     shared
                 });
             let page_count = document.pages.len();
+            let catalog_metadata = document
+                .reader
+                .catalog
+                .as_ref()
+                .map(|catalog| catalog.metadata(page_count as u32));
+            let open_revision = document.revision.to_string();
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
                 shared.set_total_pages(page_count);
+                if let Some(metadata) = catalog_metadata {
+                    shared.seed_catalog(&open_revision, metadata);
+                }
                 shared.import(cx);
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
@@ -1306,6 +1318,11 @@ impl Viewer {
     /// so page commands chosen before then name the pages where they were (T3).
     pub(super) fn shown_generation(&self) -> u64 {
         self.tab.generation
+    }
+
+    #[cfg(test)]
+    pub(super) fn begin_reopen_for_test(&mut self) {
+        self.tab.reopening = true;
     }
 
     #[cfg(test)]
@@ -1616,6 +1633,7 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
+        self.hold_for_jump(target.page);
         self.page = target.page;
         let geometry = self.layout(self.viewport, self.scale_factor);
         let anchor = Anchor {
@@ -1633,7 +1651,7 @@ impl Viewer {
     }
 
     /// Hides or shows the sidebar; its query, selection and the reading position stay.
-    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.page;
         if self.tab.sidebar.is_none() {
             self.tab.sidebar = Some(Sidebar::new(false, String::new(), page, cx));
@@ -1762,21 +1780,24 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn sidebar_sash_id(&self) -> gpui::ElementId {
+        ("sidebar-resize-sash", self.tab.sash_key.0).into()
+    }
+
     /// The widths of a docked sidebar and its resize sash.
-    pub(super) fn docked_widths(&self, cx: &gpui::App) -> [f32; 2] {
+    pub(crate) fn docked_widths(&self, cx: &gpui::App) -> [f32; 2] {
         let pane = f32::from(self.pane.width);
-        let Some(sidebar) = self.tab.sidebar.as_ref().filter(|sidebar| sidebar.open) else {
+        let Some(_sidebar) = self.tab.sidebar.as_ref().filter(|sidebar| sidebar.open) else {
             return [0.0; 2];
         };
         if sidebar_is_overlay(pane) {
             return [0.0; 2];
         }
         let active = &cx.global::<Settings>().active;
-        let logical = sidebar.live_width.unwrap_or(active.sidebar_width as f32);
-        [
-            docked_sidebar_width(logical, pane, active.scale()),
-            SIDEBAR_SASH_WIDTH,
-        ]
+        let scale = active.scale();
+        let width = ui::Sash::live_size(self.sidebar_sash_id(), cx)
+            .unwrap_or_else(|| docked_sidebar_width(active.sidebar_width as f32, pane, scale));
+        [width, ui::Sash::GAP]
     }
 
     /// The width beside a docked sidebar, for the pages and the text review.
@@ -1785,53 +1806,11 @@ impl Viewer {
         f32::from(self.pane.width) - sidebar - sash
     }
 
-    pub(super) fn sidebar_dragging(&self) -> bool {
+    pub(super) fn sidebar_dragging(&self, cx: &gpui::App) -> bool {
         self.tab
             .sidebar
             .as_ref()
-            .is_some_and(|s| s.dragging.is_some())
-    }
-
-    pub(super) fn move_sidebar_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let pane_width = f32::from(self.pane.width);
-        let Some(sidebar) = self.tab.sidebar.as_mut() else {
-            return;
-        };
-        let Some((start_x, start_width)) = sidebar.dragging else {
-            return;
-        };
-        let scale = cx.global::<Settings>().active.scale().max(0.5);
-        let delta = f32::from(event.position.x - start_x) / scale;
-        let max_logical = if pane_width >= SIDEBAR_DOCK_THRESHOLD {
-            let max_px = (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - SIDEBAR_SASH_WIDTH).max(0.0);
-            (max_px / scale).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32)
-        } else {
-            SIDEBAR_WIDTH_MAX as f32
-        };
-        let clamped = (start_width + delta).clamp(SIDEBAR_WIDTH_MIN as f32, max_logical);
-        if sidebar.live_width != Some(clamped) {
-            sidebar.live_width = Some(clamped);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn finish_sidebar_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(sidebar) = self.tab.sidebar.as_mut() else {
-            return;
-        };
-        let committed = sidebar
-            .dragging
-            .take()
-            .and_then(|(_, start)| sidebar.live_width.take().or(Some(start)));
-        if let Some(width) = committed {
-            let rounded = f64::from(width)
-                .round()
-                .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
-            Settings::set_preference(PreferenceEdit::SidebarWidth(rounded), cx);
-            self.record(json!({"event": "sidebar-width", "width": rounded}));
-            self.rested = false;
-            cx.notify();
-        }
+            .is_some_and(|_| ui::Sash::is_dragging(self.sidebar_sash_id(), cx))
     }
 
     pub(super) fn sidebar_summary(
@@ -1860,6 +1839,7 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let scale = active.scale();
         let strings = active.strings.clone();
         let opening_page = doc
             .edits
@@ -1957,15 +1937,15 @@ impl Viewer {
                             .flex_col()
                             .min_h_0()
                             .child(
-                                div()
-                                    .id("sidebar-number-pages-body")
-                                    .flex()
-                                    .flex_col()
-                                    .min_h_0()
-                                    .px_1()
-                                    .overflow_y_scroll()
+                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
+                                    .debug_selector(|| "sidebar-number-pages-body".into())
+                                    .pt(crate::ui::focus_ring_bleed(scale))
                                     .track_scroll(&scroll)
-                                    .child(form),
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "sidebar-number-pages-form".into())
+                                            .child(form),
+                                    ),
                             )
                             .child(scroll_hint(scroll.clone(), theme.muted)),
                     )
@@ -2038,70 +2018,48 @@ impl Viewer {
 
     /// The grip on a docked sidebar's edge, drawn over the page beside it.
     pub(super) fn sidebar_grip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let [width, gap] = self.docked_widths(cx);
+        let [width, _] = self.docked_widths(cx);
         if width <= 0.0 {
             return None;
         }
         let active = &cx.global::<Settings>().active;
-        let theme = Theme::new(active.dark);
-        let drag_start_width = (width / active.scale().max(0.5))
-            .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+        let scale = active.scale().max(0.5);
+        let pane_width = f32::from(self.pane.width);
+        let min_px = SIDEBAR_WIDTH_MIN as f32 * scale;
+        let max_px = if pane_width >= SIDEBAR_DOCK_THRESHOLD {
+            (pane_width - SIDEBAR_MIN_DOCUMENT_WIDTH - ui::Sash::GAP)
+                .clamp(min_px, SIDEBAR_WIDTH_MAX as f32 * scale)
+        } else {
+            SIDEBAR_WIDTH_MAX as f32 * scale
+        };
+        let default_px =
+            (crate::shell::settings::SIDEBAR_WIDTH_DEFAULT as f32 * scale).clamp(min_px, max_px);
+        let entity = cx.entity();
         Some(
-            ui::Sash {
-                axis: Axis::Horizontal,
-                at: width,
-                gap,
-                reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
-                line: gap,
-                rest: gpui::transparent_black(),
-                hover: theme.hover,
-                active: theme.primary,
-                dragging: self.sidebar_dragging(),
-            }
-            .grip("sidebar-resize-sash")
-            .aria_label(active.strings.text("sidebar.panelLabel").to_owned())
-            .keyboard_control(theme)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
-                        sidebar.dragging = Some((event.position.x, drag_start_width));
-                        sidebar.live_width = Some(drag_start_width);
+            ui::Sash::new(
+                self.sidebar_sash_id(),
+                active.strings.text("sidebar.panelLabel").to_owned(),
+                Axis::Horizontal,
+                width,
+                ui::SashPanel::Before,
+                [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+                width,
+                min_px..=max_px,
+                default_px,
+                move |next_px, change, _, cx| {
+                    entity.update(cx, |viewer, cx| {
+                        if change == ui::SashChange::Finished {
+                            let rounded = f64::from(next_px / scale)
+                                .round()
+                                .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                            Settings::set_preference(PreferenceEdit::SidebarWidth(rounded), cx);
+                            viewer.record(json!({"event": "sidebar-width", "width": rounded}));
+                            viewer.rested = false;
+                        }
                         cx.notify();
-                    }
-                }),
+                    });
+                },
             )
-            .on_key_down(cx.listener(move |viewer, event: &KeyDownEvent, _, cx| {
-                let m = event.keystroke.modifiers;
-                if m.control || m.alt || m.platform || m.function {
-                    return;
-                }
-                let step = if m.shift {
-                    SIDEBAR_KEY_STEP_LARGE
-                } else {
-                    SIDEBAR_KEY_STEP
-                };
-                let current = cx.global::<Settings>().active.sidebar_width as f32;
-                let next = match event.keystroke.key.as_str() {
-                    "left" => Some(current - step),
-                    "right" => Some(current + step),
-                    "home" => Some(SIDEBAR_WIDTH_MIN as f32),
-                    "end" => Some(SIDEBAR_WIDTH_MAX as f32),
-                    _ => None,
-                };
-                if let Some(next) = next {
-                    let clamped = f64::from(next)
-                        .round()
-                        .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
-                    Settings::set_preference(PreferenceEdit::SidebarWidth(clamped), cx);
-                    viewer.record(json!({"event": "sidebar-width", "width": clamped}));
-                    viewer.rested = false;
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .into_any_element(),
         )
     }
@@ -2115,6 +2073,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, Option<AnyElement>) {
         let pane_width = self.effective_pane_width(window);
+        let live_px = ui::Sash::live_size(self.sidebar_sash_id(), cx);
         let Some(sidebar) = self.tab.sidebar.as_mut().filter(|s| s.open) else {
             self.rail.hide();
             self.clear_note_bounds();
@@ -2123,7 +2082,6 @@ impl Viewer {
         let panel = sidebar.panel;
         let numbering_open = sidebar.numbering_open;
         let overlay = sidebar_is_overlay(pane_width);
-        let live_width = sidebar.live_width;
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
@@ -2133,13 +2091,10 @@ impl Viewer {
         let scale = active.scale();
         let persisted_width =
             (active.sidebar_width as f32).clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
-        let logical_width = live_width
-            .unwrap_or(persisted_width)
-            .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
         let effective_width = if overlay {
-            (logical_width * scale).min((pane_width - 32.0).max(200.0))
+            (persisted_width * scale).min((pane_width - 32.0).max(200.0))
         } else {
-            docked_sidebar_width(logical_width, pane_width, scale)
+            live_px.unwrap_or_else(|| docked_sidebar_width(persisted_width, pane_width, scale))
         };
         let compact_tabs = effective_width < 460.0;
         let text = sidebar.text.clone();
@@ -2194,8 +2149,7 @@ impl Viewer {
                 .w(px(effective_width))
                 .h_full()
                 .bg(theme.chrome)
-                .border_r_1()
-                .border_color(theme.border)
+                .when(overlay, |el| el.border_r_1().border_color(theme.border))
                 .on_action(cx.listener(|viewer, _: &field::CommitSearch, _, cx| {
                     viewer.submit_search(true, cx)
                 }))
@@ -2333,7 +2287,7 @@ impl Viewer {
                 .flex_none()
                 .h_full()
                 .child(shell)
-                .child(div().flex_none().w(px(SIDEBAR_SASH_WIDTH)).h_full())
+                .child(ui::Sash::placeholder(Axis::Horizontal))
                 .into_any_element();
             (Some(docked), None)
         }
@@ -4506,6 +4460,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn sidebar_resize_drag_persists_only_on_release_and_clamps_w34_bounds(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("sidebar-resize", cx);
+        cx.simulate_resize(gpui::size(px(1600.0), px(700.0)));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
@@ -4513,47 +4468,58 @@ pub(super) mod tests {
                     cx.global::<Settings>().active.sidebar_width,
                     crate::shell::settings::SIDEBAR_WIDTH_DEFAULT
                 );
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.dragging = Some((px(272.0), 272.0));
-                sidebar.live_width = Some(272.0);
-                // Dragging updates live_width without writing settings on every frame.
-                viewer.move_sidebar_drag(
-                    &MouseMoveEvent {
-                        position: gpui::point(px(360.0), px(120.0)),
-                        pressed_button: Some(gpui::MouseButton::Left),
-                        modifiers: Default::default(),
-                    },
-                    cx,
-                );
-                assert_eq!(viewer.tab.sidebar.as_ref().unwrap().live_width, Some(360.0));
-                assert_eq!(
-                    cx.global::<Settings>().active.sidebar_width,
-                    crate::shell::settings::SIDEBAR_WIDTH_DEFAULT,
-                    "drag motion must not persist per frame"
-                );
-                // Releasing persists the final clamped width.
-                viewer.finish_sidebar_drag(cx);
-                assert_eq!(cx.global::<Settings>().active.sidebar_width, 360.0);
-                assert!(viewer.tab.sidebar.as_ref().unwrap().live_width.is_none());
+            });
+            window.draw(cx).clear(cx);
+        });
+        let sash_id = cx.read(|cx| view.read(cx).sidebar_sash_id());
+        let center = cx
+            .read(|cx| crate::ui::sash::painted_sash(sash_id.clone(), cx).unwrap())
+            .line
+            .center();
+        let none = gpui::Modifiers::none();
 
-                // Oversized drag clamps to SIDEBAR_WIDTH_MAX (520).
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.dragging = Some((px(360.0), 360.0));
-                viewer.move_sidebar_drag(
-                    &MouseMoveEvent {
-                        position: gpui::point(px(1200.0), px(120.0)),
-                        pressed_button: Some(gpui::MouseButton::Left),
-                        modifiers: Default::default(),
-                    },
-                    cx,
-                );
-                viewer.finish_sidebar_drag(cx);
-                assert_eq!(
-                    cx.global::<Settings>().active.sidebar_width,
-                    SIDEBAR_WIDTH_MAX
-                );
+        // Dragging updates live size without writing settings on every frame.
+        cx.simulate_mouse_down(center, MouseButton::Left, none);
+        let target = gpui::point(center.x + px(88.0), center.y);
+        cx.simulate_mouse_move(target, Some(MouseButton::Left), none);
+        cx.read(|cx| {
+            assert_eq!(ui::Sash::live_size(sash_id.clone(), cx), Some(360.0));
+            assert_eq!(
+                cx.global::<Settings>().active.sidebar_width,
+                crate::shell::settings::SIDEBAR_WIDTH_DEFAULT,
+                "drag motion must not persist per frame"
+            );
+        });
+        // Releasing persists the final clamped width.
+        cx.simulate_mouse_up(target, MouseButton::Left, none);
+        cx.read(|cx| {
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, 360.0);
+            assert!(ui::Sash::live_size(sash_id.clone(), cx).is_none());
+        });
 
-                // Docked vs overlay follows 548 px pane threshold.
+        // Oversized drag clamps to SIDEBAR_WIDTH_MAX.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let center = cx
+            .read(|cx| crate::ui::sash::painted_sash(sash_id, cx).unwrap())
+            .line
+            .center();
+        cx.simulate_mouse_down(center, MouseButton::Left, none);
+        cx.simulate_mouse_move(
+            gpui::point(px(1500.0), center.y),
+            Some(MouseButton::Left),
+            none,
+        );
+        cx.simulate_mouse_up(gpui::point(px(1500.0), center.y), MouseButton::Left, none);
+        cx.read(|cx| {
+            assert_eq!(
+                cx.global::<Settings>().active.sidebar_width,
+                SIDEBAR_WIDTH_MAX
+            );
+        });
+
+        // Docked vs overlay follows 548 px pane threshold.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
                 viewer.set_pane(gpui::size(px(500.), px(700.)));
                 let (docked, overlay) = viewer.sidebar_elements(window, cx);
                 assert!(docked.is_none() && overlay.is_some());
@@ -4573,8 +4539,9 @@ pub(super) mod tests {
         use gpui::size;
 
         let (dir, view, cx) = editable_tab("docked-sidebar-min-page", cx);
+        let saved_wide = 520.0;
         cx.update(|window, cx| {
-            Settings::set_preference(PreferenceEdit::SidebarWidth(SIDEBAR_WIDTH_MAX), cx);
+            Settings::set_preference(PreferenceEdit::SidebarWidth(saved_wide), cx);
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
             });
@@ -4586,13 +4553,11 @@ pub(super) mod tests {
         cx.read(|cx| {
             let page_w = view.read(cx).viewport.0;
             assert!(
-                page_w >= 320.0 && (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
+                page_w >= 320.0
+                    && (page_w - (900.0 - 520.0 - f64::from(ui::Sash::GAP))).abs() <= 2.0,
                 "wide docked pane should keep full 520 px sidebar width, got page width {page_w}"
             );
-            assert_eq!(
-                cx.global::<Settings>().active.sidebar_width,
-                SIDEBAR_WIDTH_MAX
-            );
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, saved_wide);
         });
 
         // Narrower docked windows (600 px and 548 px threshold) clamp the rendered
@@ -4609,7 +4574,7 @@ pub(super) mod tests {
                 );
                 assert_eq!(
                     cx.global::<Settings>().active.sidebar_width,
-                    SIDEBAR_WIDTH_MAX,
+                    saved_wide,
                     "narrowing the window must not rewrite the saved sidebar width"
                 );
             });
@@ -4621,13 +4586,10 @@ pub(super) mod tests {
         cx.read(|cx| {
             let page_w = view.read(cx).viewport.0;
             assert!(
-                (page_w - (900.0 - 520.0 - 6.0)).abs() <= 2.0,
+                (page_w - (900.0 - 520.0 - f64::from(ui::Sash::GAP))).abs() <= 2.0,
                 "widening back to 900 px should restore saved 520 px sidebar, got page width {page_w}"
             );
-            assert_eq!(
-                cx.global::<Settings>().active.sidebar_width,
-                SIDEBAR_WIDTH_MAX
-            );
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, saved_wide);
         });
 
         let _ = fs::remove_dir_all(&dir);

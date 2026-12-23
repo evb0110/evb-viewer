@@ -44,4 +44,41 @@
 !macro customUnInstall
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
 !macroend
+!else
+; Next is offered under Open with and in Settings > Default apps. It never
+; writes a type's default class, so Stable and other viewers keep theirs.
+; The types match fileAssociations in electron-builder.yml.
+!macro evbNextType ACTION EXT NAME
+  !if "${ACTION}" == "add"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}" "" "${NAME}"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+    WriteRegNone SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
+    WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities\FileAssociations" ".${EXT}" "EVBViewerNext.${EXT}"
+  !else
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}"
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
+  !endif
+!macroend
+
+!macro evbNextTypes ACTION
+  !insertmacro evbNextType ${ACTION} pdf "PDF Document"
+  !insertmacro evbNextType ${ACTION} djvu "DjVu Document"
+  !insertmacro evbNextType ${ACTION} djv "DjVu Document"
+  !insertmacro evbNextType ${ACTION} jp2 "JPEG 2000 Image"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+!macroend
+
+!macro customInstall
+  WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationName" "${PRODUCT_NAME}"
+  WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationDescription" "${PRODUCT_NAME}"
+  WriteRegStr SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}" "Software\${APP_ID}\Capabilities"
+  !insertmacro evbNextTypes add
+!macroend
+
+!macro customUnInstall
+  DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}"
+  DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}"
+  !insertmacro evbNextTypes remove
+!macroend
 !endif

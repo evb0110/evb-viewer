@@ -176,9 +176,12 @@ impl Viewer {
             }))
             .capture_any_mouse_up(cx.listener(|viewer, _, _, cx| viewer.release_held_picture(cx)))
             .on_any_mouse_down(cx.listener(|viewer, event: &MouseDownEvent, window, cx| {
-                // A page of the start shell covers the canvas. A press on one of
-                // its fields leaves the keyboard there.
-                if viewer.is_settings_page() || viewer.is_combine_page() {
+                // The Start page and its Settings and Combine pages cover the
+                // canvas. A press on one of their fields leaves the keyboard there.
+                if viewer.document.is_none()
+                    || viewer.is_settings_page()
+                    || viewer.is_combine_page()
+                {
                     return;
                 }
                 let sample = evb_pointer::current();
@@ -234,7 +237,6 @@ impl Viewer {
                     .map(|target| (target, event.button, event.position));
                 if event.button == MouseButton::Middle {
                     if !window.default_prevented()
-                        && viewer.document.is_some()
                         && !viewer.capture.active()
                         && viewer.drag.is_none()
                     {
@@ -269,7 +271,7 @@ impl Viewer {
                     cx.notify();
                     return;
                 }
-                if viewer.document.is_some() && viewer.scrollbar_down(event.position) {
+                if viewer.scrollbar_down(event.position) {
                     window.focus(&viewer.focus, cx);
                     cx.notify();
                     return;
@@ -286,9 +288,6 @@ impl Viewer {
                     return;
                 }
                 window.focus(&viewer.focus, cx);
-                if viewer.document.is_none() {
-                    return;
-                }
                 let on_note_marker = !viewer.editor.tool.is_some_and(editor::Tool::markup)
                     && viewer
                         .document

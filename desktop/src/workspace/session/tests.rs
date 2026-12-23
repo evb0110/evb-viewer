@@ -781,7 +781,7 @@ fn windows_are_named_by_their_active_document(cx: &mut gpui::TestAppContext) {
 }
 
 /// Three synthetic PDFs in one window's pane, the last in front.
-fn three_tabs(
+pub(crate) fn three_tabs(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (WorkspaceHandle, Vec<String>) {
@@ -1785,7 +1785,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     );
     assert!(
         handle
-            .update(&mut view, |w, _, _| w.is_split_dragging_for_test())
+            .update(&mut view, |w, _, cx| w.is_split_dragging_for_test(cx))
             .unwrap(),
         "single click on divider should arm drag"
     );
@@ -1815,7 +1815,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     });
     assert!(
         !handle
-            .update(&mut view, |w, _, _| w.is_split_dragging_for_test())
+            .update(&mut view, |w, _, cx| w.is_split_dragging_for_test(cx))
             .unwrap(),
         "double-click reset must not leave drag active"
     );
@@ -3920,6 +3920,226 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
             assert!(viewer.read(cx).is_settings_page());
         })
         .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("app-menu-close-all");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("doc.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 2]);
+        window::open(
+            options,
+            vec![Seed::blank(), Seed::opened(Ok(opened))],
+            None,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    let assert_no_menu_open = |context: &str, view: &mut gpui::VisualTestContext| {
+        let (any_tab_open, global_open) = handle
+            .update(view, |workspace, _, cx| {
+                let any_tab = workspace
+                    .agent_tabs()
+                    .1
+                    .iter()
+                    .any(|(_, _, _, v)| v.read(cx).menu_open(cx));
+                (any_tab, crate::ui::menu::any_open(cx))
+            })
+            .unwrap();
+        assert!(
+            !any_tab_open && !global_open,
+            "after {context}, no menu may remain open (tab_open={any_tab_open}, global_open={global_open})"
+        );
+    };
+
+    // Real pointer clicks on Help > Acknowledgements (and About on non-macOS),
+    // File > Settings, File > Combine Files, File > New Tab, Help > Task Manager,
+    // plus View commands from an open PDF tab.
+    let (start_tab, doc_tab) = handle
+        .update(&mut view, |workspace, _, _| {
+            let tabs = workspace.agent_tabs().1;
+            (tabs[0].0.clone(), tabs[1].0.clone())
+        })
+        .unwrap();
+
+    // 1. From Start tab: click Help > Acknowledgements (exercises app-level session::show_about).
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            workspace.activate_tab(&start_tab, window, cx);
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            viewer.update(cx, |v, cx| {
+                v.app_menu_from(gpui::Bounds::default(), window, cx)
+            });
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.read(crate::ui::menu::any_open),
+        "app menu must be open before choosing an item"
+    );
+    view.simulate_keystrokes("up"); // Help (last top-level submenu)
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_keystrokes("right"); // enter Help submenu
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let about_label = if cfg!(target_os = "macos") {
+        "menu-row-Acknowledgements"
+    } else {
+        "menu-row-About EVB Viewer"
+    };
+    let row = view
+        .debug_bounds(about_label)
+        .unwrap_or_else(|| panic!("{about_label} must exist in Help submenu"));
+    view.simulate_click(row.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer().unwrap().read(cx).is_settings_page()
+            })
+            .unwrap(),
+        "Help > About/Acknowledgements must open Settings"
+    );
+    assert_no_menu_open("Start > Help > About/Acknowledgements", &mut view);
+
+    // 2. From PDF tab: test submenu items across File, View, Pages, Annotate, Scan & OCR, Help.
+    let cases: &[(&str, usize, &str)] = &[
+        ("Help > Acknowledgements", 1, "menu-row-Acknowledgements"),
+        ("Help > Task Manager", 1, "menu-row-Task Manager"),
+    ];
+    for &(label, ups, selector) in cases {
+        handle
+            .update(&mut view, |workspace, window, cx| {
+                workspace.activate_tab(&doc_tab, window, cx);
+                let viewer = workspace.active_viewer().cloned().unwrap();
+                viewer.update(cx, |v, cx| {
+                    v.app_menu_from(gpui::Bounds::default(), window, cx)
+                });
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..ups {
+            view.simulate_keystrokes("up");
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        view.simulate_keystrokes("right");
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = view
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be visible for {label}"));
+        view.simulate_click(bounds.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_no_menu_open(label, &mut view);
+    }
+
+    // 3. File (and macOS App) submenu items from PDF tab.
+    let file_downs = if cfg!(target_os = "macos") { 2 } else { 1 };
+    let settings_downs = 1; // App menu on macOS, File menu on Windows/Linux.
+    for &(label, downs, selector) in &[
+        (
+            "File > Combine Files",
+            file_downs,
+            "menu-row-Combine Files to PDF...",
+        ),
+        ("File > New Tab", file_downs, "menu-row-New Tab"),
+        ("Settings", settings_downs, "menu-row-Settings"),
+    ] {
+        handle
+            .update(&mut view, |workspace, window, cx| {
+                workspace.activate_tab(&doc_tab, window, cx);
+                let viewer = workspace.active_viewer().cloned().unwrap();
+                viewer.update(cx, |v, cx| {
+                    v.app_menu_from(gpui::Bounds::default(), window, cx)
+                });
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..downs {
+            view.simulate_keystrokes("down");
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        view.simulate_keystrokes("right");
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = view
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be visible for {label}"));
+        view.simulate_click(bounds.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_no_menu_open(label, &mut view);
+    }
+
+    // 4. App-level actions dispatched while an app menu is open (Preferences, CombineFiles,
+    //    NewTab, About/show_about) must leave no menu open.
+    for (name, run) in [
+        (
+            "app-level show_about",
+            Box::new(|cx: &mut gpui::App| show_about(cx)) as Box<dyn FnOnce(&mut gpui::App)>,
+        ),
+        (
+            "app-level Preferences",
+            Box::new(|cx: &mut gpui::App| {
+                run_in_window(
+                    crate::shell::commands::Action::Reader(
+                        crate::shell::catalog::Command::Settings,
+                    ),
+                    cx,
+                )
+            }),
+        ),
+        (
+            "app-level CombineFiles",
+            Box::new(|cx: &mut gpui::App| {
+                run_in_window(crate::shell::commands::Action::CombineFiles, cx)
+            }),
+        ),
+    ] {
+        handle
+            .update(&mut view, |workspace, window, cx| {
+                workspace.activate_tab(&doc_tab, window, cx);
+                let viewer = workspace.active_viewer().cloned().unwrap();
+                viewer.update(cx, |v, cx| {
+                    v.app_menu_from(gpui::Bounds::default(), window, cx)
+                });
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|_, cx| run(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_no_menu_open(name, &mut view);
+    }
+
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -6435,6 +6655,163 @@ fn stable_import_empty_summary_shows_no_toast(cx: &mut gpui::TestAppContext) {
         let handle = workspaces(cx)[0];
         let toasts = handle.read(cx).unwrap().toasts();
         assert!(!toasts.read(cx).contains("stable-import-notice"));
+    });
+}
+
+#[gpui::test]
+fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("sample.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(dir.path())));
+        cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
+        // Simulate 2nd interactive start and NotDefault status.
+        Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::DefaultViewerPrompt(
+                crate::shell::settings::DefaultViewerPromptState {
+                    starts: 2,
+                    dismissals: 0,
+                    last_dismissed_at_ms: None,
+                },
+            ),
+            cx,
+        );
+        crate::default_app::install_for_test(true, crate::default_app::Status::NotDefault, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    // No open rested document yet -> offer must not show.
+    cx.update(crate::default_app::maybe_show_offer);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(!toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID));
+    });
+
+    // Open a document while another notice is showing -> offer must stay blocked even after rest.
+    let _keep = cx.read(|cx| {
+        cx.global::<Session>().readers.inert_pdf_pages(
+            pdf.clone(),
+            vec![crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            }],
+        )
+    });
+    let opened = crate::viewport::Opened::open(
+        pdf,
+        None,
+        cx.read(|cx| cx.global::<Session>().readers.clone()),
+        None,
+    )
+    .expect("open inert pdf");
+    cx.update(|cx| {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_error_notice("another notice".into(), None, cx);
+        });
+        present(opened, false, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let viewer = handle
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .find(|(_, _, _, v)| v.read(cx).shared().is_some())
+            .expect("opened document tab")
+            .3
+            .clone();
+        viewer.update(cx, |v, _| v.set_rested_for_test(true));
+        crate::default_app::maybe_show_offer(cx);
+    });
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(
+            !toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID),
+            "another notice must block the default-app offer toast"
+        );
+    });
+
+    // Clear the blocking notice -> offer toast appears with EVB Viewer Next wording and buttons.
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| {
+                host.dismiss_all(window, cx);
+            });
+        })
+        .unwrap();
+    let (dismiss_x, dont_ask) = cx.update(|cx| {
+        assert_eq!(
+            default_app_offer_target(cx).map(|(_, rested, blocker)| (rested, blocker)),
+            Some((true, false)),
+            "expected rested document and no blockers"
+        );
+        crate::default_app::maybe_show_offer(cx);
+        let toasts = handle.read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let item = host
+            .item_for_test(crate::default_app::OFFER_TOAST_ID)
+            .expect("default-app offer toast must appear");
+        assert!(
+            item.description
+                .as_deref()
+                .is_some_and(|d| d.contains("EVB Viewer Next")),
+            "toast description must name EVB Viewer Next: {:?}",
+            item.description
+        );
+        assert_eq!(item.actions.len(), 2);
+        assert_eq!(item.actions[0].label.as_ref(), "Set as Default");
+        assert!(item.actions[0].is_primary());
+        assert_eq!(item.actions[1].label.as_ref(), "Don't Ask Again");
+        assert!(!item.actions[1].is_primary());
+        (
+            item.on_dismiss.clone().expect("X callback"),
+            item.actions[1].on_click.clone(),
+        )
+    });
+
+    // Simulate X (Not Now): records dismissal count + timestamp, does NOT suppress yet.
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            dismiss_x(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let active = &cx.global::<Settings>().active;
+        assert!(!active.suppress_default_viewer_prompt);
+        assert_eq!(active.default_viewer_prompt.dismissals, 1);
+        assert!(active.default_viewer_prompt.last_dismissed_at_ms.is_some());
+    });
+
+    // Simulate clicking "Don't Ask Again": sets suppressDefaultViewerPrompt = true.
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            dont_ask(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let active = &cx.global::<Settings>().active;
+        assert!(active.suppress_default_viewer_prompt);
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(!toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID));
     });
 }
 

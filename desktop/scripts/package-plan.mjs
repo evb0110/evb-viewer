@@ -145,6 +145,11 @@ export function verifyBuild(plan, binary, raw, { allowDebug = false } = {}) {
     return info;
 }
 
+// Multi-page DjVu files have their own type in shared-mime-info.
+export function linuxMimeTypes(shipping) {
+    return [...new Set([...shipping.fileAssociations.map(({ mimeType }) => mimeType), 'image/vnd.djvu+multipage'])];
+}
+
 export function linuxFloor(versionInfo, preview) {
     const newest = extractRequiredGlibcVersions(versionInfo).at(-1);
     if (!newest) {

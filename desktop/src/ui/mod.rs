@@ -7,7 +7,9 @@ pub mod chrome;
 pub mod color_picker;
 pub mod dialog;
 pub mod disclosure;
+pub mod handle;
 pub mod icon_button;
+pub mod kept;
 pub mod markdown;
 pub mod menu;
 pub mod motion;
@@ -43,6 +45,8 @@ pub use gpui_component::{
 };
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
+#[allow(unused_imports)]
+pub use kept::Kept;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{
     Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem,
@@ -57,10 +61,10 @@ pub use number_field::{
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
 #[allow(unused_imports)]
 pub use progress_bar::{ProgressBar, ProgressBarVariant};
-pub use sash::{Sash, follow_drag};
+pub use sash::{Sash, SashAdjacent, SashChange, SashPanel};
 #[allow(unused_imports)]
 pub use search_field::{
-    FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,
+    FieldFrame, SearchChanged, SearchCleared, SearchField, focus_on_press, search_field, text_field,
 };
 #[allow(unused_imports)]
 pub use segmented::{SegmentOption, SegmentedControl, SegmentedVariant};
@@ -86,6 +90,35 @@ use std::borrow::Cow;
 /// Give a control the hand cursor when it navigates to a destination.
 pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
     element.cursor_pointer()
+}
+
+/// Outward clearance needed inside a clipping or scrolling container so a focused
+/// child's `FOCUS_RING_WIDTH` box-shadow ring is never cut off on any edge.
+pub fn focus_ring_bleed(scale: f32) -> gpui::Pixels {
+    px((tokens::FOCUS_RING_WIDTH * scale.max(1.0)).ceil() + 1.0)
+}
+
+/// Vertical scroll container that preserves focus-ring clearance on its left, right,
+/// and bottom edges by bleeding outward into its parent's padding by
+/// [`focus_ring_bleed`] and padding back inward by the same amount, keeping child
+/// controls aligned with siblings outside the scroll region.
+pub fn focus_ring_scroll_y(
+    id: impl Into<gpui::ElementId>,
+    scale: f32,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _, Styled as _};
+    let bleed = focus_ring_bleed(scale);
+    gpui::div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .min_h_0()
+        .mx(-bleed)
+        .px(bleed)
+        .pb(bleed)
+        .overflow_hidden()
+        .overflow_y_scroll()
 }
 
 /// The library's window root. Its overlays (dialogs, popovers, toasts) need
@@ -460,6 +493,64 @@ mod tests {
         assert!(
             found.is_empty(),
             "pointer cursors outside the navigation helper: {found:?}"
+        );
+    }
+
+    /// Every resizable panel edge goes through `ui::Sash` and every draggable page/frame handle
+    /// gets its diagonal resize cursor through `ui::handle`.
+    #[test]
+    fn sash_and_handle_cursors_and_splitter_roles_have_one_owner() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root.clone()];
+        let mut bad_sash = Vec::new();
+        let mut bad_handle = Vec::new();
+        let sash_tokens = [
+            concat!("CursorStyle::", "ResizeColumn"),
+            concat!("CursorStyle::", "ResizeRow"),
+            concat!("cursor_", "col_resize("),
+            concat!("cursor_", "row_resize("),
+            concat!("Role::", "Splitter"),
+        ];
+        let handle_tokens = [
+            concat!("CursorStyle::", "ResizeUpLeftDownRight"),
+            concat!("CursorStyle::", "ResizeUpRightDownLeft"),
+            concat!("cursor_", "nwse_resize("),
+            concat!("cursor_", "nesw_resize("),
+        ];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !name.ends_with(".rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (line, text) in source.lines().enumerate() {
+                    if name != "ui/sash.rs" && sash_tokens.iter().any(|tok| text.contains(tok)) {
+                        bad_sash.push(format!("{name}:{}", line + 1));
+                    }
+                    if name != "ui/handle.rs" && handle_tokens.iter().any(|tok| text.contains(tok))
+                    {
+                        bad_handle.push(format!("{name}:{}", line + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            bad_sash.is_empty(),
+            "column/row resize cursors or splitter role outside ui/sash.rs: {bad_sash:?}"
+        );
+        assert!(
+            bad_handle.is_empty(),
+            "diagonal resize cursors outside ui/handle.rs: {bad_handle:?}"
         );
     }
 

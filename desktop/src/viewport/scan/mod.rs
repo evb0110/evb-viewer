@@ -11,7 +11,6 @@
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
 use super::Viewer;
 use crate::{
-    jobs::Stop,
     ocr::session::fill,
     scan::{
         job::{Layout, Summary},
@@ -22,12 +21,12 @@ use crate::{
         },
     },
     shell::{settings::Settings, theme::Theme},
-    ui::{self, TooltipExt as _, tokens},
+    ui::{self, Kept, TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, Role, SharedString,
-    Task, Window, div, font, prelude::*, px, rgba, svg,
+    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Window, div, font,
+    prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -40,8 +39,8 @@ mod rail;
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{
-    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_STEP,
-    RAW_CACHE_LIMIT,
+    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, RAW_CACHE_LIMIT,
+    step_preview_zoom,
 };
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 
@@ -50,9 +49,8 @@ use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
 const NARROW_PANE: f32 = 640.;
 const SETTINGS_WIDTH_DEFAULT: f32 = 320.;
 const SETTINGS_WIDTH_MIN: f32 = 240.;
-const SETTINGS_WIDTH_MAX: f32 = 480.;
+const SETTINGS_WIDTH_MAX: f32 = crate::shell::settings::PANEL_WIDTH_MAX as f32;
 const PREVIEW_MIN_WIDTH: f32 = 360.;
-const SASH_WIDTH: f32 = 6.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Side {
@@ -171,6 +169,13 @@ pub(super) struct Rendered {
     pub(super) rotation: u16,
     pub(super) outputs: Vec<Shown>,
     pub(super) detected: bool,
+}
+
+/// Answer stored inside [`Workspace::preview`]: keeps the last rendered picture
+/// painted even when a later key fails, alongside the error for the current key.
+pub(super) struct ScanPreview {
+    pub(super) rendered: Option<Arc<Rendered>>,
+    pub(super) error: Option<String>,
 }
 
 /// Bounded LRU cache keyed by `K` (most recently used at the back, PR-S13).
@@ -293,21 +298,12 @@ pub(super) enum SettingsTab {
     Page,
 }
 
-/// Which workspace sash is currently being dragged.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum PanelResize {
-    PageList,
-    Settings,
-}
-
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
     /// User-resized widths matching Stable (`useScanCleanupPanelWidths.ts`).
     page_list_width: f32,
     settings_width: f32,
-    /// Active panel sash resize drag: `(which, pointer_start_x, start_width)`.
-    resizing_panel: Option<(PanelResize, f32, f32)>,
     /// Output half highlighted for crop inspection ("Check crop").
     crop_focus: Option<Half>,
     page: u32,
@@ -338,23 +334,21 @@ pub(super) struct Workspace {
     anchor: Option<u32>,
     /// Active scope for per-page controls.
     scope: EditScope,
-    /// Shown preview (`Arc` shared with `preview_cache` for zero-copy reuse, PR-S13).
-    shown: Option<Arc<Rendered>>,
+    /// Background-loaded scan preview keyed by `(Key, preview_retry)`.
+    pub(in crate::viewport) preview: Kept<(Key, u64), ScanPreview>,
+    /// Monotonic retry counter so clicking Retry asks `Kept` for a fresh render
+    /// while keeping the previously rendered frame painted.
+    preview_retry: u64,
     /// Per-page raw original cache keyed by file edition and sampling policy (PR-S13, R2.4, R24.1).
     raw_cache: LruCache<RawKey, Arc<image::RgbaImage>>,
     /// Per-page rendered preview cache across page navigation & undo (PR-S13).
     preview_cache: LruCache<Key, Arc<Rendered>>,
-    /// The preview asked for and its stop, while it is waited for or renders.
-    pending: Option<(Key, Stop)>,
-    failed: Option<(Key, String)>,
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
     zoom: f32,
     pan: (f32, f32),
     /// Zoomed high-DPI detail tiles rendered over the retained base preview (PR-S12).
-    detail_shown: Option<(DetailKey, Vec<DetailTile>)>,
-    detail_pending: Option<(DetailKey, Stop)>,
-    detail_failed: Option<DetailKey>,
-    _detail: Option<Task<()>>,
+    /// `Some(tiles)` when detail tiles landed; `None` when settled with no tiles or failure.
+    detail: Kept<DetailKey, Option<Vec<DetailTile>>>,
     drag: Option<Drag>,
     /// In-progress spread cutter drag on the Original view (PR-S07).
     cutter_drag: Option<CutterDrag>,
@@ -379,8 +373,7 @@ pub(super) struct Workspace {
     /// Why the last Clean up was refused.
     refused: Option<&'static str>,
     /// Virtualized thumbnail page rail state (PR-S14).
-    rail: ScanRail,
-    _preview: Option<Task<()>>,
+    pub(in crate::viewport) rail: ScanRail,
 }
 
 impl Default for Workspace {
@@ -390,7 +383,6 @@ impl Default for Workspace {
             focus: None,
             page_list_width: PAGE_LIST_DEFAULT,
             settings_width: SETTINGS_WIDTH_DEFAULT,
-            resizing_panel: None,
             crop_focus: None,
             page: 0,
             preview_view_mode: PreviewViewMode::Cleaned,
@@ -407,17 +399,13 @@ impl Default for Workspace {
             selected: BTreeSet::new(),
             anchor: None,
             scope: EditScope::Page,
-            shown: None,
+            preview: Kept::new(),
+            preview_retry: 0,
             raw_cache: LruCache::new(RAW_CACHE_LIMIT),
             preview_cache: LruCache::new(PREVIEW_CACHE_LIMIT),
-            pending: None,
-            failed: None,
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
-            detail_shown: None,
-            detail_pending: None,
-            detail_failed: None,
-            _detail: None,
+            detail: Kept::new(),
             drag: None,
             cutter_drag: None,
             zone_mode: ZoneToolMode::Off,
@@ -432,32 +420,47 @@ impl Default for Workspace {
             measured: None,
             refused: None,
             rail: ScanRail::default(),
-            _preview: None,
         }
     }
 }
 
 impl Workspace {
+    pub(super) fn shown_rendered(&self) -> Option<&Arc<Rendered>> {
+        self.preview.shown().and_then(|s| s.rendered.as_ref())
+    }
+
+    pub(super) fn set_shown_rendered(&mut self, rendered: Arc<Rendered>) {
+        let key = rendered.key.clone();
+        self.preview.set_ready(
+            (key, self.preview_retry),
+            ScanPreview {
+                rendered: Some(rendered),
+                error: None,
+            },
+        );
+    }
+
+    pub(super) fn shown_error(&self, page: u32, generation: Option<u64>) -> Option<String> {
+        self.preview.shown_entry().and_then(|((k, _), s)| {
+            (k.page == page && Some(k.generation) == generation)
+                .then(|| s.error.clone())
+                .flatten()
+        })
+    }
+
     /// Retires any in-flight preview render so its late completion or failure cannot replace a
     /// good shown/cached preview (§7 B6 Second review).
     pub(super) fn retire_pending(&mut self) {
-        if let Some((_, stop)) = self.pending.take() {
-            stop.stop();
-        }
-        self._preview = None;
+        self.preview.cancel_pending();
     }
 
     pub(super) fn retire_detail(&mut self) {
-        if let Some((_, stop)) = self.detail_pending.take() {
-            stop.stop();
-        }
-        self._detail = None;
+        self.detail.cancel_pending();
     }
 
     pub(super) fn clear_detail(&mut self) {
-        self.retire_detail();
-        self.detail_shown = None;
-        self.detail_failed = None;
+        // Base preview changed or zoom returned to Fit: older detail tiles no longer apply.
+        self.detail.forget();
     }
 
     /// Empties rebuildable scan preview and raw page image caches.
@@ -466,49 +469,27 @@ impl Workspace {
         self.preview_cache = LruCache::new(PREVIEW_CACHE_LIMIT);
     }
 
-    /// Satisfies `key` from `shown` or `preview_cache` when possible, retiring any in-flight
-    /// `pending` preview so a late failure for an abandoned key never taints the good preview
+    /// Satisfies `key` from `preview` or `preview_cache` when possible, retiring any in-flight
+    /// read so a late failure for an abandoned key never taints the good preview
     /// (PR-S13, §7 B6 Second review). Returns `true` when no new render needs to be scheduled.
     pub(super) fn satisfy_or_keep_preview(&mut self, key: &Key) -> bool {
-        if self.shown.as_ref().is_some_and(|s| s.key == *key) {
+        if self
+            .preview
+            .shown_entry()
+            .is_some_and(|((k, _), s)| k == key && s.error.is_none())
+        {
             self.retire_pending();
-            self.failed = None;
             return true;
         }
         if let Some(cached) = self.preview_cache.get(key) {
-            self.retire_pending();
             self.clear_detail();
-            self.shown = Some(cached);
-            self.failed = None;
+            self.set_shown_rendered(cached);
             return true;
         }
-        self.pending.as_ref().is_some_and(|(k, _)| *k == *key)
-            || self.failed.as_ref().is_some_and(|(k, _)| *k == *key)
-    }
-
-    /// Applies a finished preview render only if `key` is still the active `pending` request.
-    pub(super) fn settle_preview_result(
-        &mut self,
-        key: &Key,
-        result: Result<Arc<Rendered>, Option<String>>,
-    ) -> bool {
-        if self.pending.as_ref().map(|(k, _)| k) != Some(key) {
-            return false;
-        }
-        self.pending = None;
-        match result {
-            Ok(rendered) => {
-                self.preview_cache.insert(key.clone(), rendered.clone());
-                self.clear_detail();
-                self.shown = Some(rendered);
-                self.failed = None;
-            }
-            Err(None) => {}
-            Err(Some(code)) => {
-                self.failed = Some((key.clone(), code));
-            }
-        }
-        true
+        self.preview.wanted_key().is_some_and(|(k, _)| k == key)
+            || self.preview.shown_entry().is_some_and(|((k, r), s)| {
+                k == key && *r == self.preview_retry && s.error.is_some()
+            })
     }
 }
 
@@ -555,7 +536,7 @@ impl Viewer {
         }
     }
 
-    pub(super) fn toggle_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scan.open {
             self.close_scan(window, cx);
             return;
@@ -564,6 +545,8 @@ impl Viewer {
             return;
         };
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
+        self.scan.rail.stretched.clear();
+        self.retire_stretched();
         let page = self.page.max(1) as u32;
         self.scan = Workspace {
             open: true,
@@ -592,6 +575,8 @@ impl Viewer {
             });
         }
         let focus = self.scan.focus.take();
+        self.scan.rail.stretched.clear();
+        self.retire_stretched();
         self.scan = Workspace {
             focus,
             ..Default::default()
@@ -629,6 +614,8 @@ impl Viewer {
             return;
         };
         let focus = self.scan.focus.take().unwrap_or_else(|| cx.focus_handle());
+        self.scan.rail.stretched.clear();
+        self.retire_stretched();
         let page = self.page.max(1) as u32;
         self.scan = Workspace {
             open: true,
@@ -863,11 +850,11 @@ impl Viewer {
             return true;
         }
         if command && matches!(key, "=" | "+") {
-            self.scan_set_zoom(self.scan.zoom + PREVIEW_ZOOM_STEP, cx);
+            self.scan_set_zoom(step_preview_zoom(self.scan.zoom, 1), cx);
             return true;
         }
         if command && key == "-" {
-            self.scan_set_zoom(self.scan.zoom - PREVIEW_ZOOM_STEP, cx);
+            self.scan_set_zoom(step_preview_zoom(self.scan.zoom, -1), cx);
             return true;
         }
         if command && key == "0" {
@@ -999,26 +986,37 @@ impl Viewer {
         self.pane.width > px(0.0) && self.pane.width < px(NARROW_PANE)
     }
 
-    fn scan_effective_panel_widths(&self) -> (f32, f32) {
+    pub(crate) fn scan_page_list_sash_id(&self) -> gpui::ElementId {
+        ("scan-page-list-sash", self.tab.sash_key.0).into()
+    }
+
+    pub(crate) fn scan_settings_sash_id(&self) -> gpui::ElementId {
+        ("scan-settings-sash", self.tab.sash_key.0).into()
+    }
+
+    pub(crate) fn scan_panel_limits(&self) -> (f32, f32) {
         let ws = f32::from(self.pane.width);
         if ws <= 0.0 {
-            return (
-                self.scan
-                    .page_list_width
-                    .clamp(PAGE_LIST_MIN, PAGE_LIST_MAX),
-                self.scan
-                    .settings_width
-                    .clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX),
-            );
+            return (PAGE_LIST_MAX, SETTINGS_WIDTH_MAX);
         }
-        let settings_max = (ws - (PAGE_LIST_MIN + SASH_WIDTH + PREVIEW_MIN_WIDTH + SASH_WIDTH))
+        let settings_max = (ws
+            - (PAGE_LIST_MIN + ui::Sash::GAP + PREVIEW_MIN_WIDTH + ui::Sash::GAP))
             .clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
         let settings_w = self
             .scan
             .settings_width
             .clamp(SETTINGS_WIDTH_MIN, settings_max);
-        let page_list_max = (ws - settings_w - SASH_WIDTH - PREVIEW_MIN_WIDTH - SASH_WIDTH)
+        let page_list_max = (ws - settings_w - ui::Sash::GAP - PREVIEW_MIN_WIDTH - ui::Sash::GAP)
             .clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
+        (page_list_max, settings_max)
+    }
+
+    pub(crate) fn scan_effective_panel_widths(&self) -> (f32, f32) {
+        let (page_list_max, settings_max) = self.scan_panel_limits();
+        let settings_w = self
+            .scan
+            .settings_width
+            .clamp(SETTINGS_WIDTH_MIN, settings_max);
         let page_list_w = self
             .scan
             .page_list_width
@@ -1690,39 +1688,43 @@ impl Viewer {
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, crop_focus, cx);
 
-        let sash_gap = || div().flex_none().w(px(SASH_WIDTH)).h_full();
-        let make_sash =
-            |id: &'static str, which: PanelResize, at: f32, reach, label_key: &'static str| {
-                ui::Sash {
-                    axis: gpui::Axis::Horizontal,
-                    at,
-                    gap: SASH_WIDTH,
-                    reach,
-                    line: 1.0,
-                    rest: theme.border,
-                    hover: theme.primary,
-                    active: theme.primary,
-                    dragging: self
-                        .scan
-                        .resizing_panel
-                        .is_some_and(|(kind, _, _)| kind == which),
-                }
-                .grip(id)
-                .aria_label(SharedString::from(text(cx, label_key)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        let start_w = match which {
-                            PanelResize::PageList => viewer.scan.page_list_width,
-                            PanelResize::Settings => viewer.scan.settings_width,
-                        };
-                        viewer.scan.resizing_panel =
-                            Some((which, f32::from(event.position.x), start_w));
-                        cx.notify();
-                    }),
-                )
-            };
+        let (page_list_max, settings_max) = self.scan_panel_limits();
+        let entity = cx.entity();
+        let page_list_entity = entity.clone();
+        let page_list_sash = ui::Sash::new(
+            self.scan_page_list_sash_id(),
+            SharedString::from(text(cx, "scanCleanup.pages.resize")),
+            gpui::Axis::Horizontal,
+            page_list_w,
+            ui::SashPanel::Before,
+            [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+            page_list_w,
+            PAGE_LIST_MIN..=page_list_max,
+            PAGE_LIST_DEFAULT.clamp(PAGE_LIST_MIN, page_list_max),
+            move |next, _, _, cx| {
+                page_list_entity.update(cx, |viewer, cx| {
+                    viewer.scan.page_list_width = next;
+                    cx.notify();
+                });
+            },
+        );
+        let settings_sash = ui::Sash::new(
+            self.scan_settings_sash_id(),
+            SharedString::from(text(cx, "sidebar.resize")),
+            gpui::Axis::Horizontal,
+            f32::from(self.pane.width) - settings_w - ui::Sash::GAP,
+            ui::SashPanel::After,
+            [ui::SashAdjacent::Panel, ui::SashAdjacent::Panel],
+            settings_w,
+            SETTINGS_WIDTH_MIN..=settings_max,
+            SETTINGS_WIDTH_DEFAULT.clamp(SETTINGS_WIDTH_MIN, settings_max),
+            move |next, _, _, cx| {
+                entity.update(cx, |viewer, cx| {
+                    viewer.scan.settings_width = next;
+                    cx.notify();
+                });
+            },
+        );
 
         let body = if self.scan_narrow() {
             div()
@@ -1758,48 +1760,13 @@ impl Viewer {
                 .min_h_0()
                 .overflow_hidden()
                 .child(pages)
-                .child(sash_gap())
+                .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
                 .child(preview)
-                .child(sash_gap())
+                .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
                 .child(rail)
-                .child(make_sash(
-                    "scan-page-list-sash",
-                    PanelResize::PageList,
-                    page_list_w,
-                    [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
-                    "scanCleanup.pages.resize",
-                ))
-                .child(make_sash(
-                    "scan-settings-sash",
-                    PanelResize::Settings,
-                    f32::from(self.pane.width) - settings_w - SASH_WIDTH,
-                    [ui::Sash::BESIDE_SCROLLBAR; 2],
-                    "sidebar.resize",
-                ))
+                .child(page_list_sash)
+                .child(settings_sash)
         };
-        let drag = self.scan.resizing_panel.map(|(which, start_x, start_w)| {
-            ui::follow_drag(
-                gpui::Axis::Horizontal,
-                cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
-                    let dx = f32::from(event.position.x) - start_x;
-                    match which {
-                        PanelResize::PageList => {
-                            viewer.scan.page_list_width =
-                                (start_w + dx).clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
-                        }
-                        PanelResize::Settings => {
-                            viewer.scan.settings_width =
-                                (start_w - dx).clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
-                        }
-                    }
-                    cx.notify();
-                }),
-                cx.listener(|viewer, _: &(), _, cx| {
-                    viewer.scan.resizing_panel = None;
-                    cx.notify();
-                }),
-            )
-        });
         // A pane too short for the narrow arrangement scrolls as a whole.
         let content = div()
             .id("scan-cleanup")
@@ -1818,7 +1785,6 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
-                .children(drag)
                 .child(content)
                 .children(self.scan_menu_layer(cx))
                 .into_any_element(),
@@ -2055,8 +2021,11 @@ mod tests {
         assert!((area.h - 0.5).abs() < 1e-9);
     }
 
-    #[test]
-    fn returning_to_shown_or_cached_preview_retires_pending_and_ignores_late_failure() {
+    #[gpui::test]
+    fn returning_to_shown_or_cached_preview_retires_pending_and_ignores_late_failure(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-kept-retire", cx);
         let key_a = Key {
             page: 1,
             settings: "{\"a\":1}".into(),
@@ -2069,9 +2038,15 @@ mod tests {
             records: 1,
             generation: 1,
         };
-        let dummy = || {
+        let key_c = Key {
+            page: 2,
+            settings: "{\"a\":1}".into(),
+            records: 1,
+            generation: 1,
+        };
+        let dummy = |key: &Key| {
             Arc::new(Rendered {
-                key: key_a.clone(),
+                key: key.clone(),
                 original: image_of(image::RgbaImage::new(4, 4), 0),
                 turned: (4, 4),
                 rotation: 0,
@@ -2080,48 +2055,64 @@ mod tests {
             })
         };
 
-        let mut ws = Workspace {
-            shown: Some(dummy()),
-            ..Default::default()
-        };
-        ws.preview_cache.insert(key_a.clone(), dummy());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let ws = &mut viewer.scan;
+                ws.set_shown_rendered(dummy(&key_a));
+                ws.preview_cache.insert(key_a.clone(), dummy(&key_a));
 
-        // User edits to key_b -> key_b becomes pending (already in flight, keep it).
-        let stop_b = Stop::default();
-        ws.pending = Some((key_b.clone(), stop_b.clone()));
-        assert!(ws.satisfy_or_keep_preview(&key_b));
-        assert!(!stop_b.stopped());
+                // User edits to key_b -> key_b becomes pending.
+                let stop_b = crate::jobs::Stop::default();
+                let cancel_b = stop_b.clone();
+                ws.preview.load_staged(
+                    (key_b.clone(), ws.preview_retry),
+                    Some(preview::SETTLE),
+                    Some(Box::new(move || cancel_b.stop())),
+                    cx,
+                    |v| Some(&mut v.scan.preview),
+                    |_, _, _| crate::ui::kept::Stage::Cancel,
+                    |(): ()| (),
+                    |_, _, _, _| None,
+                );
+                assert!(ws.satisfy_or_keep_preview(&key_b));
+                assert!(!stop_b.stopped());
 
-        // User undoes back to shown preview key_a -> pending key_b MUST be retired!
-        assert!(ws.satisfy_or_keep_preview(&key_a));
-        assert!(stop_b.stopped(), "pending preview must be stopped");
-        assert!(ws.pending.is_none(), "pending preview must be cleared");
+                // User undoes back to shown preview key_a -> pending key_b MUST be retired!
+                assert!(ws.satisfy_or_keep_preview(&key_a));
+                assert!(stop_b.stopped(), "pending preview must be stopped");
+                assert!(!ws.preview.is_waiting(), "pending preview must be cleared");
 
-        // Late failure from retired key_b MUST NOT set failed or replace good shown preview!
-        assert!(!ws.settle_preview_result(&key_b, Err(Some("native".into()))));
-        assert!(ws.failed.is_none());
-        assert_eq!(ws.shown.as_ref().map(|s| &s.key), Some(&key_a));
+                // Late failure from retired key_b MUST NOT land or replace good shown preview!
+                assert!(!ws.preview.land(
+                    (key_b.clone(), ws.preview_retry),
+                    ScanPreview {
+                        rendered: ws.shown_rendered().cloned(),
+                        error: Some("native".into()),
+                    },
+                ));
+                assert!(ws.shown_error(1, Some(1)).is_none());
+                assert_eq!(ws.shown_rendered().map(|s| &s.key), Some(&key_a));
 
-        // Now navigate to page 2 (pending) and return to cached page 1:
-        let key_c = Key {
-            page: 2,
-            settings: "{\"a\":1}".into(),
-            records: 1,
-            generation: 1,
-        };
-        let stop_c = Stop::default();
-        ws.shown = Some(Arc::new(Rendered {
-            key: key_c.clone(),
-            original: image_of(image::RgbaImage::new(4, 4), 0),
-            turned: (4, 4),
-            rotation: 0,
-            outputs: Vec::new(),
-            detected: true,
-        }));
-        ws.pending = Some((key_b.clone(), stop_c.clone()));
-        assert!(ws.satisfy_or_keep_preview(&key_a));
-        assert!(stop_c.stopped(), "returning to cached page retires pending");
-        assert_eq!(ws.shown.as_ref().map(|s| &s.key), Some(&key_a));
+                // Now navigate to page 2 (pending) and return to cached page 1:
+                let stop_c = crate::jobs::Stop::default();
+                let cancel_c = stop_c.clone();
+                ws.set_shown_rendered(dummy(&key_c));
+                ws.preview.load_staged(
+                    (key_b.clone(), ws.preview_retry),
+                    Some(preview::SETTLE),
+                    Some(Box::new(move || cancel_c.stop())),
+                    cx,
+                    |v| Some(&mut v.scan.preview),
+                    |_, _, _| crate::ui::kept::Stage::Cancel,
+                    |(): ()| (),
+                    |_, _, _, _| None,
+                );
+                assert!(ws.satisfy_or_keep_preview(&key_a));
+                assert!(stop_c.stopped(), "returning to cached page retires pending");
+                assert_eq!(ws.shown_rendered().map(|s| &s.key), Some(&key_a));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2139,9 +2130,9 @@ mod tests {
 
     #[test]
     fn preview_zoom_clamps_pan_and_requests_detail_by_device_pixels() {
-        assert_eq!(clamp_preview_zoom(0.1), PREVIEW_ZOOM_MIN);
+        assert_eq!(clamp_preview_zoom(0.05), PREVIEW_ZOOM_MIN);
         assert_eq!(clamp_preview_zoom(0.75), 0.75);
-        assert_eq!(clamp_preview_zoom(9.0), PREVIEW_ZOOM_MAX);
+        assert_eq!(clamp_preview_zoom(100.0), PREVIEW_ZOOM_MAX);
         assert_eq!(clamp_preview_pan(0.5, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(1.0, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(2.0, (2.0, -2.0)), (0.5, -0.5));
@@ -3214,7 +3205,7 @@ mod tests {
                     }],
                     detected: true,
                 });
-                viewer.scan.shown = Some(shown);
+                viewer.scan.set_shown_rendered(shown);
                 let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
                 let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
                 viewer.scan.preview_ui.stage_bounds = Some(stage);
@@ -3223,33 +3214,31 @@ mod tests {
 
                 // First call schedules one detail request at Fit on scale 2.
                 viewer.scan_refresh_detail(cx);
-                let (first_key, first_stop) = viewer
+                let first_key = viewer
                     .scan
-                    .detail_pending
-                    .as_ref()
+                    .detail
+                    .wanted_key()
                     .expect("detail request scheduled at scale 2")
                     .clone();
                 assert_eq!(first_key.viewports, vec![(Half::Full, (0, 0, 64, 64))]);
 
                 // Second call for the exact same view must not cancel or repeat it.
                 viewer.scan_refresh_detail(cx);
-                assert!(!first_stop.stopped());
-                assert_eq!(
-                    viewer.scan.detail_pending.as_ref().map(|(k, _)| k),
-                    Some(&first_key)
-                );
+                assert_eq!(viewer.scan.detail.wanted_key(), Some(&first_key));
 
                 // Once shown for that key, refreshing again must not schedule another request.
-                viewer.scan.detail_pending = None;
-                viewer.scan.detail_shown = Some((first_key.clone(), Vec::new()));
+                viewer
+                    .scan
+                    .detail
+                    .set_ready(first_key.clone(), Some(Vec::new()));
                 viewer.scan_refresh_detail(cx);
-                assert!(viewer.scan.detail_pending.is_none());
+                assert!(!viewer.scan.detail.is_waiting());
 
                 // At scale 1 (500x750 <= 600x900), detail tiles are no longer needed and clear.
                 viewer.scan.preview_ui.stage_scale_factor = 1.0;
                 viewer.scan_refresh_detail(cx);
-                assert!(viewer.scan.detail_pending.is_none());
-                assert!(viewer.scan.detail_shown.is_none());
+                assert!(!viewer.scan.detail.is_waiting());
+                assert!(viewer.scan.detail.shown().is_none());
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -3270,7 +3259,9 @@ mod tests {
         let zoom_out = cx.debug_bounds("scan-zoomout").unwrap();
         let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
 
-        for expected in [0.75_f32, 0.5, 0.25, 0.25] {
+        let mut expected = PREVIEW_ZOOM_FIT;
+        for _ in 0..12 {
+            expected = step_preview_zoom(expected, -1);
             cx.simulate_click(zoom_out.center(), Modifiers::none());
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3280,6 +3271,7 @@ mod tests {
                 view.read_with(cx, |v, _| v.scan.zoom)
             );
         }
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_MIN).abs() < 0.001);
         cx.simulate_click(zoom_reset.center(), Modifiers::none());
         cx.run_until_parked();
         assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
@@ -3579,7 +3571,7 @@ mod tests {
                 viewer.toggle_scan(window, cx);
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
                 let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
-                viewer.scan.shown = Some(Arc::new(Rendered {
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -3667,6 +3659,17 @@ mod tests {
                     first_mouse: false,
                 };
                 assert!(!viewer.scan_cleaned_crop_press(&interior, false, cx));
+
+                // The Original view takes a press on a content box only while it shows the boxes.
+                viewer.scan.image = Some(fitted);
+                assert!(
+                    !viewer.scan_press(&interior, cx),
+                    "a hidden box was grabbed"
+                );
+                assert!(viewer.scan.drag.is_none());
+                viewer.scan_edit(|options| options.preserve_original_quality = true, cx);
+                assert!(viewer.scan_press(&interior, cx));
+                assert!(viewer.scan.drag.is_some());
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -3810,7 +3813,7 @@ mod tests {
                 viewer.scan.zone_editing = true;
                 viewer.scan.zone_mode = ZoneToolMode::Picture;
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
-                viewer.scan.shown = Some(Arc::new(Rendered {
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -3903,10 +3906,10 @@ mod tests {
 
                 // R2.6: Missing source (`scan_basis() == None` on uneditable_tab) must settle
                 // `pending` to a retryable `failed` state rather than staying stuck loading.
-                viewer.scan.shown = None;
-                viewer.scan.failed = None;
+                // Test setup: clear preview before verifying missing-source fallback.
+                viewer.scan.preview.forget();
                 viewer.scan_refresh_preview(cx);
-                assert!(viewer.scan.pending.is_some());
+                assert!(viewer.scan.preview.is_waiting());
             });
         });
         cx.background_executor
@@ -3915,11 +3918,11 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, _| {
                 assert!(
-                    viewer.scan.pending.is_none(),
+                    !viewer.scan.preview.is_waiting(),
                     "missing source must clear pending instead of endless loading"
                 );
                 assert_eq!(
-                    viewer.scan.failed.as_ref().map(|(_, code)| code.as_str()),
+                    viewer.scan.shown_error(1, Some(0)).as_deref(),
                     Some("missing-source"),
                     "missing source must settle as retryable failure"
                 );
@@ -3979,7 +3982,7 @@ mod tests {
                     vec![Half::Right, Half::Left]
                 );
 
-                viewer.scan.shown = Some(Arc::new(Rendered {
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4001,7 +4004,7 @@ mod tests {
                 let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
                 let (halves, sizes): (Vec<Half>, Vec<(f32, f32)>) = {
                     let ordered = preview::ordered_cleaned_outputs(
-                        &viewer.scan.shown.as_ref().unwrap().outputs,
+                        &viewer.scan.shown_rendered().unwrap().outputs,
                         viewer.scan_options(cx).reading_order,
                     );
                     (
@@ -4361,7 +4364,7 @@ mod tests {
                 let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
                 let img = preview::image_of(image::RgbaImage::new(200, 300), 90);
                 viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
-                viewer.scan.shown = Some(Arc::new(Rendered {
+                viewer.scan.set_shown_rendered(Arc::new(Rendered {
                     key: Key {
                         page: 1,
                         settings: String::new(),
@@ -4489,6 +4492,108 @@ mod tests {
                 }
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_preview_header_and_stage_stay_stable_across_every_frame_on_page_turn_and_setting_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-every-frame", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+                let settings = viewer.scan_options(cx).engine_settings().to_string();
+                let key1 = Key {
+                    page: 1,
+                    settings: settings.clone(),
+                    records: 0,
+                    generation,
+                };
+                let key2 = Key {
+                    page: 2,
+                    settings,
+                    records: 0,
+                    generation,
+                };
+                let make = |key: Key| {
+                    Arc::new(Rendered {
+                        key,
+                        original: img.clone(),
+                        turned: (200, 300),
+                        rotation: 0,
+                        outputs: vec![Shown {
+                            half: Half::Full,
+                            image: img.clone(),
+                            canvas_size: (400.0, 600.0),
+                            mode: OutputMode::Bw,
+                            region: Area {
+                                x: 0.0,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            },
+                            content: None,
+                            canvas_content: Area {
+                                x: 0.0,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            },
+                            fold_clip: (0.0, 0.0),
+                        }],
+                        detected: true,
+                    })
+                };
+                let r1 = make(key1.clone());
+                let r2 = make(key2.clone());
+                viewer.scan.preview_cache.insert(key1, r1.clone());
+                viewer.scan.preview_cache.insert(key2, r2);
+                viewer.scan.set_shown_rendered(r1);
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let selectors = ["scan-preview-header", "scan-preview-stage"];
+        // Page turn (uncached/pending -> settles via cache or error while keeping retained frame).
+        let frames_page = crate::ui::kept::assert_stable_across_frames_with_clock(
+            cx,
+            &selectors,
+            Some(preview::SETTLE + std::time::Duration::from_millis(40)),
+            |cx| {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan_page_to(2, cx);
+                    });
+                });
+            },
+        );
+        assert!(
+            frames_page[0].iter().all(|&seen| seen)
+                && frames_page.last().unwrap().iter().all(|&seen| seen),
+            "expected scan preview header and stage across page turn: {frames_page:?}"
+        );
+
+        // Setting change (triggers debounced background read): retained frame stays painted on every frame.
+        let frames_setting = crate::ui::kept::assert_stable_across_frames_with_clock(
+            cx,
+            &selectors,
+            Some(preview::SETTLE + std::time::Duration::from_millis(40)),
+            |cx| {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan_edit(|o| o.output_mode = OutputMode::Grayscale, cx);
+                    });
+                });
+            },
+        );
+        assert!(
+            frames_setting[0].iter().all(|&seen| seen)
+                && frames_setting.last().unwrap().iter().all(|&seen| seen),
+            "expected scan preview header and stage across setting change: {frames_setting:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

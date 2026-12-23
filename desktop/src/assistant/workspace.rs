@@ -1,11 +1,11 @@
 //! What the MCP tools see of a window, as typed state, and the commands they
 //! may run. The UI thread answers through `Workspace`; checks use a double.
 //!
-//! A document's identity is its shared document (`instance`) and `revision`,
-//! a token that changes whenever its content does: an edit, an undo, a Save or
-//! a reopen. A command may carry a `Guard`. The UI thread compares the guard
-//! with the live tab in the same step that applies the effect, so an effect
-//! never lands on a document the user replaced or changed in the meantime.
+//! A document's identity is its shared document (`instance`) and `content`,
+//! a token that changes with an edit or an undo, and not with a Save. A command
+//! may carry a `Guard`. The UI thread compares the guard with the live tab in
+//! the same step that applies the effect, so an effect never lands on a
+//! document the user replaced, nor a change on one they edited in the meantime.
 use super::http::Cancel;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -40,11 +40,14 @@ pub struct TabView {
     pub open_error: bool,
     pub current_page: Option<u64>,
     pub total_pages: Option<u64>,
-    /// Immutable label ranges captured with the tab revision, for guarded reads only.
+    /// Immutable label ranges captured with the tab's content, for guarded reads only.
     pub page_labels: Option<crate::page_labels::PageLabels>,
     /// The shared document's process-unique key.
     pub instance: Option<u64>,
-    pub revision: Option<String>,
+    /// What the document says: an edit changes it, a Save does not.
+    pub content: Option<String>,
+    /// Its view is reading the document's new bytes.
+    pub reopening: bool,
 }
 
 impl TabView {
@@ -56,7 +59,7 @@ impl TabView {
         Guard {
             tab_id: self.tab_id.clone(),
             instance: self.instance,
-            revision: self.revision.clone(),
+            content: self.content.clone(),
         }
     }
 
@@ -71,7 +74,7 @@ impl TabView {
         };
         let path = self.path.as_ref().map(|p| p.to_string_lossy().into_owned());
         let identity = self
-            .revision
+            .content
             .as_ref()
             .zip(path.as_ref())
             .map(|(token, path)| json!({"version": 1, "documentRef": path, "token": token}));
@@ -226,23 +229,37 @@ fn iso(millis: u64) -> String {
     )
 }
 
-/// The document a command was planned against.
+/// The document a command was planned against, and what it said then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Guard {
     pub tab_id: String,
     pub instance: Option<u64>,
-    pub revision: Option<String>,
+    pub content: Option<String>,
 }
 
 impl Guard {
-    pub fn check(&self, tab: Option<&TabView>) -> Result<(), String> {
+    /// The tab still holds the document. Reading or showing it needs no more: the user may save and edit
+    /// while a turn runs.
+    pub fn check_document(&self, tab: Option<&TabView>) -> Result<(), String> {
         match tab {
             None => Err("The active assistant document tab is no longer open.".into()),
-            Some(tab) if tab.instance != self.instance || tab.revision != self.revision => Err(
-                "The active assistant document changed before the internal EVB MCP request completed."
+            Some(tab) if tab.instance != self.instance => Err(
+                "Another document replaced the active assistant document before the internal EVB MCP request completed."
                     .into(),
             ),
             Some(_) => Ok(()),
+        }
+    }
+
+    /// The document also still says what `command` was planned on, when the command changes it.
+    pub fn check(&self, tab: Option<&TabView>, command: &Command) -> Result<(), String> {
+        self.check_document(tab)?;
+        match tab {
+            Some(tab) if command.edits() && tab.content != self.content => Err(
+                "The document changed since this was planned, for example by an edit of the user. Nothing was done. Read what you need again, then repeat the request."
+                    .into(),
+            ),
+            _ => Ok(()),
         }
     }
 }
@@ -268,10 +285,24 @@ pub enum Command {
         dry_run: bool,
         /// An embedded turn's: it never brings the tab to the front.
         scoped: bool,
+        /// It works on the document, and does not only read or show it.
+        edits: bool,
     },
 }
 
 impl Command {
+    /// A Save has no plan that could be stale: it writes what the document says.
+    pub fn edits(&self) -> bool {
+        matches!(
+            self,
+            Self::Action {
+                edits: true,
+                dry_run: false,
+                ..
+            }
+        )
+    }
+
     /// The tab the command names; `None` means the active one.
     pub fn tab(&self) -> Option<&str> {
         match self {
@@ -283,7 +314,7 @@ impl Command {
     }
 }
 
-/// A command's answer, and the revision it committed when it changed the
+/// A command's answer, and what the document says when it changed the
 /// document. The turn that ran it follows that successor (section 12.1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
@@ -347,7 +378,7 @@ pub mod double {
         pub page_texts: Mutex<std::collections::HashMap<u64, String>>,
     }
 
-    pub fn tab(id: &str, name: &str, revision: &str) -> TabView {
+    pub fn tab(id: &str, name: &str, content: &str) -> TabView {
         TabView {
             tab_id: id.into(),
             pane_id: Some("pane-1".into()),
@@ -362,7 +393,8 @@ pub mod double {
             total_pages: Some(4),
             page_labels: Some(crate::page_labels::PageLabels::default()),
             instance: Some(id.len() as u64),
-            revision: Some(revision.into()),
+            content: Some(content.into()),
+            reopening: false,
         }
     }
 
@@ -421,7 +453,7 @@ pub mod double {
                 .map(str::to_owned)
                 .or_else(|| view.active_tab.clone());
             if let Some(guard) = &guard {
-                guard.check(target.as_deref().and_then(|id| view.tab(id)))?;
+                guard.check(target.as_deref().and_then(|id| view.tab(id)), &command)?;
             }
             self.applied.lock().unwrap().push(command.clone());
             let id = target.ok_or("No active tab is available.")?;
@@ -446,20 +478,18 @@ pub mod double {
                     }
                 }
                 Command::Save { .. } => {
-                    let next = format!("{}+saved", tab.revision.clone().unwrap_or_default());
-                    tab.revision = Some(next);
                     tab.dirty = false;
                     Outcome {
                         result: json!({"ok": true, "saved": true}),
-                        successor: Some(tab.guard()),
+                        successor: None,
                     }
                 }
-                // A write changes the revision as an edit does; a read or a dry run does not.
+                // A write changes the content as an edit does; a read or a dry run does not.
                 Command::Action { id, dry_run, .. } => {
                     let writes = !dry_run && Fake::WRITES.contains(&id.as_str());
                     if writes {
-                        let next = format!("{}+{id}", tab.revision.clone().unwrap_or_default());
-                        tab.revision = Some(next);
+                        let next = format!("{}+{id}", tab.content.clone().unwrap_or_default());
+                        tab.content = Some(next);
                         tab.dirty = true;
                     }
                     let mut result = json!({"ok": true, "actionId": id, "tabId": tab.tab_id,
@@ -490,7 +520,7 @@ pub mod double {
                         format!(
                             "{} page {p} at {}",
                             tab.tab_id,
-                            tab.revision.clone().unwrap_or_default()
+                            tab.content.clone().unwrap_or_default()
                         )
                     });
                     (*p, text)
@@ -547,7 +577,7 @@ pub mod double {
                     format!(
                         "{} page {page} at {}",
                         tab.tab_id,
-                        tab.revision.clone().unwrap_or_default()
+                        tab.content.clone().unwrap_or_default()
                     )
                 });
                 for (page_match_index, m) in re.find_iter(&text).enumerate() {

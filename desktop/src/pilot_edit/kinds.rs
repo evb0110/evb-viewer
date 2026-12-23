@@ -125,14 +125,16 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
-/// Read the catalog and one complete annotation stream in the same cancellable
-/// task. The parser resolves duplicate names and replies across all pages.
+/// Read the catalog (unless already read at open) and one complete annotation
+/// stream in the same cancellable task. The parser resolves duplicate names and
+/// replies across all pages.
 pub(crate) fn read_inventory(
     path: &Path,
     total_pages: usize,
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
+    prefetched_metadata: Option<Metadata>,
 ) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
     let run = |job| {
         if stop.stopped() {
@@ -149,9 +151,12 @@ pub(crate) fn read_inventory(
             .map_err(|error| error.unwrap_or_else(cancelled))
     };
     // An unreadable catalog must remain unavailable for editing.
-    let metadata = run(super::metadata::catalog_job())
-        .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
-        .unwrap_or_default();
+    let metadata = match prefetched_metadata {
+        Some(metadata) => metadata,
+        None => run(super::metadata::catalog_job())
+            .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
+            .unwrap_or_default(),
+    };
     let (output, _) = run(annotation_job())?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(

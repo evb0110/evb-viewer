@@ -1160,9 +1160,12 @@ impl Viewer {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&sheet.list_scroll)
-            .when(in_section && !compact, |list| {
-                list.pt(px(tokens::SPACE_3XL * scale))
-            });
+            .pt(if in_section && !compact {
+                px(tokens::SPACE_3XL * scale).max(ui::focus_ring_bleed(scale))
+            } else {
+                ui::focus_ring_bleed(scale)
+            })
+            .pb(ui::focus_ring_bleed(scale));
 
         for (index, row) in rows.into_iter().enumerate() {
             match row {
