@@ -1670,16 +1670,17 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         "split-view menu must open"
     );
 
-    // Choose "Another view of this PDF" (first enabled action after Direction submenu -> down + enter,
-    // or navigate cleanly via menu items). Verify linked split creates a second pane.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.choose_split_another_view_for_test(window, cx);
-        })
-        .unwrap();
+    // Each arrow splits at once, on its own side. The menu closes and focus
+    // moves to the new view of the same document.
+    view.simulate_keystrokes("right right enter");
     view.run_until_parked();
     let after_link = panes(handle, &mut view);
-    assert_eq!(after_link.len(), 2, "Another View must split into 2 panes");
+    assert_eq!(after_link.len(), 2, "an arrow must split into 2 panes");
+    assert!(
+        !handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap()
+    );
     assert_eq!(after_link[0].len(), 3);
     assert_eq!(after_link[1].len(), 1);
 
@@ -1734,7 +1735,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&first_pane, window, cx);
-            w.choose_split_another_view_for_test(window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
         })
         .unwrap();
     view.run_until_parked();

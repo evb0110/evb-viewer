@@ -59,14 +59,13 @@ fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
 const SIDE_OFFSET: f32 = tokens::SPACE_3XL;
 pub(crate) const MENU_MARGIN: f32 = 8.;
 
-/// One icon toggle button inside [`MenuEntry::IconBar`].
+/// One icon button inside [`MenuEntry::IconBar`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuIconButton<T> {
     pub value: T,
     pub label: SharedString,
     /// A `ph:` icon name.
     pub icon: &'static str,
-    pub selected: bool,
     pub disabled: bool,
 }
 
@@ -76,14 +75,8 @@ impl<T> MenuIconButton<T> {
             value,
             label: label.into(),
             icon,
-            selected: false,
             disabled: false,
         }
-    }
-
-    pub fn selected(mut self, selected: bool) -> Self {
-        self.selected = selected;
-        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -195,8 +188,8 @@ pub enum MenuEntry<T> {
         toggles: Vec<MenuStyleToggle<T>>,
         swatches: Vec<MenuColorSwatch<T>>,
     },
-    /// A heading row with a horizontal group of icon toggle buttons on the
-    /// trailing edge (Stable's `PaneSplitMenu`: `Split view` + `[← → ↑ ↓]`).
+    /// A heading row with a horizontal group of icon buttons on the trailing
+    /// edge (`Split view` + `[← → ↑ ↓]`). Each is chosen like a row.
     IconBar {
         label: SharedString,
         buttons: Vec<MenuIconButton<T>>,
@@ -454,86 +447,77 @@ pub struct Menu<T: 'static> {
     values: Vec<T>,
 }
 
+/// What the keyboard or the pointer marks in an [`IconBarPanel`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarSpot {
+    Icon(usize),
+    Row(usize),
+}
+
 struct IconBarPanel<T: 'static> {
     label: SharedString,
     header_label: SharedString,
     buttons: Vec<MenuIconButton<T>>,
     entries: Vec<MenuEntry<T>>,
     min_width: f32,
-    highlighted: Option<usize>,
+    highlighted: Option<BarSpot>,
     focus: FocusHandle,
     owner: gpui::WeakEntity<Menu<T>>,
 }
 
 impl<T: Clone + 'static> IconBarPanel<T> {
-    fn first_enabled_item(&self) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|e| matches!(e, MenuEntry::Item(item) if !item.disabled))
-    }
-
-    fn step_item(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let enabled: Vec<usize> = self
-            .entries
+    fn icons(&self) -> Vec<BarSpot> {
+        self.buttons
             .iter()
             .enumerate()
-            .filter_map(|(ix, e)| {
-                matches!(e, MenuEntry::Item(item) if !item.disabled).then_some(ix)
+            .filter_map(|(ix, button)| (!button.disabled).then_some(BarSpot::Icon(ix)))
+            .collect()
+    }
+
+    fn rows(&self) -> Vec<BarSpot> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, entry)| {
+                matches!(entry, MenuEntry::Item(item) if !item.disabled).then_some(BarSpot::Row(ix))
             })
-            .collect();
-        if enabled.is_empty() {
+            .collect()
+    }
+
+    /// Marks the next of `spots`, or the first or last when none is marked.
+    fn step(&mut self, spots: Vec<BarSpot>, delta: isize, cx: &mut Context<Self>) {
+        if spots.is_empty() {
             return;
         }
-        let next = match self
-            .highlighted
-            .and_then(|cur| enabled.iter().position(|&ix| ix == cur))
+        let len = spots.len() as isize;
+        let next = match spots
+            .iter()
+            .position(|&spot| Some(spot) == self.highlighted)
         {
-            Some(pos) => {
-                let len = enabled.len() as isize;
-                enabled[((pos as isize + delta).rem_euclid(len)) as usize]
-            }
-            None => {
-                if delta >= 0 {
-                    enabled[0]
-                } else {
-                    *enabled.last().unwrap()
-                }
-            }
+            Some(current) => (current as isize + delta).rem_euclid(len),
+            None if delta > 0 => 0,
+            None => len - 1,
         };
-        self.highlighted = Some(next);
+        self.highlighted = Some(spots[next as usize]);
         cx.notify();
     }
 
-    fn step_icon(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let enabled: Vec<usize> = self
-            .buttons
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, b)| (!b.disabled).then_some(ix))
-            .collect();
-        if enabled.is_empty() {
-            return;
+    fn mark(&mut self, spot: BarSpot, cx: &mut Context<Self>) {
+        if self.highlighted != Some(spot) {
+            self.highlighted = Some(spot);
+            cx.notify();
         }
-        let cur = self
-            .buttons
-            .iter()
-            .position(|b| b.selected && !b.disabled)
-            .and_then(|ix| enabled.iter().position(|&e| e == ix))
-            .unwrap_or(0);
-        let len = enabled.len() as isize;
-        let next_ix = enabled[((cur as isize + delta).rem_euclid(len)) as usize];
-        let value = self.buttons[next_ix].value.clone();
-        let _ = self.owner.update(cx, |_, cx| cx.emit(MenuChosen(value)));
     }
 
-    fn activate_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(MenuEntry::Item(item)) = self.entries.get(ix) else {
-            return;
-        };
-        if item.disabled {
-            return;
+    fn activate(&mut self, spot: BarSpot, window: &mut Window, cx: &mut Context<Self>) {
+        let value = match spot {
+            BarSpot::Icon(ix) => &self.buttons[ix].value,
+            BarSpot::Row(ix) => match &self.entries[ix] {
+                MenuEntry::Item(item) => &item.value,
+                _ => return,
+            },
         }
-        let value = item.value.clone();
+        .clone();
         let _ = self.owner.update(cx, |menu, cx| {
             cx.emit(MenuChosen(value));
             menu.close(window, cx);
@@ -561,53 +545,47 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             .gap(px(2.));
 
         for (ix, btn) in self.buttons.iter().enumerate() {
-            let value = btn.value.clone();
-            let owner = self.owner.clone();
             let disabled = btn.disabled;
-            let selected = btn.selected;
-            let icon_color = if selected && !disabled {
-                colors.primary
-            } else {
-                colors.text.opacity(0.86)
-            };
+            let spot = BarSpot::Icon(ix);
+            let highlighted = self.highlighted == Some(spot) && !disabled;
             bar_buttons = bar_buttons.child(
                 div()
                     .id(("menu-icon-bar-btn", ix))
                     .role(Role::Button)
                     .aria_label(btn.label.clone())
-                    .aria_selected(selected)
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .size(px(CONTROL_HEIGHT_MD * scale))
                     .rounded(px(CONTROL_RADIUS - 1.))
-                    .when(selected && !disabled, |el| el.bg(colors.selected))
+                    .when(highlighted, |el| el.bg(colors.hover))
                     .when(disabled, |el| el.opacity(OPACITY_DISABLED))
                     .when(!disabled, |el| {
-                        let hover_bg = if selected {
-                            colors.selected
-                        } else {
-                            colors.hover
-                        };
+                        let hover_bg = colors.hover;
                         el.hover(move |s| s.bg(hover_bg))
                     })
+                    .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                        if *entered && !disabled {
+                            this.mark(spot, cx);
+                        }
+                    }))
                     .app_tooltip(btn.label.clone(), "")
                     .child(
                         svg()
                             .path(btn.icon)
                             .size(px(18. * scale))
-                            .text_color(icon_color),
+                            .text_color(colors.text.opacity(0.86)),
                     )
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();
                     })
                     .when(!disabled, |el| {
-                        el.on_click(move |_, _, cx| {
-                            let val = value.clone();
-                            let _ = owner.update(cx, |_, cx| cx.emit(MenuChosen(val)));
-                        })
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.activate(spot, window, cx);
+                        }))
                     }),
             );
         }
@@ -651,7 +629,8 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                     );
                 }
                 MenuEntry::Item(item) => {
-                    let highlighted = self.highlighted == Some(ix);
+                    let spot = BarSpot::Row(ix);
+                    let highlighted = self.highlighted == Some(spot);
                     let disabled = item.disabled;
                     let text_color = if item.danger && !disabled {
                         colors.error
@@ -678,9 +657,8 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                             el.hover(move |s| s.bg(hover_bg))
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            if *entered && !disabled && this.highlighted != Some(ix) {
-                                this.highlighted = Some(ix);
-                                cx.notify();
+                            if *entered && !disabled {
+                                this.mark(spot, cx);
                             }
                         }))
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -690,7 +668,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .when(!disabled, |el| {
                             el.on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.activate_item(ix, window, cx);
+                                this.activate(spot, window, cx);
                             }))
                         });
                     if let Some(icon) = item.icon {
@@ -757,24 +735,26 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                 match event.keystroke.key.as_str() {
                     "left" => {
                         cx.stop_propagation();
-                        this.step_icon(-1, cx);
+                        this.step(this.icons(), -1, cx);
                     }
                     "right" => {
                         cx.stop_propagation();
-                        this.step_icon(1, cx);
+                        this.step(this.icons(), 1, cx);
                     }
                     "down" => {
                         cx.stop_propagation();
-                        this.step_item(1, cx);
+                        this.step(this.rows(), 1, cx);
                     }
                     "up" => {
                         cx.stop_propagation();
-                        this.step_item(-1, cx);
+                        this.step(this.rows(), -1, cx);
                     }
                     "enter" | "space" => {
                         cx.stop_propagation();
-                        if let Some(ix) = this.highlighted.or_else(|| this.first_enabled_item()) {
-                            this.activate_item(ix, window, cx);
+                        if let Some(spot) =
+                            this.highlighted.or_else(|| this.rows().first().copied())
+                        {
+                            this.activate(spot, window, cx);
                         }
                     }
                     "escape" => {
@@ -2137,7 +2117,7 @@ impl<T: Clone + 'static> Menu<T> {
             }
             OpenContent::Panel { panel, .. } => {
                 panel.update(cx, |panel, cx| {
-                    panel.highlighted = panel.first_enabled_item();
+                    panel.highlighted = panel.rows().first().copied();
                     cx.notify();
                 });
             }
@@ -2847,16 +2827,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn icon_bar_menu_cycles_directions_with_left_right_and_activates_items_with_down_enter(
-        cx: &mut TestAppContext,
-    ) {
+    fn icon_bar_icons_are_chosen_like_rows(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(cx);
         let entries = vec![
             MenuEntry::IconBar {
                 label: "Split view".into(),
                 buttons: vec![
                     MenuIconButton::new("left", "Split Left", "ph:arrow-left"),
-                    MenuIconButton::new("right", "Split Right", "ph:arrow-right").selected(true),
+                    MenuIconButton::new("right", "Split Right", "ph:arrow-right"),
                     MenuIconButton::new("up", "Split Up", "ph:arrow-up"),
                     MenuIconButton::new("down", "Split Down", "ph:arrow-down"),
                 ],
@@ -2888,14 +2866,15 @@ mod tests {
             vec!["left", "right", "up", "down", "another", "open"]
         );
 
-        // Right arrow advances from "right" to "up" without closing the menu.
-        press(cx, "right");
-        assert_eq!(*seen.borrow(), ["chosen up"]);
+        // Left and right walk the icons, up and down the rows. Nothing is chosen
+        // on the way.
+        press(cx, "right right down down up");
+        assert!(seen.borrow().is_empty());
         assert!(cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
 
-        // Down -> Down -> Enter activates "open", closes the menu, and restores focus.
-        press(cx, "down down enter");
-        assert_eq!(*seen.borrow(), ["chosen up", "chosen open", "closed"]);
+        // Enter chooses the marked icon like a row: once, and the menu closes.
+        press(cx, "right right enter");
+        assert_eq!(*seen.borrow(), ["chosen right", "closed"]);
         assert!(!cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         cx.update(|window, _| assert!(focus.is_focused(window)));
@@ -3010,8 +2989,7 @@ mod tests {
                 label: "Split view".into(),
                 buttons: vec![
                     MenuIconButton::new("dir-left", "Split left", "ph:arrow-left"),
-                    MenuIconButton::new("dir-right", "Split right", "ph:arrow-right")
-                        .selected(true),
+                    MenuIconButton::new("dir-right", "Split right", "ph:arrow-right"),
                 ],
             },
             MenuItem::new("another-view", "Another view of this PDF")
