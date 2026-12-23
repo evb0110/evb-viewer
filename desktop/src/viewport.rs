@@ -4410,7 +4410,7 @@ impl Viewer {
         let Some(document) = &self.document else {
             return false;
         };
-        !self.planned.is_empty() && document.tiles.at_rest()
+        document.tiles.all_ready(&self.planned)
     }
 
     /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
