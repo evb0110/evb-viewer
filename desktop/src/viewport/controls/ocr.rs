@@ -860,6 +860,17 @@ impl Viewer {
             }
             "tab" | "down" | "up" if len > 0 && !(in_field && key != "tab") => {
                 let back = key == "up" || (key == "tab" && shift);
+                if key == "tab"
+                    && page == Page::Languages
+                    && !in_field
+                    && ((back && state.selected == 0) || (!back && state.selected + 1 >= len))
+                {
+                    if let Panel::Ocr(ocr) = &state.panel {
+                        window.focus(&ocr.search.focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
                 state.selected = if in_field {
                     if back { len - 1 } else { 0 }
                 } else if back {
@@ -2684,6 +2695,33 @@ mod tests {
             row.top() >= clip.top() && row.bottom() <= clip.bottom(),
             "keyboard left {code} outside list: {row:?} vs {clip:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_shift_tab_returns_to_a_search_with_no_matches(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-no-matches-tab", cx);
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("nonexistentzzz");
+        press("tab", cx);
+        press("shift-tab", cx);
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx)
+                    .ocr_dialog()
+                    .unwrap()
+                    .search
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "Shift-Tab must return to the search to correct a miss"
+            )
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
