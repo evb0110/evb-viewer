@@ -38,23 +38,16 @@ impl PilotEdit {
 impl Slot {
     /// Only a return to the imported values requests the original appearance.
     /// Patching the text or style must keep the newly generated appearance.
-    pub(super) fn restore_labels(
+    pub(super) fn restore_labels<'a>(
         &self,
-        payload: &mut Value,
-        written: &[Entity],
+        boxes: impl IntoIterator<Item = (&'a mut Value, &'a Entity)>,
         scratch: &Scratch,
     ) -> Result<Option<PathBuf>, Error> {
-        let (Some(originals), Some(boxes)) = (
-            self.originals.get(),
-            payload.get_mut("textBoxes").and_then(Value::as_array_mut),
-        ) else {
+        let Some(originals) = self.originals.get() else {
             return Ok(None);
         };
         let mut restore = false;
-        for (request, entity) in boxes
-            .iter_mut()
-            .zip(written.iter().filter(|e| e.kind == Kind::TextBox))
-        {
+        for (request, entity) in boxes {
             if let Some((object, fingerprint)) = originals.labels.get(&entity.identity.id)
                 && *fingerprint == entity.fingerprint()
             {

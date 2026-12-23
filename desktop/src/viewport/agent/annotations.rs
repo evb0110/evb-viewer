@@ -420,10 +420,9 @@ impl Viewer {
                     .as_ref()
                     .and_then(|doc| doc.pages.get(draft.page() - 1).copied())
                     .ok_or("The annotation's page is not in the document.")?;
+                let shape = self.agent_edits()?.prepare_note(draft, page);
                 let (answer, wait) = later(std::time::Duration::from_secs(60));
-                let task = cx
-                    .background_executor()
-                    .spawn(async move { PilotEdit::prepare_note(draft, page) });
+                let task = cx.background_executor().spawn(async move { shape() });
                 cx.spawn(async move |this, cx| {
                     let prepared = task.await;
                     let result = this

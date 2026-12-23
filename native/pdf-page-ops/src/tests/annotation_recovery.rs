@@ -596,7 +596,7 @@ fn original_text_box_appearance_survives_edit_save_undo_save_with_state_oc_and_m
             dict.set("Popup", popup); dict.set("T", Object::string_literal("Current author")); dict.set("Subj", Object::string_literal("Current subject"));
             original_plan["originalAppearance"] = if retained_source { serde_json::json!({"sourceAnnotationId":format!("{}R{}",root.0,root.1)}) } else { serde_json::json!({"recoveryData":original.recovery_data}) };
             let mut mutations = NativeMutationsFile {text_boxes:vec![serde_json::from_value(original_plan).unwrap()], ..Default::default()};
-            if retained_source { hydrate_text_box_original_appearances(&mut mutations, &source).unwrap(); }
+            if retained_source { hydrate_text_box_original_appearances(&mut mutations.text_boxes, &source).unwrap(); }
             let saved = recovery_save(saved, &mutations, append);
             let restored = saved.get_dictionary(root).unwrap();
             assert_eq!(restored.get(b"Contents").unwrap(), source.resolved(source.get_dictionary(root).unwrap().get(b"Contents").unwrap()).unwrap());
@@ -675,7 +675,7 @@ fn budget_omitted_text_box_recovery_still_restores_the_original_font_in_both_wri
             plan["text"] = serde_json::json!(original.text);
             plan["originalAppearance"] = original.recovery_data.as_ref().map_or_else(|| serde_json::json!({"sourceAnnotationId":format_pdf_object_ref(root)}), |data| serde_json::json!({"recoveryData":data}));
             let mut mutations = NativeMutationsFile {text_boxes:vec![serde_json::from_value(plan).unwrap()], ..Default::default()};
-            hydrate_text_box_original_appearances(&mut mutations, &source).unwrap();
+            hydrate_text_box_original_appearances(&mut mutations.text_boxes, &source).unwrap();
             let restored = recovery_save(saved, &mutations, append);
             validate_text_box_recovery(&restored, mutations.text_boxes[0].original_appearance.as_ref().unwrap(), root).unwrap();
             let annotation = restored.get_dictionary(root).unwrap();
