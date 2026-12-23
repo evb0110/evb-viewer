@@ -1723,8 +1723,20 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     });
     view.run_until_parked();
 
+    handle
+        .update(&mut view, |_, window, _| {
+            for length in [640., 700.] {
+                let (_, first, second) =
+                    super::super::window::split_lengths(0.5, gpui::px(length), window);
+                assert_eq!(first, second);
+            }
+        })
+        .unwrap();
+
     let outer_center = handle
-        .update(&mut view, |w, _, _| w.split_divider_center_for_test(&outer))
+        .update(&mut view, |w, window, _| {
+            w.split_divider_center_for_test(&outer, window)
+        })
         .unwrap()
         .expect("outer divider bounds");
 
@@ -1739,6 +1751,21 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
             .update(&mut view, |w, _, _| w.is_split_dragging_for_test())
             .unwrap(),
         "single click on divider should arm drag"
+    );
+    // A motion report can repeat the press position anywhere on the sash.
+    view.simulate_mouse_move(
+        outer_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(
+        (handle
+            .update(&mut view, |w, _, _| w.split_ratio_for_test(&outer))
+            .unwrap()
+            .unwrap()
+            - 0.35)
+            .abs()
+            < 1e-6
     );
     view.simulate_mouse_up(
         outer_center,
