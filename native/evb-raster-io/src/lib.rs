@@ -8,7 +8,7 @@ use std::{
 };
 
 use crc32fast::Hasher;
-use flate2::{Compression, bufread::ZlibDecoder, write::ZlibEncoder};
+use flate2::{bufread::ZlibDecoder, write::ZlibEncoder, Compression};
 use scan_primitives::{BinaryImage, GrayImage, RgbImage};
 use thiserror::Error;
 use unfilter::{filter_up_row, unfilter};
