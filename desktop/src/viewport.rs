@@ -780,6 +780,9 @@ pub struct Viewer {
     /// Search marks the last paint drew.
     #[cfg(test)]
     painted_marks: usize,
+    /// One-based pages whose GPUI-painted annotations were drawn on the last paint.
+    #[cfg(test)]
+    painted_annotation_pages: Vec<usize>,
 }
 
 /// How long a turn may keep the previous page. A heavy scan can take seconds,
@@ -934,6 +937,8 @@ impl Viewer {
             stretched: Default::default(),
             #[cfg(test)]
             painted_marks: 0,
+            #[cfg(test)]
+            painted_annotation_pages: Vec::new(),
         };
         viewer.tab.id = tab_id;
         viewer.scan_init_focus(window, cx);
@@ -4772,21 +4777,47 @@ impl Render for Viewer {
                             });
                             viewer.painted_marks = drawn;
                         });
-                        let viewer = entity.read(cx);
-                        if !frame.held
-                            && let Some(document) = &viewer.document
-                        {
-                            viewer.paint_annotations(window, cx);
-                            viewer.paint_review_highlight(window, theme, cx);
-                            document.text.paint(window, &viewer.search_marks());
-                            viewer.text_pointer(window, &entity);
-                            if let Source::Djvu(view) = &document.source {
-                                for (page, quads, current) in viewer.djvu_marks(view) {
-                                    let color = if current { CURRENT_MARK } else { MARK };
-                                    paint_at(window, view.places[&page], &quads, color);
+                        let painted_annotations = {
+                            let viewer = entity.read(cx);
+                            if let Some(document) = &viewer.document {
+                                if frame.held {
+                                    if !viewer.quiet.on
+                                        && let Some(hold) = viewer
+                                            .page_turn_hold
+                                            .as_ref()
+                                            .filter(|hold| hold.frame.document_id == document.id)
+                                    {
+                                        viewer.paint_held_annotations(
+                                            window,
+                                            &hold.frame.places,
+                                            cx,
+                                        )
+                                    } else {
+                                        Vec::new()
+                                    }
+                                } else {
+                                    let painted = viewer.paint_annotations(window, cx);
+                                    viewer.paint_review_highlight(window, theme, cx);
+                                    document.text.paint(window, &viewer.search_marks());
+                                    viewer.text_pointer(window, &entity);
+                                    if let Source::Djvu(view) = &document.source {
+                                        for (page, quads, current) in viewer.djvu_marks(view) {
+                                            let color = if current { CURRENT_MARK } else { MARK };
+                                            paint_at(window, view.places[&page], &quads, color);
+                                        }
+                                    }
+                                    painted
                                 }
+                            } else {
+                                Vec::new()
                             }
-                        }
+                        };
+                        #[cfg(test)]
+                        entity.update(cx, |viewer, _| {
+                            viewer.painted_annotation_pages = painted_annotations;
+                        });
+                        #[cfg(not(test))]
+                        let _ = painted_annotations;
                         for mut notice in notices {
                             notice.paint(window, cx);
                         }
@@ -7157,6 +7188,66 @@ mod tests {
                     Some("11")
                 );
             });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn held_page_turn_keeps_previous_page_sticky_note_until_next_page_arrives(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = tab::tests::editable_tab("held-turn-sticky-note", cx);
+        let mut generation = 1000;
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let document = viewer.document.as_mut().unwrap();
+                let page_box = document.pages[0];
+                document.pages = vec![page_box; 4];
+                document.pages_generation = document.pages_generation.wrapping_add(1);
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let mut note_p1 =
+                    crate::pilot_edit::NoteDraft::sticky(0, page_box, [100., 120.], "#ffd400")
+                        .unwrap();
+                note_p1.text = "Page 1 note".into();
+                edits.accept_sticky(note_p1).unwrap();
+                let mut note_p2 =
+                    crate::pilot_edit::NoteDraft::sticky(1, page_box, [100., 120.], "#ffd400")
+                        .unwrap();
+                note_p2.text = "Page 2 note".into();
+                edits.accept_sticky(note_p2).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.view_mode = layout::ViewMode::Single;
+                viewer.continuous = false;
+                viewer.zoom = Zoom::FitHeight;
+                viewer.jump(1);
+            });
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).painted_annotation_pages, vec![1]);
+
+            // Turn to page 2: while page 1 is held, page 1's sticky note must stay painted
+            // (never vanishing for a frame and never showing page 2's note over page 1).
+            view.update(cx, |viewer, _| viewer.jump(2));
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_some());
+            assert_eq!(
+                view.read(cx).painted_annotation_pages,
+                vec![1],
+                "held page must keep its sticky-note icon painted"
+            );
+
+            // Second draw during hold: still page 1's note, zero vanish frames.
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_some());
+            assert_eq!(view.read(cx).painted_annotation_pages, vec![1]);
+
+            // Deliver page 2's tiles: hold ends and page 2's note paints on the same frame.
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_none());
+            assert_eq!(view.read(cx).painted_annotation_pages, vec![2]);
         });
         let _ = std::fs::remove_dir_all(dir);
     }

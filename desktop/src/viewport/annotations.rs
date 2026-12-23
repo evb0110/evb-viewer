@@ -884,14 +884,56 @@ impl Viewer {
         true
     }
 
+    /// Paints the annotations that belong to the held picture during a page turn
+    /// so sticky-note icons and overlays do not vanish while the previous page stays on screen.
+    pub(super) fn paint_held_annotations(
+        &self,
+        window: &mut Window,
+        places: &[Placement],
+        cx: &gpui::App,
+    ) -> Vec<usize> {
+        let Some(doc) = &self.document else {
+            return Vec::new();
+        };
+        if doc.edits.is_none() {
+            return Vec::new();
+        }
+        let dark = cx.global::<crate::shell::settings::Settings>().active.dark;
+        let erasing = self
+            .editor
+            .eraser
+            .as_ref()
+            .map_or(&[][..], |s| s.ids.as_slice());
+        let mut painted = Vec::new();
+        for entity in doc.painted_annotations() {
+            if self.editor.editing_label() == Some(entity.identity.id.as_str())
+                || erasing.contains(&entity.identity.id)
+            {
+                continue;
+            }
+            if paint_raster(
+                window,
+                doc,
+                entity,
+                Some(places),
+                self.rotation,
+                &self.editor.rasters,
+            ) || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
+            {
+                painted.push(entity.page_index as usize + 1);
+            }
+        }
+        painted
+    }
+
     /// Paints the pending annotations the engine does not draw, the carried one where the pointer holds
     /// it, and the selection's outline.
-    pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) {
+    pub(super) fn paint_annotations(&self, window: &mut Window, cx: &gpui::App) -> Vec<usize> {
         let Some(doc) = &self.document else {
-            return;
+            return Vec::new();
         };
         let Some(edits) = &doc.edits else {
-            return;
+            return Vec::new();
         };
         let dark = cx.global::<crate::shell::settings::Settings>().active.dark;
         let carry = self
@@ -904,6 +946,7 @@ impl Viewer {
             .eraser
             .as_ref()
             .map_or(&[][..], |s| s.ids.as_slice());
+        let mut painted = Vec::new();
         for entity in doc.painted_annotations() {
             if self.editor.editing_label() == Some(entity.identity.id.as_str())
                 || erasing.contains(&entity.identity.id)
@@ -911,13 +954,21 @@ impl Viewer {
             {
                 continue;
             }
-            if !paint_raster(window, doc, entity, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, entity, 1.0, dark, cx);
+            if paint_raster(
+                window,
+                doc,
+                entity,
+                None,
+                self.rotation,
+                &self.editor.rasters,
+            ) || paint_entity(window, doc, entity, None, 1.0, dark, cx)
+            {
+                painted.push(entity.page_index as usize + 1);
             }
         }
         for id in erasing {
             if let Some(entity) = edits.get(id) {
-                paint_entity(window, doc, entity, 0.25, dark, cx);
+                paint_entity(window, doc, entity, None, 0.25, dark, cx);
             }
         }
         for entity in self
@@ -933,7 +984,14 @@ impl Viewer {
             let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
             let Some(carry) = carry else {
                 if self.editor.image.is_some() {
-                    paint_raster(window, doc, entity, self.rotation, &self.editor.rasters);
+                    paint_raster(
+                        window,
+                        doc,
+                        entity,
+                        None,
+                        self.rotation,
+                        &self.editor.rasters,
+                    );
                 }
                 outline(window, doc, entity, handles);
                 continue;
@@ -942,8 +1000,15 @@ impl Viewer {
             if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
-            if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
-                paint_entity(window, doc, &moved, 0.7, dark, cx);
+            if !paint_raster(
+                window,
+                doc,
+                &moved,
+                None,
+                self.rotation,
+                &self.editor.rasters,
+            ) {
+                paint_entity(window, doc, &moved, None, 0.7, dark, cx);
             }
             outline(window, doc, &moved, handles);
         }
@@ -981,7 +1046,7 @@ impl Viewer {
                 image_data: None,
                 fields,
             };
-            paint_entity(window, doc, &preview, 0.8, dark, cx);
+            paint_entity(window, doc, &preview, None, 0.8, dark, cx);
         }
         // The stroke being drawn, in the draw tool's style.
         if let Some(stroke) = &self.editor.stroke
@@ -1013,6 +1078,7 @@ impl Viewer {
             window.paint_quad(surround);
             window.paint_quad(ring);
         }
+        painted
     }
 }
 
@@ -1047,8 +1113,20 @@ struct Placed {
 
 impl Placed {
     fn of(doc: &Document, entity: &Entity) -> Option<Self> {
+        Self::on(doc, entity, None)
+    }
+
+    fn on(doc: &Document, entity: &Entity, held: Option<&[Placement]>) -> Option<Self> {
+        let number = entity.page_index as usize + 1;
+        let placement = match held {
+            Some(places) => places
+                .iter()
+                .find(|place| place.number == number)
+                .copied()?,
+            None => doc.text.placement(number)?,
+        };
         Some(Self {
-            placement: doc.text.placement(entity.page_index as usize + 1)?,
+            placement,
             page: *doc.pages.get(entity.page_index as usize)?,
         })
     }
@@ -1264,12 +1342,13 @@ fn paint_entity(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
+    held: Option<&[Placement]>,
     alpha: f32,
     dark: bool,
     cx: &gpui::App,
-) {
-    let Some(placed) = Placed::of(doc, entity) else {
-        return;
+) -> bool {
+    let Some(placed) = Placed::on(doc, entity, held) else {
+        return false;
     };
     let bounds = placed.placement.bounds;
     let opacity = entity
@@ -1397,6 +1476,7 @@ fn paint_entity(
             }
         }
     });
+    true
 }
 
 /// A pending image from its own bytes, in its rectangle; false when it is not a raster the view decodes.
@@ -1404,13 +1484,14 @@ fn paint_raster(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
+    held: Option<&[Placement]>,
     view_rotation: u16,
     rasters: &std::cell::RefCell<super::figures::Rasters>,
 ) -> bool {
     if entity.kind != Kind::PlacedImage || entity.fields["image"]["kind"] != "raster" {
         return false;
     }
-    let Some(placed) = Placed::of(doc, entity) else {
+    let Some(placed) = Placed::on(doc, entity, held) else {
         return false;
     };
     let Some(frame) = Frame::of(entity, placed.page) else {
