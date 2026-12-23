@@ -1570,7 +1570,7 @@ impl Viewer {
                                         doc.preview_cached_jpeg_bytes += jpeg.len();
                                         doc.preview_cached_jpegs.insert(page, jpeg);
                                     }
-                                    if viewer.can_warm_preview_cache() {
+                                    if viewer.can_warm_preview_cache(cx) {
                                         viewer.schedule_preview_warm(
                                             crate::preview_cache::PAGE_PACE_DELAY,
                                             cx,
@@ -1600,7 +1600,7 @@ impl Viewer {
                     document.tiles.refuse(key);
                     cx.notify();
                 }
-                if self.can_schedule_preview_warm() {
+                if self.can_schedule_preview_warm(cx) {
                     self.schedule_preview_warm(Duration::from_millis(250), cx);
                 }
                 return;
@@ -2990,7 +2990,7 @@ impl Viewer {
         let settling = self
             .zoom_settles
             .is_some_and(|until| Instant::now() < until);
-        if !settling && self.engine_asks().pages {
+        if !settling && self.engine_asks(cx).pages {
             self.zoom_settles = None;
             self.zoom_timer = None;
             self.plan(&placed, viewport, scale_factor);
@@ -3464,10 +3464,10 @@ impl Viewer {
     }
 
     /// The one answer for every request, while something moves or after it.
-    fn engine_asks(&self) -> EngineAsks {
+    fn engine_asks(&self, cx: &gpui::App) -> EngineAsks {
         // The page asks anew at every width of a moving sidebar edge, so one thumbnail at a
         // time goes past it.
-        let resizing = self.sidebar_dragging();
+        let resizing = self.sidebar_dragging(cx);
         EngineAsks {
             // A page that is gone before it is drawn would only hold up the one that stays.
             pages: !self.quiet.passing,
@@ -3485,7 +3485,7 @@ impl Viewer {
     }
 
     fn send_requests(&mut self, cx: &mut Context<Self>) {
-        let asks = self.engine_asks();
+        let asks = self.engine_asks(cx);
         if self.retry_delayed() || !asks.pages {
             return;
         }
@@ -3654,12 +3654,16 @@ impl Viewer {
         }
     }
 
-    fn can_schedule_preview_warm(&self) -> bool {
-        self.can_schedule_preview_warm_for_tier(crate::jobs::host_tier())
+    fn can_schedule_preview_warm(&self, cx: &gpui::App) -> bool {
+        self.can_schedule_preview_warm_for_tier(crate::jobs::host_tier(), cx)
     }
 
-    fn can_schedule_preview_warm_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
-        if self.engine_asks().idle.is_none()
+    fn can_schedule_preview_warm_for_tier(
+        &self,
+        host_tier: crate::jobs::HostTier,
+        cx: &gpui::App,
+    ) -> bool {
+        if self.engine_asks(cx).idle.is_none()
             || !self.ledger.policy().read_ahead
             || host_tier == crate::jobs::HostTier::Low
             || !self.options.script.is_empty()
@@ -3694,17 +3698,23 @@ impl Viewer {
                     .is_some()))
     }
 
-    fn can_warm_preview_cache(&self) -> bool {
-        self.can_warm_preview_cache_for_tier(crate::jobs::host_tier())
+    fn can_warm_preview_cache(&self, cx: &gpui::App) -> bool {
+        self.can_warm_preview_cache_for_tier(crate::jobs::host_tier(), cx)
     }
 
-    fn can_warm_preview_cache_for_tier(&self, host_tier: crate::jobs::HostTier) -> bool {
-        self.engine_asks().idle.is_some_and(|idle| !idle.is_zero())
-            && self.can_schedule_preview_warm_for_tier(host_tier)
+    fn can_warm_preview_cache_for_tier(
+        &self,
+        host_tier: crate::jobs::HostTier,
+        cx: &gpui::App,
+    ) -> bool {
+        self.engine_asks(cx)
+            .idle
+            .is_some_and(|idle| !idle.is_zero())
+            && self.can_schedule_preview_warm_for_tier(host_tier, cx)
     }
 
     fn schedule_preview_warm(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        if !self.can_schedule_preview_warm() {
+        if !self.can_schedule_preview_warm(cx) {
             return;
         }
         let Some(doc) = self.document.as_mut() else {
@@ -3723,10 +3733,10 @@ impl Viewer {
     }
 
     fn dispatch_next_idle_preview(&mut self, doc_id: u64, cx: &mut Context<Self>) {
-        if !self.can_schedule_preview_warm() {
+        if !self.can_schedule_preview_warm(cx) {
             return;
         }
-        let Some(idle) = self.engine_asks().idle else {
+        let Some(idle) = self.engine_asks(cx).idle else {
             return;
         };
         let anchor = self.page;
@@ -4214,7 +4224,7 @@ impl Viewer {
         self.rested = true;
         crate::application::update::page_ready(cx);
         cx.defer(crate::default_app::document_rested);
-        if self.can_schedule_preview_warm() {
+        if self.can_schedule_preview_warm(cx) {
             self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }
         let Some(document) = &self.document else {
@@ -4979,19 +4989,6 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .when(self.sidebar_dragging() || self.review_dragging(), |root| {
-                root.child(crate::ui::follow_drag(
-                    gpui::Axis::Horizontal,
-                    cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                        viewer.move_sidebar_drag(event, cx);
-                        viewer.move_review_drag(event, cx);
-                    }),
-                    cx.listener(|viewer, _: &(), _, cx| {
-                        viewer.finish_sidebar_drag(cx);
-                        viewer.finish_review_drag(cx);
-                    }),
-                ))
-            })
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
                 None => div()
@@ -6367,7 +6364,7 @@ mod tests {
             doc.preview_cache = Some(Arc::new(cache));
             let id = doc.id;
             viewer.rested = true;
-            if !viewer.can_schedule_preview_warm() {
+            if !viewer.can_schedule_preview_warm(cx) {
                 return; // A host with little memory draws no idle previews.
             }
             for (age, queued) in [(900, vec![]), (1100, vec![(1, true)])] {
@@ -6385,29 +6382,39 @@ mod tests {
             let rows = viewer.ledger.policy().thumbnail_in_flight.max(1);
             viewer.rested = true;
             viewer.backdate_last_input_for_test(Duration::from_secs(3));
-            let asks = viewer.engine_asks();
+            let asks = viewer.engine_asks(cx);
             assert!(asks.pages && !asks.rows_first && asks.thumbnails == rows);
             assert!(asks.idle.unwrap() >= Duration::from_secs(3));
 
-            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-            sidebar.dragging = Some((px(272.0), 272.0));
-            let asks = viewer.engine_asks();
+            let sash_id = viewer.sidebar_sash_id();
+            crate::ui::Sash::set_dragging_for_test(
+                sash_id.clone(),
+                Some(272.0),
+                window.window_handle().window_id(),
+                cx,
+            );
+            let asks = viewer.engine_asks(cx);
             assert!(asks.pages && asks.rows_first && asks.thumbnails == 1);
-            viewer.tab.sidebar.as_mut().unwrap().dragging = None;
+            crate::ui::Sash::set_dragging_for_test(
+                sash_id,
+                None,
+                window.window_handle().window_id(),
+                cx,
+            );
 
             viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
-            assert_eq!(viewer.engine_asks().idle, Some(Duration::ZERO));
+            assert_eq!(viewer.engine_asks(cx).idle, Some(Duration::ZERO));
             viewer.quiet.passing = true;
-            let asks = viewer.engine_asks();
+            let asks = viewer.engine_asks(cx);
             assert!(!asks.pages && asks.thumbnails == 0);
             viewer.rested = false;
-            assert_eq!(viewer.engine_asks().idle, None);
+            assert_eq!(viewer.engine_asks(cx).idle, None);
         });
     }
 
     #[gpui::test]
     fn preview_warming_waits_for_a_rest_and_skips_low_tier(cx: &mut gpui::TestAppContext) {
-        tab::tests::with_reader(cx, |viewer, _, _| {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
             let page_box = PageBox {
                 view_box: [0.0, 0.0, 612.0, 792.0],
                 rotation: 0,
@@ -6429,26 +6436,26 @@ mod tests {
             // Guardrails: warming dispatch is off while not rested or during fast motion,
             // while scheduling the idle timer still arms right after a thumb-drag rest.
             viewer.rested = false;
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
-            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
+            assert!(!viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.rested = true;
             viewer.drag = Some(Drag::Thumb(scrollbar::Axis::Vertical, 10.0));
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
-            assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
+            assert!(viewer.can_schedule_preview_warm_for_tier(crate::jobs::HostTier::Medium, cx));
             viewer.drag = None;
-            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
+            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
 
             // Low-tier hosts and constrained ledgers never run background preview warming.
             viewer.drag = None;
             viewer.rested = true;
-            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium));
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low));
+            assert!(viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Medium, cx));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::Low, cx));
             if let Some(doc) = viewer.document.as_mut() {
                 doc.tiles.close(&mut viewer.ledger);
             }
             viewer.ledger = Ledger::new(crate::ledger::Policy::CONSTRAINED);
             assert!(!viewer.ledger.policy().read_ahead);
-            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High));
+            assert!(!viewer.can_warm_preview_cache_for_tier(crate::jobs::HostTier::High, cx));
         });
     }
 
@@ -7915,7 +7922,7 @@ mod tests {
             let doc = viewer.document.as_ref().unwrap();
             assert!(doc.preview_cached_pages.contains(&1));
             assert!(doc.preview_cached_jpegs.contains_key(&1));
-            if viewer.can_warm_preview_cache() {
+            if viewer.can_warm_preview_cache(cx) {
                 assert!(doc._preview_warm_task.is_some());
             }
         });

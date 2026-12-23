@@ -931,11 +931,15 @@ impl Viewer {
             })
         {
             let handles = self.editor.image.is_some() || self.editor.selected.len() == 1;
+            let active_handle = carry.and_then(|c| match c.grip {
+                Grip::Resize(handle) => Some(handle),
+                _ => None,
+            });
             let Some(carry) = carry else {
                 if self.editor.image.is_some() {
                     paint_raster(window, doc, entity, self.rotation, &self.editor.rasters);
                 }
-                outline(window, doc, entity, handles);
+                outline(window, doc, entity, handles, None);
                 continue;
             };
             let mut moved = entity.clone();
@@ -945,7 +949,7 @@ impl Viewer {
             if !paint_raster(window, doc, &moved, self.rotation, &self.editor.rasters) {
                 paint_entity(window, doc, &moved, 0.7, dark, cx);
             }
-            outline(window, doc, &moved, handles);
+            outline(window, doc, &moved, handles, active_handle);
         }
         if let Some((number, rect)) = self.label_preview()
             && let Some(placement) = doc.text.placement(number)
@@ -1017,20 +1021,12 @@ impl Viewer {
 }
 
 // Measured from `app/assets/css/pdf-viewer.css` (.pdf-annotation-selection-handles / handle):
-// 1 px solid `--app-toolbar-focus-ring` outline, 10x10 px white handles with 2 px radius and 1 px dark border.
+// 1 px solid `--app-toolbar-focus-ring` outline, with shared `ui::handle` grips.
 const SELECTION_OUTLINE: u32 = crate::ui::tokens::LIGHT.toolbar_focus_ring;
-const SELECTION_HANDLE_FILL: u32 = crate::ui::tokens::LIGHT.bg;
 const SELECTION_OUTLINE_WIDTH: f32 = 1.0;
-const SELECTION_HANDLE_SIZE: f32 = crate::ui::tokens::SPACE_6XL;
-pub(super) const SELECTION_HANDLE_RADIUS: f32 = 2.0;
 
 fn selection_color() -> Hsla {
     gpui::rgba(SELECTION_OUTLINE).into()
-}
-
-pub(super) fn selection_handle_bounds(center: Point<Pixels>) -> gpui::Bounds<Pixels> {
-    let half = px(SELECTION_HANDLE_SIZE * 0.5);
-    gpui::Bounds::from_corners(center - point(half, half), center + point(half, half))
 }
 
 pub(super) fn color(value: Option<&Value>, alpha: f32) -> Option<Hsla> {
@@ -1453,7 +1449,7 @@ fn grip_at(doc: &Document, entity: &Entity, position: Point<Pixels>, placing: bo
     HANDLES
         .into_iter()
         .map(|handle| (handle, distance(position, placed.window(frame.at(handle)))))
-        .filter(|(_, d)| *d <= 9.)
+        .filter(|(_, d)| *d <= crate::ui::handle::CATCH_RADIUS)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map_or(Grip::Move, |(handle, _)| Grip::Resize(handle))
 }
@@ -1467,17 +1463,17 @@ fn resize_cursor(placed: &Placed, frame: Frame, [x, y]: Handle) -> CursorStyle {
         (to - center) * (1. / distance(to, center).max(f32::EPSILON))
     };
     let way = unit([1., 0.]) * x as f32 + unit([0., 1.]) * y as f32;
-    let eighths = f32::from(way.y).atan2(f32::from(way.x)) / std::f32::consts::FRAC_PI_4;
-    match (eighths.round() as i32).rem_euclid(4) {
-        0 => CursorStyle::ResizeLeftRight,
-        1 => CursorStyle::ResizeUpLeftDownRight,
-        2 => CursorStyle::ResizeUpDown,
-        _ => CursorStyle::ResizeUpRightDownLeft,
-    }
+    crate::ui::handle::resize_cursor(f32::from(way.x), f32::from(way.y))
 }
 
 /// Use the same painted handle points for hit-testing and resizing.
-fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) {
+fn outline(
+    window: &mut Window,
+    doc: &Document,
+    entity: &Entity,
+    handles: bool,
+    active_handle: Option<Handle>,
+) {
     if entity.kind == Kind::Note {
         if let Some(center) = doc.note_pin_center(entity) {
             let ring_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5 + 2.0;
@@ -1507,18 +1503,30 @@ fn outline(window: &mut Window, doc: &Document, entity: &Entity, handles: bool) 
         window.paint_path(path, selection_color());
     }
     if handles && kinds::resizable(entity) {
-        let handle_fill: Hsla = gpui::rgba(SELECTION_HANDLE_FILL).into();
         let handle_border = selection_color();
-        for handle in HANDLES {
-            let center = placed.window(frame.at(handle));
-            window.paint_quad(gpui::quad(
-                selection_handle_bounds(center),
-                gpui::Corners::all(px(SELECTION_HANDLE_RADIUS)),
-                handle_fill,
-                gpui::Edges::all(px(1.0)),
-                handle_border,
-                gpui::BorderStyle::Solid,
-            ));
+        let mouse = window.mouse_position();
+        let centers: Vec<(Handle, Point<Pixels>)> = HANDLES
+            .into_iter()
+            .map(|handle| (handle, placed.window(frame.at(handle))))
+            .collect();
+        let hovered_now = centers.iter().position(|(handle, center)| {
+            active_handle == Some(*handle) || crate::ui::handle::hits(*center, mouse)
+        });
+        for (index, (_, center)) in centers.iter().enumerate() {
+            crate::ui::handle::paint(window, *center, handle_border, hovered_now == Some(index));
+        }
+        if active_handle.is_none() {
+            let watch: Vec<Point<Pixels>> = centers.into_iter().map(|(_, c)| c).collect();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
+                if phase == gpui::DispatchPhase::Capture {
+                    let next = watch
+                        .iter()
+                        .position(|c| crate::ui::handle::hits(*c, event.position));
+                    if next != hovered_now {
+                        window.refresh();
+                    }
+                }
+            });
         }
     }
 }
@@ -1542,14 +1550,14 @@ mod tests {
     #[test]
     fn selection_outline_and_handles_match_stable_spec() {
         assert_eq!(SELECTION_OUTLINE_WIDTH, 1.0);
-        assert_eq!(SELECTION_HANDLE_SIZE, crate::ui::tokens::SPACE_6XL);
-        assert_eq!(SELECTION_HANDLE_RADIUS, 2.0);
+        assert_eq!(crate::ui::handle::SIZE, crate::ui::tokens::SPACE_6XL);
+        assert_eq!(crate::ui::handle::RADIUS, 2.0);
         assert_eq!(
             SELECTION_OUTLINE,
             crate::ui::tokens::LIGHT.toolbar_focus_ring
         );
-        assert_eq!(SELECTION_HANDLE_FILL, crate::ui::tokens::LIGHT.bg);
-        let bounds = selection_handle_bounds(point(px(100.0), px(50.0)));
+        assert_eq!(crate::ui::handle::FILL_RGBA, crate::ui::tokens::LIGHT.bg);
+        let bounds = crate::ui::handle::bounds(point(px(100.0), px(50.0)));
         assert_eq!(bounds.origin, point(px(95.0), px(45.0)));
         assert_eq!(bounds.size, gpui::size(px(10.0), px(10.0)));
     }

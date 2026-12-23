@@ -24,8 +24,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Role, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px, rgba, svg,
+    Focusable, FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role,
+    SharedString, Subscription, Task, Window, canvas, div, prelude::*, px, rgba, svg,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use std::{cell::Cell, path::PathBuf, rc::Rc};
@@ -38,7 +38,6 @@ const REVIEW_MIN_NARROW_WIDTH: f32 = 120.0;
 /// Stable's `DocumentWorkspace.vue` vertical-stack threshold:
 /// `reviewBounds.minWidth (320) + SIDEBAR.MIN_VIEWER_WIDTH (320) + SIDEBAR.RESIZER_WIDTH (8)`.
 const REVIEW_STACK_BREAKPOINT: f32 = 648.0;
-const REVIEW_SASH_WIDTH: f32 = tokens::EDITOR_SASH_WIDTH;
 const REVIEW_BREAKPOINT_MEDIUM: f32 = 640.0; // Stable's 40rem
 const REVIEW_BREAKPOINT_NARROW: f32 = 448.0; // Stable's 28rem
 const REVIEW_BODY_PADDING_X: f32 = tokens::SPACE_12XL;
@@ -46,8 +45,6 @@ const REVIEW_PARAGRAPH_CHROME_X: f32 = 2.0 * tokens::SPACE_MD + 2.0;
 const REVIEW_CELL_CHROME_X: f32 = 2.0 * tokens::SPACE_SM + 2.0 * tokens::SPACE_MD + 2.0;
 const REVIEW_REGION_COL_MIN_WIDTH: f32 = 192.0; // Stable's 12rem
 const REVIEW_TABLE_COL_MIN_WIDTH: f32 = 96.0; // Stable's 6rem
-const REVIEW_KEYBOARD_STEP: f32 = 16.0;
-const REVIEW_KEYBOARD_STEP_LARGE: f32 = 32.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
@@ -115,8 +112,6 @@ pub(super) struct Review {
     open: bool,
     /// User-chosen panel width before pane-width clamping; preserved across toggle/reopen.
     width: Option<f32>,
-    /// Active drag state: `(pointer_start_x, width_at_drag_start)`.
-    dragging: Option<(Pixels, f32)>,
     /// Effective panel width last applied to `Field`s so resize reflow runs only on change.
     laid_out_width: f32,
     /// The page, document generation and bytes the state was read from.
@@ -148,7 +143,6 @@ impl Default for Review {
         Self {
             open: false,
             width: None,
-            dragging: None,
             laid_out_width: 0.0,
             key: None,
             state: State::Loading,
@@ -184,12 +178,12 @@ pub(crate) fn clamp_review_width(requested: f32, pane_width: f32) -> f32 {
         return clamped;
     }
     let max_with_viewer =
-        (pane_width - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH).min(REVIEW_WIDTH_MAX);
+        (pane_width - REVIEW_MIN_VIEWER_WIDTH - ui::Sash::GAP).min(REVIEW_WIDTH_MAX);
     if max_with_viewer >= REVIEW_WIDTH_MIN {
         clamped.clamp(REVIEW_WIDTH_MIN, max_with_viewer)
     } else {
-        let half_pane = ((pane_width - REVIEW_SASH_WIDTH) * 0.5).max(REVIEW_MIN_NARROW_WIDTH);
-        let hard_max = (pane_width - REVIEW_SASH_WIDTH).max(REVIEW_MIN_NARROW_WIDTH);
+        let half_pane = ((pane_width - ui::Sash::GAP) * 0.5).max(REVIEW_MIN_NARROW_WIDTH);
+        let hard_max = (pane_width - ui::Sash::GAP).max(REVIEW_MIN_NARROW_WIDTH);
         clamped.min(half_pane).min(hard_max)
     }
 }
@@ -433,8 +427,8 @@ impl Viewer {
         self.review.applying
     }
 
-    pub(super) fn review_dragging(&self) -> bool {
-        self.review.dragging.is_some()
+    pub(crate) fn review_sash_id(&self) -> gpui::ElementId {
+        ("review-resize-sash", self.tab.sash_key.0).into()
     }
 
     pub(super) fn review_stacked(&self, cx: &App) -> bool {
@@ -448,7 +442,7 @@ impl Viewer {
     pub(super) fn page_width(&self, window: &Window, cx: &App) -> f32 {
         let [sidebar, sidebar_sash] = self.docked_widths(cx);
         let [review, review_sash] = if self.review.open && !self.review_stacked(cx) {
-            [self.review_effective_width(cx), REVIEW_SASH_WIDTH]
+            [self.review_effective_width(cx), ui::Sash::GAP]
         } else {
             [0.0; 2]
         };
@@ -457,14 +451,14 @@ impl Viewer {
         f32::from(self.pane.width - beside)
     }
 
-    pub(super) fn review_effective_width(&self, cx: &App) -> f32 {
+    pub(crate) fn review_effective_width(&self, cx: &App) -> f32 {
         let pane_width = self.reading_width(cx);
         if self.review_stacked(cx) {
             return pane_width.max(REVIEW_MIN_NARROW_WIDTH);
         }
         let width = self.review.width.unwrap_or_else(|| {
             if pane_width > 0.0 {
-                ((pane_width - REVIEW_SASH_WIDTH) * 0.5).round()
+                ((pane_width - ui::Sash::GAP) * 0.5).round()
             } else {
                 REVIEW_WIDTH_DEFAULT
             }
@@ -472,25 +466,12 @@ impl Viewer {
         clamp_review_width(width, pane_width)
     }
 
-    pub(super) fn move_review_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some((start_x, start_width)) = self.review.dragging else {
-            return;
-        };
-        let delta = f32::from(start_x - event.position.x);
-        let next = clamp_review_width(start_width + delta, self.reading_width(cx));
-        if (self.review_effective_width(cx) - next).abs() >= 0.5 {
-            self.review.width = Some(next);
-            self.sync_review_field_widths(cx);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn finish_review_drag(&mut self, cx: &mut Context<Self>) {
-        if self.review.dragging.take().is_some() {
-            self.review.width = self.review.width.map(f32::round);
-            self.sync_review_field_widths(cx);
-            cx.notify();
-        }
+    #[cfg(test)]
+    pub(crate) fn review_width_limits(&self, cx: &App) -> (f32, f32) {
+        let reading_w = self.reading_width(cx);
+        let min_w = clamp_review_width(REVIEW_WIDTH_MIN, reading_w);
+        let max_w = clamp_review_width(REVIEW_WIDTH_MAX, reading_w).max(min_w);
+        (min_w, max_w)
     }
 
     pub(super) fn review_menu_layer(&self, cx: &App) -> Option<AnyElement> {
@@ -555,7 +536,7 @@ impl Viewer {
         });
     }
 
-    pub(super) fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.review.open = !self.review.open;
         if self.review.open {
             let focus = self
@@ -1401,8 +1382,6 @@ impl Viewer {
         let primary_fg: Hsla = rgba(palette.primary_fg).into();
         let primary_hover: Hsla = rgba(palette.primary_hover).into();
         let cell_bg: Hsla = rgba(palette.bg).into();
-        let sash_bg: Hsla = rgba(palette.editor_sash_bg).into();
-        let sash_hover: Hsla = rgba(palette.editor_sash_bg_hover).into();
 
         let tools = self.review_tools(cx);
         let focused = self
@@ -2122,53 +2101,38 @@ impl Viewer {
             }
         };
 
-        let sash = ui::Sash {
-            axis: gpui::Axis::Horizontal,
-            at: 0.0,
-            gap: REVIEW_SASH_WIDTH,
-            reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
-            line: tokens::DIVIDER_WIDTH,
-            rest: sash_bg,
-            hover: sash_hover,
-            active: sash_hover,
-            dragging: self.review.dragging.is_some(),
-        }
-        .grip("review-resize-sash")
-        .keyboard_control(theme)
-        .aria_label(SharedString::from(text(cx, "textReview.resize")))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                let current = viewer.review_effective_width(cx);
-                viewer.review.dragging = Some((event.position.x, current));
-                cx.notify();
-            }),
-        )
-        .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, cx| {
-            let step = if event.keystroke.modifiers.shift {
-                REVIEW_KEYBOARD_STEP_LARGE
-            } else {
-                REVIEW_KEYBOARD_STEP
-            };
-            let current = viewer.review_effective_width(cx);
-            let pane_width = viewer.reading_width(cx);
-            let next = match event.keystroke.key.as_str() {
-                // Left widens the right-docked panel; Right narrows it.
-                "left" => Some(clamp_review_width(current + step, pane_width)),
-                "right" => Some(clamp_review_width(current - step, pane_width)),
-                "home" => Some(clamp_review_width(REVIEW_WIDTH_MIN, pane_width)),
-                "end" => Some(clamp_review_width(REVIEW_WIDTH_MAX, pane_width)),
-                _ => None,
-            };
-            if let Some(width) = next {
-                viewer.review.width = Some(width);
-                viewer.sync_review_field_widths(cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
-        }));
+        let reading_w = self.reading_width(cx);
+        let min_w = clamp_review_width(REVIEW_WIDTH_MIN, reading_w);
+        let max_w = clamp_review_width(REVIEW_WIDTH_MAX, reading_w).max(min_w);
+        let default_w = if reading_w > 0.0 {
+            clamp_review_width(((reading_w - ui::Sash::GAP) * 0.5).round(), reading_w)
+        } else {
+            REVIEW_WIDTH_DEFAULT
+        };
+        let entity = cx.entity();
+        let sash = ui::Sash::new(
+            self.review_sash_id(),
+            SharedString::from(text(cx, "textReview.resize")),
+            gpui::Axis::Horizontal,
+            0.0,
+            ui::SashPanel::After,
+            [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+            panel_width,
+            min_w..=max_w,
+            default_w,
+            move |next, change, _, cx| {
+                entity.update(cx, |viewer, cx| {
+                    let next = if change == ui::SashChange::Finished {
+                        next.round()
+                    } else {
+                        next
+                    };
+                    viewer.review.width = Some(next);
+                    viewer.sync_review_field_widths(cx);
+                    cx.notify();
+                });
+            },
+        );
 
         let panel = div()
             .id("text-review")
@@ -2215,13 +2179,7 @@ impl Viewer {
                     .h_full()
                     .min_h_0()
                     .relative()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(REVIEW_SASH_WIDTH))
-                            .h_full()
-                            .bg(theme.chrome),
-                    )
+                    .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
                     .child(panel)
                     .child(sash)
                     .into_any_element(),
@@ -2297,7 +2255,7 @@ pub(super) mod tests {
         ui::{ToastLifetime, ToastTone},
         viewport::tab,
     };
-    use gpui::{Keystroke, Modifiers, MouseMoveEvent, TestAppContext, point};
+    use gpui::{Keystroke, Modifiers, TestAppContext, point};
     use std::fs;
 
     fn sequential_word_map(layout: &Layout) -> crate::ocr::layout::WordMap {
@@ -2364,14 +2322,14 @@ pub(super) mod tests {
         assert_eq!(clamp_review_width(1200.0, 1280.0), REVIEW_WIDTH_MAX);
 
         // Medium pane caps width so the document canvas keeps REVIEW_MIN_VIEWER_WIDTH.
-        let medium_max = 600.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH;
+        let medium_max = 600.0 - REVIEW_MIN_VIEWER_WIDTH - ui::Sash::GAP;
         assert_eq!(clamp_review_width(600.0, 600.0), medium_max);
         assert_eq!(clamp_review_width(300.0, 600.0), 300.0);
 
         // Narrow pane shrinks below 280 so the review panel never clips past the pane.
         let narrow = clamp_review_width(400.0, 360.0);
         assert!(narrow < REVIEW_WIDTH_MIN);
-        assert!(narrow + REVIEW_SASH_WIDTH <= 360.0);
+        assert!(narrow + ui::Sash::GAP <= 360.0);
     }
 
     #[test]
@@ -2597,7 +2555,7 @@ pub(super) mod tests {
                 window.draw(cx).clear(cx);
                 res
             });
-        assert_eq!(initial_w, 637.0);
+        assert_eq!(initial_w, 640.0);
         assert!(
             initial_span_w > initial_single_w * 1.5,
             "col_span=2 cell ({initial_span_w}) should be wider than col_span=1 cell ({initial_single_w})"
@@ -2606,22 +2564,30 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.set_pane(gpui::size(px(900.0), px(800.)));
-                assert_eq!(viewer.review_effective_width(cx), 447.0);
+                assert_eq!(viewer.review_effective_width(cx), 450.0);
             });
         });
 
         // Dragging the left sash leftward widens the right-docked review panel and reflows Fields.
-        let (wider_w, wider_prose_w, wider_span_w) = cx.update(|window, cx| {
-            let res = view.update(cx, |viewer, cx| {
+        cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| {
                 viewer.set_pane(gpui::size(px(1280.0), px(800.)));
-                viewer.review.dragging = Some((px(500.0), viewer.review_effective_width(cx)));
-                let move_event = MouseMoveEvent {
-                    position: point(px(440.0), px(120.0)),
-                    pressed_button: Some(MouseButton::Left),
-                    modifiers: Modifiers::default(),
-                };
-                viewer.move_review_drag(&move_event, cx);
-                viewer.finish_review_drag(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        let sash_id = cx.read(|cx| view.read(cx).review_sash_id());
+        let center = cx
+            .read(|cx| crate::ui::sash::painted_sash(sash_id, cx).unwrap())
+            .line
+            .center();
+        let to = point(center.x - px(60.0), center.y);
+        cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        let (wider_w, wider_prose_w, wider_span_w) = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.read_with(cx, |viewer, cx| {
                 let State::Ready { fields, .. } = &viewer.review.state else {
                     panic!("expected ready review state");
                 };
@@ -2630,11 +2596,9 @@ pub(super) mod tests {
                     fields[0].read(cx).layout_width(),
                     fields[1].read(cx).layout_width(),
                 )
-            });
-            window.draw(cx).clear(cx);
-            res
+            })
         });
-        assert_eq!(wider_w, 697.0);
+        assert_eq!(wider_w, 700.0);
         assert!(wider_prose_w > initial_prose_w + 50.0);
         assert!(wider_span_w > initial_span_w + 30.0);
 
@@ -2654,10 +2618,7 @@ pub(super) mod tests {
             })
         });
         assert!(!stacked_at_700);
-        assert_eq!(
-            clamped_w,
-            700.0 - REVIEW_MIN_VIEWER_WIDTH - REVIEW_SASH_WIDTH
-        );
+        assert_eq!(clamped_w, 700.0 - REVIEW_MIN_VIEWER_WIDTH - ui::Sash::GAP);
         assert!(clamped_prose_w < wider_prose_w);
 
         // Narrowing below Stable's vertical-stack breakpoint stacks below the page at full width.
@@ -2671,7 +2632,7 @@ pub(super) mod tests {
         assert!(stacked_at_500);
         assert_eq!(stacked_w, 500.0);
 
-        // Closing and reopening keeps the user's chosen width (697.0).
+        // Closing and reopening keeps the user's chosen width (700.0).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.set_pane(gpui::size(px(1280.0), px(800.)));
@@ -2679,7 +2640,7 @@ pub(super) mod tests {
                 assert!(!viewer.review_open());
                 viewer.toggle_review(window, cx);
                 assert!(viewer.review_open());
-                assert_eq!(viewer.review_effective_width(cx), 697.0);
+                assert_eq!(viewer.review_effective_width(cx), 700.0);
             });
         });
 

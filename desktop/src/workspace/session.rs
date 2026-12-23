@@ -9,7 +9,7 @@
 //! the drafts and checkpoints durable and the windows come back on the next start.
 mod history;
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 pub use history::{
     clear_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view, recent_entries,
     recent_files, recent_load_failed, remember_view, remove_recent, retry_recent,

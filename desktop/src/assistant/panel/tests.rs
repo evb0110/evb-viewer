@@ -524,12 +524,12 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
 
     // Its edge is dragged out over the document beside it as well as back over the panel.
     let right = visual.update(|window, _| window.viewport_size().width);
-    let edge = |width: f32| gpui::point(right - px(width + SASH_WIDTH * 0.5), px(200.0));
+    let edge = |width: f32| gpui::point(right - px(width + ui::Sash::GAP * 0.5), px(200.0));
     let none = gpui::Modifiers::none();
     for (from, to) in [(400.0, 500.0), (500.0, 350.0)] {
-        visual.simulate_mouse_down(edge(from), MouseButton::Left, none);
-        visual.simulate_mouse_move(edge(to), MouseButton::Left, none);
-        visual.simulate_mouse_up(edge(to), MouseButton::Left, none);
+        visual.simulate_mouse_down(edge(from), gpui::MouseButton::Left, none);
+        visual.simulate_mouse_move(edge(to), gpui::MouseButton::Left, none);
+        visual.simulate_mouse_up(edge(to), gpui::MouseButton::Left, none);
         let saved = visual.update(|_, cx| cx.global::<Settings>().active.assistant_width);
         assert_eq!(saved, f64::from(to));
     }

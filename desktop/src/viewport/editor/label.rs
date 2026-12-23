@@ -7,8 +7,8 @@ use super::{
 use crate::pilot_edit::geometry::{Rect, label_page, marker_point};
 use crate::{
     pilot_edit::{kinds::handles::HANDLES, label_height},
-    ui::{TooltipExt, tokens},
-    viewport::annotations::{Carry, Grip, SELECTION_HANDLE_RADIUS, selection_handle_bounds},
+    ui::{self, TooltipExt, tokens},
+    viewport::annotations::{Carry, Grip},
 };
 use gpui::{
     AnyElement, Bounds, CursorStyle, Focusable, MouseButton, MouseDownEvent, Role, div, point,
@@ -317,66 +317,71 @@ impl Viewer {
         let mut layer = div().absolute().inset_0().child(editor);
         if !self.visual_busy_shown(cx) && bounds.intersects(&pane) {
             let title = settings.strings.text("annotations.moveTextBox").to_owned();
-            let control = |bounds: Bounds<Pixels>, grip: Grip, cursor| {
-                let offset = bounds.origin - pane.origin;
-                div()
-                    .absolute()
-                    .left(offset.x)
-                    .top(offset.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
-                    .bg(gpui::rgba(palette.bg))
-                    .border_1()
-                    .border_color(border)
-                    .cursor(cursor)
+            let border_color: gpui::Hsla = border.into();
+            for (index, (handle, center)) in HANDLES.into_iter().zip(handles).enumerate() {
+                let delta = center - bounds.center();
+                let cursor = ui::handle::resize_cursor(f32::from(delta.x), f32::from(delta.y));
+                layer = layer.child(
+                    ui::handle::element(
+                        ("label-handle", index),
+                        center,
+                        pane.origin,
+                        cursor,
+                        border_color,
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            let held = if grip == Grip::Move {
-                                CursorStyle::ClosedHand
-                            } else {
-                                cursor
-                            };
-                            viewer.start_label_drag(event.position, grip, held, rect);
+                            viewer.start_label_drag(
+                                event.position,
+                                Grip::Resize(handle),
+                                cursor,
+                                rect,
+                            );
                             cx.notify();
                         }),
-                    )
-            };
-            for (handle, center) in HANDLES.into_iter().zip(handles) {
-                let delta = center - bounds.center();
-                let cursor = if delta.x.abs() < px(0.1) {
-                    CursorStyle::ResizeUpDown
-                } else if delta.y.abs() < px(0.1) {
-                    CursorStyle::ResizeLeftRight
-                } else if (delta.x > px(0.)) == (delta.y > px(0.)) {
-                    CursorStyle::ResizeUpLeftDownRight
-                } else {
-                    CursorStyle::ResizeUpRightDownLeft
-                };
-                layer = layer.child(
-                    control(
-                        selection_handle_bounds(center),
-                        Grip::Resize(handle),
-                        cursor,
-                    )
-                    .rounded(px(SELECTION_HANDLE_RADIUS)),
+                    ),
                 );
             }
             let grip = move_grip(handles[1], handles[5], pane);
             self.edit_buttons.push(("label-move", grip));
+            let offset = grip.origin - pane.origin;
             layer = layer.child(
-                control(grip, Grip::Move, CursorStyle::OpenHand)
+                div()
                     .id("label-move")
                     .debug_selector(|| "label-move".into())
                     .role(Role::Button)
                     .aria_label(title.clone())
                     .app_tooltip(title, "")
+                    .absolute()
+                    .left(offset.x)
+                    .top(offset.y)
+                    .w(grip.size.width)
+                    .h(grip.size.height)
+                    .bg(gpui::rgba(palette.bg))
+                    .border_1()
+                    .border_color(border)
+                    .cursor(CursorStyle::OpenHand)
                     .rounded(px(tokens::RADIUS_XS))
                     .flex()
                     .items_center()
                     .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            viewer.start_label_drag(
+                                event.position,
+                                Grip::Move,
+                                CursorStyle::ClosedHand,
+                                rect,
+                            );
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         svg()
                             .path("ph:arrows-out-cardinal")

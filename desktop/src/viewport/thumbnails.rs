@@ -853,7 +853,7 @@ impl Viewer {
             .settle_footer(f32::from(bounds.size.height), previous);
         let max_w = MAX_THUMBNAIL_RASTER_PX.max(self.options.tile);
         let live_bucket_w = raster_width_bucket(preview_w, f64::from(scale_factor)).min(max_w);
-        let resizing = self.sidebar_dragging();
+        let resizing = self.sidebar_dragging(cx);
         let widening = prev_layout_key
             .zip(self.rail.layout_key)
             .is_some_and(|(before, now)| before.preview_quarter_px < now.preview_quarter_px);
@@ -2525,16 +2525,21 @@ mod tests {
             assert_eq!(viewer.rail.wanted_visible[0].page, 40);
             deliver_rail(viewer, usize::MAX);
 
-            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-            sidebar.dragging = Some((px(272.0), 272.0));
-            sidebar.live_width = Some(272.0);
+            let sash_id = viewer.sidebar_sash_id();
+            let win_id = window.window_handle().window_id();
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(272.0), win_id, cx);
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
             assert_eq!(viewer.rail.wanted_visible[0].raster.0, 192, "only pressed");
 
             let mut steps = Vec::new();
             let mut top = current(viewer).top();
             for width in (276..=552).step_by(4) {
-                viewer.tab.sidebar.as_mut().unwrap().live_width = Some(width as f32);
+                crate::ui::Sash::set_dragging_for_test(
+                    sash_id.clone(),
+                    Some(width as f32),
+                    win_id,
+                    cx,
+                );
                 viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
                 assert!(viewer.rail.wanted_overscan.is_empty());
                 let sent = deliver_rail(viewer, usize::MAX);
@@ -2554,18 +2559,22 @@ mod tests {
             assert_eq!(steps, [256, 352, 480]);
 
             // Letting go changes nothing on screen, and narrowing asks for nothing.
-            viewer.finish_sidebar_drag(cx);
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), None, win_id, cx);
             viewer.prepare_rail(bounds_for(552.0), 2.0, cx);
             assert_eq!(viewer.rail.wanted_visible[0].raster.0, 480);
-            let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-            sidebar.dragging = Some((px(552.0), 552.0));
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(552.0), win_id, cx);
             for width in (272..=548).rev().step_by(4) {
-                viewer.tab.sidebar.as_mut().unwrap().live_width = Some(width as f32);
+                crate::ui::Sash::set_dragging_for_test(
+                    sash_id.clone(),
+                    Some(width as f32),
+                    win_id,
+                    cx,
+                );
                 viewer.prepare_rail(bounds_for(width as f32), 2.0, cx);
                 assert_eq!(viewer.rail.wanted_visible[0].raster.0, 480);
             }
             // At rest a picture far too large gives way to one that fits.
-            viewer.finish_sidebar_drag(cx);
+            crate::ui::Sash::set_dragging_for_test(sash_id, None, win_id, cx);
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
             deliver_rail(viewer, usize::MAX);
             for item in viewer.rail.items.iter().filter(|item| item.visible) {
@@ -2591,13 +2600,16 @@ mod tests {
             let bounds_for = |w: f32| Bounds::new(point(px(0.), px(100.)), size(px(w), px(600.)));
             viewer.prepare_rail(bounds_for(272.0), 2.0, cx);
             deliver_rail(viewer, usize::MAX);
-            viewer.tab.sidebar.as_mut().unwrap().dragging = Some((px(272.0), 272.0));
+            let sash_id = viewer.sidebar_sash_id();
+            let win_id = window.window_handle().window_id();
+            crate::ui::Sash::set_dragging_for_test(sash_id.clone(), Some(272.0), win_id, cx);
             viewer.prepare_rail(bounds_for(290.0), 2.0, cx);
             assert_eq!(deliver_rail(viewer, 1)[0].raster.0, 256);
             viewer.prepare_rail(bounds_for(400.0), 2.0, cx);
             let sent = deliver_rail(viewer, usize::MAX);
             assert_eq!(sent.len(), viewer.rail.wanted_visible.len());
             assert!(sent.iter().all(|key| key.raster.0 > 256));
+            crate::ui::Sash::set_dragging_for_test(sash_id, None, win_id, cx);
         });
     }
 

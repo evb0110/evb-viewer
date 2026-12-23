@@ -781,7 +781,7 @@ fn windows_are_named_by_their_active_document(cx: &mut gpui::TestAppContext) {
 }
 
 /// Three synthetic PDFs in one window's pane, the last in front.
-fn three_tabs(
+pub(crate) fn three_tabs(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (WorkspaceHandle, Vec<String>) {
@@ -1785,7 +1785,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     );
     assert!(
         handle
-            .update(&mut view, |w, _, _| w.is_split_dragging_for_test())
+            .update(&mut view, |w, _, cx| w.is_split_dragging_for_test(cx))
             .unwrap(),
         "single click on divider should arm drag"
     );
@@ -1815,7 +1815,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     });
     assert!(
         !handle
-            .update(&mut view, |w, _, _| w.is_split_dragging_for_test())
+            .update(&mut view, |w, _, cx| w.is_split_dragging_for_test(cx))
             .unwrap(),
         "double-click reset must not leave drag active"
     );

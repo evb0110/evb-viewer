@@ -26,8 +26,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, Role, SharedString,
-    Task, Window, div, font, prelude::*, px, rgba, svg,
+    MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, SharedString, Task, Window, div,
+    font, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -52,7 +52,6 @@ const SETTINGS_WIDTH_DEFAULT: f32 = 320.;
 const SETTINGS_WIDTH_MIN: f32 = 240.;
 const SETTINGS_WIDTH_MAX: f32 = 480.;
 const PREVIEW_MIN_WIDTH: f32 = 360.;
-const SASH_WIDTH: f32 = 6.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Side {
@@ -293,21 +292,12 @@ pub(super) enum SettingsTab {
     Page,
 }
 
-/// Which workspace sash is currently being dragged.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum PanelResize {
-    PageList,
-    Settings,
-}
-
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
     /// User-resized widths matching Stable (`useScanCleanupPanelWidths.ts`).
     page_list_width: f32,
     settings_width: f32,
-    /// Active panel sash resize drag: `(which, pointer_start_x, start_width)`.
-    resizing_panel: Option<(PanelResize, f32, f32)>,
     /// Output half highlighted for crop inspection ("Check crop").
     crop_focus: Option<Half>,
     page: u32,
@@ -390,7 +380,6 @@ impl Default for Workspace {
             focus: None,
             page_list_width: PAGE_LIST_DEFAULT,
             settings_width: SETTINGS_WIDTH_DEFAULT,
-            resizing_panel: None,
             crop_focus: None,
             page: 0,
             preview_view_mode: PreviewViewMode::Cleaned,
@@ -555,7 +544,7 @@ impl Viewer {
         }
     }
 
-    pub(super) fn toggle_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scan.open {
             self.close_scan(window, cx);
             return;
@@ -999,26 +988,37 @@ impl Viewer {
         self.pane.width > px(0.0) && self.pane.width < px(NARROW_PANE)
     }
 
-    fn scan_effective_panel_widths(&self) -> (f32, f32) {
+    pub(crate) fn scan_page_list_sash_id(&self) -> gpui::ElementId {
+        ("scan-page-list-sash", self.tab.sash_key.0).into()
+    }
+
+    pub(crate) fn scan_settings_sash_id(&self) -> gpui::ElementId {
+        ("scan-settings-sash", self.tab.sash_key.0).into()
+    }
+
+    pub(crate) fn scan_panel_limits(&self) -> (f32, f32) {
         let ws = f32::from(self.pane.width);
         if ws <= 0.0 {
-            return (
-                self.scan
-                    .page_list_width
-                    .clamp(PAGE_LIST_MIN, PAGE_LIST_MAX),
-                self.scan
-                    .settings_width
-                    .clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX),
-            );
+            return (PAGE_LIST_MAX, SETTINGS_WIDTH_MAX);
         }
-        let settings_max = (ws - (PAGE_LIST_MIN + SASH_WIDTH + PREVIEW_MIN_WIDTH + SASH_WIDTH))
+        let settings_max = (ws
+            - (PAGE_LIST_MIN + ui::Sash::GAP + PREVIEW_MIN_WIDTH + ui::Sash::GAP))
             .clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
         let settings_w = self
             .scan
             .settings_width
             .clamp(SETTINGS_WIDTH_MIN, settings_max);
-        let page_list_max = (ws - settings_w - SASH_WIDTH - PREVIEW_MIN_WIDTH - SASH_WIDTH)
+        let page_list_max = (ws - settings_w - ui::Sash::GAP - PREVIEW_MIN_WIDTH - ui::Sash::GAP)
             .clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
+        (page_list_max, settings_max)
+    }
+
+    pub(crate) fn scan_effective_panel_widths(&self) -> (f32, f32) {
+        let (page_list_max, settings_max) = self.scan_panel_limits();
+        let settings_w = self
+            .scan
+            .settings_width
+            .clamp(SETTINGS_WIDTH_MIN, settings_max);
         let page_list_w = self
             .scan
             .page_list_width
@@ -1690,39 +1690,43 @@ impl Viewer {
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, crop_focus, cx);
 
-        let sash_gap = || div().flex_none().w(px(SASH_WIDTH)).h_full();
-        let make_sash =
-            |id: &'static str, which: PanelResize, at: f32, reach, label_key: &'static str| {
-                ui::Sash {
-                    axis: gpui::Axis::Horizontal,
-                    at,
-                    gap: SASH_WIDTH,
-                    reach,
-                    line: 1.0,
-                    rest: theme.border,
-                    hover: theme.primary,
-                    active: theme.primary,
-                    dragging: self
-                        .scan
-                        .resizing_panel
-                        .is_some_and(|(kind, _, _)| kind == which),
-                }
-                .grip(id)
-                .aria_label(SharedString::from(text(cx, label_key)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        let start_w = match which {
-                            PanelResize::PageList => viewer.scan.page_list_width,
-                            PanelResize::Settings => viewer.scan.settings_width,
-                        };
-                        viewer.scan.resizing_panel =
-                            Some((which, f32::from(event.position.x), start_w));
-                        cx.notify();
-                    }),
-                )
-            };
+        let (page_list_max, settings_max) = self.scan_panel_limits();
+        let entity = cx.entity();
+        let page_list_entity = entity.clone();
+        let page_list_sash = ui::Sash::new(
+            self.scan_page_list_sash_id(),
+            SharedString::from(text(cx, "scanCleanup.pages.resize")),
+            gpui::Axis::Horizontal,
+            page_list_w,
+            ui::SashPanel::Before,
+            [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
+            page_list_w,
+            PAGE_LIST_MIN..=page_list_max,
+            PAGE_LIST_DEFAULT.clamp(PAGE_LIST_MIN, page_list_max),
+            move |next, _, _, cx| {
+                page_list_entity.update(cx, |viewer, cx| {
+                    viewer.scan.page_list_width = next;
+                    cx.notify();
+                });
+            },
+        );
+        let settings_sash = ui::Sash::new(
+            self.scan_settings_sash_id(),
+            SharedString::from(text(cx, "sidebar.resize")),
+            gpui::Axis::Horizontal,
+            f32::from(self.pane.width) - settings_w - ui::Sash::GAP,
+            ui::SashPanel::After,
+            [ui::SashAdjacent::Panel, ui::SashAdjacent::Panel],
+            settings_w,
+            SETTINGS_WIDTH_MIN..=settings_max,
+            SETTINGS_WIDTH_DEFAULT.clamp(SETTINGS_WIDTH_MIN, settings_max),
+            move |next, _, _, cx| {
+                entity.update(cx, |viewer, cx| {
+                    viewer.scan.settings_width = next;
+                    cx.notify();
+                });
+            },
+        );
 
         let body = if self.scan_narrow() {
             div()
@@ -1758,48 +1762,13 @@ impl Viewer {
                 .min_h_0()
                 .overflow_hidden()
                 .child(pages)
-                .child(sash_gap())
+                .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
                 .child(preview)
-                .child(sash_gap())
+                .child(ui::Sash::placeholder(gpui::Axis::Horizontal))
                 .child(rail)
-                .child(make_sash(
-                    "scan-page-list-sash",
-                    PanelResize::PageList,
-                    page_list_w,
-                    [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
-                    "scanCleanup.pages.resize",
-                ))
-                .child(make_sash(
-                    "scan-settings-sash",
-                    PanelResize::Settings,
-                    f32::from(self.pane.width) - settings_w - SASH_WIDTH,
-                    [ui::Sash::BESIDE_SCROLLBAR; 2],
-                    "sidebar.resize",
-                ))
+                .child(page_list_sash)
+                .child(settings_sash)
         };
-        let drag = self.scan.resizing_panel.map(|(which, start_x, start_w)| {
-            ui::follow_drag(
-                gpui::Axis::Horizontal,
-                cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
-                    let dx = f32::from(event.position.x) - start_x;
-                    match which {
-                        PanelResize::PageList => {
-                            viewer.scan.page_list_width =
-                                (start_w + dx).clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
-                        }
-                        PanelResize::Settings => {
-                            viewer.scan.settings_width =
-                                (start_w - dx).clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
-                        }
-                    }
-                    cx.notify();
-                }),
-                cx.listener(|viewer, _: &(), _, cx| {
-                    viewer.scan.resizing_panel = None;
-                    cx.notify();
-                }),
-            )
-        });
         // A pane too short for the narrow arrangement scrolls as a whole.
         let content = div()
             .id("scan-cleanup")
@@ -1818,7 +1787,6 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
-                .children(drag)
                 .child(content)
                 .children(self.scan_menu_layer(cx))
                 .into_any_element(),
