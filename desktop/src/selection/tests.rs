@@ -1769,7 +1769,9 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
         for &p in chunk {
             emit(p, Ok(format!("Page {p}")));
         }
-    });
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(outcome.copied_pages, 2_000);
     assert_eq!(outcome.failed_pages, 0);
     assert!(!outcome.truncated);
@@ -1786,7 +1788,9 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
                 emit(p, Ok(format!("P{p}")));
             }
         }
-    });
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(partial.copied_pages, 1_998);
     assert_eq!(partial.failed_pages, 2);
     assert!(!partial.truncated);
@@ -1796,7 +1800,9 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
         for &p in chunk {
             emit(p, Ok(format!("Page {p} body text")));
         }
-    });
+        Ok(())
+    })
+    .unwrap();
     assert!(truncated.truncated);
     assert!(truncated.text.len() <= 64);
 }
