@@ -394,6 +394,13 @@ impl SharedDocument {
         cx.notify();
     }
 
+    /// Advances the document's byte generation and drops any queued scan run whose admitted basis
+    /// is now stale so its working read lease is released immediately.
+    pub(super) fn advance_generation(&mut self) {
+        self.generation += 1;
+        self.scan.expire_queued_run(self.generation);
+    }
+
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
         // Editing waits while a page operation runs; its result replaces the live state.
@@ -410,8 +417,10 @@ impl SharedDocument {
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
         if self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes()) {
             self.working = edits.working().map(std::sync::Arc::new);
-            self.generation += 1;
-            self.moved(edits.moved(), edits.moved_checkpoint());
+            self.advance_generation();
+            if !edits.same_page_order() {
+                self.moved(edits.moved(), edits.moved_checkpoint());
+            }
         }
         self.edits = Some(edits);
         self.persist_drafts(cx);
@@ -693,14 +702,14 @@ impl SharedDocument {
         let changed_bytes = result.is_ok() || (working.is_some() && !same_working);
         self.working = working.map(std::sync::Arc::new);
         self.requires_save_as = edits.needs_save_as();
-        if result.is_ok() {
+        if let Ok(saved) = &result {
             self.grant = None;
-            if save_as {
+            if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 session::opened_file(&self.destination, cx);
             }
         }
         if changed_bytes {
-            self.generation += 1;
+            self.advance_generation();
         }
         self.drafts.stored = None;
         self.persist_drafts(cx);
@@ -725,6 +734,10 @@ impl SharedDocument {
             ),
             crate::pilot_edit::Saved::Unacknowledged => {
                 "Saved. Recording the save failed; it is checked again on the next start."
+                    .to_owned()
+            }
+            crate::pilot_edit::Saved::Unadopted => {
+                "Saved the copy, but could not switch this tab to it; this tab still uses the original file."
                     .to_owned()
             }
         })

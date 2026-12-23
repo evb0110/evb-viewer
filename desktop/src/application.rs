@@ -150,16 +150,22 @@ impl<G, T> Queue<G, T> {
 
     #[cfg(test)]
     fn enqueue(&mut self, paths: Vec<PathBuf>) -> Result<u64, usize> {
-        self.enqueue_with(paths, None)
+        self.enqueue_with(paths, None, false)
     }
 
     fn enqueue_with(
         &mut self,
         paths: Vec<PathBuf>,
         target: Option<OpenTarget>,
+        new_tab: bool,
     ) -> Result<u64, usize> {
         let mut paths = distinct(paths);
-        paths.retain(|path| !self.items.iter().any(|p| p.path == *path));
+        paths.retain(|path| {
+            !self
+                .items
+                .iter()
+                .any(|p| p.path == *path && p.target == target && p.new_tab == new_tab)
+        });
         let attempted = self.items.len() + paths.len();
         if attempted > MAX_FILES {
             return Err(attempted);
@@ -171,7 +177,7 @@ impl<G, T> Queue<G, T> {
                 path,
                 started: false,
                 skippable: false,
-                new_tab: false,
+                new_tab,
                 target: target.clone(),
                 grant: None,
                 result: None,
@@ -309,18 +315,28 @@ fn report_limit(attempted: usize, cx: &mut App) {
     session::with_front_window(cx, move |cx| session::add_notice(text, cx));
 }
 
+#[cfg(test)]
+pub(crate) fn queued_requests_for_test(cx: &App) -> Vec<(PathBuf, bool, Option<OpenTarget>)> {
+    let queue = &cx.global::<Workspace>().queue;
+    assert!(
+        queue.items.iter().all(|request| !request.started),
+        "a queue-only workspace test started a filesystem probe"
+    );
+    queue
+        .items
+        .iter()
+        .map(|item| (item.path.clone(), item.new_tab, item.target.clone()))
+        .collect()
+}
+
 /// Opens `path` in a tab of its own, which appears only once there is a document for it: a file that
 /// cannot open leaves the tabs as they are.
 pub fn submit_in_new_tab(path: PathBuf, cx: &mut App) {
-    submit(vec![path.clone()], cx);
-    let items = &mut cx.global_mut::<Workspace>().queue.items;
-    if let Some(request) = items.iter_mut().find(|request| request.path == path) {
-        request.new_tab = true;
-    }
+    submit_with(vec![path], None, true, cx);
 }
 
 pub fn submit(paths: Vec<PathBuf>, cx: &mut App) {
-    submit_with(paths, None, cx);
+    submit_with(paths, None, false, cx);
 }
 
 /// Submits files to open inside a specific window and pane, preserving the destination even if
@@ -329,10 +345,10 @@ pub(crate) fn submit_in_pane(paths: Vec<PathBuf>, target: OpenTarget, cx: &mut A
     if paths.is_empty() {
         return;
     }
-    submit_with(paths, Some(target), cx);
+    submit_with(paths, Some(target), false, cx);
 }
 
-fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, cx: &mut App) {
+fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, cx: &mut App) {
     if paths.is_empty() {
         session::reopen(cx);
         return;
@@ -344,7 +360,7 @@ fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, cx: &mut App) {
     let last = match cx
         .global_mut::<Workspace>()
         .queue
-        .enqueue_with(paths, target)
+        .enqueue_with(paths, target, new_tab)
     {
         Ok(last) => last,
         Err(attempted) => {
@@ -501,12 +517,21 @@ fn pump(cx: &mut App) {
                     session::open_prepared_in(path, new_tab, target, cx)
                 }
                 Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
-                Err(error) => session::show_error_in(
-                    open_error_key(&error.code, Some(&path)),
-                    Some(path),
-                    target,
-                    cx,
-                ),
+                Err(error) => {
+                    crate::app_log::error(&format!(
+                        "cannot open {}: [{}] {}",
+                        path.display(),
+                        error.code,
+                        error.message
+                    ));
+                    session::show_error_with_reason(
+                        open_error_key(&error.code, Some(&path)),
+                        Some(path),
+                        Some(format!("[{}] {}", error.code, error.message)),
+                        target,
+                        cx,
+                    )
+                }
             });
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().presenting = false;
@@ -564,6 +589,7 @@ pub fn run(
             return Ok(());
         };
         let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
+        crate::app_log::init_default();
         profile = Some(dir);
         owner = Some(instance);
     }
@@ -638,7 +664,7 @@ pub fn run(
             presenting: true,
         });
         cx.on_window_closed(move |cx, _| {
-            if cx.windows().is_empty() {
+            if cx.windows().is_empty() && !session::quit_ended(cx) {
                 if should_quit_when_last_window_closes(diagnostic, session::is_quitting(cx)) {
                     shutdown::quit(cx);
                 } else {

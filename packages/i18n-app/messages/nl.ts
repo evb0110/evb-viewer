@@ -1501,6 +1501,7 @@ export default {
         about: 'Over EVB Viewer',
         acknowledgements: 'Dankbetuigingen',
         taskManager: 'Taakbeheer',
+        showLog: 'Logboek tonen',
         export: 'Exporteren',
     },
     dialogs: {

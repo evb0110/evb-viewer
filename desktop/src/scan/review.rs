@@ -88,10 +88,14 @@ pub enum RunEnd {
 pub struct QueuedRun {
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
-    pub generation: u64,
     /// Frozen settings snapshot captured when Run was requested.
     pub options: Options,
-    pub page_boxes: Arc<[crate::layout::PageBox]>,
+    /// Admitted document basis and read lease captured when Run was requested.
+    pub basis: Basis,
+    pub lease: crate::pilot_edit::OcrBasis,
+    /// Frozen annotation and metadata edits captured when Run was requested.
+    pub output_edits: crate::pilot_edit::OutputEdits,
+    pub edits: crate::pilot_edit::PilotEdit,
 }
 
 /// Sparse diff recorded for one undoable edit (PR-S06): replaying it touches only the document
@@ -459,7 +463,7 @@ impl Review {
     pub fn detection_options(&self, generation: u64) -> &Options {
         self.queued_run
             .as_ref()
-            .filter(|queued| queued.generation == generation)
+            .filter(|queued| queued.basis.generation == generation)
             .map_or(&self.options, |queued| &queued.options)
     }
 
@@ -492,6 +496,7 @@ impl Review {
     /// Starts tracking a detection of `basis` for the target choices; a running one is stopped.
     pub fn begin(&mut self, basis: Basis, total: u32) -> &Detecting {
         self.stop();
+        self.expire_queued_run(basis.generation);
         self.serial += 1;
         self.ended = None;
         let detection = self
@@ -623,6 +628,21 @@ impl Review {
 
     pub fn cancel_queued_run(&mut self) -> bool {
         self.queued_run.take().is_some()
+    }
+
+    /// Drops a queued cleanup whose admitted bytes were superseded by a newer generation,
+    /// releasing its read lease immediately and recording the changed-source refusal.
+    pub fn expire_queued_run(&mut self, generation: u64) -> bool {
+        if self
+            .queued_run
+            .as_ref()
+            .is_some_and(|queued| queued.basis.generation != generation)
+        {
+            self.queued_run = None;
+            self.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+            return true;
+        }
+        false
     }
 
     /// Acknowledges `page`'s current measured matched-size outlier(s) ("Keep this size").

@@ -332,14 +332,28 @@ pub(crate) struct EstimateKey {
     path: PathBuf,
     revision: String,
     page_count: u32,
+    components: Vec<(String, PathBuf, String)>,
 }
 
 impl EstimateKey {
     fn from_source(source: &Source, page_count: u32) -> Self {
+        let components = source
+            .components
+            .as_deref()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|(component, fact)| {
+                        (component.name.clone(), component.path.clone(), fact.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             path: source.grant.path.clone(),
             revision: source.grant.fact(),
             page_count,
+            components,
         }
     }
 }
@@ -354,6 +368,7 @@ struct CacheEntry {
 struct InFlightState {
     result: Option<Result<Vec<SizeEstimate>, Error>>,
     waiters: usize,
+    stopping: bool,
     stop: Stop,
 }
 
@@ -386,8 +401,25 @@ impl EstimateStore {
         }
     }
 
+    fn leave_in_flight(store_mutex: &Mutex<Self>, key: &EstimateKey, entry: &Arc<InFlightEntry>) {
+        let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.waiters = state.waiters.saturating_sub(1);
+        if state.waiters == 0 && state.result.is_none() {
+            state.stopping = true;
+            state.stop.stop();
+            if guard
+                .in_flight
+                .get(key)
+                .is_some_and(|current| Arc::ptr_eq(current, entry))
+            {
+                guard.in_flight.remove(key);
+            }
+        }
+    }
+
     fn get_or_compute<F>(
-        store_mutex: &Mutex<Self>,
+        store_mutex: &Arc<Mutex<Self>>,
         key: EstimateKey,
         stop: &Stop,
         now: Instant,
@@ -396,103 +428,134 @@ impl EstimateStore {
     where
         F: FnOnce(&Stop) -> Result<Vec<SizeEstimate>, Error>,
     {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         if stop.stopped() {
             return Err(Error::new("cancelled", "DjVu estimate cancelled"));
         }
-        let existing = {
+        enum Admission {
+            Hit(Vec<SizeEstimate>),
+            Join(Arc<InFlightEntry>),
+            Lead(Arc<InFlightEntry>),
+        }
+        let admission = {
             let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
             guard.prune(now);
             if let Some(entry) = guard.cache.get_mut(&key) {
                 entry.accessed_at = now;
-                return Ok(entry.estimates.clone());
-            }
-            if let Some(in_flight) = guard.in_flight.get(&key).cloned() {
-                let mut state = in_flight
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                state.waiters += 1;
-                Some(in_flight.clone())
+                Admission::Hit(entry.estimates.clone())
             } else {
-                let entry = Arc::new(InFlightEntry {
-                    state: Mutex::new(InFlightState {
-                        result: None,
-                        waiters: 1,
-                        stop: Stop::default(),
-                    }),
-                    ready: Condvar::new(),
+                let joinable = guard.in_flight.get(&key).cloned().and_then(|in_flight| {
+                    let mut state = in_flight
+                        .state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if !state.stopping && state.result.is_none() {
+                        state.waiters += 1;
+                        Some(in_flight.clone())
+                    } else {
+                        None
+                    }
                 });
-                guard.in_flight.insert(key.clone(), entry);
-                None
+                if let Some(in_flight) = joinable {
+                    Admission::Join(in_flight)
+                } else {
+                    let entry = Arc::new(InFlightEntry {
+                        state: Mutex::new(InFlightState {
+                            result: None,
+                            waiters: 1,
+                            stopping: false,
+                            stop: Stop::default(),
+                        }),
+                        ready: Condvar::new(),
+                    });
+                    guard.in_flight.insert(key.clone(), entry.clone());
+                    Admission::Lead(entry)
+                }
             }
         };
 
-        if let Some(in_flight) = existing {
-            return Self::wait_in_flight(in_flight, stop);
-        }
-
-        let entry = {
-            let guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.in_flight.get(&key).cloned()
-        };
-        let Some(entry) = entry else {
-            return Err(Error::new("cancelled", "DjVu estimate missing"));
+        let entry = match admission {
+            Admission::Hit(estimates) => return Ok(estimates),
+            Admission::Join(in_flight) => {
+                return Self::wait_in_flight(store_mutex, &key, in_flight, stop);
+            }
+            Admission::Lead(entry) => entry,
         };
         let shared_stop = {
             let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.stop.clone()
         };
 
-        // Link this caller's stop to the shared stop only when no other waiter remains.
-        let watcher_stop = shared_stop.clone();
+        // Link this caller's stop to the shared stop only when no other waiter remains,
+        // and detach the stopping entry under the store lock so fresh callers never join it.
         let caller_stop = stop.clone();
+        let watcher_store = store_mutex.clone();
+        let watcher_key = key.clone();
         let watcher_entry = entry.clone();
-        let watcher_done = Arc::new(Mutex::new(false));
+        let leader_left = Arc::new(AtomicBool::new(false));
+        let watcher_left = leader_left.clone();
+        let watcher_done = Arc::new((Mutex::new(false), Condvar::new()));
         let watcher_done_bg = watcher_done.clone();
-        let _watcher = std::thread::Builder::new()
+        let watcher = std::thread::Builder::new()
             .name("djvu-estimate-cancel".into())
             .spawn(move || {
-                while !*watcher_done_bg
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                {
+                let (done_lock, done_cv) = &*watcher_done_bg;
+                let mut done = done_lock.lock().unwrap_or_else(PoisonError::into_inner);
+                while !*done {
                     if caller_stop.stopped() {
-                        let state = watcher_entry
-                            .state
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        if state.waiters <= 1 && state.result.is_none() {
-                            watcher_stop.stop();
+                        drop(done);
+                        if watcher_left
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            Self::leave_in_flight(&watcher_store, &watcher_key, &watcher_entry);
                         }
-                        break;
+                        return;
                     }
-                    std::thread::sleep(Duration::from_millis(25));
+                    let (next, _) = done_cv
+                        .wait_timeout(done, Duration::from_millis(25))
+                        .unwrap_or_else(PoisonError::into_inner);
+                    done = next;
                 }
             });
 
         let result = compute(&shared_stop);
-        *watcher_done.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        {
+            let (done_lock, done_cv) = &*watcher_done;
+            *done_lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            done_cv.notify_all();
+        }
+        if let Ok(handle) = watcher {
+            let _ = handle.join();
+        }
 
         {
             let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Ok(ref estimates) = result {
-                let finished_at = Instant::now().max(now);
-                guard.cache.insert(
-                    key.clone(),
-                    CacheEntry {
-                        estimates: estimates.clone(),
-                        cached_at: finished_at,
-                        accessed_at: finished_at,
-                    },
-                );
-                guard.prune(finished_at);
-            }
-            guard.in_flight.remove(&key);
-        }
-        {
             let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let is_current = guard
+                .in_flight
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, &entry));
+            if is_current && !state.stopping {
+                if let Ok(ref estimates) = result {
+                    let finished_at = Instant::now().max(now);
+                    guard.cache.insert(
+                        key.clone(),
+                        CacheEntry {
+                            estimates: estimates.clone(),
+                            cached_at: finished_at,
+                            accessed_at: finished_at,
+                        },
+                    );
+                    guard.prune(finished_at);
+                }
+                guard.in_flight.remove(&key);
+            }
             state.result = Some(result.clone());
-            state.waiters = state.waiters.saturating_sub(1);
+            if !leader_left.swap(true, Ordering::SeqCst) {
+                state.waiters = state.waiters.saturating_sub(1);
+            }
             entry.ready.notify_all();
         }
         if stop.stopped() {
@@ -501,7 +564,12 @@ impl EstimateStore {
         result
     }
 
-    fn wait_in_flight(entry: Arc<InFlightEntry>, stop: &Stop) -> Result<Vec<SizeEstimate>, Error> {
+    fn wait_in_flight(
+        store_mutex: &Mutex<Self>,
+        key: &EstimateKey,
+        entry: Arc<InFlightEntry>,
+        stop: &Stop,
+    ) -> Result<Vec<SizeEstimate>, Error> {
         let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if let Some(result) = state.result.clone() {
@@ -513,10 +581,8 @@ impl EstimateStore {
                 };
             }
             if stop.stopped() {
-                state.waiters = state.waiters.saturating_sub(1);
-                if state.waiters == 0 {
-                    state.stop.stop();
-                }
+                drop(state);
+                Self::leave_in_flight(store_mutex, key, &entry);
                 return Err(Error::new("cancelled", "DjVu estimate cancelled"));
             }
             let (next_state, _) = entry
@@ -528,9 +594,9 @@ impl EstimateStore {
     }
 }
 
-fn global_store() -> &'static Mutex<EstimateStore> {
-    static STORE: OnceLock<Mutex<EstimateStore>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(EstimateStore::default()))
+fn global_store() -> &'static Arc<Mutex<EstimateStore>> {
+    static STORE: OnceLock<Arc<Mutex<EstimateStore>>> = OnceLock::new();
+    STORE.get_or_init(|| Arc::new(Mutex::new(EstimateStore::default())))
 }
 
 /// Lazily estimates direct-raster PDF sizes for subsamples `[1, 2, 4]`,
@@ -757,6 +823,7 @@ mod tests {
             path: PathBuf::from("/tmp/book.djvu"),
             revision: "rev-1".into(),
             page_count: 10,
+            components: Vec::new(),
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let sample = vec![SizeEstimate {
@@ -826,6 +893,7 @@ mod tests {
                 path: PathBuf::from(format!("/tmp/doc-{i}.djvu")),
                 revision: "r".into(),
                 page_count: 5,
+                components: Vec::new(),
             };
             EstimateStore::get_or_compute(
                 &store,
@@ -840,6 +908,398 @@ mod tests {
             store.lock().unwrap().cache.len(),
             ESTIMATE_CACHE_MAX_ENTRIES
         );
+    }
+
+    #[test]
+    fn reopening_before_old_exit_never_joins_stopping_estimate_and_preserves_siblings() {
+        use std::sync::{Arc, Barrier, Condvar, Mutex, atomic::AtomicBool};
+
+        let store = Arc::new(Mutex::new(EstimateStore::default()));
+        let key = EstimateKey {
+            path: PathBuf::from("/tmp/reopen.djvu"),
+            revision: "rev-1".into(),
+            page_count: 10,
+            components: Vec::new(),
+        };
+        let fresh_sample = vec![SizeEstimate {
+            subsample: 1,
+            resulting_dpi: 300,
+            estimated_bytes: 2_222_222,
+            bytes_per_page: 222_222.2,
+        }];
+        let stale_sample = vec![SizeEstimate {
+            subsample: 1,
+            resulting_dpi: 300,
+            estimated_bytes: 1_111_111,
+            bytes_per_page: 111_111.1,
+        }];
+
+        // 1. Reopen before old exit: old attempt observes stop but stays blocked until released.
+        let entered1 = Arc::new(Barrier::new(2));
+        let observed_stop1 = Arc::new((Mutex::new(false), Condvar::new()));
+        let release1 = Arc::new((Mutex::new(false), Condvar::new()));
+        let permit1_held = Arc::new(AtomicBool::new(false));
+        let stop1 = Stop::default();
+
+        let t1 = {
+            let store = store.clone();
+            let key = key.clone();
+            let stop1 = stop1.clone();
+            let entered1 = entered1.clone();
+            let observed_stop1 = observed_stop1.clone();
+            let release1 = release1.clone();
+            let permit1_held = permit1_held.clone();
+            let stale_sample = stale_sample.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, key, &stop1, Instant::now(), |shared| {
+                    permit1_held.store(true, Ordering::SeqCst);
+                    entered1.wait();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while !shared.stopped() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    {
+                        let (lock, cv) = &*observed_stop1;
+                        *lock.lock().unwrap() = shared.stopped();
+                        cv.notify_all();
+                    }
+                    let (lock, cv) = &*release1;
+                    let guard = lock.lock().unwrap();
+                    let _ = cv
+                        .wait_timeout_while(guard, Duration::from_millis(500), |ready| !*ready)
+                        .unwrap();
+                    permit1_held.store(false, Ordering::SeqCst);
+                    // Even if the old worker produces a late result, it must not poison cache
+                    // or remove the replacement in-flight entry.
+                    Ok(stale_sample)
+                })
+            })
+        };
+
+        entered1.wait();
+        stop1.stop();
+        {
+            let (lock, cv) = &*observed_stop1;
+            let guard = lock.lock().unwrap();
+            let (guard, _) = cv
+                .wait_timeout_while(guard, Duration::from_secs(2), |seen| !*seen)
+                .unwrap();
+            assert!(*guard, "last-waiter cancel must stop the old attempt");
+        }
+        // Old worker still holds its permit while blocked.
+        assert!(permit1_held.load(Ordering::SeqCst));
+
+        // Reopen while old worker has NOT exited yet: must start a fresh attempt (caller 2),
+        // and a concurrent caller 3 must still coalesce with caller 2 even after old exits.
+        let entered2 = Arc::new(Barrier::new(2));
+        let release2 = Arc::new((Mutex::new(false), Condvar::new()));
+        let compute2_calls = Arc::new(AtomicUsize::new(0));
+
+        let t2 = {
+            let store = store.clone();
+            let key = key.clone();
+            let entered2 = entered2.clone();
+            let release2 = release2.clone();
+            let compute2_calls = compute2_calls.clone();
+            let fresh_sample = fresh_sample.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(
+                    &store,
+                    key,
+                    &Stop::default(),
+                    Instant::now(),
+                    |shared| {
+                        compute2_calls.fetch_add(1, Ordering::SeqCst);
+                        assert!(
+                            !shared.stopped(),
+                            "fresh attempt must not inherit the old stop"
+                        );
+                        entered2.wait();
+                        let (lock, cv) = &*release2;
+                        let guard = lock.lock().unwrap();
+                        let _ = cv
+                            .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+                            .unwrap();
+                        Ok(fresh_sample)
+                    },
+                )
+            })
+        };
+
+        // Wait until caller 2 has definitely entered its own compute (not joined old).
+        let t2_entered = {
+            let entered2 = entered2.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                entered2.wait();
+                let _ = tx.send(());
+            });
+            rx.recv_timeout(Duration::from_millis(600)).is_ok()
+        };
+        assert!(
+            t2_entered,
+            "fresh caller must start a new compute rather than joining a stopping attempt"
+        );
+
+        // Now let old attempt exit while caller 2 is still running.
+        {
+            let (lock, cv) = &*release1;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        assert!(
+            t1.join().unwrap().is_err(),
+            "cancelled caller 1 must observe cancellation"
+        );
+        assert!(
+            !permit1_held.load(Ordering::SeqCst),
+            "old permit is released only once old compute exits"
+        );
+
+        // Caller 3 arriving after old exit must coalesce with running caller 2, not start #3.
+        let t3 = {
+            let store = store.clone();
+            let key = key.clone();
+            let compute2_calls = compute2_calls.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, key, &Stop::default(), Instant::now(), |_| {
+                    compute2_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![])
+                })
+            })
+        };
+        std::thread::sleep(Duration::from_millis(30));
+        {
+            let (lock, cv) = &*release2;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        assert_eq!(t2.join().unwrap().unwrap(), fresh_sample);
+        assert_eq!(t3.join().unwrap().unwrap(), fresh_sample);
+        assert_eq!(
+            compute2_calls.load(Ordering::SeqCst),
+            1,
+            "old exit must not evict replacement in-flight entry"
+        );
+
+        // Cache must hold caller 2's fresh sample, not caller 1's stale sample.
+        let cached = EstimateStore::get_or_compute(
+            &store,
+            key.clone(),
+            &Stop::default(),
+            Instant::now(),
+            |_| panic!("cache should already hold caller 2's fresh estimate"),
+        )
+        .unwrap();
+        assert_eq!(cached, fresh_sample);
+
+        // 2. Surviving sibling: cancelling the leader does not disturb a waiting sibling,
+        // and cancelling the sibling afterward stops the shared work.
+        let key_sib = EstimateKey {
+            path: PathBuf::from("/tmp/sibling.djvu"),
+            revision: "rev-2".into(),
+            page_count: 5,
+            components: Vec::new(),
+        };
+        let entered_sib = Arc::new(Barrier::new(2));
+        let release_sib = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop_leader = Stop::default();
+        let saw_stop = Arc::new(AtomicBool::new(false));
+
+        let t_lead = {
+            let store = store.clone();
+            let key = key_sib.clone();
+            let stop_leader = stop_leader.clone();
+            let entered_sib = entered_sib.clone();
+            let release_sib = release_sib.clone();
+            let saw_stop = saw_stop.clone();
+            let fresh_sample = fresh_sample.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, key, &stop_leader, Instant::now(), |shared| {
+                    entered_sib.wait();
+                    let (lock, cv) = &*release_sib;
+                    let guard = lock.lock().unwrap();
+                    let _ = cv
+                        .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+                        .unwrap();
+                    saw_stop.store(shared.stopped(), Ordering::SeqCst);
+                    Ok(fresh_sample)
+                })
+            })
+        };
+        entered_sib.wait();
+        let t_follow = {
+            let store = store.clone();
+            let key = key_sib.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, key, &Stop::default(), Instant::now(), |_| {
+                    panic!("sibling must join leader")
+                })
+            })
+        };
+        // Wait until follower has joined the in-flight entry.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let waiters = store
+                .lock()
+                .unwrap()
+                .in_flight
+                .get(&key_sib)
+                .map(|e| e.state.lock().unwrap().waiters)
+                .unwrap_or(0);
+            if waiters >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Cancel leader while follower survives.
+        stop_leader.stop();
+        std::thread::sleep(Duration::from_millis(60));
+        {
+            let (lock, cv) = &*release_sib;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        assert!(t_lead.join().unwrap().is_err());
+        assert_eq!(t_follow.join().unwrap().unwrap(), fresh_sample);
+        assert!(
+            !saw_stop.load(Ordering::SeqCst),
+            "surviving sibling must not be disturbed when leader cancels"
+        );
+    }
+
+    #[test]
+    fn estimate_key_tracks_indirect_djvu_components_and_separates_cache_and_in_flight() {
+        use crate::engine::ComponentGrant;
+        use std::sync::{Arc, Barrier, Mutex};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let index = root.join("index.djvu");
+        std::fs::write(&index, b"index").unwrap();
+        let base = crate::output::tests::local_source(&root, index);
+        let p1 = root.join("low-dpi.djvu");
+        let p2 = root.join("high-dpi.djvu");
+
+        let make_source = |fact_p1: &str| {
+            let mut source = Source {
+                grant: base.grant.clone(),
+                destination: base.destination.clone(),
+                lease: None,
+                edits: None,
+                components: Some(Arc::from([
+                    (
+                        ComponentGrant {
+                            name: "low-dpi.djvu".into(),
+                            path: p1.clone(),
+                        },
+                        fact_p1.to_owned(),
+                    ),
+                    (
+                        ComponentGrant {
+                            name: "high-dpi.djvu".into(),
+                            path: p2.clone(),
+                        },
+                        "fact-p2-v1".to_owned(),
+                    ),
+                ])),
+                total: 2,
+                owner: base.owner,
+                store: base.store.clone(),
+            };
+            let _ = &mut source;
+            source
+        };
+
+        let key_v1 = EstimateKey::from_source(&make_source("fact-p1-v1"), 2);
+        let key_v1_same = EstimateKey::from_source(&make_source("fact-p1-v1"), 2);
+        let key_v2 = EstimateKey::from_source(&make_source("fact-p1-v2"), 2);
+        assert_eq!(key_v1, key_v1_same);
+        assert_ne!(
+            key_v1, key_v2,
+            "changed sidecar component fact must produce a distinct estimate key"
+        );
+
+        let store = Arc::new(Mutex::new(EstimateStore::default()));
+        let est_v1 = vec![SizeEstimate {
+            subsample: 1,
+            resulting_dpi: 300,
+            estimated_bytes: 100_000,
+            bytes_per_page: 50_000.0,
+        }];
+        let est_v2 = vec![SizeEstimate {
+            subsample: 1,
+            resulting_dpi: 300,
+            estimated_bytes: 900_000,
+            bytes_per_page: 450_000.0,
+        }];
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // Same primary and component facts hit cache; changed sidecar fact misses and recomputes.
+        let got_v1 = EstimateStore::get_or_compute(
+            &store,
+            key_v1.clone(),
+            &Stop::default(),
+            Instant::now(),
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(est_v1.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(got_v1, est_v1);
+        let hit_v1 = EstimateStore::get_or_compute(
+            &store,
+            key_v1_same,
+            &Stop::default(),
+            Instant::now(),
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![])
+            },
+        )
+        .unwrap();
+        assert_eq!(hit_v1, est_v1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let got_v2 =
+            EstimateStore::get_or_compute(&store, key_v2, &Stop::default(), Instant::now(), |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(est_v2.clone())
+            })
+            .unwrap();
+        assert_eq!(got_v2, est_v2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Concurrent distinct component facts must not coalesce in flight.
+        let concurrent_store = Arc::new(Mutex::new(EstimateStore::default()));
+        let both_running = Arc::new(Barrier::new(2));
+        let k_a = EstimateKey::from_source(&make_source("fact-concurrent-a"), 2);
+        let k_b = EstimateKey::from_source(&make_source("fact-concurrent-b"), 2);
+        let t_a = {
+            let store = concurrent_store.clone();
+            let barrier = both_running.clone();
+            let est = est_v1.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, k_a, &Stop::default(), Instant::now(), |_| {
+                    barrier.wait();
+                    Ok(est)
+                })
+            })
+        };
+        let t_b = {
+            let store = concurrent_store.clone();
+            let barrier = both_running.clone();
+            let est = est_v2.clone();
+            std::thread::spawn(move || {
+                EstimateStore::get_or_compute(&store, k_b, &Stop::default(), Instant::now(), |_| {
+                    barrier.wait();
+                    Ok(est)
+                })
+            })
+        };
+        assert_eq!(t_a.join().unwrap().unwrap(), est_v1);
+        assert_eq!(t_b.join().unwrap().unwrap(), est_v2);
     }
 
     #[test]

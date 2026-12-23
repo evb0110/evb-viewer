@@ -18,7 +18,7 @@ use super::registry;
 use crate::store::{fsio, replace};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -142,6 +142,8 @@ struct Inner {
     /// Identity of each file whose bytes were last hashed equal to its pin.
     verified: HashMap<PathBuf, Identity>,
     tasks: HashMap<&'static str, Arc<Mutex<Task>>>,
+    /// Model codes currently replacing and verifying their installed file.
+    publishing: HashSet<&'static str>,
     active: usize,
 }
 
@@ -278,8 +280,11 @@ impl Models {
     fn join(&self, code: &'static str) -> Arc<Mutex<Task>> {
         let mut inner = self.shared.lock();
         if let Some(task) = inner.tasks.get(code) {
-            lock(task).waiters += 1;
-            return task.clone();
+            let mut guard = lock(task);
+            if !guard.abort.load(Ordering::SeqCst) && guard.result.is_none() {
+                guard.waiters += 1;
+                return task.clone();
+            }
         }
         let task = Arc::new(Mutex::new(Task {
             waiters: 1,
@@ -294,8 +299,8 @@ impl Models {
         thread::spawn(move || {
             let abort = lock(&running).abort.clone();
             let result = shared.provide(code, &abort, &running);
-            lock(&running).result = Some(result);
             let mut inner = shared.lock();
+            lock(&running).result = Some(result);
             if inner
                 .tasks
                 .get(code)
@@ -462,17 +467,24 @@ impl Shared {
     }
 
     fn leave(&self, code: &str, task: &Arc<Mutex<Task>>) {
-        let mut task = lock(task);
-        task.waiters = task.waiters.saturating_sub(1);
-        if task.waiters == 0 && task.result.is_none() {
-            task.abort.store(true, Ordering::SeqCst);
-            drop(task);
-            let mut inner = self.lock();
-            // A later caller starts afresh rather than joining a download that is ending.
-            if inner.tasks.get(code).is_some_and(|t| lock(t).waiters == 0) {
+        // Lock registry before task to serialize last-waiter detach with `join`.
+        let mut inner = self.lock();
+        let mut guard = lock(task);
+        guard.waiters = guard.waiters.saturating_sub(1);
+        let stopping = guard.waiters == 0 && guard.result.is_none();
+        if stopping {
+            guard.abort.store(true, Ordering::SeqCst);
+            if inner
+                .tasks
+                .get(code)
+                .is_some_and(|current| Arc::ptr_eq(current, task))
+            {
                 inner.tasks.remove(code);
             }
-            drop(inner);
+        }
+        drop(guard);
+        drop(inner);
+        if stopping {
             self.changed.notify_all();
         }
     }
@@ -513,6 +525,14 @@ impl Shared {
         abort: &AtomicBool,
         task: &Mutex<Task>,
     ) -> Result<(), ModelError> {
+        struct PermitGuard<'a>(&'a Shared);
+        impl Drop for PermitGuard<'_> {
+            fn drop(&mut self) {
+                self.0.lock().active -= 1;
+                self.0.changed.notify_all();
+            }
+        }
+
         let Some(pin) = (self.pin)(code) else {
             return Err(ModelError::new(code, "UNKNOWN_MODEL", false));
         };
@@ -522,9 +542,9 @@ impl Shared {
             return Ok(());
         }
         self.acquire(code, abort)?;
+        let _permit = PermitGuard(self);
         let result = self.download(code, &pin, abort, task);
-        self.lock().active -= 1;
-        self.changed.notify_all();
+        drop(_permit);
         if aborted() {
             return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
         }
@@ -662,15 +682,48 @@ impl Shared {
         let result = self
             .fetch(code, pin, abort, received, &temp)
             .and_then(|()| {
+                struct PublishGuard<'a> {
+                    shared: &'a Shared,
+                    code: &'static str,
+                }
+                impl Drop for PublishGuard<'_> {
+                    fn drop(&mut self) {
+                        self.shared.lock().publishing.remove(self.code);
+                        self.shared.changed.notify_all();
+                    }
+                }
+
+                // Serialize same-model replacement and verification so overlapping
+                // downloads cannot invalidate each other's post-replace identity check.
+                let mut inner = self.lock();
+                while inner.publishing.contains(code) {
+                    if abort.load(Ordering::SeqCst) {
+                        return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
+                    }
+                    inner = self
+                        .changed
+                        .wait_timeout(inner, POLL)
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .0;
+                }
                 if abort.load(Ordering::SeqCst) {
                     return Err(ModelError::new(code, "DOWNLOAD_ABORTED", false));
                 }
+                inner.publishing.insert(code);
+                drop(inner);
+                let _publish = PublishGuard { shared: self, code };
+
                 if !valid_traineddata(&temp) {
                     return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
                 }
                 // A model is a cache, not a document: no durability barrier.
                 replace::atomic_replace(&temp, &target, replace::Target::Any, &mut || Ok(()))
-                    .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+                    .map_err(|error| {
+                        crate::app_log::error(&format!(
+                            "OCR model {code} install replace failed: {error}"
+                        ));
+                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                    })?;
                 self.lock().verified.remove(&target);
                 if self.verify(code, &Cancel::default())? {
                     Ok(())
@@ -691,12 +744,15 @@ impl Shared {
         received: &mut dyn FnMut(u64),
         temp: &Path,
     ) -> Result<(), ModelError> {
-        let network = |error: ureq::Error| match error {
-            ureq::Error::Timeout(_) => ModelError::new(code, "DOWNLOAD_TIMEOUT", true),
-            ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
-                ModelError::new(code, "NETWORK_UNREACHABLE", true)
+        let network = |error: ureq::Error| {
+            crate::app_log::error(&format!("OCR model {code} download failed: {error}"));
+            match error {
+                ureq::Error::Timeout(_) => ModelError::new(code, "DOWNLOAD_TIMEOUT", true),
+                ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
+                    ModelError::new(code, "NETWORK_UNREACHABLE", true)
+                }
+                _ => ModelError::new(code, "DOWNLOAD_FAILED", true),
             }
-            _ => ModelError::new(code, "DOWNLOAD_FAILED", true),
         };
         let (tx, rx) = mpsc::sync_channel::<Chunk>(4);
         let (head_tx, head_rx) = mpsc::channel();
@@ -759,12 +815,24 @@ impl Shared {
                 !NON_RETRYABLE.contains(&status),
             ));
         }
-        fsio::ensure_dir(&self.dir).map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+        fsio::ensure_dir(&self.dir).map_err(|error| {
+            crate::app_log::error(&format!(
+                "OCR model {code} directory {} unavailable: {error}",
+                self.dir.display()
+            ));
+            ModelError::new(code, "DOWNLOAD_FAILED", true)
+        })?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(temp)
-            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+            .map_err(|error| {
+                crate::app_log::error(&format!(
+                    "OCR model {code} temp file {} create failed: {error}",
+                    temp.display()
+                ));
+                ModelError::new(code, "DOWNLOAD_FAILED", true)
+            })?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
         waited = Instant::now();
@@ -776,8 +844,10 @@ impl Shared {
                 Ok(Chunk::Bytes(bytes)) => {
                     waited = Instant::now();
                     // A disk that is full fails the attempt; the installed model, if any, stays.
-                    file.write_all(&bytes)
-                        .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+                    file.write_all(&bytes).map_err(|error| {
+                        crate::app_log::error(&format!("OCR model {code} write failed: {error}"));
+                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                    })?;
                     hasher.update(&bytes);
                     total += bytes.len() as u64;
                     received(total);
@@ -800,8 +870,10 @@ impl Shared {
                 }
             }
         }
-        file.flush()
-            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+        file.flush().map_err(|error| {
+            crate::app_log::error(&format!("OCR model {code} flush failed: {error}"));
+            ModelError::new(code, "DOWNLOAD_FAILED", true)
+        })?;
         drop(file);
         if crate::store::witness::hex(&hasher.finalize()) != pin.sha256 {
             return Err(ModelError::new(code, "CHECKSUM_MISMATCH", false));

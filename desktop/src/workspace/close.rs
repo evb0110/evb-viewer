@@ -56,6 +56,10 @@ impl Confirmations {
         self.documents.get(&key) == Some(&generation)
     }
 
+    pub fn covers_note(&self, tab: &str, note: &NoteDraft) -> bool {
+        self.notes.get(tab) == Some(note)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.documents.is_empty() && self.notes.is_empty()
     }

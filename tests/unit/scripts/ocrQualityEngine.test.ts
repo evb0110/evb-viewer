@@ -395,4 +395,80 @@ for await (const line of rl) {
         expect(runnerSource).toContain('pdftotext');
         expect(engineSource).toContain('packages/pdf-core/pdfPageText.ts');
     });
+
+    it('labels checkpoint layer text vs candidate word stages while keeping existing keys and numeric scores', async () => {
+        const { scoreCleanLanguageSamples, formatCleanLanguageSummary } = await import(resolve('scripts/test-ocr-quality-corpus.mjs'));
+        const manifest = {
+            pages: [
+                {
+                    id: 'eng-1',
+                    kind: 'language',
+                    language: 'eng',
+                    pageNumber: 1,
+                    text: 'alpha beta gamma delta',
+                    coverage: { valid: true, missingGlyphs: [] },
+                },
+            ],
+        };
+        const checkpoints = new Map([
+            [
+                1,
+                {
+                    pageNumber: 1,
+                    text: 'alpha beta gamma delta',
+                    layer: {
+                        rasterWidthPx: 1000,
+                        rasterHeightPx: 400,
+                        blocks: [
+                            {
+                                lines: [
+                                    {
+                                        words: [
+                                            { text: 'alpha', bbox: [10, 10, 100, 40], spaceAfter: true },
+                                            { text: 'beta', bbox: [110, 10, 200, 40], spaceAfter: true },
+                                            { text: 'gamma', bbox: [210, 10, 320, 40], spaceAfter: true },
+                                            { text: 'delta', bbox: [330, 10, 440, 40], spaceAfter: false },
+                                        ],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                    words: [
+                        { text: 'alpha', bbox: [10, 10, 100, 40], confidence: 90 },
+                        { text: 'beta', bbox: [110, 10, 200, 40], confidence: 80 },
+                        { text: 'gamma', bbox: [210, 10, 320, 40], confidence: 70 },
+                        { text: 'delta', bbox: [330, 10, 440, 40], confidence: 60 },
+                        { text: 'filtered', bbox: [450, 10, 540, 40], confidence: 50 },
+                    ],
+                    meanConfidence: 70,
+                },
+            ],
+        ]);
+        const languages = scoreCleanLanguageSamples(manifest, checkpoints, ['alpha beta gamma delta'], ['alpha beta gamma delta']);
+        const eng = languages.find((entry: { language: string }) => entry.language === 'eng');
+        expect(eng).toBeDefined();
+        expect(eng.wordCount).toBe(5);
+        expect(eng.meanConfidence).toBe(70);
+        expect(eng.scores.rawOcr.faithful.cer).toBe(0);
+        expect(eng.scores.viewerText.faithful.cer).toBe(0);
+        expect(eng.scores.popplerText.faithful.cer).toBe(0);
+        expect(eng.measurementStages).toEqual({
+            rawOcr: 'checkpoint-layer-text',
+            wordCount: 'checkpoint-candidate-words',
+            meanConfidence: 'checkpoint-candidate-words',
+            viewerText: 'searchable-pdf-viewer-text',
+            popplerText: 'searchable-pdf-poppler-text',
+        });
+
+        const summary = formatCleanLanguageSummary({
+            languages,
+            measurementStages: eng.measurementStages,
+        });
+        expect(summary).toContain('rawOcr=checkpoint-layer-text');
+        expect(summary).toContain('wordCount=checkpoint-candidate-words');
+        expect(summary).toContain('meanConfidence=checkpoint-candidate-words');
+        expect(summary).toContain('viewerText=searchable-pdf-viewer-text');
+        expect(summary).toContain('popplerText=searchable-pdf-poppler-text');
+    });
 });

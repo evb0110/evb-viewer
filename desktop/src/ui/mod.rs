@@ -14,6 +14,7 @@ pub mod motion;
 pub mod number_field;
 pub mod popover;
 pub mod progress_bar;
+pub mod sash;
 pub mod search_field;
 pub mod segmented;
 pub mod select;
@@ -56,6 +57,7 @@ pub use number_field::{
 pub use popover::{Popover, PopoverAlign, PopoverClosed, PopoverElement, PopoverSide, popover};
 #[allow(unused_imports)]
 pub use progress_bar::{ProgressBar, ProgressBarVariant};
+pub use sash::{Sash, follow_drag};
 #[allow(unused_imports)]
 pub use search_field::{
     FieldFrame, SearchChanged, SearchCleared, SearchField, search_field, text_field,

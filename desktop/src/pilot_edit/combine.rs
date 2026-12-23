@@ -64,7 +64,7 @@ fn job(inputs: &[PathBuf], match_widths: bool) -> serde_json::Value {
                 .into_owned()
         })
         .collect();
-    let mut options = json!({"names": names});
+    let mut options = json!({"names": names, "reportSourceText": true});
     if match_widths {
         options["imagePageWidthPoints"] = json!(MATCHED_IMAGE_PAGE_WIDTH_POINTS);
     }
@@ -177,8 +177,7 @@ pub fn combine(
     if stop.stopped() {
         return Err(None);
     }
-    let mut job = job(&effective, match_widths);
-    job["options"]["reportSourceText"] = json!(true);
+    let job = job(&effective, match_widths);
     let spec = Spec {
         owner,
         job,
@@ -202,20 +201,22 @@ pub fn combine(
 
 /// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
 /// anything else converted first into scratch that lives as long as the returned holder. On a worker.
-pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf), Error> {
+pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, bool), Error> {
     match sources {
         [] => Err(Error::new("invalid-request", "Nothing to insert")),
-        [only] if extension(only) == "pdf" => Ok((None, only.clone())),
+        [only] if extension(only) == "pdf" => Ok((None, only.clone(), false)),
         _ if !sources.iter().all(|source| combinable(source)) => {
             Err(Error::new("invalid-request", "Unsupported input"))
         }
         _ => {
+            let mut source_text_not_preserved = false;
             let (effective, _converted) = expand_indirect(sources, &|| false, &mut |files, job| {
                 let scratch = Scratch::swept().map_err(Error::from)?;
                 let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                let output = engine::run(&files, &scratch, job)?
-                    .output
-                    .ok_or_else(no_pdf)?;
+                let result = engine::run(&files, &scratch, job)?;
+                source_text_not_preserved |=
+                    result.report["sourceTextNotPreserved"].as_bool() == Some(true);
+                let output = result.output.ok_or_else(no_pdf)?;
                 Ok((output, scratch))
             })
             .map_err(|error| error.unwrap_or_else(no_pdf))?;
@@ -227,7 +228,9 @@ pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf), Error>
             )?;
             let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report)?;
-            Ok((Some(scratch), output))
+            source_text_not_preserved |=
+                result.report["sourceTextNotPreserved"].as_bool() == Some(true);
+            Ok((Some(scratch), output, source_text_not_preserved))
         }
     }
 }
@@ -255,5 +258,25 @@ impl PilotEdit {
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_pdf_conversion_requests_source_text_report_and_keeps_pdf_passthrough() {
+        let request = job(&[PathBuf::from("book.djvu")], false);
+        assert_eq!(
+            request["options"]["reportSourceText"],
+            json!(true),
+            "insert conversion job must ask the engine to report DjVu source-text loss"
+        );
+        let single_pdf = PathBuf::from("/tmp/passthrough.pdf");
+        let (scratch, path, omitted) = one_pdf(std::slice::from_ref(&single_pdf)).unwrap();
+        assert!(scratch.is_none());
+        assert_eq!(path, single_pdf);
+        assert!(!omitted);
     }
 }

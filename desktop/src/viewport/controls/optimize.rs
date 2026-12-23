@@ -1555,20 +1555,46 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let chosen = response.await;
             let _ = this.update(cx, |viewer, cx| {
-                viewer.controls.set_picker(false);
-                match chosen {
-                    Ok(Ok(Some(path))) => viewer.optimize_write(path, source, cx),
-                    _ => {
-                        if let Some((_, dialog)) = viewer.optimize_dialog() {
-                            dialog.is_saving = false;
-                        }
-                        viewer.record(json!({"event": "optimize-save-cancelled"}));
-                    }
-                }
-                cx.notify();
+                viewer.finish_optimize_save_pick(chosen, source, cx);
             });
         })
         .detach();
+    }
+
+    fn finish_optimize_save_pick<E: std::fmt::Display>(
+        &mut self,
+        chosen: Result<Result<Option<PathBuf>, E>, futures::channel::oneshot::Canceled>,
+        source: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.controls.set_picker(false);
+        match chosen {
+            Ok(Ok(Some(path))) => self.optimize_write(path, source, cx),
+            Ok(Ok(None)) => {
+                if let Some((_, dialog)) = self.optimize_dialog() {
+                    dialog.is_saving = false;
+                }
+                self.record(json!({"event": "optimize-save-cancelled"}));
+            }
+            Ok(Err(error)) => {
+                crate::app_log::error(&format!("optimize save dialog failed: {error}"));
+                let err = text(cx, "errors.export.writeFailed");
+                if let Some((_, dialog)) = self.optimize_dialog() {
+                    dialog.is_saving = false;
+                    dialog.save_error = Some(err);
+                }
+                self.record(json!({"event": "optimize-save-failed", "code": "dialog"}));
+            }
+            Err(_) => {
+                let err = text(cx, "errors.export.writeFailed");
+                if let Some((_, dialog)) = self.optimize_dialog() {
+                    dialog.is_saving = false;
+                    dialog.save_error = Some(err);
+                }
+                self.record(json!({"event": "optimize-save-failed", "code": "dialog"}));
+            }
+        }
+        cx.notify();
     }
 
     fn optimize_write(&mut self, destination: PathBuf, source: PathBuf, cx: &mut Context<Self>) {
@@ -4474,6 +4500,114 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("optimize-pdfa-warning").is_some());
         assert!(cx.debug_bounds("optimize-custom-dpi").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn optimize_save_picker_reports_errors_keeps_cancel_silent_and_guards_stale_target(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let candidate_bytes = b"%PDF-1.4\noptimized-picker-copy\n";
+        let (dir, source, view, cx) = ready_save_copy_tab("optimize-picker", candidate_bytes, cx);
+        let candidate_path = dir.join("candidate.pdf");
+        let dest = dir.join("optimized-copy.pdf");
+        let stale_dest = dir.join("stale-copy.pdf");
+
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let expected_err = text(cx, "errors.export.writeFailed");
+
+                // Explicit cancel stays silent and writes nothing.
+                viewer.optimize_dialog().unwrap().1.is_saving = true;
+                viewer.controls.set_picker(true);
+                viewer.finish_optimize_save_pick::<&str>(Ok(Ok(None)), source.clone(), cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(!dialog.is_saving);
+                assert_eq!(dialog.save_error, None);
+                assert!(matches!(dialog.state, State::Ready(_, _)));
+                assert!(!dest.exists());
+
+                // Portal error surfaces save_error and writes nothing.
+                viewer.optimize_dialog().unwrap().1.is_saving = true;
+                viewer.controls.set_picker(true);
+                viewer.finish_optimize_save_pick(Ok(Err("portal error")), source.clone(), cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(!dialog.is_saving);
+                assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
+                assert!(matches!(dialog.state, State::Ready(_, _)));
+                assert!(!dest.exists());
+
+                // Dropped sender surfaces the same error and writes nothing.
+                {
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    dialog.save_error = None;
+                    dialog.is_saving = true;
+                }
+                viewer.controls.set_picker(true);
+                viewer.finish_optimize_save_pick::<&str>(
+                    Err(futures::channel::oneshot::Canceled),
+                    source.clone(),
+                    cx,
+                );
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(!dialog.is_saving);
+                assert_eq!(dialog.save_error.as_deref(), Some(expected_err.as_str()));
+                assert!(matches!(dialog.state, State::Ready(_, _)));
+                assert!(!dest.exists());
+
+                // Stale target control: a generation change refuses writing.
+                viewer.shared().unwrap().update(cx, |shared, _| {
+                    shared.generation += 1;
+                });
+                let next_generation = viewer.shared().unwrap().read(cx).generation;
+                viewer.optimize_dialog().unwrap().1.save_error = None;
+                viewer.optimize_dialog().unwrap().1.is_saving = true;
+                viewer.finish_optimize_save_pick::<&str>(
+                    Ok(Ok(Some(stale_dest.clone()))),
+                    source.clone(),
+                    cx,
+                );
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(!dialog.is_saving);
+                assert!(matches!(
+                    dialog.state,
+                    State::Notice("optimizePdf.notice.documentChangedTitle", _, _)
+                ));
+                assert!(!stale_dest.exists());
+
+                // Valid chosen path at the current generation writes the optimized copy.
+                let candidate = test_candidate(candidate_path.clone(), Choice::Preset(2), 3);
+                viewer.optimize_dialog().unwrap().1.state =
+                    State::Ready(candidate, next_generation);
+                viewer.optimize_dialog().unwrap().1.is_saving = true;
+                viewer.controls.set_picker(true);
+                viewer.finish_optimize_save_pick::<&str>(
+                    Ok(Ok(Some(dest.clone()))),
+                    source.clone(),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&dest).expect("chosen destination must be written"),
+            candidate_bytes
+        );
+
+        // Closed-panel late failure does not reopen or surface an error.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.dismiss(window, cx);
+                assert!(viewer.optimize_dialog().is_none());
+                viewer.controls.set_picker(true);
+                viewer.finish_optimize_save_pick(
+                    Ok(Err("late portal failure")),
+                    source.clone(),
+                    cx,
+                );
+                assert!(viewer.optimize_dialog().is_none());
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }

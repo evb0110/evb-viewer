@@ -28,6 +28,7 @@ pub struct Forgotten;
 impl SharedDocument {
     /// Keeps the page map of the change that made the current generation, if it moved pages.
     pub(super) fn moved(&mut self, map: Option<Arc<PageMap>>, checkpoint: Option<u64>) {
+        self.review.moved(map.as_deref(), checkpoint);
         if let Some(map) = map {
             self.scan.moved(&map, checkpoint);
             self.moves.push((self.generation, map));
@@ -60,7 +61,7 @@ impl SharedDocument {
     /// `finish_pages` and `set_edits` record one.
     #[cfg(test)]
     pub fn commit_moved(&mut self, map: PageMap, cx: &mut Context<Self>) {
-        self.generation += 1;
+        self.advance_generation();
         self.moved(Some(Arc::new(map)), None);
         cx.notify();
     }
@@ -159,18 +160,18 @@ impl SharedDocument {
         self.requires_save_as = edits.needs_save_as();
         if matches!(
             result,
-            Ok(Paged::Done | Paged::Equalized { changed: true, .. })
+            Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
         ) {
             self.working = edits.working().map(Arc::new);
-            self.generation += 1;
             let moved = edits.moved();
             let checkpoint = edits.moved_checkpoint();
+            self.advance_generation();
             self.moved(moved, checkpoint);
         }
         session::log(
             json!({"event": "page-operation", "operation": name,
             "outcome": match &result {
-                Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => "done".to_owned(),
+                Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => "done".to_owned(),
                 Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => "unchanged".to_owned(),
                 Err(error) => error.code.clone(),
             }}),

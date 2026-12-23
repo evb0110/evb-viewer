@@ -33,6 +33,6 @@ pub(crate) use vsync::*;
 pub(crate) use window::*;
 pub(crate) use wrapper::*;
 
-pub use platform::WindowsPlatform;
+pub use platform::{WindowsPlatform, defer_end_session};
 
 pub(crate) use windows::Win32::Foundation::HWND;

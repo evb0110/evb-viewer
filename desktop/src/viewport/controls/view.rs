@@ -2039,7 +2039,7 @@ impl Viewer {
             );
         }
 
-        if let Some((key, path)) = &self.controls.error {
+        if let Some((key, path, reason)) = &self.controls.error {
             let retry = if !key.starts_with("errors.recent.") {
                 path.clone().filter(|p| p.is_absolute())
             } else {
@@ -2058,18 +2058,23 @@ impl Viewer {
             } else {
                 format!("{message}  \u{2068}{file}\u{2069}")
             };
-            let details = path.as_ref().map(|p| p.display().to_string());
+            let details = match (
+                path.as_ref().map(|p| p.display().to_string()),
+                reason.as_deref().filter(|r| !r.trim().is_empty()),
+            ) {
+                (Some(path), Some(reason)) => Some(format!("{path}\n{reason}")),
+                (Some(path), None) => Some(path),
+                (None, Some(reason)) => Some(reason.to_owned()),
+                (None, None) => None,
+            };
             let id = format!("viewer-error-{tab_id}");
-            let mut item = ToastItem::new(id.clone(), ToastTone::Error, title.clone())
-                .lifetime(ToastLifetime::Failure);
             // Stable tells a gone Recent file as a titled warning, not as a failure.
-            if *key == "errors.recent.notFoundDescription" {
+            let mut item = if *key == "errors.recent.notFoundDescription" {
                 let heading = text(cx, "errors.recent.notFoundTitle");
-                item = ToastItem::new(id, ToastTone::Warning, heading).description(title);
-            } else if let Some(details) = details {
-                let copy = format!("{title}\n{details}");
-                item = item.details(details).copy_text(copy);
-            }
+                ToastItem::new(id, ToastTone::Warning, heading).description(title)
+            } else {
+                ToastItem::error(id, title, Option::<String>::None, details)
+            };
             if let Some(path) = retry {
                 let retry_viewer = weak.clone();
                 item = item.action(
@@ -2102,21 +2107,17 @@ impl Viewer {
                 .map(|path| format!("{}\n{reason}", path.display()));
             let keep_unsaved =
                 self.controls.error.is_none() && self.retained_output() && self.unsaved(cx);
-            let mut item = ToastItem::new(
+            let mut item = ToastItem::error(
                 format!("viewer-open-{tab_id}"),
-                ToastTone::Error,
-                title.clone(),
+                title,
+                Some(reason),
+                details,
             )
-            .description(reason)
             .lifetime(if keep_unsaved {
                 ToastLifetime::Persistent
             } else {
                 ToastLifetime::Failure
             });
-            if let Some(details) = details {
-                let copy = format!("{title}\n{details}");
-                item = item.details(details).copy_text(copy);
-            }
             if keep_unsaved {
                 let action = Action::Reader(Command::SaveAs);
                 let label = text(cx, action.descriptor().1);
@@ -2173,21 +2174,28 @@ impl Viewer {
                 text(cx, "common.pageRenderFailed"),
             );
             let detail = problem.detail.clone();
+            let technical = format!(
+                "Page {} ({}): {}",
+                problem.page, problem.reason, problem.detail
+            );
             let retry_viewer = weak.clone();
             let dismiss_viewer = weak.clone();
             items.push(
-                ToastItem::new(format!("viewer-render-{tab_id}"), ToastTone::Error, title)
-                    .description(detail)
-                    .lifetime(ToastLifetime::Failure)
-                    .action(
-                        ToastAction::new("retry-render", text(cx, "common.retry"), move |_, cx| {
-                            let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_render(cx));
-                        })
-                        .primary(),
-                    )
-                    .on_dismiss(move |_, cx| {
-                        let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.clear_error(cx));
-                    }),
+                ToastItem::error(
+                    format!("viewer-render-{tab_id}"),
+                    title,
+                    Some(detail),
+                    Some(technical),
+                )
+                .action(
+                    ToastAction::new("retry-render", text(cx, "common.retry"), move |_, cx| {
+                        let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_render(cx));
+                    })
+                    .primary(),
+                )
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| viewer.clear_error(cx));
+                }),
             );
         }
 
@@ -2200,14 +2208,14 @@ impl Viewer {
             let description = text(cx, "errors.workspace.recoveryProtectionDescription")
                 .replace("{fileName}", &self.title(cx))
                 .replace("{message}", message);
-            let detail = message.to_owned();
-            let copy = format!("{title}\n{description}\n{detail}");
             items.push(
-                ToastItem::new(format!("viewer-recovery-{tab_id}"), ToastTone::Error, title)
-                    .description(description)
-                    .details(detail)
-                    .copy_text(copy)
-                    .lifetime(ToastLifetime::Persistent),
+                ToastItem::error(
+                    format!("viewer-recovery-{tab_id}"),
+                    title,
+                    Some(description),
+                    Some(message.to_owned()),
+                )
+                .lifetime(ToastLifetime::Persistent),
             );
         }
 
@@ -2221,14 +2229,12 @@ impl Viewer {
                 self.page,
                 text(cx, "common.pageRenderFailed")
             );
-            items.push(
-                ToastItem::new(
-                    format!("viewer-unavailable-{tab_id}"),
-                    ToastTone::Error,
-                    title,
-                )
-                .lifetime(ToastLifetime::Failure),
-            );
+            items.push(ToastItem::error(
+                format!("viewer-unavailable-{tab_id}"),
+                title,
+                Option::<String>::None,
+                Option::<String>::None,
+            ));
         }
 
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
@@ -2281,12 +2287,16 @@ impl Viewer {
             ToastItem::new(id, ToastTone::Info, title)
         } else {
             let kept_original = notice_key.is_none() && raw_message.contains("was kept");
-            let (tone, lifetime) = if kept_original {
-                (ToastTone::Warning, ToastLifetime::Persistent)
+            if kept_original {
+                ToastItem::new(id, ToastTone::Warning, title).lifetime(ToastLifetime::Persistent)
             } else {
-                (ToastTone::Error, ToastLifetime::Failure)
-            };
-            ToastItem::new(id, tone, title).lifetime(lifetime)
+                ToastItem::error(
+                    id,
+                    title,
+                    Option::<String>::None,
+                    self.editor.feedback_detail().map(str::to_owned),
+                )
+            }
         };
         if let Some(key) = notice_key
             && matches!(
@@ -2415,18 +2425,20 @@ impl Viewer {
             update::UpdateToastKind::Error {
                 key,
                 version,
+                reason,
+                step,
+                occurred_at,
                 retry_download,
             } => {
                 let description = update::format_error_text(key, version.as_deref(), strings);
-                let mut err = ToastItem::new(
+                let details =
+                    update::format_error_details(&reason, version.as_deref(), step, &occurred_at);
+                let mut err = ToastItem::error(
                     id,
-                    ToastTone::Error,
                     strings.text("updates.errorTitle").to_owned(),
-                )
-                .description(description.clone())
-                .details(description.clone())
-                .copy_text(description)
-                .lifetime(ToastLifetime::Failure);
+                    Some(description),
+                    Some(details),
+                );
                 if retry_download {
                     err = err.action(ToastAction::new(
                         "retry-update-download",
@@ -3187,6 +3199,19 @@ impl Viewer {
                             .whitespace_normal()
                             .child(presentation.description.clone()),
                     );
+                if let Some(detail) = presentation.detail.clone() {
+                    body = body.child(
+                        div()
+                            .id("update-dialog-detail")
+                            .debug_selector(|| "update-dialog-detail".into())
+                            .font_family(crate::ui::mono_font(cx))
+                            .text_size(px(tokens::FONT_SIZE_XS * scale))
+                            .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(detail),
+                    );
+                }
                 if let Some(progress) = presentation.progress {
                     let fraction = progress.map(|p| f32::from(p) / 100.0);
                     body = body.child(
@@ -4521,11 +4546,14 @@ mod tests {
                 }
             );
 
-            // 6. Errors: Failure lifetime, details + copy, Retry ONLY when retry_download is true.
+            // 6. Errors: Failure lifetime, real reason in details + copy, Retry ONLY when retry_download is true.
             test_support::emit_toast(
                 UpdateToastKind::Error {
                     key: "updates.checkFailed",
-                    version: None,
+                    version: Some("0.1.639".into()),
+                    reason: "release metadata refused: bad checksum".into(),
+                    step: crate::application::update::UpdateStep::Check,
+                    occurred_at: "2026-12-23 11:05:00".into(),
                     retry_download: false,
                 },
                 cx,
@@ -4533,8 +4561,18 @@ mod tests {
             let check_err = Viewer::update_toast(false, cx).expect("check error toast");
             assert_eq!(check_err.tone, ToastTone::Error);
             assert_eq!(check_err.lifetime, ToastLifetime::Failure);
-            assert!(check_err.details.is_some());
-            assert!(check_err.copy_text.is_some());
+            let check_details = check_err.details.as_deref().expect("check error details");
+            assert!(check_details.contains("release metadata refused: bad checksum"));
+            assert!(check_details.contains("Step: check"));
+            assert!(check_details.contains("0.1.639"));
+            assert!(check_details.contains("2026-12-23 11:05:00"));
+            assert_ne!(
+                check_err.details.as_deref(),
+                check_err.description.as_deref(),
+                "details must not repeat description"
+            );
+            let check_copy = check_err.copy_text.as_deref().expect("check error copy");
+            assert!(check_copy.contains("release metadata refused: bad checksum"));
             assert!(check_err.actions.is_empty());
 
             test_support::set_state(
@@ -4558,9 +4596,26 @@ mod tests {
             );
             let dl_err = Viewer::update_toast(false, cx).expect("download error toast");
             assert_eq!(dl_err.tone, ToastTone::Error);
+            let dl_details = dl_err.details.as_deref().expect("download error details");
+            assert!(dl_details.contains("update service unavailable: drop"));
+            assert!(dl_details.contains("Step: download"));
+            assert!(dl_details.contains("0.1.638"));
+            let dl_copy = dl_err.copy_text.as_deref().expect("download error copy");
+            assert!(dl_copy.contains("update service unavailable: drop"));
             assert_eq!(dl_err.actions.len(), 1);
             assert_eq!(dl_err.actions[0].id.as_ref(), "retry-update-download");
             assert!(!dl_err.actions[0].is_primary());
+            // Updates dialog and Settings show the same refusal reason.
+            let dialog_pres = crate::application::update::dialog_presentation(cx);
+            assert_eq!(
+                dialog_pres.detail.as_deref(),
+                Some("update service unavailable: drop")
+            );
+            let settings_status = crate::application::update::panel_status(cx).unwrap();
+            assert_eq!(
+                settings_status.detail.as_deref(),
+                Some("update service unavailable: drop")
+            );
 
             // 7. Settings Updates section renders cleanly across states with inline controls.
             viewer.open_settings_page(window, cx);

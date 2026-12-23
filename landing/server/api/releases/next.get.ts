@@ -1,9 +1,14 @@
 import { createReleaseCatalogLoader, fetchReleaseDataWithRetry, getReleaseFetchStatusCode, parseReleaseTagList } from '@releaseSelection';
 import { selectNextRelease, type INextReleaseResponse } from '../../../shared/nextRelease';
 
+interface INextReleaseCatalog {
+    releases: unknown[];
+    exhausted: boolean;
+}
+
 const CATALOG_PAGE_SIZE = 100;
 const GITHUB_RELEASE_FETCH_TIMEOUT_MS = 3_200;
-const loadNextCatalog = createReleaseCatalogLoader<unknown[]>();
+const loadNextCatalog = createReleaseCatalogLoader<INextReleaseCatalog>();
 
 function parseHttpsUrl(value: string): string | null {
     try {
@@ -19,6 +24,11 @@ export default defineEventHandler(async (event): Promise<INextReleaseResponse> =
     const config = useRuntimeConfig(event);
     setHeader(event, 'cache-control', 'private, no-store, max-age=0');
     const unavailable = () => createError({ statusCode: 503, statusMessage: 'No EVB Viewer Next release is currently available' });
+    const temporarilyUnavailable = () =>
+        createError({
+            statusCode: 502,
+            statusMessage: 'Unable to fetch the EVB Viewer Next release catalog',
+        });
 
     const githubApiBase = parseHttpsUrl(String(config.githubApiBase || 'https://api.github.com'));
     if (!githubApiBase) {
@@ -37,32 +47,46 @@ export default defineEventHandler(async (event): Promise<INextReleaseResponse> =
     }
     const releasesUrl = `${githubApiBase}/repos/${encodeURIComponent(githubOwner)}/${encodeURIComponent(githubRepo)}/releases`;
 
-    async function fetchCatalog(signal: AbortSignal): Promise<unknown[]> {
+    async function fetchCatalog(signal: AbortSignal): Promise<INextReleaseCatalog> {
         // ofetch ignores `timeout` when `signal` is supplied, so compose the deadline into `signal`.
-        const page = async (number: number) => {
+        const page = async (number: number): Promise<unknown[]> => {
             const releases = await $fetch<unknown>(releasesUrl, {
                 headers,
                 query: { per_page: CATALOG_PAGE_SIZE, page: number },
                 retry: 0,
                 signal: AbortSignal.any([signal, AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS)]),
             });
-            return Array.isArray(releases) ? releases : [];
+            if (!Array.isArray(releases)) {
+                throw new Error(`Unexpected EVB Viewer Next release catalog shape on page ${number}`);
+            }
+            return releases;
         };
         // Next prereleases interleave with Electron nightlies; a second page covers a long Electron-only run.
         const first = await page(1);
-        if (first.length < CATALOG_PAGE_SIZE || selectNextRelease(first, withdrawnTags)) {
-            return first;
+        if (first.length < CATALOG_PAGE_SIZE) {
+            return { releases: first, exhausted: true };
         }
-        return [...first, ...(await page(2))];
+        if (selectNextRelease(first, withdrawnTags)) {
+            return { releases: first, exhausted: false };
+        }
+        const second = await page(2);
+        return {
+            releases: [...first, ...second],
+            exhausted: second.length < CATALOG_PAGE_SIZE,
+        };
     }
 
-    let catalogResult: { catalog: unknown[]; stale: boolean };
+    let catalogResult: { catalog: INextReleaseCatalog; stale: boolean };
     try {
         catalogResult = await loadNextCatalog({
             cacheKey: JSON.stringify([githubApiBase, githubOwner, githubRepo, [...withdrawnTags]]),
             fetchCatalog: () =>
-                fetchReleaseDataWithRetry({ fetchResult: fetchCatalog, shouldRetryResult: (catalog) => catalog.length === 0 }),
-            isUsableCatalog: (catalog) => catalog.length > 0,
+                fetchReleaseDataWithRetry({
+                    fetchResult: fetchCatalog,
+                    shouldRetryResult: (catalog) => catalog.releases.length === 0,
+                }),
+            isUsableCatalog: (catalog) =>
+                catalog.releases.length > 0 && (catalog.exhausted || selectNextRelease(catalog.releases, withdrawnTags) !== null),
         });
     } catch (error) {
         console.warn('Unable to fetch the EVB Viewer Next release catalog', {
@@ -72,14 +96,14 @@ export default defineEventHandler(async (event): Promise<INextReleaseResponse> =
         });
         // Answer 502 on upstream fetch outages so the desktop updater treats the
         // failure as retryable and keeps any staged download (503 means paused/empty).
-        throw createError({
-            statusCode: 502,
-            statusMessage: 'Unable to fetch the EVB Viewer Next release catalog',
-        });
+        throw temporarilyUnavailable();
     }
 
-    const selected = selectNextRelease(catalogResult.catalog, withdrawnTags);
+    const selected = selectNextRelease(catalogResult.catalog.releases, withdrawnTags);
     if (!selected) {
+        if (catalogResult.stale || !catalogResult.catalog.exhausted) {
+            throw temporarilyUnavailable();
+        }
         throw unavailable();
     }
     if (catalogResult.stale) {

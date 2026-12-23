@@ -2356,3 +2356,259 @@ fn convert_progress_reports_distinct_phases_and_excludes_skipped_sheets(
     fs::remove_dir_all(dir2)?;
     Ok(())
 }
+
+#[test]
+fn cleared_manual_crop_and_reincluded_page_match_plain_output(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use evb_pdf_image_combine::*;
+    use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_PDF_BYTES};
+
+    let make_single_pgm = |w: usize, h: usize| -> Vec<u8> {
+        let mut pixels = vec![250u8; w * h];
+        let mut y = 44;
+        while y + 6 < h - 44 {
+            for dy in 0..4 {
+                for x in 34..(w - 34) {
+                    if (x / 7) % 5 != 0 {
+                        pixels[(y + dy) * w + x] = 18;
+                    }
+                }
+            }
+            y += 14;
+        }
+        let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+        pgm.extend_from_slice(&pixels);
+        pgm
+    };
+
+    let make_spread_pgm = |w: usize, h: usize| -> Vec<u8> {
+        let mut pixels = vec![250u8; w * h];
+        let half = w / 2;
+        for y in 0..h {
+            for dx in 0..6 {
+                let x = half.saturating_sub(3) + dx;
+                if x < w {
+                    pixels[y * w + x] = 205;
+                }
+            }
+        }
+        for side in 0..2 {
+            let x0 = side * half + 30;
+            let x1 = (side + 1) * half - 30;
+            let mut y = 40;
+            while y + 6 < h - 40 {
+                for dy in 0..4 {
+                    for x in x0..x1 {
+                        if (x / 6) % 5 != 0 {
+                            pixels[(y + dy) * w + x] = 18;
+                        }
+                    }
+                }
+                y += 14;
+            }
+        }
+        let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+        pgm.extend_from_slice(&pixels);
+        pgm
+    };
+
+    let single_pgm = make_single_pgm(300, 400);
+    let spread_pgm = make_spread_pgm(600, 400);
+    let pdf_bytes = write_pdf(
+        Vec::new(),
+        [
+            PageSpec::Image {
+                page_size: Some(PdfPageSize {
+                    width_points: 144.0,
+                    height_points: 192.0,
+                }),
+                placement: None,
+                rotation_degrees: 0,
+                image: ImageSpec {
+                    source: InputSource::Bytes {
+                        file_name: "single.pgm",
+                        data: &single_pgm,
+                    },
+                    compression: ImageCompression::Auto,
+                    processing: ImageProcessing::None,
+                    size_guardrail: None,
+                },
+                frames: FramePolicy::ExactlyOne,
+            },
+            PageSpec::Image {
+                page_size: Some(PdfPageSize {
+                    width_points: 288.0,
+                    height_points: 192.0,
+                }),
+                placement: None,
+                rotation_degrees: 0,
+                image: ImageSpec {
+                    source: InputSource::Bytes {
+                        file_name: "spread.pgm",
+                        data: &spread_pgm,
+                    },
+                    compression: ImageCompression::Auto,
+                    processing: ImageProcessing::None,
+                    size_guardrail: None,
+                },
+                frames: FramePolicy::ExactlyOne,
+            },
+        ],
+        &PdfBuildOptions::default(),
+        |_| {},
+    )?;
+
+    type RenderedPage = ((f64, f64), Vec<u8>);
+
+    let render_pdf = |pdf: &[u8]| -> Result<Vec<RenderedPage>> {
+        let mut out_src = evb_pdf_page_ops::ScanSource::open(pdf)?;
+        let count = out_src.page_count();
+        let info: serde_json::Value = serde_json::from_slice(&out_src.inspect(1, count)?)?;
+        let mut pages = Vec::with_capacity(count as usize);
+        for n in 1..=count {
+            let p = &info["pages"][(n - 1) as usize];
+            let x = p["xPoints"].as_f64().unwrap_or(0.0);
+            let y = p["yPoints"].as_f64().unwrap_or(0.0);
+            let w = p["widthPoints"].as_f64().unwrap();
+            let h = p["heightPoints"].as_f64().unwrap();
+            let pw = w.round().max(1.0) as u32;
+            let ph = h.round().max(1.0) as u32;
+            let mut slice = SinglePageSlice::open(out_src.slice_view(n, false, MAX_PDF_BYTES)?)
+                .map_err(|e| e.to_string())?;
+            let sx = pw as f64 / w;
+            let sy = ph as f64 / h;
+            let rgba = slice
+                .render_tile(
+                    pw,
+                    ph,
+                    TileBackground::OpaqueWhite,
+                    [sx, 0.0, 0.0, -sy, -x * sx, (y + h) * sy],
+                )
+                .map_err(|e| e.to_string())?;
+            pages.push(((w, h), rgba));
+        }
+        Ok(pages)
+    };
+
+    let base_dir = std::env::temp_dir().join(format!("scan-det-indep-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base_dir);
+    fs::create_dir_all(&base_dir)?;
+
+    let run_case = |label: &str,
+                    detect_settings: &serde_json::Value,
+                    convert_settings: &serde_json::Value,
+                    same_calibration: bool|
+     -> Result<(Summary, Vec<RenderedPage>)> {
+        let dir = base_dir.join(label);
+        fs::create_dir_all(&dir)?;
+        let src = dir.join("input.pdf");
+        fs::write(&src, &pdf_bytes)?;
+        let host = Files { dir, src };
+        let det = detect(
+            &host,
+            &DetectOptions {
+                settings: detect_settings.clone(),
+            },
+        )?;
+        host.rename("output", "records")?;
+        let mut review = serde_json::json!({"layoutDetectionComplete": true});
+        if same_calibration {
+            if let Some(summary) = det.placement_anchor_summary {
+                review["placementAnchorSummary"] = summary;
+            }
+        }
+        let conv = convert(
+            &host,
+            &ConvertOptions {
+                settings: convert_settings.clone(),
+                detection: Some(true),
+                review: Some(review),
+                ..Default::default()
+            },
+        )?;
+        let out_pdf = host.scratch("output")?.ok_or("missing output PDF")?;
+        Ok((conv.summary.unwrap(), render_pdf(&out_pdf)?))
+    };
+
+    let plain = serde_json::json!({
+        "layoutMode": "auto",
+        "outputMode": "bw",
+        "crop": true,
+        "matchPageSize": true,
+        "pageAlignment": "ink",
+        "marginsMm": { "leftMm": 5, "topMm": 5, "rightMm": 5, "bottomMm": 5 },
+        "pageOverrides": {}
+    });
+    let mut cropped = plain.clone();
+    cropped["pageOverrides"]["1"] = serde_json::json!({
+        "manualContentBoxes": {
+            "full": {
+                "rotationDegrees": 0,
+                "xNormalized": 0.12,
+                "yNormalized": 0.12,
+                "widthNormalized": 0.35,
+                "heightNormalized": 0.35
+            }
+        }
+    });
+    let mut excluded = plain.clone();
+    excluded["pageOverrides"]["2"] = serde_json::json!({ "excluded": true });
+
+    let assert_same_pages = |label: &str, actual: &[RenderedPage], expected: &[RenderedPage]| {
+        assert_eq!(actual.len(), expected.len(), "{label}: page count");
+        for (idx, ((aw, ah), a_px)) in actual.iter().enumerate() {
+            let ((ew, eh), e_px) = &expected[idx];
+            assert!(
+                (aw - ew).abs() < 0.01 && (ah - eh).abs() < 0.01,
+                "{label} page {}: size ({aw:.2}, {ah:.2}) != ({ew:.2}, {eh:.2})",
+                idx + 1
+            );
+            let diffs = a_px.iter().zip(e_px.iter()).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                (a_px.len(), diffs),
+                (e_px.len(), 0),
+                "{label} page {}: pixel bytes differ ({diffs} channel diffs)",
+                idx + 1
+            );
+        }
+    };
+
+    let (plain_sum, plain_pages) = run_case("plain", &plain, &plain, true)?;
+    assert_eq!(plain_sum.output_pages, 3, "plain: single + 2-half spread");
+    assert_eq!(plain_sum.excluded_pages, 0);
+
+    let (cleared_sum, cleared_pages) = run_case("crop-detect-clear", &cropped, &plain, false)?;
+    assert_eq!(cleared_sum.output_pages, plain_sum.output_pages);
+    assert_same_pages("crop-detect-clear", &cleared_pages, &plain_pages);
+
+    let (reincluded_sum, reincluded_pages) =
+        run_case("exclude-detect-include", &excluded, &plain, false)?;
+    assert_eq!(reincluded_sum.output_pages, plain_sum.output_pages);
+    assert_same_pages("exclude-detect-include", &reincluded_pages, &plain_pages);
+
+    // Controls: when manual crop or exclusion stays, both detection orders agree and differ from plain.
+    let (crop_stays_a_sum, crop_stays_a) =
+        run_case("crop-stays-det-cropped", &cropped, &cropped, true)?;
+    let (crop_stays_b_sum, crop_stays_b) =
+        run_case("crop-stays-det-plain", &plain, &cropped, false)?;
+    assert_eq!(crop_stays_a_sum.output_pages, 3);
+    assert_eq!(crop_stays_b_sum.output_pages, 3);
+    assert_same_pages("crop-stays-order", &crop_stays_a, &crop_stays_b);
+    assert_ne!(
+        crop_stays_a[0].1, plain_pages[0].1,
+        "manual crop control must visibly change page 1 output pixels"
+    );
+
+    let (excl_stays_a_sum, excl_stays_a) =
+        run_case("excl-stays-det-excl", &excluded, &excluded, true)?;
+    let (excl_stays_b_sum, excl_stays_b) =
+        run_case("excl-stays-det-plain", &plain, &excluded, false)?;
+    assert_eq!(excl_stays_a_sum.output_pages, 1);
+    assert_eq!(excl_stays_a_sum.excluded_pages, 1);
+    assert_eq!(excl_stays_b_sum.output_pages, 1);
+    assert_eq!(excl_stays_b_sum.excluded_pages, 1);
+    assert_same_pages("excl-stays-order", &excl_stays_a, &excl_stays_b);
+
+    fs::remove_dir_all(&base_dir)?;
+    Ok(())
+}

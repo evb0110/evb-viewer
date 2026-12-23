@@ -10,13 +10,12 @@ use crate::{
     ocr::{
         catalog::{self, Read},
         docx::{self, DocxPage},
-        review::{self, Draft, Page},
+        review::{self, Drafts, Page},
     },
     shell::catalog::Strings,
     store::drill,
 };
 use std::{
-    collections::HashMap,
     io::{self, BufWriter},
     path::Path,
 };
@@ -27,7 +26,7 @@ pub struct Request {
     pub source: Source,
     /// Optional 1-based physical pages to export in ascending order; `None` exports all pages (§7).
     pub pages: Option<Vec<u32>>,
-    pub reviewed: HashMap<String, Draft>,
+    pub reviewed: Drafts,
     pub fallback_rtl: bool,
 }
 
@@ -43,8 +42,8 @@ pub(super) fn supported(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
 }
 
-fn to_docx(page: &Page, reviewed: &HashMap<String, Draft>) -> DocxPage {
-    match reviewed.get(&page.digest).filter(|draft| draft.changed()) {
+pub(crate) fn to_docx(page: &Page, reviewed: &Drafts) -> DocxPage {
+    match reviewed.applicable(page).filter(|draft| draft.changed()) {
         Some(draft) => review::reviewed_page(page, &draft.paragraphs),
         None => DocxPage {
             text: page.text.trim().to_owned(),

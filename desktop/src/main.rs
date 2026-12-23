@@ -29,11 +29,11 @@
 // A detached terminal can no longer accept diagnostics. Keep the app running.
 macro_rules! stderr_line {
     ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+        crate::app_log::emit(crate::app_log::Level::Warn, format_args!($($arg)*));
     }};
 }
 
+mod app_log;
 mod application;
 mod assistant;
 mod djvu;
@@ -292,14 +292,17 @@ fn main() {
             return;
         }
         application::record_panic();
+        app_log::record_panic(info);
         default_hook(info);
         std::process::exit(70);
     }));
     let log = options.log.clone();
     if let Err(failure) = application::run(options, window_size, paths, reader_teardown) {
         failure.report(log.as_deref());
+        app_log::flush();
         std::process::exit(1);
     }
+    app_log::flush();
 }
 
 #[cfg(test)]

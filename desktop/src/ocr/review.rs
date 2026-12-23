@@ -5,8 +5,9 @@
 //! Edits stay a draft for copying and DOCX until Apply. Only a correction that keeps every word in
 //! place (same count, same spacing) can change the PDF; the engine replaces those words in the layer.
 use super::layout::{self, Direction, Kind, Layout, Region};
+use crate::history::pages::{PageMap, Slot};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// `DOCUMENT_TEXT_CATALOG` page, as the review reads it.
 #[derive(Clone, Debug, PartialEq)]
@@ -725,33 +726,146 @@ impl Draft {
     }
 }
 
-/// The document's review drafts, by page digest; each open document has its own.
-#[derive(Default)]
+const DELETED_DRAFTS_KEPT: usize = 32;
+
+#[derive(Clone, Debug)]
+struct StoredDraft {
+    source_digest: String,
+    source_text: String,
+    source_layout: Option<Layout>,
+    source_word_map: Option<layout::WordMap>,
+    draft: Draft,
+}
+
+impl StoredDraft {
+    fn new(page: &Page, draft: Draft) -> Self {
+        Self {
+            source_digest: page.digest.clone(),
+            source_text: page.text.clone(),
+            source_layout: page.layout.clone(),
+            source_word_map: page.word_map.clone(),
+            draft,
+        }
+    }
+
+    fn matches(&self, page: &Page) -> bool {
+        self.source_digest == page.digest
+            && self.source_text == page.text
+            && self.source_layout == page.layout
+            && self.source_word_map == page.word_map
+    }
+}
+
+/// The document's review drafts, keyed by 1-based physical page ordinal so structural page moves
+/// follow their page rather than reusing an ordinal for another page.
+#[derive(Clone, Default)]
 pub struct Drafts {
-    pages: HashMap<String, Draft>,
+    pages: BTreeMap<u32, StoredDraft>,
+    deleted: Vec<(u64, BTreeMap<u32, StoredDraft>)>,
+    unmapped: Vec<StoredDraft>,
 }
 
 impl Drafts {
+    /// The one applicability check shared by Text Review, Apply, and Word export: a draft applies
+    /// only to its own page ordinal when the page text, layout, and word map still match.
+    pub fn applicable(&self, page: &Page) -> Option<&Draft> {
+        let stored = self.pages.get(&page.number)?;
+        stored.matches(page).then_some(&stored.draft)
+    }
+
     pub fn get(&self, page: &Page) -> Draft {
-        self.pages
-            .get(&page.digest)
+        self.applicable(page)
             .cloned()
             .unwrap_or_else(|| Draft::new(page))
     }
 
+    /// Word-level PDF correction for `page`, gated on `applicable` so Apply and DOCX export share
+    /// the same page-ownership rule.
+    pub fn correction(&self, page: &Page) -> Option<Value> {
+        self.applicable(page)
+            .and_then(|draft| correction(page, &draft.paragraphs))
+    }
+
     /// Every draft, for an export that runs off the interface thread.
-    pub fn snapshot(&self) -> HashMap<String, Draft> {
-        self.pages.clone()
+    pub fn snapshot(&self) -> Self {
+        self.clone()
     }
 
     pub fn put(&mut self, page: &Page, draft: Draft) {
-        self.pages.insert(page.digest.clone(), draft);
+        self.pages
+            .insert(page.number, StoredDraft::new(page, draft));
+    }
+
+    /// Remaps pending drafts across a page-structure change or its Undo/Redo using the same page
+    /// map and file checkpoint that Scan Cleanup receives. When the map is unknown, pending drafts
+    /// are kept in memory without being applied to or exported for any page.
+    pub fn moved(&mut self, map: Option<&PageMap>, checkpoint: Option<u64>) {
+        let Some(map) = map else {
+            self.unmapped
+                .extend(std::mem::take(&mut self.pages).into_values());
+            return;
+        };
+        let mut restored = checkpoint.and_then(|key| {
+            let idx = self.deleted.iter().position(|(k, _)| *k == key)?;
+            Some(self.deleted.remove(idx).1)
+        });
+        let mut previous = std::mem::take(&mut self.pages);
+        let mut survived = vec![false; map.previous_count() as usize];
+        let mut next = BTreeMap::new();
+        for (page, slot) in (1u32..).zip(map.slots()) {
+            match slot {
+                Slot::From(old) => {
+                    if let Some(flag) = survived.get_mut(*old as usize) {
+                        *flag = true;
+                    }
+                    if let Some(entry) = previous.remove(&(old + 1)) {
+                        next.insert(page, entry);
+                    }
+                }
+                Slot::Inserted => {
+                    if let Some(entry) = restored.as_mut().and_then(|r| r.remove(&page)) {
+                        next.insert(page, entry);
+                    }
+                }
+            }
+        }
+        let mut dropped = BTreeMap::new();
+        for (old_idx, &kept) in survived.iter().enumerate() {
+            if !kept {
+                let old_page = old_idx as u32 + 1;
+                if let Some(entry) = previous.remove(&old_page) {
+                    dropped.insert(old_page, entry);
+                }
+            }
+        }
+        self.unmapped.extend(previous.into_values());
+        if let Some(key) = checkpoint
+            && !dropped.is_empty()
+        {
+            self.deleted.push((key, dropped));
+            while self.deleted.len() > DELETED_DRAFTS_KEPT {
+                self.deleted.remove(0);
+            }
+        } else if !dropped.is_empty() {
+            self.unmapped.extend(dropped.into_values());
+        }
+        self.pages = next;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_unmapped_count(&self) -> usize {
+        self.unmapped.len()
     }
 
     /// After Apply: the page reads again, so its draft goes. Directions chosen for paragraphs whose
     /// corrected text the new reading shows again come across.
     pub fn committed(&mut self, page: &Page, updated: Option<&Page>) {
-        let previous = self.pages.remove(&page.digest);
+        let previous = match self.pages.get(&page.number) {
+            Some(stored) if stored.matches(page) => {
+                self.pages.remove(&page.number).map(|s| s.draft)
+            }
+            _ => None,
+        };
         let (Some(previous), Some(updated)) = (previous, updated) else {
             return;
         };
@@ -771,7 +885,8 @@ impl Drafts {
                 paragraph.direction = edited.direction;
             }
         }
-        self.pages.insert(updated.digest.clone(), next);
+        self.pages
+            .insert(updated.number, StoredDraft::new(updated, next));
     }
 }
 
@@ -1200,6 +1315,104 @@ Per"
         assert_eq!(
             correction(&bom_split, &draft.paragraphs),
             Some(json!({"pageIndex": 0, "words": [{"index": 4, "before": "12", "after": "13"}]})),
+        );
+    }
+
+    fn ocr_page_numbered(number: u32, lines: &[layout::Line]) -> Page {
+        match crate::ocr::catalog::from_evb_ocr_lines(number, lines) {
+            crate::ocr::catalog::Read::Page(page) => page,
+            _ => panic!("expected review page"),
+        }
+    }
+
+    #[test]
+    fn drafts_follow_page_moves_restore_on_undo_and_refuse_unknown_maps_and_changed_geometry() {
+        let line_a = [ocr_line(0, "Hello world", 20.0, 200.0, 200.0)];
+        // Two distinct scans with identical OCR text and layout.
+        let p1_initial = ocr_page_numbered(1, &line_a);
+        let p2_initial = ocr_page_numbered(2, &line_a);
+
+        let mut drafts = Drafts::default();
+        let mut edited = Draft::new(&p1_initial);
+        edited.edit(0, "Fixed world".into(), Choice::Auto);
+        drafts.put(&p1_initial, edited);
+
+        // 1. Swap pages 1 and 2: page 1's draft moves to page 2; new page 1 gets nothing.
+        let swap = PageMap::reorder(&[1, 0]).unwrap();
+        drafts.moved(Some(&swap), Some(1));
+        assert_eq!(
+            drafts.correction(&p1_initial),
+            None,
+            "swapped page at ordinal 1 must not inherit the old page 1 draft"
+        );
+        assert_eq!(
+            crate::output::docx::to_docx(&p1_initial, &drafts).text,
+            "Hello world",
+            "Word export must not apply old page 1 draft to swapped page 1"
+        );
+        assert_eq!(
+            drafts.correction(&p2_initial),
+            Some(json!({
+                "pageIndex": 1,
+                "words": [{"index": 0, "before": "Hello", "after": "Fixed"}]
+            })),
+            "moved page at ordinal 2 must keep its draft for Apply"
+        );
+        assert_eq!(
+            crate::output::docx::to_docx(&p2_initial, &drafts).text,
+            "Fixed world",
+            "Word export must keep the draft on the moved page"
+        );
+
+        // Swap back so the draft is on page 1 again.
+        drafts.moved(Some(&swap.invert()), Some(1));
+        assert!(drafts.correction(&p1_initial).is_some());
+        assert!(drafts.correction(&p2_initial).is_none());
+
+        // 2. Delete page 1 while page 2 has identical text: surviving page (now ordinal 1)
+        // must never receive the deleted page's draft, and Undo brings it back to page 1.
+        let delete = PageMap::delete(2, &[0]).unwrap();
+        drafts.moved(Some(&delete), Some(2));
+        assert_eq!(drafts.correction(&p1_initial), None);
+        assert_eq!(
+            crate::output::docx::to_docx(&p1_initial, &drafts).text,
+            "Hello world"
+        );
+
+        drafts.moved(Some(&delete.invert()), Some(2));
+        assert_eq!(
+            drafts.correction(&p1_initial),
+            Some(json!({
+                "pageIndex": 0,
+                "words": [{"index": 0, "before": "Hello", "after": "Fixed"}]
+            })),
+            "Undo of page delete must restore the deleted page's draft"
+        );
+        assert_eq!(
+            crate::output::docx::to_docx(&p1_initial, &drafts).text,
+            "Fixed world"
+        );
+        assert_eq!(drafts.correction(&p2_initial), None);
+
+        // 3. Changed geometry on page 1 (same text, shifted line box): keep draft, refuse Apply and DOCX.
+        let shifted = [ocr_line(0, "Hello world", 80.0, 260.0, 140.0)];
+        let p1_shifted = ocr_page_numbered(1, &shifted);
+        assert_eq!(drafts.correction(&p1_shifted), None);
+        assert_eq!(
+            crate::output::docx::to_docx(&p1_shifted, &drafts).text,
+            "Hello world"
+        );
+        // Restoring original geometry re-enables the retained draft.
+        assert!(drafts.correction(&p1_initial).is_some());
+
+        // 4. Unknown page map: keep the draft in memory, do not apply or export it.
+        drafts.moved(None, None);
+        assert_eq!(drafts.retained_unmapped_count(), 1);
+        assert_eq!(drafts.correction(&p1_initial), None);
+        assert_eq!(drafts.correction(&p2_initial), None);
+        assert_eq!(
+            crate::output::docx::to_docx(&p1_initial, &drafts).text,
+            "Hello world"
         );
     }
 }

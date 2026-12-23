@@ -32,7 +32,11 @@ pub fn validate(path: &Path) -> Result<PathBuf, RevealError> {
 
 /// Opens a saved file in its default application when it is a valid on-disk file.
 pub fn open_saved_file(path: &Path, cx: &mut App) -> Result<(), RevealError> {
-    let valid = validate(path).inspect_err(|_| {
+    let valid = validate(path).inspect_err(|error| {
+        crate::app_log::warn(&format!(
+            "cannot open saved file {}: {error:?}",
+            path.display()
+        ));
         if !cx.has_global::<session::Session>() {
             return;
         }
@@ -45,7 +49,8 @@ pub fn open_saved_file(path: &Path, cx: &mut App) -> Result<(), RevealError> {
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
-        unavailable_notice(format!("{label}: {name}"), cx);
+        let detail = format!("{}: {error:?}", path.display());
+        unavailable_notice(format!("{label}: {name}"), Some(detail), cx);
     })?;
     #[cfg(not(test))]
     cx.open_with_system(&valid);
@@ -72,6 +77,7 @@ pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
             Ok(())
         }
         Err(error) => {
+            crate::app_log::warn(&format!("cannot reveal path {}: {error:?}", path.display()));
             if has_session {
                 session::log(
                     json!({
@@ -87,16 +93,17 @@ pub fn reveal_in_folder(path: &Path, cx: &mut App) -> Result<(), RevealError> {
                     .strings
                     .text("errors.workspace.revealInFolderFailed")
                     .to_owned();
-                unavailable_notice(text, cx);
+                let detail = format!("{}: {error:?}", path.display());
+                unavailable_notice(text, Some(detail), cx);
             }
             Err(error)
         }
     }
 }
 
-fn unavailable_notice(text: String, cx: &mut App) {
+fn unavailable_notice(text: String, detail: Option<String>, cx: &mut App) {
     // The action may run inside the window that shows the notice.
-    cx.defer(|cx| session::add_notice(text, cx));
+    cx.defer(|cx| session::add_error_notice(text, detail, cx));
 }
 
 #[cfg(test)]

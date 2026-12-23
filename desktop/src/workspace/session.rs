@@ -61,7 +61,7 @@ enum Job {
         window: String,
         tag: &'static str,
     },
-    /// Answers once every job queued before it is done: true when no write since the last barrier failed.
+    /// Answers once every job queued before it is done: true when every open window's last write succeeded.
     Barrier(oneshot::Sender<bool>),
 }
 
@@ -70,6 +70,8 @@ enum Job {
 struct Writer {
     sender: mpsc::Sender<Job>,
     closed: Arc<Mutex<HashSet<String>>>,
+    /// Windows whose last write failed, so what they hold is not on disk yet.
+    failed: Arc<Mutex<HashSet<String>>>,
     checkpoints: Checkpoints,
 }
 
@@ -77,11 +79,11 @@ impl Writer {
     fn start(checkpoints: Checkpoints) -> Self {
         let (sender, receiver) = mpsc::channel::<Job>();
         let closed = Arc::new(Mutex::new(HashSet::new()));
-        let (store, shut) = (checkpoints.clone(), closed.clone());
+        let failed = Arc::new(Mutex::new(HashSet::new()));
+        let (store, shut, unwritten) = (checkpoints.clone(), closed.clone(), failed.clone());
         let _ = thread::Builder::new()
             .name("evb-checkpoints".into())
             .spawn(move || {
-                let mut failed = false;
                 for job in receiver {
                     let tag = match job {
                         Job::Write {
@@ -100,21 +102,26 @@ impl Writer {
                                     "evb-viewer-next: cannot write a workspace checkpoint: {error}"
                                 );
                             }
+                            if result.is_ok() {
+                                unwritten.lock().unwrap().remove(&window);
+                            } else {
+                                unwritten.lock().unwrap().insert(window);
+                            }
                             if let Some(written) = written {
                                 let _ = written.send(result.is_ok());
                             }
                             if result.is_err() {
-                                failed = true;
                                 continue;
                             }
                             tag
                         }
                         Job::Barrier(done) => {
-                            let _ = done.send(!std::mem::take(&mut failed));
+                            let _ = done.send(unwritten.lock().unwrap().is_empty());
                             continue;
                         }
                         Job::Remove { window, tag } => {
                             let _closed = shut.lock().unwrap();
+                            unwritten.lock().unwrap().remove(&window);
                             if let Err(error) = store.remove(&window) {
                                 stderr_line!(
                                     "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
@@ -132,6 +139,7 @@ impl Writer {
         Self {
             sender,
             closed,
+            failed,
             checkpoints,
         }
     }
@@ -230,6 +238,15 @@ struct Restarting {
     reopen_wait: Option<ReopenWait>,
 }
 
+struct Quitting {
+    attempt: u64,
+    answers: Confirmations,
+    allow_unpreserved: bool,
+    preserving: bool,
+    /// The windows closed; only the background jobs still end.
+    ended: bool,
+}
+
 pub struct Session {
     writer: Option<Writer>,
     pub store: Option<Store>,
@@ -238,13 +255,14 @@ pub struct Session {
     pub readers: crate::viewport::Readers,
     next_key: u64,
     next_reopen_wait_id: u64,
+    next_quit_attempt: u64,
     recent: history::History,
     inspected: Option<SessionInspected>,
     inspection: Option<Inspection>,
     waiting: Vec<Inspected>,
     log: Option<Rc<Trace>>,
     pub(crate) viewer_log: Option<Rc<Trace>>,
-    quitting: Option<Confirmations>,
+    quitting: Option<Quitting>,
     restarting: Option<Restarting>,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
@@ -290,6 +308,7 @@ pub fn install(
         readers: Default::default(),
         next_key: 0,
         next_reopen_wait_id: 0,
+        next_quit_attempt: 0,
         inspected: None,
         inspection: None,
         waiting: Vec::new(),
@@ -480,12 +499,21 @@ pub fn checkpoint(
     }
 }
 
+/// The window's last write failed: the same checkpoint has to be written again.
+pub fn checkpoint_failed(window: &str, cx: &App) -> bool {
+    let writer = &cx.global::<Session>().writer;
+    writer
+        .as_ref()
+        .is_some_and(|writer| writer.failed.lock().unwrap().contains(window))
+}
+
 /// A window closed for good: its checkpoint goes now, and no queued write brings it back
 /// (`discardWorkspaceCheckpoint`).
 pub fn retire_checkpoint(window: &str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
         let mut closed = writer.closed.lock().unwrap();
         closed.insert(window.to_owned());
+        writer.failed.lock().unwrap().remove(window);
         if let Err(error) = writer.checkpoints.remove(window) {
             stderr_line!("evb-viewer-next: cannot remove a closed window's checkpoint: {error}");
         }
@@ -563,6 +591,12 @@ pub fn unsaved(cx: &App) -> bool {
 
 pub fn is_quitting(cx: &App) -> bool {
     cx.global::<Session>().quitting.is_some()
+}
+
+/// The last check passed and the windows are gone, so the running shutdown exits by itself.
+pub fn quit_ended(cx: &App) -> bool {
+    let session = cx.global::<Session>();
+    session.quitting.as_ref().is_some_and(|quit| quit.ended)
 }
 
 pub fn set_front(window: AnyWindowHandle, cx: &mut App) {
@@ -848,7 +882,7 @@ pub(crate) fn open_image_in(
     };
     let image = path.clone();
     let task = cx.background_executor().spawn(async move {
-        let (_scratch, pdf) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
+        let (_scratch, pdf, _) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
         let name = crate::pilot_edit::combine::combined_name(std::slice::from_ref(&image));
         crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &pdf)
             .map(|edits| (edits, name))
@@ -865,9 +899,18 @@ pub(crate) fn open_image_in(
                 open_shared_in(document, &path, target, cx);
             }
             Err(error) => {
+                crate::app_log::error(&format!(
+                    "cannot open image {}: [{}] {}",
+                    path.display(),
+                    error.code,
+                    error.message
+                ));
                 log(json!({"event": "open-failed", "error": error.code}), cx);
                 let key = crate::application::open_error_key(&error.code, Some(&path));
-                with_front_window(cx, move |cx| show_error_in(key, Some(path), target, cx));
+                let reason = format!("[{}] {}", error.code, error.message);
+                with_front_window(cx, move |cx| {
+                    show_error_with_reason(key, Some(path), Some(reason), target, cx)
+                });
             }
         });
     })
@@ -911,22 +954,37 @@ pub(crate) fn show_error_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    show_error_with_reason(key, path, None, target, cx);
+}
+
+pub(crate) fn show_error_with_reason(
+    key: &'static str,
+    path: Option<PathBuf>,
+    reason: Option<String>,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     if let Some(handle) = handle {
         let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.open_error(key, path, target_pane.as_deref(), cx)
+            workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
         });
     }
 }
 
 /// Adds a user-visible notice to the front workspace window, if one is open.
 pub fn add_notice(notice: String, cx: &mut App) {
+    add_error_notice(notice, None, cx);
+}
+
+/// Adds a user-visible error notice with optional technical details to the front workspace window.
+pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_notices(vec![notice], cx)
+            workspace.add_error_notice(notice, detail, cx)
         });
     }
 }
@@ -946,30 +1004,57 @@ pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
 /// Obtain every answer before releasing any window. While a prompt is
 /// visible another window can still change, so check every revision again.
 pub fn quit(cx: &mut App) {
+    start_quit(false, cx);
+}
+
+/// Quits after the user explicitly chooses to proceed despite a preservation failure.
+pub fn quit_anyway(cx: &mut App) {
+    start_quit(true, cx);
+}
+
+fn start_quit(allow_unpreserved: bool, cx: &mut App) {
     crate::application::update::interrupt_install(cx);
-    if !is_quitting(cx) {
-        // A prompt can wait for the reader while the system ends the session.
-        write_checkpoints(cx);
-        cx.global_mut::<Session>().quitting = Some(Confirmations::default());
-        cx.defer(continue_quit);
+    let session = cx.global_mut::<Session>();
+    if let Some(quitting) = &mut session.quitting {
+        if allow_unpreserved {
+            quitting.allow_unpreserved = true;
+        }
+        return;
     }
+    // A prompt can wait for the reader while the system ends the session.
+    write_checkpoints(cx);
+    let session = cx.global_mut::<Session>();
+    session.next_quit_attempt += 1;
+    let attempt = session.next_quit_attempt;
+    session.quitting = Some(Quitting {
+        attempt,
+        answers: Confirmations::default(),
+        allow_unpreserved,
+        preserving: false,
+        ended: false,
+    });
+    cx.defer(continue_quit);
 }
 
 pub fn confirm_quit(changes: &Changes, cx: &mut App) {
-    if let Some(answers) = &mut cx.global_mut::<Session>().quitting {
-        answers.record(changes);
+    if let Some(quitting) = &mut cx.global_mut::<Session>().quitting {
+        quitting.answers.record(changes);
         cx.defer(continue_quit);
     }
 }
 
 fn continue_quit(cx: &mut App) {
-    let Some(answers) = cx.global_mut::<Session>().quitting.take() else {
+    let Some(mut quitting) = cx.global_mut::<Session>().quitting.take() else {
         return;
     };
+    if quitting.preserving {
+        cx.global_mut::<Session>().quitting = Some(quitting);
+        return;
+    }
     let windows = workspaces(cx);
     for handle in &windows {
         let decision = handle.update(cx, |workspace, window, cx| {
-            let decision = workspace.prepare_close(Scope::Quit, &answers, window, cx);
+            let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
             if decision == Decision::Prompted {
                 window.activate_window();
             }
@@ -978,7 +1063,7 @@ fn continue_quit(cx: &mut App) {
         match decision {
             Ok(Decision::Ready) => {}
             Ok(Decision::Prompted) => {
-                cx.global_mut::<Session>().quitting = Some(answers);
+                cx.global_mut::<Session>().quitting = Some(quitting);
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
@@ -987,14 +1072,179 @@ fn continue_quit(cx: &mut App) {
             }
         }
     }
-    for handle in windows {
+    if windows.is_empty() {
+        crate::application::shutdown::quit(cx);
+        return;
+    }
+    quitting.preserving = true;
+    let attempt = quitting.attempt;
+    let allow_unpreserved = quitting.allow_unpreserved;
+    cx.global_mut::<Session>().quitting = Some(quitting);
+    if !crate::application::shutdown::quit_session(attempt, allow_unpreserved, cx) {
+        let preserved = preserve(cx);
+        cx.spawn(async move |cx| {
+            let written = preserved.await;
+            cx.update(|cx| {
+                use crate::application::shutdown::QuitPreserve;
+                match end_quit(attempt, written, allow_unpreserved, cx) {
+                    QuitPreserve::WriteFailed => quit_held(attempt, cx),
+                    QuitPreserve::Reconfirm => {}
+                    QuitPreserve::Ready { .. } => {
+                        // No background jobs to wait for: this quit is over.
+                        cx.global_mut::<Session>().quitting = None;
+                        cx.quit();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// Makes the last check and, if it passes, closes the windows in the same turn. No edit can
+/// arrive unasked while the background jobs end.
+pub(crate) fn end_quit(
+    attempt: u64,
+    written: bool,
+    allow_unpreserved: bool,
+    cx: &mut App,
+) -> crate::application::shutdown::QuitPreserve {
+    let outcome = settle_quit_preservation(attempt, written, allow_unpreserved, cx);
+    if let crate::application::shutdown::QuitPreserve::Ready { clean } = outcome {
+        finish_quit(clean, cx);
+    }
+    outcome
+}
+
+/// Evaluates the result of preserving workspace state for a session quit. Re-checks close
+/// readiness right before exiting so edits typed or busy work started while preserving return
+/// to the normal question or busy flow instead of being dropped.
+fn settle_quit_preservation(
+    attempt: u64,
+    written: bool,
+    allow_unpreserved: bool,
+    cx: &mut App,
+) -> crate::application::shutdown::QuitPreserve {
+    use crate::application::shutdown::QuitPreserve;
+    let Some(mut quitting) = cx.global_mut::<Session>().quitting.take() else {
+        return QuitPreserve::Reconfirm;
+    };
+    if quitting.attempt != attempt {
+        cx.global_mut::<Session>().quitting = Some(quitting);
+        return QuitPreserve::Reconfirm;
+    }
+    let force = allow_unpreserved || quitting.allow_unpreserved;
+    if !written && !force {
+        cx.global_mut::<Session>().quitting = Some(quitting);
+        return QuitPreserve::WriteFailed;
+    }
+    for handle in workspaces(cx) {
+        let decision = handle.update(cx, |workspace, window, cx| {
+            let decision = workspace.prepare_close(Scope::Quit, &quitting.answers, window, cx);
+            if decision == Decision::Prompted {
+                window.activate_window();
+            }
+            decision
+        });
+        match decision {
+            Ok(Decision::Ready) => {}
+            Ok(Decision::Prompted) => {
+                quitting.preserving = false;
+                cx.global_mut::<Session>().quitting = Some(quitting);
+                return QuitPreserve::Reconfirm;
+            }
+            Ok(Decision::Blocked) | Err(_) => {
+                crate::application::shutdown::quit_cancelled();
+                return QuitPreserve::Reconfirm;
+            }
+        }
+    }
+    cx.global_mut::<Session>().quitting = Some(quitting);
+    QuitPreserve::Ready { clean: written }
+}
+
+/// Holds an ordinary quit after workspace preservation fails or times out, keeping windows open
+/// and offering one explicit choice to quit anyway.
+pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
+    // A late result can come before this notice. It either closed the windows, and only the exit
+    // is missing, or it asked about new edits, and the answer continues this quit.
+    match &cx.global::<Session>().quitting {
+        Some(quitting) if quitting.attempt == attempt && quitting.ended => {
+            crate::application::shutdown::quit(cx);
+            return;
+        }
+        Some(quitting) if quitting.attempt == attempt && quitting.preserving => {}
+        _ => return,
+    }
+    cx.global_mut::<Session>().quitting = None;
+    crate::application::shutdown::quit_cancelled();
+    log(json!({"event": "quit-held"}), cx);
+    let (title, description, quit_label) = {
+        let strings = &cx
+            .global::<crate::shell::settings::Settings>()
+            .active
+            .strings;
+        (
+            strings
+                .text("errors.workspace.recoveryProtectionTitle")
+                .to_owned(),
+            strings.text("errors.save.writeFailed").to_owned(),
+            strings.text("menu.quit").to_owned(),
+        )
+    };
+    if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
-            workspace.finish_close(cx);
-            window.remove_window();
+            window.activate_window();
+            workspace.toasts().update(cx, |host, cx| {
+                host.push(
+                    crate::ui::ToastItem::error(
+                        "quit-preservation-held",
+                        title,
+                        Some(description),
+                        Option::<String>::None,
+                    )
+                    .lifetime(crate::ui::ToastLifetime::Persistent)
+                    .action(crate::ui::ToastAction::new(
+                        "quit-anyway",
+                        quit_label,
+                        |window, cx| {
+                            if let Some(handle) = WorkspaceHandle::of(window.window_handle()) {
+                                let _ = handle.update(cx, |workspace, window, cx| {
+                                    workspace.toasts().update(cx, |host, cx| {
+                                        host.dismiss("quit-preservation-held", window, cx);
+                                    });
+                                });
+                            }
+                            quit_anyway(cx);
+                        },
+                    )),
+                    cx,
+                );
+            });
         });
     }
-    if cx.windows().is_empty() {
-        crate::application::shutdown::quit(cx);
+}
+
+/// Closes remaining workspace windows as a session quit finishes. When `clean` is false,
+/// unrefused drafts and checkpoints stay intact for recovery, while edits the user explicitly
+/// chose Don't Save on are retired so they do not return on the next start.
+pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
+    let Some(quitting) = &mut cx.global_mut::<Session>().quitting else {
+        return;
+    };
+    if std::mem::replace(&mut quitting.ended, true) {
+        return;
+    }
+    let answers = std::mem::take(&mut quitting.answers);
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            if clean {
+                workspace.finish_close(cx);
+            } else if !answers.is_empty() {
+                workspace.discard_confirmed_for_quit(&answers, cx);
+            }
+            window.remove_window();
+        });
     }
 }
 
@@ -1242,9 +1492,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
     checkpoints.remove_leftovers();
-    let claim = checkpoints.plan_claim()?;
+    let mut claim = checkpoints.plan_claim()?;
     let mut recovered = BTreeMap::new();
-    let mut kept_originals = Vec::new();
+    let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
         for tab in &stored.workspace.tabs {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
@@ -1468,14 +1718,19 @@ pub async fn start(
                     .strings
                     .text("errors.settings.load")
                     .to_owned();
+                let detail = settings.error_detail.clone();
                 if let Some(toasts) = front(cx)
                     .and_then(|handle| handle.read(cx).ok().map(|workspace| workspace.toasts()))
                 {
                     toasts.update(cx, |host, cx| {
                         host.push(
-                            ui::ToastItem::new("settings-load-error", ui::ToastTone::Error, title)
-                                .description(notice)
-                                .lifetime(ui::ToastLifetime::Persistent),
+                            ui::ToastItem::error(
+                                "settings-load-error",
+                                title,
+                                Some(notice),
+                                detail,
+                            )
+                            .lifetime(ui::ToastLifetime::Persistent),
                             cx,
                         );
                     });

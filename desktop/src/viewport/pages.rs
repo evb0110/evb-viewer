@@ -283,24 +283,40 @@ impl Viewer {
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
                 }
-                match result {
-                    // The selection follows its pages when this view reads the new bytes.
-                    Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => {
-                        viewer.editor.feedback_key("");
-                        viewer.record(json!({"event": "page-operation-done", "operation": name}));
-                    }
-                    Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
-                        viewer.editor.feedback_key("");
-                        viewer.record(
-                            json!({"event": "page-operation-unchanged", "operation": name}),
-                        );
-                    }
-                    Err(error) => viewer.page_op_failed(name, &error, cx),
-                }
+                viewer.finish_page_op(name, result, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub(super) fn finish_page_op(
+        &mut self,
+        name: &'static str,
+        result: Result<Paged, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            // The selection follows its pages when this view reads the new bytes.
+            Ok(Paged::Done {
+                source_text_not_preserved,
+            }) => {
+                self.editor.feedback_key("");
+                if source_text_not_preserved {
+                    cx.emit(super::TabEvent::DjvuSourceTextOmitted);
+                }
+                self.record(json!({"event": "page-operation-done", "operation": name}));
+            }
+            Ok(Paged::Equalized { changed: true, .. }) => {
+                self.editor.feedback_key("");
+                self.record(json!({"event": "page-operation-done", "operation": name}));
+            }
+            Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
+                self.editor.feedback_key("");
+                self.record(json!({"event": "page-operation-unchanged", "operation": name}));
+            }
+            Err(error) => self.page_op_failed(name, &error, cx),
+        }
     }
 
     pub(super) fn page_op_failed(
@@ -329,7 +345,14 @@ impl Viewer {
                 _ => "errors.pageOps.extract",
             }),
         };
+        let detail = format!("[{}] {}", error.code, error.message);
+        if !matches!(error.code.as_str(), "busy" | "stale") {
+            crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
+        }
         match key {
+            Some(key) if !matches!(error.code.as_str(), "busy" | "stale") => {
+                self.editor.feedback_key_with_detail(key, detail)
+            }
             Some(key) => self.editor.feedback_key(key),
             None => self.editor.feedback(error.message.clone()),
         }
@@ -489,7 +512,7 @@ impl Viewer {
                     return;
                 }
                 match result {
-                    Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => {
+                    Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event": "page-operation-done", "operation": name}));
                     }
@@ -803,5 +826,288 @@ mod tests {
                 "success toast must offer Show in folder"
             );
         });
+    }
+
+    #[gpui::test]
+    fn insert_emits_djvu_text_loss_warning_only_on_committed_loss(cx: &mut gpui::TestAppContext) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-djvu-warn", cx);
+        let emitted = Arc::new(AtomicUsize::new(0));
+        let seen = emitted.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if matches!(event, super::super::TabEvent::DjvuSourceTextOmitted) {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .detach();
+        });
+
+        // Single PDF or raster-only insert with no text loss stays silent.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op(
+                    "insert",
+                    Ok(Paged::Done {
+                        source_text_not_preserved: false,
+                    }),
+                    cx,
+                );
+            });
+        });
+        assert_eq!(emitted.load(Ordering::SeqCst), 0);
+
+        // Cancelled or failed insert never emits the warning.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
+                viewer.finish_page_op("insert", Err(Error::new("insert", "failed")), cx);
+            });
+        });
+        assert_eq!(emitted.load(Ordering::SeqCst), 0);
+
+        // Committed insert whose DjVu text was not preserved emits the warning once.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op(
+                    "insert",
+                    Ok(Paged::Done {
+                        source_text_not_preserved: true,
+                    }),
+                    cx,
+                );
+            });
+        });
+        assert_eq!(emitted.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn opening_page_menu_actions_validate_captured_row_generation_and_global_reset(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            history::metadata::{Metadata, Opening},
+            shell::{
+                catalog::Command,
+                commands::{Action, Origin},
+            },
+        };
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("opening-page-menu-row", cx);
+        let extract_command = |entries: Vec<ui::MenuEntry<Choice>>, want: Action| {
+            entries.into_iter().find_map(|entry| match entry {
+                ui::MenuEntry::Item(item) => match item.value {
+                    Choice::Command {
+                        action,
+                        target,
+                        pages,
+                    } if action == want => Some((!item.disabled, action, target, pages)),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared
+                    .edits
+                    .as_mut()
+                    .expect("edits")
+                    .import_metadata(Metadata {
+                        opening: Some(Opening(None)),
+                        ..Default::default()
+                    });
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                let a4 = PageBox {
+                    view_box: [0.0, 0.0, 595.0, 842.0],
+                    rotation: 0,
+                    user_unit: 1.0,
+                };
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a4; 5];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                // Reader is on page 1 (default opening page).
+                viewer.page = 1;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                assert_eq!(viewer.page, 1);
+                assert_eq!(viewer.rail_opening_page(), None);
+
+                // 1. With reader on page 1, Set Opening Page from page 3's thumbnail menu acts on page 3.
+                let focus = viewer.focus_state(window, cx);
+                let entries = viewer.page_menu_entries(
+                    Targets {
+                        pages: vec![2],
+                        generation,
+                    },
+                    focus,
+                    cx,
+                );
+                let (enabled, action, target, pages) =
+                    extract_command(entries, Action::SetOpeningPage)
+                        .expect("page 3 menu must offer SetOpeningPage");
+                assert!(enabled);
+                viewer.dispatch_on(action, Origin::Menu, target, pages, window, cx);
+                assert_eq!(
+                    viewer.rail_opening_page(),
+                    Some(3),
+                    "SetOpeningPage from page 3 thumbnail must set page 3 even while viewing page 1"
+                );
+
+                // Undo reverts the opening-page change.
+                let undo_target = Action::Reader(Command::Undo)
+                    .state(viewer.focus_state(window, cx))
+                    .target;
+                viewer.dispatch_on(
+                    Action::Reader(Command::Undo),
+                    Origin::Menu,
+                    undo_target,
+                    None,
+                    window,
+                    cx,
+                );
+                assert_eq!(viewer.rail_opening_page(), None);
+
+                // Re-set page 3 from thumbnail menu.
+                let focus = viewer.focus_state(window, cx);
+                let entries = viewer.page_menu_entries(
+                    Targets {
+                        pages: vec![2],
+                        generation,
+                    },
+                    focus,
+                    cx,
+                );
+                let (_, action, target, pages) =
+                    extract_command(entries, Action::SetOpeningPage).unwrap();
+                viewer.dispatch_on(action, Origin::Menu, target, pages, window, cx);
+                assert_eq!(viewer.rail_opening_page(), Some(3));
+
+                // 2. Open page 3's menu (which offers Reset), then change opening page to page 5
+                //    as a linked pane would. Selecting the stale Reset must leave page 5 intact.
+                let focus = viewer.focus_state(window, cx);
+                let entries = viewer.page_menu_entries(
+                    Targets {
+                        pages: vec![2],
+                        generation,
+                    },
+                    focus,
+                    cx,
+                );
+                let (enabled, reset_action, reset_target, reset_pages) =
+                    extract_command(entries, Action::ResetOpeningPage)
+                        .expect("opening page menu must offer ResetOpeningPage");
+                assert!(enabled);
+
+                viewer.set_opening_page(Some(4), cx);
+                assert_eq!(viewer.rail_opening_page(), Some(5));
+
+                viewer.dispatch_on(
+                    reset_action,
+                    Origin::Menu,
+                    reset_target,
+                    reset_pages,
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    viewer.rail_opening_page(),
+                    Some(5),
+                    "stale captured Reset from page 3 must not clear page 5"
+                );
+
+                // 3. Captured Reset on page 5 while page 5 is still the opening page clears it.
+                let focus = viewer.focus_state(window, cx);
+                let entries = viewer.page_menu_entries(
+                    Targets {
+                        pages: vec![4],
+                        generation,
+                    },
+                    focus,
+                    cx,
+                );
+                let (_, action, target, pages) =
+                    extract_command(entries, Action::ResetOpeningPage).unwrap();
+                viewer.dispatch_on(action, Origin::Menu, target, pages, window, cx);
+                assert_eq!(viewer.rail_opening_page(), None);
+
+                // 4. Direct global Reset (pages = None) still clears any configured opening page.
+                viewer.set_opening_page(Some(3), cx);
+                assert_eq!(viewer.rail_opening_page(), Some(4));
+                let global_reset_target = Action::ResetOpeningPage
+                    .state(viewer.focus_state(window, cx))
+                    .target;
+                viewer.dispatch_on(
+                    Action::ResetOpeningPage,
+                    Origin::Menu,
+                    global_reset_target,
+                    None,
+                    window,
+                    cx,
+                );
+                assert_eq!(viewer.rail_opening_page(), None);
+
+                // 5. Stale generation rejects both captured Set and captured Reset.
+                viewer.set_opening_page(Some(2), cx);
+                assert_eq!(viewer.rail_opening_page(), Some(3));
+                let stale_set = Some(Targets {
+                    pages: vec![3],
+                    generation,
+                });
+                let stale_reset = Some(Targets {
+                    pages: vec![2],
+                    generation,
+                });
+                let doc_target = Action::ResetOpeningPage
+                    .state(viewer.focus_state(window, cx))
+                    .target;
+                viewer.shared().unwrap().update(cx, |shared, _| {
+                    shared.generation += 1;
+                });
+                viewer.dispatch_on(
+                    Action::SetOpeningPage,
+                    Origin::Menu,
+                    doc_target,
+                    stale_set,
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    viewer.rail_opening_page(),
+                    Some(3),
+                    "stale generation must reject captured SetOpeningPage"
+                );
+                viewer.dispatch_on(
+                    Action::ResetOpeningPage,
+                    Origin::Menu,
+                    doc_target,
+                    stale_reset,
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    viewer.rail_opening_page(),
+                    Some(3),
+                    "stale generation must reject captured ResetOpeningPage"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

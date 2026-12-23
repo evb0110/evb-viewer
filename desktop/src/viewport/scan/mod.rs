@@ -26,8 +26,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role,
-    SharedString, Task, Window, canvas, div, font, prelude::*, px, rgba, svg,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, Role, SharedString,
+    Task, Window, div, font, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -1690,24 +1690,25 @@ impl Viewer {
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, crop_focus, cx);
 
-        let make_sash = |id: &'static str, which: PanelResize, label_key: &'static str| {
-            let active = self
-                .scan
-                .resizing_panel
-                .is_some_and(|(kind, _, _)| kind == which);
-            let border_color = theme.border;
-            let primary_color = theme.primary;
-            div()
-                .id(id)
-                .role(Role::Splitter)
+        let sash_gap = || div().flex_none().w(px(SASH_WIDTH)).h_full();
+        let make_sash =
+            |id: &'static str, which: PanelResize, at: f32, reach, label_key: &'static str| {
+                ui::Sash {
+                    axis: gpui::Axis::Horizontal,
+                    at,
+                    gap: SASH_WIDTH,
+                    reach,
+                    line: 1.0,
+                    rest: theme.border,
+                    hover: theme.primary,
+                    active: theme.primary,
+                    dragging: self
+                        .scan
+                        .resizing_panel
+                        .is_some_and(|(kind, _, _)| kind == which),
+                }
+                .grip(id)
                 .aria_label(SharedString::from(text(cx, label_key)))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .w(px(SASH_WIDTH))
-                .h_full()
-                .cursor_col_resize()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
@@ -1721,12 +1722,7 @@ impl Viewer {
                         cx.notify();
                     }),
                 )
-                .child(div().w(px(1.)).h_full().bg(if active {
-                    primary_color
-                } else {
-                    border_color
-                }))
-        };
+            };
 
         let body = if self.scan_narrow() {
             div()
@@ -1755,35 +1751,54 @@ impl Viewer {
         } else {
             // Stable 3-column order: thumbnails | sash | preview | sash | settings.
             div()
+                .relative()
                 .flex()
                 .flex_row()
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
                 .child(pages)
+                .child(sash_gap())
+                .child(preview)
+                .child(sash_gap())
+                .child(rail)
                 .child(make_sash(
                     "scan-page-list-sash",
                     PanelResize::PageList,
+                    page_list_w,
+                    [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
                     "scanCleanup.pages.resize",
                 ))
-                .child(preview)
                 .child(make_sash(
                     "scan-settings-sash",
                     PanelResize::Settings,
+                    f32::from(self.pane.width) - settings_w - SASH_WIDTH,
+                    [ui::Sash::BESIDE_SCROLLBAR; 2],
                     "sidebar.resize",
                 ))
-                .child(rail)
         };
-        // One pointer for the whole window while a sash is dragged.
-        let drag_pointer = self.scan.resizing_panel.is_some().then(|| {
-            canvas(
-                |_, _, _| {},
-                |_, (), window, _| {
-                    window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn);
-                },
+        let drag = self.scan.resizing_panel.map(|(which, start_x, start_w)| {
+            ui::follow_drag(
+                gpui::Axis::Horizontal,
+                cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
+                    let dx = f32::from(event.position.x) - start_x;
+                    match which {
+                        PanelResize::PageList => {
+                            viewer.scan.page_list_width =
+                                (start_w + dx).clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
+                        }
+                        PanelResize::Settings => {
+                            viewer.scan.settings_width =
+                                (start_w - dx).clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
+                        }
+                    }
+                    cx.notify();
+                }),
+                cx.listener(|viewer, _: &(), _, cx| {
+                    viewer.scan.resizing_panel = None;
+                    cx.notify();
+                }),
             )
-            .absolute()
-            .size_full()
         });
         // A pane too short for the narrow arrangement scrolls as a whole.
         let content = div()
@@ -1791,44 +1806,6 @@ impl Viewer {
             .role(Role::Region)
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
-            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                let Some((which, start_x, start_w)) = viewer.scan.resizing_panel else {
-                    return;
-                };
-                if !event.dragging() {
-                    viewer.scan.resizing_panel = None;
-                    cx.notify();
-                    return;
-                }
-                let dx = f32::from(event.position.x) - start_x;
-                match which {
-                    PanelResize::PageList => {
-                        viewer.scan.page_list_width =
-                            (start_w + dx).clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
-                    }
-                    PanelResize::Settings => {
-                        viewer.scan.settings_width =
-                            (start_w - dx).clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
-                    }
-                }
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                    if viewer.scan.resizing_panel.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                    if viewer.scan.resizing_panel.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
             .flex()
             .flex_col()
             .size_full()
@@ -1841,7 +1818,7 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
-                .children(drag_pointer)
+                .children(drag)
                 .child(content)
                 .children(self.scan_menu_layer(cx))
                 .into_any_element(),
@@ -4407,6 +4384,109 @@ mod tests {
                     !viewer.scan_rotation_matches(&page_after_undo, cx),
                     "stale 90° preview must suppress crop handles after undo back to 0°"
                 );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_source_rail_withholds_wrong_turn_thumbnail_while_reply_is_pending(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rail-wrong-turn", cx);
+        let narrow = Bounds::new(point(px(0.), px(0.)), size(px(180.), px(500.)));
+        let wide = Bounds::new(point(px(0.), px(0.)), size(px(340.), px(500.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    crate::layout::PageBox {
+                        view_box: [0.0, 0.0, 500.0, 800.0],
+                        rotation: 0,
+                        user_unit: 1.0,
+                    };
+                    2
+                ];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.tiles.close(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                doc.tiles.frame_painted(&mut viewer.ledger);
+                viewer.toggle_scan(window, cx);
+                viewer.prepare_scan_rail(narrow, 1.0, cx);
+                let scan_key0 = viewer.scan.rail.items[0].key.clone().unwrap();
+                assert_eq!(scan_key0.rotation, 0);
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    assert_eq!(
+                        doc.tiles.next_rail_request(200, &viewer.ledger),
+                        Some(scan_key0.clone())
+                    );
+                    assert_eq!(
+                        doc.tiles.delivered(200, true, &mut viewer.ledger),
+                        crate::tiles::Delivery::Ready(scan_key0.clone())
+                    );
+                    let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                        image::RgbaImage::new(4, 4),
+                    )]));
+                    doc.tiles.uploaded(&scan_key0, img, &mut viewer.ledger);
+                    doc.tiles.painted(&scan_key0, &mut viewer.ledger);
+                }
+
+                // Same-turn resize still reuses the retained 0-degree image.
+                viewer.prepare_scan_rail(wide, 1.0, cx);
+                let scan_key0_wide = viewer.scan.rail.items[0].key.clone().unwrap();
+                assert_eq!(scan_key0_wide.rotation, 0);
+                assert!(
+                    viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .tiles
+                        .thumbnail_image(&scan_key0_wide)
+                        .is_some(),
+                    "same-turn resized scan-list row must reuse retained 0-degree image"
+                );
+
+                // Turning page 1 to 90 or 180 degrees withholds the 0-degree image until ready.
+                for turn in [90u16, 180u16] {
+                    viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(turn)), cx);
+                    viewer.prepare_scan_rail(narrow, 1.0, cx);
+                    let turned_key = viewer.scan.rail.items[0].key.clone().unwrap();
+                    assert_eq!(turned_key.rotation, turn);
+                    assert!(
+                        viewer
+                            .document
+                            .as_ref()
+                            .unwrap()
+                            .tiles
+                            .thumbnail_image(&turned_key)
+                            .is_none(),
+                        "scan source rail must withhold 0-degree image while {turn}-degree reply is pending"
+                    );
+                }
+
+                // Delivering the fresh 180-degree reply displays it.
+                let turned_180 = viewer.scan.rail.items[0].key.clone().unwrap();
+                {
+                    let doc = viewer.document.as_mut().unwrap();
+                    let mut delivered_180 = false;
+                    for seq in 210..220 {
+                        let Some(k) = doc.tiles.next_rail_request(seq, &viewer.ledger) else {
+                            break;
+                        };
+                        let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
+                        let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                            image::RgbaImage::new(4, 4),
+                        )]));
+                        doc.tiles.uploaded(&k, img, &mut viewer.ledger);
+                        if k == turned_180 {
+                            delivered_180 = true;
+                        }
+                    }
+                    assert!(delivered_180);
+                    assert!(doc.tiles.thumbnail_image(&turned_180).is_some());
+                }
             });
         });
         let _ = std::fs::remove_dir_all(dir);

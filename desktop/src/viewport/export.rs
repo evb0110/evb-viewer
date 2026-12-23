@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 struct ExportOutcome {
     line: String,
     description: Option<String>,
+    detail: Option<String>,
     warn: bool,
     retry: Option<Action>,
     /// Output file to reveal in the file manager for this outcome (W44).
@@ -142,6 +143,7 @@ impl Viewer {
         self.editor.feedback_key("");
         self.export.outcome = Some(ExportOutcome {
             description: None,
+            detail: None,
             line,
             warn: false,
             retry: None,
@@ -303,15 +305,19 @@ impl Viewer {
                             None,
                         )),
                     ),
-                    Err(message) => (
-                        "failed",
-                        Some((message, true, Some(Action::Reader(Command::ExportDocx)))),
-                    ),
+                    Err(message) => {
+                        crate::app_log::error(&format!("DOCX export failed: {message}"));
+                        (
+                            "failed",
+                            Some((message, true, Some(Action::Reader(Command::ExportDocx)))),
+                        )
+                    }
                 };
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
                 let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
                 viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
                     description,
+                    detail: None,
                     line,
                     warn,
                     retry,
@@ -389,29 +395,34 @@ impl Viewer {
 
         let ExportOutcome {
             description,
+            detail,
             line,
             warn,
             retry,
             reveal,
         } = self.export.outcome.as_ref()?;
-        let mut item = ToastItem::new(
-            format!("export-{tab_id}"),
-            if *warn {
-                ToastTone::Error
-            } else {
-                ToastTone::Success
-            },
-            line.clone(),
-        )
-        .lifetime(if *warn {
-            ToastLifetime::Failure
-        } else if reveal.is_some() {
-            ToastLifetime::SavedFile
+        let mut item = if *warn {
+            ToastItem::error(
+                format!("export-{tab_id}"),
+                line.clone(),
+                description.clone(),
+                detail.clone(),
+            )
+            .lifetime(ToastLifetime::Failure)
         } else {
-            ToastLifetime::Default
-        });
-        if let Some(description) = description {
-            item = item.description(description.clone());
+            let mut item =
+                ToastItem::new(format!("export-{tab_id}"), ToastTone::Success, line.clone())
+                    .lifetime(if reveal.is_some() {
+                        ToastLifetime::SavedFile
+                    } else {
+                        ToastLifetime::Default
+                    });
+            if let Some(description) = description {
+                item = item.description(description.clone());
+            }
+            item
+        };
+        if description.is_some() {
             item.show_status_icon = false;
         }
         if let Some(retry) = *retry {
@@ -1009,6 +1020,7 @@ impl Viewer {
                         ("saved", Some((summary, warn, None)), first)
                     }
                     output::Outcome::Warning(message) => {
+                        crate::app_log::error(&format!("export failed: {message}"));
                         let retry = match format {
                             output::Format::Pdf => Action::ConvertDjvu,
                             output::Format::MultipageTiff => Action::ExportTiff,
@@ -1021,6 +1033,7 @@ impl Viewer {
                 viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
                     description: (reveal.is_some() && format != output::Format::Pdf)
                         .then(|| strings.count("export.pageCount", count as usize)),
+                    detail: None,
                     line,
                     warn,
                     retry,
@@ -1152,6 +1165,7 @@ impl Viewer {
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
                         viewer.export.outcome = Some(ExportOutcome {
                             description: None,
+                            detail: None,
                             line: cx.global::<Settings>().active.strings.text(key).to_owned(),
                             warn: unconfirmed,
                             retry: None,
@@ -1171,6 +1185,7 @@ impl Viewer {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
         self.export.outcome = Some(ExportOutcome {
             description: None,
+            detail: None,
             line: cx
                 .global::<Settings>()
                 .active
@@ -1185,6 +1200,8 @@ impl Viewer {
     }
 
     fn print_failure(&mut self, error: Error, cx: &mut Context<Self>) {
+        let detail = format!("[{}] {}", error.code, error.message);
+        crate::app_log::error(&format!("print failed: {detail}"));
         self.record(
             serde_json::json!({"event":"print-finished","outcome":"failed","reason":error.code}),
         );
@@ -1198,6 +1215,7 @@ impl Viewer {
         };
         self.export.outcome = Some(ExportOutcome {
             description: None,
+            detail: Some(detail),
             line: message,
             warn: true,
             retry: None,
@@ -1254,6 +1272,7 @@ mod tests {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.export.outcome = Some(ExportOutcome {
                 description: Some("1 page".into()),
+                detail: None,
                 line: "TIFF exported".into(),
                 warn: false,
                 retry: None,
@@ -1311,6 +1330,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 viewer.export.outcome = Some(ExportOutcome {
                     description: None,
+                    detail: None,
                     line: "Exported".into(),
                     warn: false,
                     retry: None,

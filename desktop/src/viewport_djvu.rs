@@ -378,7 +378,7 @@ mod tests {
                     cache.delivered(2, true, &mut ledger),
                     Delivery::Ready(key.clone())
                 );
-                cache.uploaded(&key, ());
+                cache.uploaded(&key, (), &mut ledger);
                 cache.painted(&key, &mut ledger);
             }
             assert!(cache.at_rest());

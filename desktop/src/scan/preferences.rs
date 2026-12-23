@@ -112,6 +112,20 @@ pub(crate) fn preferences_value(options: &Options) -> Value {
     value
 }
 
+/// Migrates a schema-1 `settings` object to schema-2 semantics before upgrading `schemaVersion`:
+/// a present legacy `top-center` alignment was schema 1's default and becomes `ink`, while an
+/// absent `pageAlignment` stays absent so missing-key fills can still apply.
+pub(crate) fn migrate_pre_ink_settings(settings: &mut serde_json::Map<String, Value>) {
+    if let Some(value) = settings.get("pageAlignment")
+        && serde_json::from_value::<Alignment>(value.clone()).ok() == Some(Alignment::TopCenter)
+    {
+        settings.insert(
+            "pageAlignment".into(),
+            json!(Options::default().page_alignment),
+        );
+    }
+}
+
 /// Decodes only the document-wide scan cleanup preferences from a schema 1 or 2 file.
 pub(crate) fn decode_general(value: &Value) -> Option<Options> {
     let schema = value.get("schemaVersion")?.as_u64()?;

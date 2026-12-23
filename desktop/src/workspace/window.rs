@@ -45,8 +45,8 @@ use crate::{
 };
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
-    FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Along, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity,
+    EntityId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollHandle, Styled,
     Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowOptions, canvas, div, point,
     prelude::*, px, relative, size, svg,
@@ -303,6 +303,7 @@ pub(super) struct MenuSnapshot {
 pub(super) struct WindowNotice {
     pub id: u64,
     pub text: String,
+    pub detail: Option<String>,
     pub persistent: bool,
     /// If set, dismissing this notice forgets the persisted kept-original notice for this PDF (ED-24).
     pub kept_original_for: Option<PathBuf>,
@@ -499,6 +500,10 @@ fn window_options(frame: Frame, cx: &App) -> WindowOptions {
 
 /// Opens a window with `seeds` as its tabs. `ready` fires once the window exists.
 pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()>>, cx: &mut App) {
+    // The process is about to exit: nothing done in a new window would be asked about or kept.
+    if session::quit_ended(cx) {
+        return;
+    }
     let task = open_window(cx, |window, cx| {
         WorkspaceWindow::new(options, Model::new(), seeds, ready, None, window, cx)
     });
@@ -589,6 +594,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::app_log::log_graphics_adapter(window);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
@@ -1535,6 +1541,28 @@ impl WorkspaceWindow {
         self.push_notices(notices, false, cx);
     }
 
+    pub(super) fn add_error_notice(
+        &mut self,
+        text: String,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.notices.iter().any(|existing| existing.text == text) {
+            let id = self.next_notice_id;
+            self.next_notice_id += 1;
+            let notice = WindowNotice {
+                id,
+                text,
+                detail,
+                persistent: false,
+                kept_original_for: None,
+            };
+            self.push_window_notice_toast(&notice, cx);
+            self.notices.push(notice);
+        }
+        cx.notify();
+    }
+
     pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
         self.push_notices(notices, true, cx);
     }
@@ -1547,6 +1575,7 @@ impl WorkspaceWindow {
                 let notice = WindowNotice {
                     id,
                     text,
+                    detail: None,
                     persistent,
                     kept_original_for: None,
                 };
@@ -1555,6 +1584,22 @@ impl WorkspaceWindow {
             }
         }
         cx.notify();
+    }
+
+    fn push_djvu_source_text_omitted(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let message = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("djvu.sourceTextOmitted");
+        // The remaining sentences describe a standalone conversion.
+        let message = message
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or(message)
+            .trim_end();
+        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, format!("DjVu · {message}"));
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
     pub(super) fn add_kept_notice(
@@ -1579,6 +1624,7 @@ impl WorkspaceWindow {
             let notice = WindowNotice {
                 id,
                 text,
+                detail: None,
                 persistent: true,
                 kept_original_for: Some(original),
             };
@@ -1594,29 +1640,30 @@ impl WorkspaceWindow {
         let notice_id = notice.id;
         let weak = cx.weak_entity();
         let expire_weak = weak.clone();
-        let tone = if notice.kept_original_for.is_some() || notice.persistent {
-            ui::ToastTone::Warning
+        let is_warning = notice.kept_original_for.is_some() || notice.persistent;
+        let item = if is_warning {
+            ui::ToastItem::new(toast_id, ui::ToastTone::Warning, notice.text.clone())
+                .lifetime(ui::ToastLifetime::Persistent)
         } else {
-            ui::ToastTone::Error
-        };
-        let lifetime = if notice.persistent || notice.kept_original_for.is_some() {
-            ui::ToastLifetime::Persistent
-        } else {
-            ui::ToastLifetime::Failure
-        };
-        let item = ui::ToastItem::new(toast_id, tone, notice.text.clone())
-            .lifetime(lifetime)
-            .on_dismiss(move |_, cx| {
-                let _ = weak.update(cx, |workspace, cx| {
-                    workspace.dismiss_notice_by_id(notice_id, cx);
-                });
-            })
-            .on_expire(move |cx| {
-                let _ = expire_weak.update(cx, |workspace, cx| {
-                    workspace.notices.retain(|entry| entry.id != notice_id);
-                    cx.notify();
-                });
+            ui::ToastItem::error(
+                toast_id,
+                notice.text.clone(),
+                Option::<String>::None,
+                notice.detail.clone(),
+            )
+            .lifetime(ui::ToastLifetime::Failure)
+        }
+        .on_dismiss(move |_, cx| {
+            let _ = weak.update(cx, |workspace, cx| {
+                workspace.dismiss_notice_by_id(notice_id, cx);
             });
+        })
+        .on_expire(move |cx| {
+            let _ = expire_weak.update(cx, |workspace, cx| {
+                workspace.notices.retain(|entry| entry.id != notice_id);
+                cx.notify();
+            });
+        });
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -1806,6 +1853,7 @@ impl WorkspaceWindow {
         Some((tab.clone(), self.tabs.get(tab)?.clone()))
     }
 
+    #[allow(dead_code)]
     pub fn open_error(
         &mut self,
         key: &'static str,
@@ -1813,19 +1861,38 @@ impl WorkspaceWindow {
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        self.open_error_with_reason(key, path, None, pane, cx);
+    }
+
+    pub fn open_error_with_reason(
+        &mut self,
+        key: &'static str,
+        path: Option<PathBuf>,
+        reason: Option<String>,
+        pane: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         match path {
             Some(path) if !key.starts_with("errors.recent.") => {
-                self.report_open_failure(key, path, cx);
+                self.report_open_failure(key, path, reason, cx);
             }
             path => {
                 if let Some((_, viewer)) = self.pane_viewer(pane) {
-                    viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.open_error_with_reason(key, path, reason, cx)
+                    });
                 }
             }
         }
     }
 
-    fn report_open_failure(&self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+    fn report_open_failure(
+        &self,
+        key: &'static str,
+        path: PathBuf,
+        technical: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
         let reason = strings.text(if key == "errors.file.open" {
@@ -1844,16 +1911,16 @@ impl WorkspaceWindow {
         } else {
             format!("{name}: {reason}")
         };
-        let details = path.display().to_string();
-        let copy = format!("{title}\n{description}\n{details}");
-        let mut item = ui::ToastItem::new(
+        let details = match technical.filter(|detail| !detail.trim().is_empty()) {
+            Some(detail) => format!("{}\n{detail}", path.display()),
+            None => path.display().to_string(),
+        };
+        let mut item = ui::ToastItem::error(
             open_failure_id(&path),
-            ui::ToastTone::Error,
             title.to_owned(),
+            Some(description),
+            Some(details),
         )
-        .description(description)
-        .details(details)
-        .copy_text(copy)
         .lifetime(ui::ToastLifetime::QueuedFailure);
         if path.is_absolute() {
             let workspace = cx.weak_entity();
@@ -2116,7 +2183,7 @@ impl WorkspaceWindow {
                 self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::FileOpenFailed { key, path } => {
-                self.report_open_failure(key, path.clone(), cx);
+                self.report_open_failure(key, path.clone(), None, cx);
                 if !self.restoring.contains(tab)
                     && !self.moving(tab)
                     && self.tabs.get(tab).is_some_and(|viewer| {
@@ -2164,24 +2231,11 @@ impl WorkspaceWindow {
             } => {
                 self.open_shared(document.clone(), None, window, cx);
                 if *source_text_not_preserved {
-                    let message = cx
-                        .global::<Settings>()
-                        .active
-                        .strings
-                        .text("djvu.sourceTextOmitted");
-                    // The remaining sentences describe a standalone conversion.
-                    let message = message
-                        .split_inclusive(". ")
-                        .next()
-                        .unwrap_or(message)
-                        .trim_end();
-                    let item = ui::ToastItem::new(
-                        "combine-djvu-text",
-                        ui::ToastTone::Warning,
-                        format!("DjVu · {message}"),
-                    );
-                    self.toasts.update(cx, |host, cx| host.push(item, cx));
+                    self.push_djvu_source_text_omitted("combine-djvu-text", cx);
                 }
+            }
+            TabEvent::DjvuSourceTextOmitted => {
+                self.push_djvu_source_text_omitted("insert-djvu-text", cx);
             }
             TabEvent::OpenView {
                 document,
@@ -2400,7 +2454,7 @@ impl WorkspaceWindow {
                     .strings
                     .text("errors.file.open")
                     .to_owned();
-                self.add_notices(vec![format!("{message} ({error})")], cx);
+                self.add_error_notice(message, Some(error.to_string()), cx);
                 return;
             }
         };
@@ -3113,6 +3167,45 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Retires only the unsaved edits and note drafts that `answers` explicitly confirmed
+    /// discarding, leaving unrefused work and window checkpoints on disk for recovery.
+    pub(super) fn discard_confirmed_for_quit(
+        &mut self,
+        answers: &Confirmations,
+        cx: &mut Context<Self>,
+    ) {
+        for tab in self.model.tabs() {
+            let Some(viewer) = self.tabs.get(&tab).cloned() else {
+                continue;
+            };
+            let note = viewer.read(cx).unsaved_note_draft(cx);
+            let note_confirmed = note
+                .as_ref()
+                .is_some_and(|note| answers.covers_note(&tab, note));
+            if note_confirmed {
+                viewer.update(cx, |viewer, cx| viewer.discard_open_note(cx));
+            }
+            let Some(shared) = viewer.read(cx).shared().cloned() else {
+                continue;
+            };
+            let should_retire = {
+                let doc = shared.read(cx);
+                let doc_confirmed = doc
+                    .edits
+                    .as_ref()
+                    .filter(|edits| edits.dirty())
+                    .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
+                // The directory holds the edits and the notes together: a note nobody was asked
+                // about keeps it.
+                let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
+                !kept_note && (doc_confirmed || (note_confirmed && !doc.dirty()))
+            };
+            if should_retire {
+                shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
+            }
+        }
+    }
+
     fn try_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if session::is_quitting(cx) {
             return false;
@@ -3577,11 +3670,14 @@ impl WorkspaceWindow {
         }
         self.checkpoint_due = false;
         let stored = self.capture(cx);
-        // Unchanged apart from its time: nothing to write.
+        // Unchanged apart from its time, and on disk: nothing to write.
         let mut key = stored.clone();
         key.workspace.captured_at = 0;
         let bytes = key.encode();
-        if tag.is_none() && self.last_written.as_deref() == Some(&bytes) {
+        if tag.is_none()
+            && self.last_written.as_deref() == Some(&bytes)
+            && !session::checkpoint_failed(&self.id, cx)
+        {
             return;
         }
         self.last_written = Some(bytes);
@@ -4605,15 +4701,7 @@ impl WorkspaceWindow {
                                 .insert(split.clone(), (orientation, bounds));
                         })
                     },
-                    move |_, _, window, _| {
-                        if dragging {
-                            window.set_window_cursor_style(if horizontal {
-                                gpui::CursorStyle::ResizeColumn
-                            } else {
-                                gpui::CursorStyle::ResizeRow
-                            });
-                        }
-                    },
+                    |_, _, _, _| {},
                 )
                 .absolute()
                 .size_full();
@@ -4633,56 +4721,69 @@ impl WorkspaceWindow {
                 let drag = id.clone();
                 let key_split = id.clone();
                 let current_ratio = *ratio;
-                let divider = div()
-                    .id(gpui::SharedString::from(format!("divider-{id}")))
-                    .role(Role::Splitter)
-                    .keyboard_control(theme)
-                    .aria_label(
-                        cx.global::<Settings>()
-                            .active
-                            .strings
-                            .text("menu.resizeEditorPanes")
-                            .to_owned(),
-                    )
-                    .flex_none()
-                    .bg(theme.border)
-                    .hover(move |s| s.bg(theme.primary.opacity(0.6)))
-                    .when(horizontal, |d| d.w(px(SASH)).h_full().cursor_col_resize())
-                    .when(!horizontal, |d| d.h(px(SASH)).w_full().cursor_row_resize())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            if event.click_count >= 2 {
-                                workspace.dragging = None;
-                                if workspace.model.layout.reset_ratio(&drag) {
-                                    workspace.schedule_checkpoint(cx);
-                                }
-                                cx.notify();
-                                return;
-                            }
-                            workspace.dragging = Some(drag.clone());
-                            cx.notify();
-                        }),
-                    )
-                    .on_key_down(cx.listener(
-                        move |workspace, event: &gpui::KeyDownEvent, _, cx| {
-                            let m = event.keystroke.modifiers;
-                            let next = Node::step_ratio_for_key(
-                                current_ratio,
-                                available_size,
-                                horizontal,
-                                event.keystroke.key.as_str(),
-                                m.alt || m.control || m.platform,
-                            );
-                            if let Some(next_ratio) = next {
-                                workspace.model.layout.set_ratio(&key_split, next_ratio);
+                let divider = ui::Sash {
+                    axis: if horizontal {
+                        gpui::Axis::Horizontal
+                    } else {
+                        gpui::Axis::Vertical
+                    },
+                    at: f32::from(first_length),
+                    gap: SASH,
+                    // The tabs of a lower pane start right at the divider and keep their full height.
+                    reach: if horizontal {
+                        [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH]
+                    } else {
+                        [ui::Sash::REACH, 0.0]
+                    },
+                    line: SASH,
+                    rest: theme.border,
+                    hover: theme.primary.opacity(0.6),
+                    active: theme.primary.opacity(0.6),
+                    dragging,
+                }
+                .grip(gpui::SharedString::from(format!("divider-{id}")))
+                .keyboard_control(theme)
+                .aria_label(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("menu.resizeEditorPanes")
+                        .to_owned(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        if event.click_count >= 2 {
+                            workspace.dragging = None;
+                            if workspace.model.layout.reset_ratio(&drag) {
                                 workspace.schedule_checkpoint(cx);
-                                cx.notify();
-                                cx.stop_propagation();
                             }
-                        },
-                    ));
+                            cx.notify();
+                            return;
+                        }
+                        workspace.dragging = Some(drag.clone());
+                        cx.notify();
+                    }),
+                )
+                .on_key_down(cx.listener(
+                    move |workspace, event: &gpui::KeyDownEvent, _, cx| {
+                        let m = event.keystroke.modifiers;
+                        let next = Node::step_ratio_for_key(
+                            current_ratio,
+                            available_size,
+                            horizontal,
+                            event.keystroke.key.as_str(),
+                            m.alt || m.control || m.platform,
+                        );
+                        if let Some(next_ratio) = next {
+                            workspace.model.layout.set_ratio(&key_split, next_ratio);
+                            workspace.schedule_checkpoint(cx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    },
+                ));
                 div()
                     .relative()
                     .flex()
@@ -4691,11 +4792,49 @@ impl WorkspaceWindow {
                     .size_full()
                     .child(bounds)
                     .child(first)
-                    .child(divider)
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(horizontal, |d| d.w(px(SASH)).h_full())
+                            .when(!horizontal, |d| d.h(px(SASH)).w_full()),
+                    )
                     .child(second)
+                    .child(divider)
                     .into_any_element()
             }
         }
+    }
+
+    /// Follows the drag of a divider between two panes.
+    fn split_drag(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let split = self.dragging.clone()?;
+        let (orientation, bounds) = *self.split_bounds.get(&split)?;
+        let axis = match orientation {
+            Orientation::Horizontal => gpui::Axis::Horizontal,
+            Orientation::Vertical => gpui::Axis::Vertical,
+        };
+        Some(
+            ui::follow_drag(
+                axis,
+                cx.listener(move |workspace, event: &MouseMoveEvent, _, cx| {
+                    let offset = f32::from((event.position - bounds.origin).along(axis));
+                    let available = (f32::from(bounds.size.along(axis)) - SASH).max(0.0);
+                    if available > 0.0 {
+                        let available = f64::from(available);
+                        let ratio =
+                            Node::clamp_ratio_for_size(f64::from(offset) / available, available);
+                        workspace.model.layout.set_ratio(&split, ratio);
+                        cx.notify();
+                    }
+                }),
+                cx.listener(|workspace, _: &(), _, cx| {
+                    workspace.dragging = None;
+                    workspace.schedule_checkpoint(cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        )
     }
 }
 
@@ -5034,44 +5173,7 @@ impl Render for WorkspaceWindow {
                 w.merge_into(target, window, cx);
             }
         }))
-        .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, _, cx| {
-            let Some(split) = workspace.dragging.clone() else {
-                return;
-            };
-            if !event.dragging() {
-                workspace.dragging = None;
-                workspace.schedule_checkpoint(cx);
-                cx.notify();
-                return;
-            }
-            if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
-                let (delta, axis) = match orientation {
-                    Orientation::Horizontal => (
-                        f64::from(event.position.x - bounds.origin.x),
-                        f64::from(bounds.size.width),
-                    ),
-                    Orientation::Vertical => (
-                        f64::from(event.position.y - bounds.origin.y),
-                        f64::from(bounds.size.height),
-                    ),
-                };
-                let available = (axis - f64::from(SASH)).max(0.0);
-                if available > 0.0 {
-                    let ratio = Node::clamp_ratio_for_size(delta / available, available);
-                    workspace.model.layout.set_ratio(&split, ratio);
-                    cx.notify();
-                }
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|workspace, _, _, cx| {
-                if workspace.dragging.take().is_some() {
-                    workspace.schedule_checkpoint(cx);
-                    cx.notify();
-                }
-            }),
-        )
+        .children(self.split_drag(cx))
         .on_mouse_up(
             MouseButton::Middle,
             cx.listener(|workspace, _, _, _| {

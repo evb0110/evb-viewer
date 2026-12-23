@@ -39,6 +39,15 @@ use crate::*;
 use gpui::*;
 use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
 
+static END_SESSION_DEFERRED: AtomicBool = AtomicBool::new(false);
+
+/// Defers `WM_ENDSESSION` handling on GPUI's helper window to the app's own
+/// session-end owner so GPUI does not end the process before the app finishes
+/// flushing unsaved state.
+pub fn defer_end_session() {
+    END_SESSION_DEFERRED.store(true, Ordering::Release);
+}
+
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
@@ -1308,6 +1317,9 @@ impl WindowsPlatformInner {
     }
 
     fn handle_end_session(&self) -> Option<isize> {
+        if END_SESSION_DEFERRED.load(Ordering::Acquire) {
+            return Some(0);
+        }
         let mut shutdown_completed = false;
         self.with_callback(
             |callbacks| &callbacks.quit,
@@ -2090,5 +2102,72 @@ mod tests {
                 vec![6],
             )),
         );
+    }
+
+    #[test]
+    fn deferred_end_session_skips_gpui_quit_and_exit() {
+        use std::{cell::Cell, rc::Rc};
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MSG, PM_REMOVE, PeekMessageW, WM_ENDSESSION, WM_QUIT,
+        };
+
+        let platform = super::WindowsPlatform::new(true).expect("headless windows platform");
+        let quit_calls = Rc::new(Cell::new(0usize));
+        let calls = quit_calls.clone();
+        platform
+            .inner
+            .state
+            .callbacks
+            .quit
+            .set(Some(Box::new(move || {
+                calls.set(calls.get() + 1);
+                false
+            })));
+
+        // PostQuitMessage sets QS_QUIT, which PeekMessageW only delivers with an unfiltered
+        // (0..=0) message range after draining queued messages.
+        let take_quit_message = || {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if msg.message == WM_QUIT {
+                    return true;
+                }
+            }
+            false
+        };
+        let _ = take_quit_message();
+
+        // Without deferring, WM_ENDSESSION invokes GPUI's quit callback and posts WM_QUIT.
+        super::END_SESSION_DEFERRED.store(false, std::sync::atomic::Ordering::Release);
+        let result =
+            platform
+                .inner
+                .handle_msg(HWND::default(), WM_ENDSESSION, WPARAM(1), LPARAM(0));
+        assert_eq!(result, LRESULT(0));
+        assert_eq!(quit_calls.get(), 1);
+        assert!(
+            take_quit_message(),
+            "non-deferred WM_ENDSESSION should post WM_QUIT when quit does not finish synchronously"
+        );
+
+        // Once deferred to the app's own session-end owner, GPUI's helper window must not
+        // invoke quit, exit, or post WM_QUIT.
+        super::defer_end_session();
+        let result =
+            platform
+                .inner
+                .handle_msg(HWND::default(), WM_ENDSESSION, WPARAM(1), LPARAM(0));
+        assert_eq!(result, LRESULT(0));
+        assert_eq!(
+            quit_calls.get(),
+            1,
+            "deferred WM_ENDSESSION must not invoke GPUI's quit callback"
+        );
+        assert!(
+            !take_quit_message(),
+            "deferred WM_ENDSESSION must not post WM_QUIT before the app finishes flushing"
+        );
+        super::END_SESSION_DEFERRED.store(false, std::sync::atomic::Ordering::Release);
     }
 }

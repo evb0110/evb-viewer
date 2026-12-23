@@ -521,4 +521,79 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[gpui::test]
+    fn quiet_strip_does_not_exit_on_same_key_disk_preview(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("quiet-disk-preview", cx);
+        let mut generation = 1000;
+        let small = PageBox {
+            view_box: [0.0, 0.0, 128.0, 192.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_mut().unwrap();
+            doc.pages = vec![small; 20];
+            doc.pages_generation += 1;
+            viewer.continuous = true;
+            viewer.zoom = super::super::Zoom::Manual(1.0);
+            viewer.scale_factor = 1.0;
+            next(viewer, cx);
+            deliver_tiles(viewer, &mut generation);
+            next(viewer, cx);
+            // Put the quiet strip up as if after a fast fling, then stop on a cold page.
+            viewer.quiet.on = true;
+            viewer.quiet.fast = false;
+            viewer.quiet.moved = Some(Instant::now());
+            viewer.jump(10);
+            let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+            viewer.prepare(area, 1.0, false, cx);
+            let same_keys: Vec<_> = viewer
+                .planned
+                .iter()
+                .chain(&viewer.ahead)
+                .cloned()
+                .collect();
+            assert!(!same_keys.is_empty());
+            let doc = viewer.document.as_mut().unwrap();
+            doc.tiles.close(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            doc.tiles.frame_painted(&mut viewer.ledger);
+            for key in same_keys {
+                let disk_img = Arc::new(gpui::RenderImage::new([image::Frame::new(
+                    image::RgbaImage::new(key.rect[2], key.rect[3]),
+                )]));
+                assert!(
+                    doc.tiles
+                        .insert_cached_thumbnail(key, disk_img, &mut viewer.ledger)
+                );
+            }
+            viewer.planned.clear();
+            viewer.ahead.clear();
+            let frame = viewer.prepare(area, 1.0, false, cx);
+            assert!(
+                viewer.quiet.on && frame.held,
+                "quiet strip must not drop onto a same-key disk preview"
+            );
+            // Deliver all sharp visible tiles (loop since in_flight limit may batch).
+            for _ in 0..32 {
+                deliver_tiles(viewer, &mut generation);
+                if viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .tiles
+                    .all_ready(&viewer.planned)
+                {
+                    break;
+                }
+            }
+            let sharp = viewer.prepare(area, 1.0, false, cx);
+            assert!(
+                !viewer.quiet.on && !sharp.waiting && !sharp.images.is_empty(),
+                "quiet strip must exit once sharp engine pixels arrive"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -1,0 +1,956 @@
+//! One owner for application diagnostics: formats every diagnostic line once
+//! with timestamp, level and process id, mirrors it to stderr, and writes it off
+//! the UI thread to a size-bounded rotating log file when the process owns a
+//! profile. Diagnostic and test runs that claim no profile write no file.
+
+use regex::Regex;
+use std::{
+    fmt, fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, SyncSender, TrySendError},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+/// Active log file name inside the platform log directory.
+pub const LOG_FILE_NAME: &str = "evb-viewer-next.log";
+const LOCK_FILE_NAME: &str = ".evb-viewer-next.log.lock";
+
+// Match Stable's rotation and queue bounds (`electron/utils/createLogger.ts`).
+pub const LOG_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const LOG_FILE_MAX_BACKUPS: usize = 3;
+pub const LOG_DIR_MAX_BYTES: u64 = 96 * 1024 * 1024;
+const LOG_WRITE_QUEUE_MAX_PENDING: usize = 4_000;
+const LOG_WRITE_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+const LOG_WRITE_FLUSH_BYTES: usize = 16 * 1024;
+const LOG_DIR_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    #[allow(dead_code)]
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Config {
+    dir: PathBuf,
+    file_name: &'static str,
+    max_bytes: u64,
+    max_backups: usize,
+    dir_max_bytes: u64,
+}
+
+impl Config {
+    fn default_in(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            file_name: LOG_FILE_NAME,
+            max_bytes: LOG_FILE_MAX_BYTES,
+            max_backups: LOG_FILE_MAX_BACKUPS,
+            dir_max_bytes: LOG_DIR_MAX_BYTES,
+        }
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.dir.join(self.file_name)
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.dir.join(LOCK_FILE_NAME)
+    }
+}
+
+enum Command {
+    Line { text: String, immediate: bool },
+    Flush(mpsc::SyncSender<()>),
+}
+
+struct FileSink {
+    config: Config,
+    tx: SyncSender<Command>,
+    dropped: Arc<AtomicUsize>,
+}
+
+impl FileSink {
+    fn start(config: Config) -> Option<Self> {
+        let (tx, rx) = mpsc::sync_channel::<Command>(LOG_WRITE_QUEUE_MAX_PENDING);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let worker_config = config.clone();
+        let worker_dropped = dropped.clone();
+        thread::Builder::new()
+            .name("evb-app-log".into())
+            .spawn(move || run_writer(worker_config, rx, worker_dropped))
+            .ok()?;
+        Some(Self {
+            config,
+            tx,
+            dropped,
+        })
+    }
+
+    fn enqueue(&self, line: String, immediate: bool) {
+        match self.tx.try_send(Command::Line {
+            text: line,
+            immediate,
+        }) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    fn flush(&self, timeout: Duration) -> bool {
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        if self.tx.try_send(Command::Flush(done_tx)).is_err() {
+            return false;
+        }
+        done_rx.recv_timeout(timeout).is_ok()
+    }
+
+    fn record_panic_line(&self, line: &str) {
+        let mut with_newline = String::with_capacity(line.len() + 1);
+        with_newline.push_str(line);
+        with_newline.push('\n');
+        let queued = self
+            .tx
+            .try_send(Command::Line {
+                text: line.to_owned(),
+                immediate: true,
+            })
+            .is_ok();
+        if queued && self.flush(Duration::from_millis(250)) {
+            return;
+        }
+        // Fallback when the queue is full or shutting down: write directly so
+        // panic diagnostics are never lost before process exit.
+        let mut last_prune = None;
+        write_payload(&self.config, &with_newline, &mut last_prune);
+    }
+
+    fn file_path(&self) -> PathBuf {
+        self.config.log_path()
+    }
+}
+
+static SINK: OnceLock<FileSink> = OnceLock::new();
+static GRAPHICS_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Platform log directory for interactive profile runs.
+pub fn default_log_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        dirs::home_dir().map(|home| {
+            home.join("Library")
+                .join("Logs")
+                .join(crate::version::product_name())
+        })
+    }
+    #[cfg(windows)]
+    {
+        dirs::data_local_dir().map(|dir| dir.join(crate::version::product_name()).join("logs"))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        std::env::var_os("XDG_STATE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("state")))
+            .map(|base| base.join("evb-viewer-next"))
+    }
+}
+
+/// Initializes the process-wide file log in the platform directory and writes
+/// the session startup header. Only called for runs that claimed a profile.
+pub fn init_default() {
+    let Some(dir) = default_log_dir() else {
+        return;
+    };
+    init_in(dir);
+}
+
+fn init_in(dir: PathBuf) {
+    if SINK.get().is_some() {
+        return;
+    }
+    let Some(sink) = FileSink::start(Config::default_in(dir)) else {
+        return;
+    };
+    if SINK.set(sink).is_err() {
+        return;
+    }
+    install_log_bridge();
+    log_startup_header();
+}
+
+/// Path to the active log file when file logging is initialized for this process.
+pub fn file_path() -> Option<PathBuf> {
+    SINK.get().map(FileSink::file_path)
+}
+
+/// Formats and emits one diagnostic line to stderr and, when active, the log file.
+pub fn emit(level: Level, args: fmt::Arguments<'_>) {
+    let raw = fmt::format(args);
+    emit_str(level, &raw);
+}
+
+pub fn emit_str(level: Level, message: &str) {
+    let line = format_line(level, message);
+    write_stderr_line(&line);
+    if let Some(sink) = SINK.get() {
+        sink.enqueue(line, level == Level::Error);
+    }
+}
+
+#[allow(dead_code)]
+pub fn info(message: &str) {
+    emit_str(Level::Info, message);
+}
+
+#[allow(dead_code)]
+pub fn warn(message: &str) {
+    emit_str(Level::Warn, message);
+}
+
+pub fn error(message: &str) {
+    emit_str(Level::Error, message);
+}
+
+/// Flushes buffered log lines to disk with a bounded wait so exit never stalls.
+pub fn flush() {
+    if let Some(sink) = SINK.get() {
+        let _ = sink.flush(FLUSH_TIMEOUT);
+    }
+}
+
+/// Records panic details to the log file and flushes synchronously before exit.
+pub fn record_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let text = format_panic_info(info);
+    let line = format_line(Level::Error, &text);
+    if let Some(sink) = SINK.get() {
+        sink.record_panic_line(&line);
+    }
+}
+
+/// Logs the active graphics adapter once per process start.
+pub fn log_graphics_adapter(window: &gpui::Window) {
+    if GRAPHICS_LOGGED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (device, driver) = crate::task_manager::gpu_info(window);
+    let line = format_graphics_line(device.as_deref(), driver.as_deref());
+    if let Some(sink) = SINK.get() {
+        sink.enqueue(format_line(Level::Info, &line), false);
+    }
+}
+
+/// Flushes and reveals the log file in the OS file manager using `shell::reveal`.
+pub fn reveal(cx: &mut gpui::App) {
+    flush();
+    let target = file_path()
+        .or_else(|| default_log_dir().map(|dir| dir.join(LOG_FILE_NAME)))
+        .unwrap_or_default();
+    let _ = crate::shell::reveal::reveal_in_folder(&target, cx);
+}
+
+fn log_startup_header() {
+    let commit = option_env!("EVB_BUILD_COMMIT").unwrap_or("unknown");
+    let header = format!(
+        "startup version={} commit={} os=\"{}\" arch={}",
+        crate::version::APP_VERSION,
+        commit,
+        system_version(),
+        std::env::consts::ARCH
+    );
+    if let Some(sink) = SINK.get() {
+        sink.enqueue(format_line(Level::Info, &header), false);
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(adapter) = macos_graphics_adapter()
+                && !GRAPHICS_LOGGED.swap(true, Ordering::AcqRel)
+            {
+                let gpu = format_graphics_line(Some(&adapter), Some("Metal"));
+                sink.enqueue(format_line(Level::Info, &gpu), false);
+            }
+        }
+    }
+}
+
+fn format_graphics_line(device: Option<&str>, driver: Option<&str>) -> String {
+    match (device, driver) {
+        (Some(dev), Some(drv)) => format!("graphics adapter=\"{dev}\" driver=\"{drv}\""),
+        (Some(dev), None) => format!("graphics adapter=\"{dev}\""),
+        (None, Some(drv)) => format!("graphics adapter=unknown driver=\"{drv}\""),
+        (None, None) => "graphics adapter=unknown".to_owned(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_graphics_adapter() -> Option<String> {
+    use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+    MTLCopyAllDevices()
+        .iter()
+        .min_by_key(|device| (device.isRemovable(), !device.isLowPower()))
+        .map(|device| device.name().to_string())
+}
+
+fn system_version() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let product = sysctl_string("kern.osproductversion");
+        let build = sysctl_string("kern.osversion");
+        match (product, build) {
+            (Some(p), Some(b)) => format!("macOS {p} ({b})"),
+            (Some(p), None) => format!("macOS {p}"),
+            _ => "macOS".to_owned(),
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(content) = fs::read_to_string("/etc/os-release") {
+            for line in content.lines() {
+                if let Some(rest) = line.strip_prefix("PRETTY_NAME=") {
+                    let trimmed = rest.trim().trim_matches('"');
+                    if !trimmed.is_empty() {
+                        return trimmed.to_owned();
+                    }
+                }
+            }
+        }
+        "Linux".to_owned()
+    }
+    #[cfg(windows)]
+    {
+        windows_os_version().unwrap_or_else(|| "Windows".to_owned())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        std::env::consts::OS.to_owned()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_string(name: &str) -> Option<String> {
+    use std::ffi::CString;
+    let c_name = CString::new(name).ok()?;
+    let mut size: libc::size_t = 0;
+    // SAFETY: querying buffer size for a NUL-terminated sysctl key.
+    if unsafe {
+        libc::sysctlbyname(
+            c_name.as_ptr(),
+            std::ptr::null_mut(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+        || size == 0
+    {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: `buf` is allocated with `size` writable bytes.
+    if unsafe {
+        libc::sysctlbyname(
+            c_name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return None;
+    }
+    buf.truncate(size);
+    while buf.last() == Some(&0) {
+        buf.pop();
+    }
+    String::from_utf8(buf).ok().filter(|s| !s.is_empty())
+}
+
+#[cfg(windows)]
+fn windows_os_version() -> Option<String> {
+    use windows_sys::Win32::System::{
+        LibraryLoader::{GetModuleHandleW, GetProcAddress},
+        SystemInformation::OSVERSIONINFOW,
+    };
+    type RtlGetVersionFn = unsafe extern "system" fn(*mut OSVERSIONINFOW) -> i32;
+    let module_name: Vec<u16> = "ntdll.dll\0".encode_utf16().collect();
+    // SAFETY: `ntdll.dll` is always loaded in every Windows process.
+    let module = unsafe { GetModuleHandleW(module_name.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: looking up the documented `RtlGetVersion` export in `ntdll.dll`.
+    let proc = unsafe { GetProcAddress(module, c"RtlGetVersion".as_ptr().cast()) }?;
+    // SAFETY: `RtlGetVersion` has signature `extern "system" fn(*mut OSVERSIONINFOW) -> NTSTATUS`.
+    let rtl_get_version: RtlGetVersionFn = unsafe { std::mem::transmute(proc) };
+    let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+    // SAFETY: `info` is zero-initialized with its exact byte size set.
+    if unsafe { rtl_get_version(&raw mut info) } == 0 {
+        Some(format!(
+            "Windows {}.{}.{}",
+            info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber
+        ))
+    } else {
+        None
+    }
+}
+
+fn format_panic_info(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = info.payload().downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    };
+    match info.location() {
+        Some(loc) => format!("panic at {}:{}: {payload}", loc.file(), loc.line()),
+        None => format!("panic: {payload}"),
+    }
+}
+
+fn write_stderr_line(line: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+fn format_timestamp_now() -> String {
+    let now = jiff::Timestamp::now();
+    // Truncate to millisecond precision for compact, sortable timestamps.
+    let secs = now.as_second();
+    let millis = now.subsec_nanosecond() / 1_000_000;
+    let rounded = jiff::Timestamp::new(secs, millis * 1_000_000).unwrap_or(now);
+    rounded.to_string()
+}
+
+fn format_line(level: Level, message: &str) -> String {
+    let ts = format_timestamp_now();
+    let pid = std::process::id();
+    let safe = redact(message);
+    format!("{ts} {:<5} [pid={pid}] {safe}", level.tag())
+}
+
+/// Redacts secrets, credentials, bearer tokens, data URLs and URL query/fragment
+/// parameters while preserving file paths and diagnostic host/path info.
+pub fn redact(input: &str) -> String {
+    let single_line = collapse_newlines(input);
+    let urls_done = redact_urls(&single_line);
+    let data_urls_done = data_url_regex()
+        .replace_all(&urls_done, "data:[redacted]")
+        .into_owned();
+    let secrets_done = redact_named_secrets(&data_urls_done);
+    bearer_regex()
+        .replace_all(&secrets_done, "$1 [redacted]")
+        .into_owned()
+}
+
+fn collapse_newlines(input: &str) -> String {
+    if !input.contains(['\n', '\r']) {
+        return input.to_owned();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut first = true;
+    for part in input.split(['\n', '\r']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !first {
+            out.push_str(" | ");
+        }
+        out.push_str(trimmed);
+        first = false;
+    }
+    out
+}
+
+fn http_url_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bhttps?://[^\s<>]+").expect("valid http url regex"))
+}
+
+fn data_url_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\bdata:[^\s,;]+(?:;[^\s,]+)*,[^\s]+").expect("data regex"))
+}
+
+fn bearer_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+").expect("bearer regex")
+    })
+}
+
+fn secret_assignment_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\b((?:x[-_])?(?:authorization|auth[-_]?token|api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|private[-_]?key|password|passwd|pwd|secret|token))\b(["']?\s*[:=]\s*)"#,
+        )
+        .expect("secret assignment regex")
+    })
+}
+
+fn redact_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    for m in http_url_regex().find_iter(input) {
+        out.push_str(&input[cursor..m.start()]);
+        let raw = m.as_str();
+        let trimmed_len = trim_trailing_url_punctuation(raw);
+        let url_part = &raw[..trimmed_len];
+        let trailing = &raw[trimmed_len..];
+        out.push_str(&strip_url_query_and_creds(url_part));
+        out.push_str(trailing);
+        cursor = m.end();
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn trim_trailing_url_punctuation(raw: &str) -> usize {
+    let mut end = raw.len();
+    while end > 0 {
+        let last = raw[..end].chars().next_back().unwrap_or(' ');
+        if matches!(last, '.' | ',' | ';' | '!' | ')' | ']' | '}' | '"' | '\'') {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn strip_url_query_and_creds(url_text: &str) -> String {
+    let Some(scheme_end) = url_text.find("://") else {
+        return url_text.to_owned();
+    };
+    let authority_start = scheme_end + 3;
+    let rest = &url_text[authority_start..];
+    let authority_end_rel = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end_rel];
+    let redacted_authority = match authority.rfind('@') {
+        Some(at) => format!("[redacted]@{}", &authority[at + 1..]),
+        None => authority.to_owned(),
+    };
+    let suffix = &rest[authority_end_rel..];
+    let path_end = suffix.find(['?', '#']).unwrap_or(suffix.len());
+    let path = &suffix[..path_end];
+    format!("{}{redacted_authority}{path}", &url_text[..authority_start])
+}
+
+fn redact_named_secrets(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+    for caps in secret_assignment_regex().captures_iter(input) {
+        let full = caps.get(0).expect("full match");
+        if full.start() < cursor {
+            continue;
+        }
+        out.push_str(&input[cursor..full.end()]);
+        let value_start = full.end();
+        let value_end = find_secret_value_end(input, value_start);
+        out.push_str("[redacted]");
+        cursor = value_end;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn find_secret_value_end(input: &str, start: usize) -> usize {
+    let rest = &input[start..];
+    if rest.starts_with("[redacted]") {
+        return start + "[redacted]".len();
+    }
+    let mut chars = rest.char_indices();
+    let Some((_, first)) = chars.next() else {
+        return start;
+    };
+    if first == '"' || first == '\'' {
+        let mut escaped = false;
+        for (offset, ch) in chars {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == first {
+                return start + offset + ch.len_utf8();
+            }
+        }
+        return input.len();
+    }
+    if let Some(scheme_len) = ["bearer ", "basic "].into_iter().find_map(|prefix| {
+        rest.get(..prefix.len())
+            .filter(|head| head.eq_ignore_ascii_case(prefix))
+            .map(|_| prefix.len())
+    }) {
+        let after_scheme = &rest[scheme_len..];
+        let ws_len = after_scheme.len() - after_scheme.trim_start().len();
+        let token_start = scheme_len + ws_len;
+        let token_rest = &rest[token_start..];
+        let token_len = token_rest
+            .char_indices()
+            .find(|&(_, ch)| {
+                ch.is_whitespace() || matches!(ch, ',' | ';' | '}' | ']' | ')' | '"' | '\'')
+            })
+            .map_or(token_rest.len(), |(offset, _)| offset);
+        return start + token_start + token_len;
+    }
+    for (offset, ch) in rest.char_indices() {
+        if ch.is_whitespace() || matches!(ch, ',' | ';' | '}' | ']' | ')' | '"' | '\'') {
+            return start + offset;
+        }
+    }
+    input.len()
+}
+
+fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUsize>) {
+    let mut buffer = String::new();
+    let mut last_prune: Option<Instant> = None;
+
+    let flush_buffer = |buffer: &mut String, last_prune: &mut Option<Instant>| {
+        let dropped_count = dropped.swap(0, Ordering::AcqRel);
+        if dropped_count > 0 {
+            let warn_line = format_line(
+                Level::Warn,
+                &format!("dropped {dropped_count} buffered log lines due to backpressure"),
+            );
+            let mut combined = String::with_capacity(warn_line.len() + 1 + buffer.len());
+            combined.push_str(&warn_line);
+            combined.push('\n');
+            combined.push_str(buffer);
+            buffer.clear();
+            write_payload(&config, &combined, last_prune);
+            return;
+        }
+        if buffer.is_empty() {
+            return;
+        }
+        let payload = std::mem::take(buffer);
+        write_payload(&config, &payload, last_prune);
+    };
+
+    loop {
+        let command = if buffer.is_empty() {
+            match rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => break,
+            }
+        } else {
+            match rx.recv_timeout(LOG_WRITE_FLUSH_INTERVAL) {
+                Ok(cmd) => cmd,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    flush_buffer(&mut buffer, &mut last_prune);
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        };
+
+        match command {
+            Command::Line { text, immediate } => {
+                buffer.push_str(&text);
+                buffer.push('\n');
+                if immediate || buffer.len() >= LOG_WRITE_FLUSH_BYTES {
+                    flush_buffer(&mut buffer, &mut last_prune);
+                }
+            }
+            Command::Flush(done) => {
+                flush_buffer(&mut buffer, &mut last_prune);
+                let _ = done.send(());
+            }
+        }
+    }
+
+    flush_buffer(&mut buffer, &mut last_prune);
+}
+
+fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant>) {
+    if payload.is_empty() {
+        return;
+    }
+    if fs::create_dir_all(&config.dir).is_err() {
+        return;
+    }
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(config.lock_path())
+        .ok();
+    if let Some(lock) = &lock_file {
+        let _ = lock.lock();
+    }
+
+    let log_path = config.log_path();
+    let current_size = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+    let mut rotated = false;
+    if current_size > 0 && current_size.saturating_add(payload.len() as u64) > config.max_bytes {
+        rotate_files(&log_path, config.max_backups);
+        rotated = true;
+    }
+
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let _ = file.write_all(payload.as_bytes());
+        let _ = file.flush();
+    }
+
+    let should_prune =
+        rotated || last_prune.is_none_or(|prev| prev.elapsed() >= LOG_DIR_PRUNE_INTERVAL);
+    if should_prune {
+        prune_directory(config);
+        *last_prune = Some(Instant::now());
+    }
+
+    drop(lock_file);
+}
+
+fn backup_path(log_path: &Path, index: usize) -> PathBuf {
+    let mut name = log_path.as_os_str().to_os_string();
+    name.push(format!(".{index}"));
+    PathBuf::from(name)
+}
+
+fn rotate_files(log_path: &Path, max_backups: usize) {
+    if max_backups == 0 {
+        let _ = fs::remove_file(log_path);
+        return;
+    }
+    for index in (1..=max_backups).rev() {
+        let source = if index == 1 {
+            log_path.to_path_buf()
+        } else {
+            backup_path(log_path, index - 1)
+        };
+        let destination = backup_path(log_path, index);
+        let _ = fs::remove_file(&destination);
+        let _ = fs::rename(&source, &destination);
+    }
+}
+
+fn prune_directory(config: &Config) {
+    let Ok(entries) = fs::read_dir(&config.dir) else {
+        return;
+    };
+    let active_path = config.log_path();
+    let lock_path = config.lock_path();
+    let active_size = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
+
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == active_path || path == lock_path {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        files.push((path, meta.len(), mtime));
+    }
+
+    let mut total: u64 = files.iter().map(|(_, size, _)| *size).sum::<u64>() + active_size;
+    if total <= config.dir_max_bytes {
+        return;
+    }
+    files.sort_by_key(|(_, _, mtime)| *mtime);
+    for (path, size, _) in files {
+        if total <= config.dir_max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// Bridges `log::warn!` / `log::error!` records from our own crate into the app log.
+struct LogBridge;
+
+impl log::Log for LogBridge {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn && metadata.target().starts_with("evb_")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let level = match record.level() {
+            log::Level::Error => Level::Error,
+            log::Level::Warn => Level::Warn,
+            log::Level::Info => Level::Info,
+            log::Level::Debug | log::Level::Trace => Level::Debug,
+        };
+        emit(level, *record.args());
+    }
+
+    fn flush(&self) {
+        flush();
+    }
+}
+
+static LOG_BRIDGE: LogBridge = LogBridge;
+
+fn install_log_bridge() {
+    if log::set_logger(&LOG_BRIDGE).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_url_query_fragment_credentials_and_secrets_while_keeping_paths() {
+        let input = concat!(
+            "download failed https://cdn.example.com/EVB-Next.zip?X-Amz-Signature=secret123&token=abc#frag ",
+            "and https://alice:hunter2@proxy.example.com/feed.yml?k=v ",
+            "authorization: Bearer eyJhbGciOi.payload.sig ",
+            "header Bearer standalone-tok ",
+            "api_key=sk-secret-value ",
+            "file=/Users/alice/Documents/book.pdf"
+        );
+        let redacted = redact(input);
+        assert!(
+            redacted.contains("https://cdn.example.com/EVB-Next.zip "),
+            "base URL path must stay intact: {redacted}"
+        );
+        assert!(!redacted.contains("X-Amz-Signature"), "{redacted}");
+        assert!(!redacted.contains("secret123"), "{redacted}");
+        assert!(!redacted.contains("frag"), "{redacted}");
+        assert!(!redacted.contains("hunter2"), "{redacted}");
+        assert!(
+            redacted.contains("https://[redacted]@proxy.example.com/feed.yml"),
+            "{redacted}"
+        );
+        assert!(!redacted.contains("eyJhbGciOi"), "{redacted}");
+        assert!(!redacted.contains("standalone-tok"), "{redacted}");
+        assert!(redacted.contains("authorization: [redacted]"), "{redacted}");
+        assert!(redacted.contains("header Bearer [redacted]"), "{redacted}");
+        assert!(!redacted.contains("sk-secret-value"), "{redacted}");
+        assert!(
+            redacted.contains("file=/Users/alice/Documents/book.pdf"),
+            "file paths must stay intact: {redacted}"
+        );
+        // Redaction is idempotent.
+        assert_eq!(redact(&redacted), redacted);
+    }
+
+    #[test]
+    fn rotates_active_log_and_bounds_backups_and_directory_size() {
+        let dir = crate::store::testing::scratch("app-log-rotate");
+        let config = Config {
+            dir: dir.clone(),
+            file_name: LOG_FILE_NAME,
+            max_bytes: 200,
+            max_backups: 3,
+            dir_max_bytes: 700,
+        };
+        let sink = FileSink::start(config.clone()).expect("writer starts");
+        for i in 0..12 {
+            let line = format_line(Level::Info, &format!("entry-{i:02} {}", "x".repeat(80)));
+            sink.enqueue(line, true);
+        }
+        assert!(sink.flush(Duration::from_secs(2)));
+
+        let active = config.log_path();
+        assert!(active.exists(), "active log must exist");
+        assert!(backup_path(&active, 1).exists(), "backup .1 must exist");
+        assert!(backup_path(&active, 2).exists(), "backup .2 must exist");
+        assert!(
+            !backup_path(&active, 4).exists(),
+            "backup .4 must never exist"
+        );
+
+        let total_bytes: u64 = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path() != config.lock_path())
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|meta| meta.len())
+            .sum();
+        assert!(
+            total_bytes <= config.dir_max_bytes + config.max_bytes,
+            "directory size should stay bounded, got {total_bytes}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unwritable_log_directory_never_blocks_or_panics() {
+        let dir = crate::store::testing::scratch("app-log-unwritable");
+        // Put a regular file where the log directory is expected so `create_dir_all` fails on every OS.
+        let blocking_file = dir.join("not-a-directory");
+        fs::write(&blocking_file, b"occupied").unwrap();
+        let config = Config::default_in(blocking_file.join("nested"));
+        let sink = FileSink::start(config).expect("writer starts");
+        for i in 0..10 {
+            sink.enqueue(format_line(Level::Error, &format!("line {i}")), true);
+        }
+        assert!(sink.flush(Duration::from_secs(2)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panic_text_is_redacted_and_flushed_to_log_file() {
+        let dir = crate::store::testing::scratch("app-log-panic");
+        let config = Config::default_in(dir.clone());
+        let sink = FileSink::start(config.clone()).expect("writer starts");
+
+        let line = format_line(
+            Level::Error,
+            "panic at desktop/src/test.rs:42: boom https://example.com/a.zip?sig=topsecret",
+        );
+        sink.record_panic_line(&line);
+
+        let contents = fs::read_to_string(config.log_path()).expect("log file written");
+        assert!(
+            contents.contains("panic at desktop/src/test.rs:42: boom"),
+            "{contents}"
+        );
+        assert!(contents.contains("https://example.com/a.zip"), "{contents}");
+        assert!(!contents.contains("topsecret"), "{contents}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

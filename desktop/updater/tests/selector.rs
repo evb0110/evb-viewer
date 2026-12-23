@@ -604,6 +604,13 @@ fn stage_and_handoff_repeat_eligibility_authentication_and_publisher_checks() {
     }
     release.publish();
     drop(handoff().unwrap());
+    server.set(NEXT, Response::status(502));
+    let refusal = handoff().err().unwrap();
+    assert!(matches!(refusal, Refusal::Unavailable(_)));
+    assert_eq!(refusal.disposition(), Disposition::Retry);
+    assert!(receipt.exists() && artifact.exists());
+    landing(server, NEXT, &format!("next-{TAG}"));
+    drop(handoff().unwrap());
     server.set(NEXT, Response::status(503));
     assert!(matches!(handoff(), Err(Refusal::Withdrawn { .. })));
     gone();

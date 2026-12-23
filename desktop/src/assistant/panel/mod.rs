@@ -27,18 +27,21 @@ use crate::{
         settings::{ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
+    ui,
     viewport::Viewer,
 };
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Entity, Focusable, KeyBinding, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role as A11y, ScrollHandle,
-    SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, App, AppContext, Axis, ClickEvent, Entity, Focusable, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, Role as A11y, ScrollHandle, SharedString, Window, actions, div,
+    prelude::*, px,
 };
 
 actions!(
     assistant,
     [SendMessage, ClosePanel, PanelNext, PanelPrevious]
 );
+
+const SASH_WIDTH: f32 = 4.0;
 
 /// A pasted image and its thumbnail, decoded once.
 pub struct Pasted {
@@ -470,57 +473,49 @@ fn mount_with_state(
     let drag_down = drag_state.clone();
     let drag_move = drag_state.clone();
     let drag_up = drag_state.clone();
-    let sash = div()
-        .id("assistant-resize-sash")
-        .role(A11y::Splitter)
-        .keyboard_control(theme)
-        .aria_label(SharedString::from(text(cx, "assistant.title")))
-        .flex_none()
-        .w(px(4.0))
-        .h_full()
-        .bg(theme.border)
-        .hover(move |s| s.bg(theme.primary.opacity(0.6)))
-        .cursor_col_resize()
-        .when(drag_state.read(cx).is_some(), |sash| {
-            sash.child(
-                gpui::canvas(
-                    |_, _, _| {},
-                    |_, _, window, _| {
-                        window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn)
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            move |event: &MouseDownEvent, window, cx| {
-                window.prevent_default();
-                let start_x = f32::from(event.position.x);
-                drag_down.write(cx, Some((start_x, panel_width, panel_width)));
-            },
-        )
-        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-            let step = if event.keystroke.modifiers.shift {
-                32.0
-            } else {
-                16.0
-            };
-            let current = cx.global::<Settings>().active.assistant_width;
-            let next = match event.keystroke.key.as_str() {
-                // Left widens the right-docked panel; Right narrows it.
-                "left" => Some((current + step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
-                "right" => Some((current - step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
-                "home" => Some(ASSISTANT_WIDTH_MIN),
-                "end" => Some(ASSISTANT_WIDTH_MAX),
-                _ => None,
-            };
-            if let Some(width) = next {
-                Settings::set_preference(PreferenceEdit::AssistantWidth(width), cx);
-                cx.stop_propagation();
-            }
-        });
+    let dragging = drag_state.read(cx).is_some();
+    let sash = ui::Sash {
+        axis: Axis::Horizontal,
+        at: 0.0,
+        gap: SASH_WIDTH,
+        reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
+        line: SASH_WIDTH,
+        rest: theme.border,
+        hover: theme.primary.opacity(0.6),
+        active: theme.primary.opacity(0.6),
+        dragging,
+    }
+    .grip("assistant-resize-sash")
+    .keyboard_control(theme)
+    .aria_label(SharedString::from(text(cx, "assistant.title")))
+    .on_mouse_down(
+        MouseButton::Left,
+        move |event: &MouseDownEvent, window, cx| {
+            window.prevent_default();
+            let start_x = f32::from(event.position.x);
+            drag_down.write(cx, Some((start_x, panel_width, panel_width)));
+        },
+    )
+    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+        let step = if event.keystroke.modifiers.shift {
+            32.0
+        } else {
+            16.0
+        };
+        let current = cx.global::<Settings>().active.assistant_width;
+        let next = match event.keystroke.key.as_str() {
+            // Left widens the right-docked panel; Right narrows it.
+            "left" => Some((current + step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
+            "right" => Some((current - step).clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX)),
+            "home" => Some(ASSISTANT_WIDTH_MIN),
+            "end" => Some(ASSISTANT_WIDTH_MAX),
+            _ => None,
+        };
+        if let Some(width) = next {
+            Settings::set_preference(PreferenceEdit::AssistantWidth(width), cx);
+            cx.stop_propagation();
+        }
+    });
     Some((
         div()
             .id("assistant-panel-host")
@@ -528,32 +523,31 @@ fn mount_with_state(
             .flex()
             .flex_row()
             .h_full()
-            .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
-                let Some((start_x, start_w, _)) = *drag_move.read(cx) else {
-                    return;
-                };
-                if !event.dragging() {
-                    if let Some((_, _, live)) = drag_move.read(cx).to_owned() {
-                        drag_move.write(cx, None);
-                        Settings::set_preference(
-                            PreferenceEdit::AssistantWidth(f64::from(live)),
-                            cx,
-                        );
-                    }
-                    return;
-                }
-                let delta = start_x - f32::from(event.position.x);
-                let live =
-                    (start_w + delta).clamp(ASSISTANT_WIDTH_MIN as f32, ASSISTANT_WIDTH_MAX as f32);
-                drag_move.write(cx, Some((start_x, start_w, live)));
+            .relative()
+            .when(dragging, |host| {
+                host.child(ui::follow_drag(
+                    Axis::Horizontal,
+                    move |event, _, cx| {
+                        let Some((start_x, start_w, _)) = *drag_move.read(cx) else {
+                            return;
+                        };
+                        let delta = start_x - f32::from(event.position.x);
+                        let live = (start_w + delta)
+                            .clamp(ASSISTANT_WIDTH_MIN as f32, ASSISTANT_WIDTH_MAX as f32);
+                        drag_move.write(cx, Some((start_x, start_w, live)));
+                    },
+                    move |_, _, cx| {
+                        if let Some((_, _, live)) = *drag_up.read(cx) {
+                            drag_up.write(cx, None);
+                            Settings::set_preference(
+                                PreferenceEdit::AssistantWidth(f64::from(live)),
+                                cx,
+                            );
+                        }
+                    },
+                ))
             })
-            .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
-                if let Some((_, _, live)) = *drag_up.read(cx) {
-                    drag_up.write(cx, None);
-                    Settings::set_preference(PreferenceEdit::AssistantWidth(f64::from(live)), cx);
-                }
-            })
-            .child(sash)
+            .child(div().flex_none().w(px(SASH_WIDTH)).h_full())
             .child(
                 div()
                     .id("assistant-panel")
@@ -598,8 +592,9 @@ fn mount_with_state(
                     .child(messages)
                     .child(composer_el),
             )
+            .child(sash)
             .when_some(lightbox_el, |el, overlay| el.child(overlay))
             .into_any_element(),
-        window.pixel_snap(px(panel_width)) + window.pixel_snap(px(4.0)),
+        window.pixel_snap(px(panel_width)) + window.pixel_snap(px(SASH_WIDTH)),
     ))
 }

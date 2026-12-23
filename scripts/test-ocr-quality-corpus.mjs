@@ -83,10 +83,9 @@ const corpusCatalog = buildOcrQualityCaseCatalog({
     specialCases: SPECIAL_OCR_QUALITY_CASES,
 });
 
-// Parse and validate CLI case selection before any model probing or fixture generation.
-const cliOptions = parseOcrQualityCorpusArgs(process.argv.slice(2));
-const selectedPlan = cliOptions.mode === 'selected' ? resolveOcrQualitySelection(cliOptions.requestedCaseIds, corpusCatalog) : null;
-const runStartedAt = process.hrtime.bigint();
+let cliOptions;
+let selectedPlan = null;
+let runStartedAt = 0n;
 
 function parseOptionalPositiveIntEnv(name) {
     const raw = process.env[name]?.trim();
@@ -116,8 +115,7 @@ const degradedOptIn = required || process.env.EVB_OCR_QUALITY_DEGRADED === '1';
 const tessdataDirectory = process.env.EVB_TESSDATA_PATH ?? join(repositoryRoot, 'resources', 'tesseract', 'tessdata');
 const fontPath = join(repositoryRoot, 'tests', 'fixtures', 'fonts', 'liberation-sans', 'LiberationSans-Regular.ttf');
 const scratchRoot = join(repositoryRoot, '.devkit', 'tmp');
-await mkdir(scratchRoot, { recursive: true });
-const workDirectory = await mkdtemp(join(scratchRoot, 'evb-ocr-quality-'));
+let workDirectory = '';
 
 // MLOCR-02/03 measure what users get: the popup defaults, or its Poor scan
 // profile when EVB_OCR_QUALITY_OPTIONS=poor-scan.
@@ -353,7 +351,24 @@ function aggregateQuality(samples) {
     );
 }
 
-function scoreCleanLanguageSamples(manifest, checkpoints, viewerPages, popplerPages) {
+export const OCR_MEASUREMENT_STAGES = Object.freeze({
+    rawOcr: 'checkpoint-layer-text',
+    wordCount: 'checkpoint-candidate-words',
+    meanConfidence: 'checkpoint-candidate-words',
+    viewerText: 'searchable-pdf-viewer-text',
+    popplerText: 'searchable-pdf-poppler-text',
+});
+
+const SINGLE_PAGE_MEASUREMENT_STAGES = Object.freeze({
+    rawOcr: 'checkpoint-layer-text',
+    wordCount: 'checkpoint-layer-words',
+    checkpointWordCount: 'checkpoint-candidate-words',
+    meanConfidence: 'checkpoint-candidate-words',
+    viewerText: 'searchable-pdf-viewer-text',
+    popplerText: 'searchable-pdf-poppler-text',
+});
+
+export function scoreCleanLanguageSamples(manifest, checkpoints, viewerPages, popplerPages) {
     const byLanguage = new Map(
         LANGUAGE_CODES.map((code) => [
             code,
@@ -438,6 +453,7 @@ function scoreCleanLanguageSamples(manifest, checkpoints, viewerPages, popplerPa
             wordCount: language.wordCount,
             meanConfidence,
             checkpointFailures: language.checkpointFailures,
+            measurementStages: OCR_MEASUREMENT_STAGES,
             scores,
             recognitionDefects,
             failures: [...recognitionDefects.map((extractor) => `${extractor} faithful score is non-zero`), ...language.checkpointFailures],
@@ -914,7 +930,7 @@ async function runDegradedLanguageBenchmark({ fixture }) {
             });
             entries.push(entry);
             process.stdout.write(
-                `MLOCR-03 ${profile.id} ${page.id}: raw CER=${entry.evaluation.rawOcr.faithful.cer.toFixed(4)}, WER=${entry.evaluation.rawOcr.faithful.wer.toFixed(4)}, meanConf=${entry.meanConfidence === null ? 'n/a' : entry.meanConfidence.toFixed(1)}, missingLines=${entry.evaluation.missingLineCount}, duplicateLines=${entry.evaluation.duplicateLineCount}, unmatchedRegions=${entry.evaluation.geometry.unmatchedReferenceRegions}, extraRegions=${entry.evaluation.geometry.extraPredictedRegions}, orderFailures=${entry.evaluation.order.failureCount}, runtimeMs=${entry.runtimeMs.toFixed(1)}\n`,
+                `MLOCR-03 ${profile.id} ${page.id}: rawOcr[${SINGLE_PAGE_MEASUREMENT_STAGES.rawOcr}] CER=${entry.evaluation.rawOcr.faithful.cer.toFixed(4)}, WER=${entry.evaluation.rawOcr.faithful.wer.toFixed(4)}, meanConf[${SINGLE_PAGE_MEASUREMENT_STAGES.meanConfidence}]=${entry.meanConfidence === null ? 'n/a' : entry.meanConfidence.toFixed(1)}, missingLines=${entry.evaluation.missingLineCount}, duplicateLines=${entry.evaluation.duplicateLineCount}, unmatchedRegions=${entry.evaluation.geometry.unmatchedReferenceRegions}, extraRegions=${entry.evaluation.geometry.extraPredictedRegions}, orderFailures=${entry.evaluation.order.failureCount}, runtimeMs=${entry.runtimeMs.toFixed(1)}\n`,
             );
         }
     }
@@ -922,6 +938,7 @@ async function runDegradedLanguageBenchmark({ fixture }) {
         status: 'complete',
         benchmark: 'MLOCR-03',
         pdfStage: 'evb-engine-ocr-searchable-pdf',
+        measurementStages: SINGLE_PAGE_MEASUREMENT_STAGES,
         engine: engineProof,
         runtimeStage: 'evb-engine-full-ocr-job',
         recognitionOptions,
@@ -997,6 +1014,7 @@ async function runCleanLanguageBenchmark() {
     const report = {
         status: 'complete',
         pdfStage: 'evb-engine-ocr-searchable-pdf',
+        measurementStages: OCR_MEASUREMENT_STAGES,
         engine: engineProof,
         recognitionOptions,
         fixture: {
@@ -1069,6 +1087,11 @@ const MLOCR_02_BASELINE_MAX_ERRORS = {
 // The report keeps every non-zero score in `failures`; the run fails only when
 // a page goes unscored, a checkpoint fails box/confidence integrity, the viewer
 // text layer reads worse than recognition, or any score rises above its baseline ceiling.
+export function formatCleanLanguageSummary(report) {
+    const stages = report.measurementStages ?? OCR_MEASUREMENT_STAGES;
+    return `MLOCR-02 clean raster passed: ${report.languages.length} languages within baseline (rawOcr=${stages.rawOcr}, wordCount=${stages.wordCount}, meanConfidence=${stages.meanConfidence}, viewerText=${stages.viewerText}, popplerText=${stages.popplerText})`;
+}
+
 function assertCleanLanguageReport(report) {
     const pagesPerLanguage = report.fixture.pageCount / LANGUAGE_CODES.length;
     const reportedLanguages = report.languages.map((language) => language.language);
@@ -1110,7 +1133,7 @@ function assertCleanLanguageReport(report) {
     if (failures.length > 0) {
         throw new Error(`MLOCR-02 clean raster regression:\n${failures.join('\n')}`);
     }
-    process.stdout.write(`MLOCR-02 clean raster passed: ${report.languages.length} languages within baseline\n`);
+    process.stdout.write(`${formatCleanLanguageSummary(report)}\n`);
 }
 
 function summarizeMetricPair(metrics) {
@@ -1200,6 +1223,7 @@ async function runEarlyPrintBreviaryCase(caseDirectory) {
         wordCount: result.wordCount,
         meanConfidence: result.meanConfidence,
         checkpointQuality: result.checkpointQuality,
+        measurementStages: SINGLE_PAGE_MEASUREMENT_STAGES,
         earlyPrint: {
             rawOcr: rawEarlyPrint,
             viewerText: viewerEarlyPrint,
@@ -1261,6 +1285,7 @@ async function runSyriacEusebiusCase(caseDirectory) {
         wordCount: result.wordCount,
         meanConfidence: result.meanConfidence,
         checkpointQuality: result.checkpointQuality,
+        measurementStages: SINGLE_PAGE_MEASUREMENT_STAGES,
         syriacEvaluation,
         durationMs,
         metrics: {
@@ -1454,7 +1479,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
                 allFailures.push({ id: caseReport.id, failures: caseReport.failures });
             }
             process.stdout.write(
-                `[subset] ${caseReport.id}: wordAccuracy=${caseReport.earlyPrint.rawOcr.wordAccuracy.toFixed(4)}, raw CER=${caseReport.metrics.rawOcr.faithfulCer.toFixed(4)}, viewer CER=${caseReport.metrics.viewerText.faithfulCer.toFixed(4)}, poppler CER=${caseReport.metrics.popplerText.faithfulCer.toFixed(4)}, words=${caseReport.wordCount}, meanConf=${caseReport.meanConfidence === null ? 'n/a' : caseReport.meanConfidence.toFixed(1)}, durationMs=${caseReport.durationMs.toFixed(1)}\n`,
+                `[subset] ${caseReport.id}: wordAccuracy=${caseReport.earlyPrint.rawOcr.wordAccuracy.toFixed(4)}, rawOcr[${SINGLE_PAGE_MEASUREMENT_STAGES.rawOcr}] CER=${caseReport.metrics.rawOcr.faithfulCer.toFixed(4)}, viewer[${SINGLE_PAGE_MEASUREMENT_STAGES.viewerText}] CER=${caseReport.metrics.viewerText.faithfulCer.toFixed(4)}, poppler[${SINGLE_PAGE_MEASUREMENT_STAGES.popplerText}] CER=${caseReport.metrics.popplerText.faithfulCer.toFixed(4)}, words[${SINGLE_PAGE_MEASUREMENT_STAGES.wordCount}]=${caseReport.wordCount}, meanConf[${SINGLE_PAGE_MEASUREMENT_STAGES.meanConfidence}]=${caseReport.meanConfidence === null ? 'n/a' : caseReport.meanConfidence.toFixed(1)}, durationMs=${caseReport.durationMs.toFixed(1)}\n`,
             );
             continue;
         }
@@ -1466,7 +1491,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
                 allFailures.push({ id: caseReport.id, failures: caseReport.failures });
             }
             process.stdout.write(
-                `[subset] ${caseReport.id}: syriacWords=${caseReport.syriacEvaluation.rawSyriacWords}/${caseReport.syriacEvaluation.viewerSyriacWords}/${caseReport.syriacEvaluation.popplerSyriacWords}, meanConf=${caseReport.meanConfidence === null ? 'n/a' : caseReport.meanConfidence.toFixed(1)}, words=${caseReport.wordCount}, durationMs=${caseReport.durationMs.toFixed(1)}\n`,
+                `[subset] ${caseReport.id}: syriacWords=${caseReport.syriacEvaluation.rawSyriacWords}/${caseReport.syriacEvaluation.viewerSyriacWords}/${caseReport.syriacEvaluation.popplerSyriacWords}, meanConf[${SINGLE_PAGE_MEASUREMENT_STAGES.meanConfidence}]=${caseReport.meanConfidence === null ? 'n/a' : caseReport.meanConfidence.toFixed(1)}, words[${SINGLE_PAGE_MEASUREMENT_STAGES.wordCount}]=${caseReport.wordCount}, durationMs=${caseReport.durationMs.toFixed(1)}\n`,
             );
             continue;
         }
@@ -1545,6 +1570,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
                 wordCount: result.wordCount,
                 meanConfidence: result.meanConfidence,
                 checkpointQuality: result.checkpointQuality,
+                measurementStages: SINGLE_PAGE_MEASUREMENT_STAGES,
                 durationMs,
                 metrics: {
                     rawOcr: summarizeMetricPair(rawMetrics),
@@ -1564,7 +1590,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
                 allFailures.push({ id: testCase.id, failures: caseFailures });
             }
             process.stdout.write(
-                `[subset] ${testCase.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, meanConf=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}, durationMs=${durationMs.toFixed(1)}\n`,
+                `[subset] ${testCase.id}: rawOcr[${SINGLE_PAGE_MEASUREMENT_STAGES.rawOcr}] CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer[${SINGLE_PAGE_MEASUREMENT_STAGES.viewerText}] CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler[${SINGLE_PAGE_MEASUREMENT_STAGES.popplerText}] CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words[${SINGLE_PAGE_MEASUREMENT_STAGES.wordCount}]=${result.wordCount}, meanConf[${SINGLE_PAGE_MEASUREMENT_STAGES.meanConfidence}]=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}, durationMs=${durationMs.toFixed(1)}\n`,
             );
             continue;
         }
@@ -1673,6 +1699,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
             wordCount: result.wordCount,
             meanConfidence: result.meanConfidence,
             checkpointQuality: result.checkpointQuality,
+            measurementStages: SINGLE_PAGE_MEASUREMENT_STAGES,
             durationMs,
             metrics: {
                 rawOcr: summarizeMetricPair(rawMetrics),
@@ -1692,7 +1719,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
             allFailures.push({ id: page.id, failures: caseFailures });
         }
         process.stdout.write(
-            `[subset] ${page.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, meanConf=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}, durationMs=${durationMs.toFixed(1)}\n`,
+            `[subset] ${page.id}: rawOcr[${SINGLE_PAGE_MEASUREMENT_STAGES.rawOcr}] CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer[${SINGLE_PAGE_MEASUREMENT_STAGES.viewerText}] CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler[${SINGLE_PAGE_MEASUREMENT_STAGES.popplerText}] CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words[${SINGLE_PAGE_MEASUREMENT_STAGES.wordCount}]=${result.wordCount}, meanConf[${SINGLE_PAGE_MEASUREMENT_STAGES.meanConfidence}]=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}, durationMs=${durationMs.toFixed(1)}\n`,
         );
     }
 
@@ -1706,6 +1733,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
         totalDurationMs: Number(process.hrtime.bigint() - runStartedAt) / 1_000_000,
         recognitionPreset,
         preprocessingCoverage: [...preprocessingCoverage],
+        measurementStages: SINGLE_PAGE_MEASUREMENT_STAGES,
         provenance,
         cases: caseReports,
         failures: allFailures,
@@ -1731,222 +1759,235 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
     }
 }
 
-try {
-    const requestedModels = selectedPlan
-        ? selectedPlan.requiredModels
-        : [
-              ...new Set([
-                  ...LANGUAGE_CODES,
-                  ...corpus.flatMap((testCase) => testCase.language.split('+')),
-                  ...SPECIAL_OCR_QUALITY_CASES.flatMap((special) => special.requiredModels),
-              ]),
-          ];
-    const needsLegacyFont = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'legacy');
-    const needsEarlyPrintFixtures = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'early-print');
-    const needsSyriacFixture = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'syriac-fixture');
+async function main() {
+    // Parse and validate CLI case selection before any model probing or fixture generation.
+    cliOptions = parseOcrQualityCorpusArgs(process.argv.slice(2));
+    selectedPlan = cliOptions.mode === 'selected' ? resolveOcrQualitySelection(cliOptions.requestedCaseIds, corpusCatalog) : null;
+    runStartedAt = process.hrtime.bigint();
+    await mkdir(scratchRoot, { recursive: true });
+    workDirectory = await mkdtemp(join(scratchRoot, 'evb-ocr-quality-'));
 
-    recognitionOptions = OCR_QUALITY_RECOGNITION_PRESETS[recognitionPreset];
-    if (!recognitionOptions) {
-        await reportIncomplete([
-            `EVB_OCR_QUALITY_OPTIONS must be one of ${Object.keys(OCR_QUALITY_RECOGNITION_PRESETS).join(', ')}; got ${recognitionPreset}`,
-        ]);
-    } else {
-        const { missing: missingTools, executables } = pdftotextResolutionError
-            ? { missing: [pdftotextResolutionError], executables: {} }
-            : !pdftotext
-              ? { missing: ['required external PDF oracle is unavailable: pdftotext'], executables: {} }
-              : await probeNativeOcrExecutables();
-        if (missingTools.length > 0) {
-            await reportIncomplete(missingTools);
+    try {
+        const requestedModels = selectedPlan
+            ? selectedPlan.requiredModels
+            : [
+                  ...new Set([
+                      ...LANGUAGE_CODES,
+                      ...corpus.flatMap((testCase) => testCase.language.split('+')),
+                      ...SPECIAL_OCR_QUALITY_CASES.flatMap((special) => special.requiredModels),
+                  ]),
+              ];
+        const needsLegacyFont = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'legacy');
+        const needsEarlyPrintFixtures = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'early-print');
+        const needsSyriacFixture = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'syriac-fixture');
+
+        recognitionOptions = OCR_QUALITY_RECOGNITION_PRESETS[recognitionPreset];
+        if (!recognitionOptions) {
+            await reportIncomplete([
+                `EVB_OCR_QUALITY_OPTIONS must be one of ${Object.keys(OCR_QUALITY_RECOGNITION_PRESETS).join(', ')}; got ${recognitionPreset}`,
+            ]);
         } else {
-            const missingModels = probeRequiredModels(requestedModels);
-            const missingFixtures = [];
-            if (needsEarlyPrintFixtures) {
-                for (const fixturePath of [EARLY_PRINT_FIXTURE_IMAGE, EARLY_PRINT_FIXTURE_GT]) {
-                    if (!existsSync(fixturePath)) {
-                        missingFixtures.push(`required early-print fixture is missing: ${fixturePath}`);
-                    }
-                }
-            }
-            if (needsSyriacFixture && !existsSync(SYRIAC_EUSEBIUS_DJVU)) {
-                missingFixtures.push(`required Syriac DjVu fixture is missing: ${SYRIAC_EUSEBIUS_DJVU}`);
-            }
-            if (missingModels.length > 0 || missingFixtures.length > 0) {
-                await reportIncomplete([...missingModels, ...missingFixtures]);
-            } else if (needsLegacyFont && !GlobalFonts.registerFromPath(fontPath, 'EvbOcrCorpus')) {
-                await reportIncomplete([`OCR corpus font could not be registered: ${fontPath}`]);
+            const { missing: missingTools, executables } = pdftotextResolutionError
+                ? { missing: [pdftotextResolutionError], executables: {} }
+                : !pdftotext
+                  ? { missing: ['required external PDF oracle is unavailable: pdftotext'], executables: {} }
+                  : await probeNativeOcrExecutables();
+            if (missingTools.length > 0) {
+                await reportIncomplete(missingTools);
             } else {
-                process.stdout.write(
-                    `OCR quality configuration: ${JSON.stringify({
-                        mode: cliOptions.mode,
-                        subset: cliOptions.subset,
-                        recognitionPreset,
-                        recognitionOptions,
-                        tessdataDirectory,
-                        engine: engineProof,
-                        cores: engineCores ?? null,
-                        memoryMb: engineMemoryMb ?? null,
-                    })}\n`,
-                );
-                viewerEngineServer = createEvbEngineServer(engineBinaryPath);
-                if (selectedPlan) {
-                    await runSelectedOcrQualityCases({
-                        selection: selectedPlan,
-                        executables,
-                    });
-                } else {
-                    // Asserted after the other corpora so every report is printed.
-                    const cleanLanguageReport = await runCleanLanguageBenchmark();
-                    let degradedReport = null;
-                    if (degradedOptIn) {
-                        const fixtureDirectory = join(workDirectory, 'ocr-language-quality-degraded-fixture');
-                        const fixture = await generateOcrLanguageQualityFixture({
-                            repositoryRoot,
-                            outputDirectory: fixtureDirectory,
-                        });
-                        degradedReport = await runDegradedLanguageBenchmark({ fixture });
-                        process.stdout.write(`MLOCR-03 degraded raster report: ${JSON.stringify(degradedReport)}\n`);
-                    } else {
-                        process.stdout.write(
-                            'MLOCR-03 degraded raster benchmark skipped; set EVB_OCR_QUALITY_DEGRADED=1 or use the required quality command\n',
-                        );
-                    }
-
-                    const earlyPrintReport = await runEarlyPrintBreviaryCase(join(workDirectory, 'early-print-breviary-1677'));
-                    process.stdout.write(`Early-print breviary report: ${JSON.stringify(earlyPrintReport)}\n`);
-                    const syriacReport = await runSyriacEusebiusCase(join(workDirectory, 'syriac-eusebius-p40'));
-                    process.stdout.write(`Syriac Eusebius report: ${JSON.stringify(syriacReport)}\n`);
-
-                    const failures = [];
-                    const preprocessingCoverage = new Set();
-                    for (const [index, testCase] of corpus.entries()) {
-                        const caseDirectory = join(workDirectory, testCase.id);
-                        await mkdir(caseDirectory, { recursive: true });
-                        const pngBytes = await renderCorpusImage(testCase, index);
-                        const sourcePdfPath = join(caseDirectory, `${testCase.id}.pdf`);
-                        await createLosslessRasterPdf({
-                            raster: pngBytes,
-                            dpi: 300,
-                            outputPath: sourcePdfPath,
-                            format: 'png',
-                        });
-                        // The scan-like legacy diagnostic exists to exercise clean
-                        // preprocessing, so it always uses the Poor scan profile.
-                        const result = await runEngineSinglePageCase({
-                            sourcePdfPath,
-                            languages: testCase.language.split('+').filter(Boolean),
-                            dpi: 300,
-                            options: POOR_SCAN_OCR_RECOGNITION_OPTIONS,
-                            scratchDir: join(caseDirectory, 'scratch'),
-                            expectNonEmpty: true,
-                        });
-                        preprocessingCoverage.add(result.preprocessing);
-                        const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [result.searchablePdfPath, '-'], {
-                            timeout: 30_000,
-                        });
-                        const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
-                        const expected = testCase.lines.join('\n');
-                        const metrics = measureOcrQuality(expected, result.text);
-                        const viewerMetrics = measureOcrQuality(expected, viewerText);
-                        const pdfMetrics = measureOcrQuality(expected, searchablePdfText);
-                        const faithfulMissingTokens = testCase.criticalTokens.filter(
-                            (token) =>
-                                !retainsFaithfulCriticalToken(result.text, token) ||
-                                !retainsFaithfulCriticalToken(viewerText, token) ||
-                                !retainsFaithfulCriticalToken(searchablePdfText, token),
-                        );
-                        const compatibilityMissingTokens = testCase.criticalTokens.filter(
-                            (token) =>
-                                !retainsCriticalToken(result.text, token) ||
-                                !retainsCriticalToken(viewerText, token) ||
-                                !retainsCriticalToken(searchablePdfText, token),
-                        );
-                        process.stdout.write(
-                            `${testCase.id}: faithful CER=${metrics.faithful.cer.toFixed(4)} / ${metrics.faithful.denominator.cer} Unicode scalars, WER=${metrics.faithful.wer.toFixed(4)} / ${metrics.faithful.denominator.wer} tokens (NFC, ${metrics.faithful.tokenizer}); compatibility CER=${metrics.compatibility.cer.toFixed(4)} / ${metrics.compatibility.denominator.cer} Unicode scalars, WER=${metrics.compatibility.wer.toFixed(4)} / ${metrics.compatibility.denominator.wer} tokens (${metrics.compatibility.normalization}, ${metrics.compatibility.tokenizer}); viewer faithful CER=${viewerMetrics.faithful.cer.toFixed(4)}, WER=${viewerMetrics.faithful.wer.toFixed(4)}; searchable PDF faithful CER=${pdfMetrics.faithful.cer.toFixed(4)} / ${pdfMetrics.faithful.denominator.cer} Unicode scalars, WER=${pdfMetrics.faithful.wer.toFixed(4)} / ${pdfMetrics.faithful.denominator.wer} tokens (NFC, ${pdfMetrics.faithful.tokenizer}); searchable PDF compatibility CER=${pdfMetrics.compatibility.cer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.cer} Unicode scalars, WER=${pdfMetrics.compatibility.wer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.wer} tokens (${pdfMetrics.compatibility.normalization}, ${pdfMetrics.compatibility.tokenizer}); words=${result.wordCount}; meanConf=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}; empty reference=${metrics.faithful.referenceEmpty}\n`,
-                        );
-                        if (
-                            metrics.faithful.cer > testCase.maxCer ||
-                            metrics.faithful.wer > testCase.maxWer ||
-                            pdfMetrics.faithful.cer > testCase.maxCer ||
-                            pdfMetrics.faithful.wer > testCase.maxWer ||
-                            result.wordCount === 0 ||
-                            faithfulMissingTokens.length > 0 ||
-                            !result.checkpointQuality.passed
-                        ) {
-                            failures.push({
-                                id: testCase.id,
-                                faithfulActual: metrics.faithful.normalizedActual,
-                                faithfulCer: metrics.faithful.cer,
-                                faithfulWer: metrics.faithful.wer,
-                                faithfulCerDenominator: metrics.faithful.denominator.cer,
-                                faithfulWerDenominator: metrics.faithful.denominator.wer,
-                                compatibilityActual: metrics.compatibility.normalizedActual,
-                                compatibilityCer: metrics.compatibility.cer,
-                                compatibilityWer: metrics.compatibility.wer,
-                                viewerFaithfulCer: viewerMetrics.faithful.cer,
-                                viewerFaithfulWer: viewerMetrics.faithful.wer,
-                                pdfFaithfulActual: pdfMetrics.faithful.normalizedActual,
-                                pdfFaithfulCer: pdfMetrics.faithful.cer,
-                                pdfFaithfulWer: pdfMetrics.faithful.wer,
-                                pdfCompatibilityActual: pdfMetrics.compatibility.normalizedActual,
-                                pdfCompatibilityCer: pdfMetrics.compatibility.cer,
-                                pdfCompatibilityWer: pdfMetrics.compatibility.wer,
-                                maxCer: testCase.maxCer,
-                                maxWer: testCase.maxWer,
-                                faithfulMissingTokens,
-                                compatibilityMissingTokens,
-                                checkpointFailures: result.checkpointQuality.failures,
-                            });
+                const missingModels = probeRequiredModels(requestedModels);
+                const missingFixtures = [];
+                if (needsEarlyPrintFixtures) {
+                    for (const fixturePath of [EARLY_PRINT_FIXTURE_IMAGE, EARLY_PRINT_FIXTURE_GT]) {
+                        if (!existsSync(fixturePath)) {
+                            missingFixtures.push(`required early-print fixture is missing: ${fixturePath}`);
                         }
                     }
-                    if (!earlyPrintReport.passed) {
-                        failures.push({ id: earlyPrintReport.id, failures: earlyPrintReport.failures });
-                    }
-                    if (!syriacReport.passed) {
-                        failures.push({ id: syriacReport.id, failures: syriacReport.failures });
-                    }
-
-                    await writeReportJsonIfRequested({
-                        schemaVersion: 1,
-                        mode: 'full',
-                        subset: null,
-                        status: failures.length === 0 ? 'passed' : 'failed',
-                        totalDurationMs: Number(process.hrtime.bigint() - runStartedAt) / 1_000_000,
-                        recognitionPreset,
-                        preprocessingCoverage: [...preprocessingCoverage],
-                        engine: engineProof,
-                        poppler: executables.pdftotext ?? { name: 'pdftotext', binary: pdftotext, version: 'unknown' },
-                        cleanLanguageReport,
-                        degradedReport,
-                        earlyPrintReport,
-                        syriacReport,
-                        failures,
-                    });
-
-                    if (failures.length > 0) {
-                        throw new Error(`OCR quality regression:\n${JSON.stringify(failures, null, 2)}`);
-                    }
-                    assertCleanLanguageReport(cleanLanguageReport);
-                    if (required && !preprocessingCoverage.has('clean-applied')) {
-                        await reportIncomplete(['required OCR quality coverage did not exercise successful clean preprocessing']);
+                }
+                if (needsSyriacFixture && !existsSync(SYRIAC_EUSEBIUS_DJVU)) {
+                    missingFixtures.push(`required Syriac DjVu fixture is missing: ${SYRIAC_EUSEBIUS_DJVU}`);
+                }
+                if (missingModels.length > 0 || missingFixtures.length > 0) {
+                    await reportIncomplete([...missingModels, ...missingFixtures]);
+                } else if (needsLegacyFont && !GlobalFonts.registerFromPath(fontPath, 'EvbOcrCorpus')) {
+                    await reportIncomplete([`OCR corpus font could not be registered: ${fontPath}`]);
+                } else {
+                    process.stdout.write(
+                        `OCR quality configuration: ${JSON.stringify({
+                            mode: cliOptions.mode,
+                            subset: cliOptions.subset,
+                            recognitionPreset,
+                            recognitionOptions,
+                            tessdataDirectory,
+                            engine: engineProof,
+                            cores: engineCores ?? null,
+                            memoryMb: engineMemoryMb ?? null,
+                        })}\n`,
+                    );
+                    viewerEngineServer = createEvbEngineServer(engineBinaryPath);
+                    if (selectedPlan) {
+                        await runSelectedOcrQualityCases({
+                            selection: selectedPlan,
+                            executables,
+                        });
                     } else {
-                        process.stdout.write(
-                            `Production coverage: evb-engine native OCR job (real PDF input, per-page checkpoint data, real searchable PDF output); preprocessing=${[...preprocessingCoverage].join(',')}\n`,
-                        );
-                        process.stdout.write(
-                            `Legacy degraded multilingual diagnostic passed (${corpus.length} cases), early-print breviary passed, Syriac Eusebius passed\n`,
-                        );
+                        // Asserted after the other corpora so every report is printed.
+                        const cleanLanguageReport = await runCleanLanguageBenchmark();
+                        let degradedReport = null;
+                        if (degradedOptIn) {
+                            const fixtureDirectory = join(workDirectory, 'ocr-language-quality-degraded-fixture');
+                            const fixture = await generateOcrLanguageQualityFixture({
+                                repositoryRoot,
+                                outputDirectory: fixtureDirectory,
+                            });
+                            degradedReport = await runDegradedLanguageBenchmark({ fixture });
+                            process.stdout.write(`MLOCR-03 degraded raster report: ${JSON.stringify(degradedReport)}\n`);
+                        } else {
+                            process.stdout.write(
+                                'MLOCR-03 degraded raster benchmark skipped; set EVB_OCR_QUALITY_DEGRADED=1 or use the required quality command\n',
+                            );
+                        }
+
+                        const earlyPrintReport = await runEarlyPrintBreviaryCase(join(workDirectory, 'early-print-breviary-1677'));
+                        process.stdout.write(`Early-print breviary report: ${JSON.stringify(earlyPrintReport)}\n`);
+                        const syriacReport = await runSyriacEusebiusCase(join(workDirectory, 'syriac-eusebius-p40'));
+                        process.stdout.write(`Syriac Eusebius report: ${JSON.stringify(syriacReport)}\n`);
+
+                        const failures = [];
+                        const preprocessingCoverage = new Set();
+                        for (const [index, testCase] of corpus.entries()) {
+                            const caseDirectory = join(workDirectory, testCase.id);
+                            await mkdir(caseDirectory, { recursive: true });
+                            const pngBytes = await renderCorpusImage(testCase, index);
+                            const sourcePdfPath = join(caseDirectory, `${testCase.id}.pdf`);
+                            await createLosslessRasterPdf({
+                                raster: pngBytes,
+                                dpi: 300,
+                                outputPath: sourcePdfPath,
+                                format: 'png',
+                            });
+                            // The scan-like legacy diagnostic exists to exercise clean
+                            // preprocessing, so it always uses the Poor scan profile.
+                            const result = await runEngineSinglePageCase({
+                                sourcePdfPath,
+                                languages: testCase.language.split('+').filter(Boolean),
+                                dpi: 300,
+                                options: POOR_SCAN_OCR_RECOGNITION_OPTIONS,
+                                scratchDir: join(caseDirectory, 'scratch'),
+                                expectNonEmpty: true,
+                            });
+                            preprocessingCoverage.add(result.preprocessing);
+                            const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [result.searchablePdfPath, '-'], {
+                                timeout: 30_000,
+                            });
+                            const viewerText = (await extractViewerPageText(result.searchablePdfPath, [1]))[0] ?? '';
+                            const expected = testCase.lines.join('\n');
+                            const metrics = measureOcrQuality(expected, result.text);
+                            const viewerMetrics = measureOcrQuality(expected, viewerText);
+                            const pdfMetrics = measureOcrQuality(expected, searchablePdfText);
+                            const faithfulMissingTokens = testCase.criticalTokens.filter(
+                                (token) =>
+                                    !retainsFaithfulCriticalToken(result.text, token) ||
+                                    !retainsFaithfulCriticalToken(viewerText, token) ||
+                                    !retainsFaithfulCriticalToken(searchablePdfText, token),
+                            );
+                            const compatibilityMissingTokens = testCase.criticalTokens.filter(
+                                (token) =>
+                                    !retainsCriticalToken(result.text, token) ||
+                                    !retainsCriticalToken(viewerText, token) ||
+                                    !retainsCriticalToken(searchablePdfText, token),
+                            );
+                            process.stdout.write(
+                                `${testCase.id}: faithful CER=${metrics.faithful.cer.toFixed(4)} / ${metrics.faithful.denominator.cer} Unicode scalars, WER=${metrics.faithful.wer.toFixed(4)} / ${metrics.faithful.denominator.wer} tokens (NFC, ${metrics.faithful.tokenizer}); compatibility CER=${metrics.compatibility.cer.toFixed(4)} / ${metrics.compatibility.denominator.cer} Unicode scalars, WER=${metrics.compatibility.wer.toFixed(4)} / ${metrics.compatibility.denominator.wer} tokens (${metrics.compatibility.normalization}, ${metrics.compatibility.tokenizer}); viewer faithful CER=${viewerMetrics.faithful.cer.toFixed(4)}, WER=${viewerMetrics.faithful.wer.toFixed(4)}; searchable PDF faithful CER=${pdfMetrics.faithful.cer.toFixed(4)} / ${pdfMetrics.faithful.denominator.cer} Unicode scalars, WER=${pdfMetrics.faithful.wer.toFixed(4)} / ${pdfMetrics.faithful.denominator.wer} tokens (NFC, ${pdfMetrics.faithful.tokenizer}); searchable PDF compatibility CER=${pdfMetrics.compatibility.cer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.cer} Unicode scalars, WER=${pdfMetrics.compatibility.wer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.wer} tokens (${pdfMetrics.compatibility.normalization}, ${pdfMetrics.compatibility.tokenizer}); words=${result.wordCount}; meanConf=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}; empty reference=${metrics.faithful.referenceEmpty}\n`,
+                            );
+                            if (
+                                metrics.faithful.cer > testCase.maxCer ||
+                                metrics.faithful.wer > testCase.maxWer ||
+                                pdfMetrics.faithful.cer > testCase.maxCer ||
+                                pdfMetrics.faithful.wer > testCase.maxWer ||
+                                result.wordCount === 0 ||
+                                faithfulMissingTokens.length > 0 ||
+                                !result.checkpointQuality.passed
+                            ) {
+                                failures.push({
+                                    id: testCase.id,
+                                    faithfulActual: metrics.faithful.normalizedActual,
+                                    faithfulCer: metrics.faithful.cer,
+                                    faithfulWer: metrics.faithful.wer,
+                                    faithfulCerDenominator: metrics.faithful.denominator.cer,
+                                    faithfulWerDenominator: metrics.faithful.denominator.wer,
+                                    compatibilityActual: metrics.compatibility.normalizedActual,
+                                    compatibilityCer: metrics.compatibility.cer,
+                                    compatibilityWer: metrics.compatibility.wer,
+                                    viewerFaithfulCer: viewerMetrics.faithful.cer,
+                                    viewerFaithfulWer: viewerMetrics.faithful.wer,
+                                    pdfFaithfulActual: pdfMetrics.faithful.normalizedActual,
+                                    pdfFaithfulCer: pdfMetrics.faithful.cer,
+                                    pdfFaithfulWer: pdfMetrics.faithful.wer,
+                                    pdfCompatibilityActual: pdfMetrics.compatibility.normalizedActual,
+                                    pdfCompatibilityCer: pdfMetrics.compatibility.cer,
+                                    pdfCompatibilityWer: pdfMetrics.compatibility.wer,
+                                    maxCer: testCase.maxCer,
+                                    maxWer: testCase.maxWer,
+                                    faithfulMissingTokens,
+                                    compatibilityMissingTokens,
+                                    checkpointFailures: result.checkpointQuality.failures,
+                                });
+                            }
+                        }
+                        if (!earlyPrintReport.passed) {
+                            failures.push({ id: earlyPrintReport.id, failures: earlyPrintReport.failures });
+                        }
+                        if (!syriacReport.passed) {
+                            failures.push({ id: syriacReport.id, failures: syriacReport.failures });
+                        }
+
+                        await writeReportJsonIfRequested({
+                            schemaVersion: 1,
+                            mode: 'full',
+                            subset: null,
+                            status: failures.length === 0 ? 'passed' : 'failed',
+                            totalDurationMs: Number(process.hrtime.bigint() - runStartedAt) / 1_000_000,
+                            recognitionPreset,
+                            preprocessingCoverage: [...preprocessingCoverage],
+                            engine: engineProof,
+                            poppler: executables.pdftotext ?? { name: 'pdftotext', binary: pdftotext, version: 'unknown' },
+                            cleanLanguageReport,
+                            degradedReport,
+                            earlyPrintReport,
+                            syriacReport,
+                            failures,
+                        });
+
+                        if (failures.length > 0) {
+                            throw new Error(`OCR quality regression:\n${JSON.stringify(failures, null, 2)}`);
+                        }
+                        assertCleanLanguageReport(cleanLanguageReport);
+                        if (required && !preprocessingCoverage.has('clean-applied')) {
+                            await reportIncomplete(['required OCR quality coverage did not exercise successful clean preprocessing']);
+                        } else {
+                            process.stdout.write(
+                                `Production coverage: evb-engine native OCR job (real PDF input, per-page checkpoint data, real searchable PDF output); preprocessing=${[...preprocessingCoverage].join(',')}\n`,
+                            );
+                            process.stdout.write(
+                                `Legacy degraded multilingual diagnostic passed (${corpus.length} cases), early-print breviary passed, Syriac Eusebius passed\n`,
+                            );
+                        }
                     }
                 }
             }
         }
+    } finally {
+        if (viewerEngineServer) {
+            await viewerEngineServer.close().catch(() => undefined);
+        }
+        await rm(workDirectory, {
+            recursive: true,
+            force: true,
+        });
     }
-} finally {
-    if (viewerEngineServer) {
-        await viewerEngineServer.close().catch(() => undefined);
-    }
-    await rm(workDirectory, {
-        recursive: true,
-        force: true,
-    });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    await main();
 }

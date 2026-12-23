@@ -154,6 +154,9 @@ and tags reserve their slots independently of Electron). Use an up-to-date
    from the draft release while `platform-breakpoint.yml` finishes. If a build
    is rejected, leave the draft unpublished (it only uses up its number) and
    build a fresh version.
+   If only the breakpoint failed, rerun it with `gh run rerun <run-id> --failed`
+   and publish once it is green; the draft stays valid. If the build run itself
+   failed after it created the draft, do not rerun it: build a new version.
 4. **Publish by one local switch:**
    `node scripts/release/cut-next.mjs --publish <version>` (uses your local `gh`
    login, no workflow run). It refuses unless the `release.yml`

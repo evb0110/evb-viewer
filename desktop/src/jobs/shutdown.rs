@@ -102,6 +102,9 @@ pub struct Step {
     /// A cleanup step that runs after the cleanup deadline instead of
     /// sharing it: the log flush, so the timeouts before it reach disk.
     pub after_deadline: bool,
+    /// When true, exceeding the step timeout returns `StepError::Retryable` so an ordinary
+    /// graceful quit holds instead of exiting while the step is still in flight.
+    pub retryable_timeout: bool,
 }
 
 impl Step {
@@ -114,6 +117,7 @@ impl Step {
             run: Box::new(run),
             timeout: None,
             after_deadline: false,
+            retryable_timeout: false,
         }
     }
 }
@@ -383,6 +387,7 @@ impl Inner {
     fn run_step(&self, step: Step, share: Option<Duration>) -> Result<(), StepError> {
         let bound = step.timeout.unwrap_or(self.clocks.step);
         let bound = share.map_or(bound, |share| bound.min(share));
+        let retryable_timeout = step.retryable_timeout;
         let (sender, receiver) = mpsc::channel();
         let run = step.run;
         let spawned = thread::Builder::new()
@@ -391,9 +396,13 @@ impl Inner {
                 let _ = sender.send(run());
             });
         let result = match spawned {
-            Ok(_) => receiver
-                .recv_timeout(bound)
-                .unwrap_or_else(|_| Err(StepError::Failed("timed out".into()))),
+            Ok(_) => receiver.recv_timeout(bound).unwrap_or_else(|_| {
+                Err(if retryable_timeout {
+                    StepError::Retryable("timed out".into())
+                } else {
+                    StepError::Failed("timed out".into())
+                })
+            }),
             Err(error) => Err(StepError::Failed(error.to_string())),
         };
         if let Err(StepError::Failed(message) | StepError::Retryable(message)) = &result {

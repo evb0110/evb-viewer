@@ -311,14 +311,30 @@ fn read_next_json(path: &Path) -> ReadNextJson {
     }
 }
 
-fn load_marker(next_dir: &Path) -> io::Result<Marker> {
+enum MarkerLoad {
+    Ready(Marker),
+    Unsupported,
+}
+
+fn load_marker(next_dir: &Path) -> io::Result<MarkerLoad> {
     let path = next_dir.join(MARKER_FILE);
     match fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice::<Marker>(&bytes) {
-            Ok(marker) if marker.version == MARKER_VERSION => Ok(marker),
-            _ => Ok(Marker::new()),
-        },
-        Err(error) if fsio::is_missing(&error) => Ok(Marker::new()),
+        Ok(bytes) => {
+            if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+                && let Some(obj) = value.as_object()
+                && obj
+                    .get("version")
+                    .is_some_and(|v| v.as_u64() != Some(u64::from(MARKER_VERSION)))
+            {
+                return Ok(MarkerLoad::Unsupported);
+            }
+            match serde_json::from_slice::<Marker>(&bytes) {
+                Ok(marker) if marker.version == MARKER_VERSION => Ok(MarkerLoad::Ready(marker)),
+                Ok(_) => Ok(MarkerLoad::Unsupported),
+                Err(_) => Ok(MarkerLoad::Ready(Marker::new())),
+            }
+        }
+        Err(error) if fsio::is_missing(&error) => Ok(MarkerLoad::Ready(Marker::new())),
         Err(error) => Err(error),
     }
 }
@@ -371,8 +387,8 @@ pub fn run_sync(stable_dir: &Path, next_dir: &Path) -> SyncOutcome {
         return SyncOutcome::default();
     }
     let mut marker = match load_marker(next_dir) {
-        Ok(marker) => marker,
-        Err(_) => return SyncOutcome::default(),
+        Ok(MarkerLoad::Ready(marker)) => marker,
+        Ok(MarkerLoad::Unsupported) | Err(_) => return SyncOutcome::default(),
     };
     if marker.all_finished() {
         return SyncOutcome::default();
@@ -493,8 +509,8 @@ fn run_ocr_background_with_space(
     available_space: impl Fn(&Path) -> io::Result<u64>,
 ) -> ImportSummary {
     let mut marker = match load_marker(next_dir) {
-        Ok(marker) => marker,
-        Err(_) => {
+        Ok(MarkerLoad::Ready(marker)) => marker,
+        Ok(MarkerLoad::Unsupported) | Err(_) => {
             return ImportSummary {
                 copied: copied_sync,
             };
@@ -542,7 +558,12 @@ fn import_settings(stable_dir: &Path, next_dir: &Path) -> StepResult {
     let next_path = next_dir.join("settings.json");
     let mut next_value = match read_next_json(&next_path) {
         ReadNextJson::Missing => json!({ "version": 2 }),
-        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Ok(value) => {
+            if !crate::shell::settings::Settings::is_supported_schema(&value) {
+                return StepResult::Done { copied: false };
+            }
+            value
+        }
         ReadNextJson::Corrupt => return StepResult::Done { copied: false },
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
@@ -1065,7 +1086,12 @@ fn import_recent_files_with_probe(
     let next_path = next_dir.join("recentFiles.json");
     let mut next_value = match read_next_json(&next_path) {
         ReadNextJson::Missing => json!({ "version": 1, "files": [] }),
-        ReadNextJson::Ok(value) => value,
+        ReadNextJson::Ok(value) => {
+            if !crate::shell::settings::Settings::is_supported_schema(&value) {
+                return StepResult::Done { copied: false };
+            }
+            value
+        }
         ReadNextJson::Corrupt => return StepResult::Done { copied: false },
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
     };
@@ -1174,18 +1200,21 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
     };
 
     let next_path = scan::preferences::path(next_dir);
-    let mut next_value = match read_next_json(&next_path) {
-        ReadNextJson::Missing => json!({
-            "schemaVersion": 2,
-            "settings": {},
-            "documentOverrides": {},
-        }),
+    let (mut next_value, was_pre_ink) = match read_next_json(&next_path) {
+        ReadNextJson::Missing => (
+            json!({
+                "schemaVersion": 2,
+                "settings": {},
+                "documentOverrides": {},
+            }),
+            false,
+        ),
         ReadNextJson::Ok(value) => {
             let schema = value.get("schemaVersion").and_then(Value::as_u64);
             if !matches!(schema, Some(1 | 2)) {
                 return StepResult::Done { copied: false };
             }
-            value
+            (value, schema == Some(1))
         }
         ReadNextJson::Corrupt => return StepResult::Done { copied: false },
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
@@ -1198,6 +1227,9 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    if was_pre_ink {
+        scan::preferences::migrate_pre_ink_settings(&mut next_settings);
+    }
 
     let mut changed = false;
     for (key, value) in stable_settings {
@@ -2231,7 +2263,9 @@ mod tests {
 
         let outcome = run_sync(&stable, &next);
         assert_eq!(outcome.copied, vec![Part::AssistantProviders]);
-        let marker = load_marker(&next).unwrap();
+        let MarkerLoad::Ready(marker) = load_marker(&next).unwrap() else {
+            panic!("expected ready marker");
+        };
         assert_eq!(marker.parts[&Part::Settings].status, PartStatus::Done);
         assert_eq!(marker.parts[&Part::ScanCleanup].status, PartStatus::Done);
         assert_eq!(marker.parts[&Part::RecentFiles].status, PartStatus::Done);
@@ -2527,5 +2561,236 @@ mod tests {
         assert!(all_en.contains("scan cleanup"));
         assert!(all_en.contains("assistant accounts"));
         assert!(all_en.contains("OCR models"));
+    }
+
+    #[test]
+    fn importer_leaves_unsupported_next_settings_and_future_receipts_untouched() {
+        use crate::shell::settings::Settings;
+
+        let dir = tempfile::tempdir().unwrap();
+        let stable = dir.path().join("EVB Viewer");
+        fs::create_dir_all(stable.join("tessdata")).unwrap();
+        write_json(
+            &stable.join("settings.json"),
+            &json!({"version": 2, "theme": "dark", "locale": "de"}),
+        );
+        fs::write(stable.join("tessdata/eng.traineddata"), b"stub").unwrap();
+        let quarantined_files = |profile: &Path| -> Vec<PathBuf> {
+            fs::read_dir(profile)
+                .unwrap()
+                .filter_map(|entry| {
+                    let path = entry.ok()?.path();
+                    path.file_name()?
+                        .to_string_lossy()
+                        .starts_with("settings.json.")
+                        .then_some(path)
+                })
+                .collect()
+        };
+
+        // 1. Newer numeric Next settings (v99): importer leaves exact bytes untouched;
+        //    subsequent Settings::load still sees and quarantines the untouched v99 file.
+        let next_v99 = dir.path().join("next-v99");
+        fs::create_dir_all(&next_v99).unwrap();
+        let v99_bytes = b"{\n  \"version\": 99,\n  \"futureFlag\": true\n}\n";
+        fs::write(next_v99.join("settings.json"), v99_bytes).unwrap();
+        let outcome = run_sync(&stable, &next_v99);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(next_v99.join("settings.json")).unwrap(),
+            v99_bytes,
+            "v99 settings file must remain byte-for-byte untouched by importer"
+        );
+        let _loaded = Settings::load(Some(&next_v99));
+        let quarantined = quarantined_files(&next_v99);
+        assert_eq!(
+            quarantined.len(),
+            1,
+            "Settings::load must still quarantine the untouched v99 file"
+        );
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), v99_bytes);
+
+        // 2. Nonnumeric version in Next settings: importer leaves exact bytes untouched
+        //    (does not coerce version to 2) and Settings::load quarantines it as corrupt.
+        let next_nonnum = dir.path().join("next-nonnumeric");
+        fs::create_dir_all(&next_nonnum).unwrap();
+        let nonnum_bytes = b"{\"version\":\"future\",\"theme\":\"light\"}\n";
+        fs::write(next_nonnum.join("settings.json"), nonnum_bytes).unwrap();
+        let outcome = run_sync(&stable, &next_nonnum);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(next_nonnum.join("settings.json")).unwrap(),
+            nonnum_bytes,
+            "nonnumeric version settings file must remain byte-for-byte untouched"
+        );
+        let _loaded = Settings::load(Some(&next_nonnum));
+        let quarantined = quarantined_files(&next_nonnum);
+        assert_eq!(quarantined.len(), 1);
+        assert_eq!(fs::read(&quarantined[0]).unwrap(), nonnum_bytes);
+
+        // 3. Future import receipt (version 99): both sync and background OCR phases stop
+        //    without modifying the receipt or importing settings/models.
+        let next_future_receipt = dir.path().join("next-future-receipt");
+        fs::create_dir_all(&next_future_receipt).unwrap();
+        let receipt_bytes = b"{\"version\":99,\"futureParts\":{\"x\":1}}\n";
+        fs::write(next_future_receipt.join(MARKER_FILE), receipt_bytes).unwrap();
+        let sync_outcome = run_sync(&stable, &next_future_receipt);
+        assert!(sync_outcome.copied.is_empty());
+        assert!(!sync_outcome.ocr_pending);
+        assert!(!next_future_receipt.join("settings.json").exists());
+        assert_eq!(
+            fs::read(next_future_receipt.join(MARKER_FILE)).unwrap(),
+            receipt_bytes,
+            "sync import must leave future receipt bytes untouched"
+        );
+        let bg_summary =
+            run_ocr_background_with_space(&stable, &next_future_receipt, vec![], |_| Ok(u64::MAX));
+        assert!(bg_summary.copied.is_empty());
+        assert!(!next_future_receipt.join("tessdata").exists());
+        assert_eq!(
+            fs::read(next_future_receipt.join(MARKER_FILE)).unwrap(),
+            receipt_bytes,
+            "background OCR import must leave future receipt bytes untouched"
+        );
+
+        // 4. Positive controls: missing, v1, and v2 with unknown extra keys still import cleanly.
+        let next_supported = dir.path().join("next-supported");
+        fs::create_dir_all(&next_supported).unwrap();
+        write_json(
+            &next_supported.join("settings.json"),
+            &json!({"version": 1, "extraCustomKey": "keep"}),
+        );
+        let supported_outcome = run_sync(&stable, &next_supported);
+        assert_eq!(supported_outcome.copied, vec![Part::Settings]);
+        let merged = read_json(&next_supported.join("settings.json"));
+        assert_eq!(merged["version"], 2);
+        assert_eq!(merged["theme"], "dark");
+        assert_eq!(merged["extraCustomKey"], "keep");
+        let loaded = Settings::load(Some(&next_supported));
+        assert!(quarantined_files(&next_supported).is_empty());
+        assert!(loaded.active.dark);
+    }
+
+    #[test]
+    fn importing_scan_binarization_preserves_legacy_alignment_and_explicit_v2_choices() {
+        use crate::scan::settings::{Alignment, Binarization};
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // Donor 1: Stable with Wolf binarization (default alignment).
+        let stable_wolf = dir.path().join("stable-wolf");
+        fs::create_dir_all(&stable_wolf).unwrap();
+        write_json(
+            &scan::preferences::path(&stable_wolf),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "binarization": "wolf" },
+                "documentOverrides": {},
+            }),
+        );
+
+        // 1. Next v1 with legacy top-center (which means Ink) + unrelated field:
+        //    importing Wolf upgrades schema to 2 while keeping decoded alignment as Ink.
+        let next_v1_top = dir.path().join("next-v1-top");
+        fs::create_dir_all(&next_v1_top).unwrap();
+        write_json(
+            &scan::preferences::path(&next_v1_top),
+            &json!({
+                "schemaVersion": 1,
+                "settings": { "pageAlignment": "top-center", "thickness": 2 },
+                "documentOverrides": {},
+            }),
+        );
+        let outcome = run_sync(&stable_wolf, &next_v1_top);
+        assert_eq!(outcome.copied, vec![Part::ScanCleanup]);
+        let decoded = scan::preferences::load(&next_v1_top, 1.0)
+            .unwrap()
+            .preferences;
+        assert_eq!(decoded.binarization, Binarization::Wolf);
+        assert_eq!(
+            decoded.page_alignment,
+            Alignment::Ink,
+            "v1 legacy top-center must remain Ink after v1->v2 import write"
+        );
+        assert_eq!(decoded.thickness, 2);
+
+        // 2. Next v1 with ABSENT pageAlignment + Stable v2 donor with explicit TopCenter:
+        //    absent alignment stays absent before merge so donor TopCenter is imported.
+        let stable_top = dir.path().join("stable-v2-top");
+        fs::create_dir_all(&stable_top).unwrap();
+        write_json(
+            &scan::preferences::path(&stable_top),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "pageAlignment": "top-center" },
+                "documentOverrides": {},
+            }),
+        );
+        let next_v1_absent = dir.path().join("next-v1-absent");
+        fs::create_dir_all(&next_v1_absent).unwrap();
+        write_json(
+            &scan::preferences::path(&next_v1_absent),
+            &json!({
+                "schemaVersion": 1,
+                "settings": { "thickness": 1 },
+                "documentOverrides": {},
+            }),
+        );
+        let outcome = run_sync(&stable_top, &next_v1_absent);
+        assert_eq!(outcome.copied, vec![Part::ScanCleanup]);
+        let decoded = scan::preferences::load(&next_v1_absent, 1.0)
+            .unwrap()
+            .preferences;
+        assert_eq!(
+            decoded.page_alignment,
+            Alignment::TopCenter,
+            "v1 file with absent pageAlignment must accept donor's explicit TopCenter"
+        );
+        assert_eq!(decoded.thickness, 1);
+
+        // 3. Next v2 with explicit TopCenter + Stable Wolf: keeps TopCenter and copies Wolf.
+        let next_v2_top = dir.path().join("next-v2-top");
+        fs::create_dir_all(&next_v2_top).unwrap();
+        write_json(
+            &scan::preferences::path(&next_v2_top),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "pageAlignment": "top-center" },
+                "documentOverrides": {},
+            }),
+        );
+        let outcome = run_sync(&stable_wolf, &next_v2_top);
+        assert_eq!(outcome.copied, vec![Part::ScanCleanup]);
+        let decoded = scan::preferences::load(&next_v2_top, 1.0)
+            .unwrap()
+            .preferences;
+        assert_eq!(decoded.binarization, Binarization::Wolf);
+        assert_eq!(decoded.page_alignment, Alignment::TopCenter);
+
+        // 4. No-copy control: Next v1 already sets binarization -> file bytes stay untouched.
+        let next_v1_nocopy = dir.path().join("next-v1-nocopy");
+        fs::create_dir_all(&next_v1_nocopy).unwrap();
+        let nocopy_bytes =
+            b"{\"schemaVersion\":1,\"settings\":{\"pageAlignment\":\"top-center\",\"binarization\":\"sauvola\"}}\n";
+        fs::write(scan::preferences::path(&next_v1_nocopy), nocopy_bytes).unwrap();
+        let outcome = run_sync(&stable_wolf, &next_v1_nocopy);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(scan::preferences::path(&next_v1_nocopy)).unwrap(),
+            nocopy_bytes,
+            "no-copy import must leave v1 scan preferences bytes untouched"
+        );
+
+        // 5. Refused schema (v99): untouched.
+        let next_v99 = dir.path().join("next-scan-v99");
+        fs::create_dir_all(&next_v99).unwrap();
+        let v99_bytes = b"{\"schemaVersion\":99,\"settings\":{}}\n";
+        fs::write(scan::preferences::path(&next_v99), v99_bytes).unwrap();
+        let outcome = run_sync(&stable_wolf, &next_v99);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(scan::preferences::path(&next_v99)).unwrap(),
+            v99_bytes
+        );
     }
 }

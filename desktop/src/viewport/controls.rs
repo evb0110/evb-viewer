@@ -223,7 +223,7 @@ pub(super) struct Controls {
     /// Where the next application menu opens when not under the toolbar's Menu button.
     app_menu_at: Option<ui::MenuAnchor>,
     picker: bool,
-    error: Option<(&'static str, Option<PathBuf>)>,
+    error: Option<(&'static str, Option<PathBuf>, Option<String>)>,
     /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
     copy_notice: Option<String>,
     /// In-flight background portioned Copy task for multi-page PDF selections.
@@ -629,7 +629,20 @@ impl Viewer {
         path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        self.controls.error = Some((key, path));
+        self.open_error_with_reason(key, path, None, cx);
+    }
+
+    pub(crate) fn open_error_with_reason(
+        &mut self,
+        key: &'static str,
+        path: Option<PathBuf>,
+        reason: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) = &reason {
+            crate::app_log::error(&format!("viewer error ({key}): {reason}"));
+        }
+        self.controls.error = Some((key, path, reason));
         self.record(json!({"event":"open-failed","error":key}));
         cx.notify();
     }
@@ -833,10 +846,12 @@ impl Viewer {
                 || self.controls.picker
                 || self.converting()
                 || self.dialog_holds_close(cx)
+                || self.review_applying()
                 || cx.global::<Settings>().saving
-                || self
-                    .shared()
-                    .is_some_and(|shared| shared.read(cx).saving && !survives)
+                || self.shared().is_some_and(|shared| {
+                    let doc = shared.read(cx);
+                    !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
+                })
         };
         if blocked {
             return Decision::Blocked;
@@ -2004,7 +2019,7 @@ impl Viewer {
 
     /// `dispatch` with the pages a page command acts on, when they were taken before (T1); otherwise
     /// they are the selection or the current page now.
-    fn dispatch_on(
+    pub(super) fn dispatch_on(
         &mut self,
         action: Action,
         source: Origin,
@@ -2024,7 +2039,11 @@ impl Viewer {
         if !focus.editable
             && matches!(
                 action,
-                DeletePages | RotatePagesClockwise | RotatePagesCounterclockwise
+                DeletePages
+                    | RotatePagesClockwise
+                    | RotatePagesCounterclockwise
+                    | SetOpeningPage
+                    | ResetOpeningPage
             )
             && let Some(targets) = &pages
             && targets.generation == self.shown_generation()
@@ -2032,6 +2051,14 @@ impl Viewer {
             && shared.current(targets.generation).is_err()
         {
             focus.editable = shared.edits.as_ref().is_some_and(PilotEdit::editable);
+        }
+        if matches!(action, SetOpeningPage | ResetOpeningPage)
+            && let Some(targets) = &pages
+        {
+            let [page] = targets.pages[..] else {
+                return;
+            };
+            focus.here = page;
         }
         let state = action.state(focus);
         if !state.enabled || state.target != target {
@@ -2240,7 +2267,7 @@ impl Viewer {
                             == Some(&path)
                     });
                 if !copied {
-                    self.controls.error = Some(("assistant.copyFailed", None));
+                    self.controls.error = Some(("assistant.copyFailed", None, None));
                 }
             }
             Reader(NavigateBack) => self.navigate(crate::workspace::navigation::Step::Back, cx),
@@ -2335,7 +2362,17 @@ impl Viewer {
                     self.set_opening_page(Some(page), cx)
                 }
             }
-            ResetOpeningPage => self.set_opening_page(None, cx),
+            ResetOpeningPage => match pages {
+                Some(targets) => {
+                    if let [page] = targets.pages[..]
+                        && self.targets_current(targets.generation, cx)
+                        && focus.opening.flatten() == Some(page)
+                    {
+                        self.set_opening_page(None, cx);
+                    }
+                }
+                None => self.set_opening_page(None, cx),
+            },
             NewTab | ReopenClosedTab | NewWhiteboard | NextTab | PreviousTab | NewPaneRight
             | NewPaneDown | SplitRight | SplitDown | MoveTabToNewWindow | MergeWindows
             | ToggleAssistant | MaximizePane | CloseWindow | Quit => {

@@ -161,6 +161,7 @@ pub struct Committed {
     parsed: Vec<Entity>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
+    source_text_not_preserved: bool,
 }
 
 pub struct PagesDone {
@@ -172,7 +173,9 @@ pub struct PagesDone {
 /// What one operation did, for the user.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Paged {
-    Done,
+    Done {
+        source_text_not_preserved: bool,
+    },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
     /// D49 page-size equalization finished with explicit resized/skipped counts.
@@ -203,19 +206,30 @@ impl PilotEdit {
 
     /// The page map of the latest change of the bytes, if a page operation or its Undo made it.
     pub fn moved(&self) -> Option<Arc<PageMap>> {
-        self.moved
-            .as_ref()
-            .filter(|(bytes, _, _)| *bytes == self.bytes)
-            .map(|(_, map, _)| map.clone())
+        match &self.moved {
+            Some((bytes, super::PageChange::Moved(map, _))) if *bytes == self.bytes => {
+                Some(map.clone())
+            }
+            _ => None,
+        }
     }
 
     /// The file-checkpoint key of the latest page move, so scan review can match Undo/Redo of a
     /// page deletion back to the overrides removed by that checkpoint.
     pub fn moved_checkpoint(&self) -> Option<u64> {
-        self.moved
-            .as_ref()
-            .filter(|(bytes, _, _)| *bytes == self.bytes)
-            .and_then(|(_, _, key)| *key)
+        match &self.moved {
+            Some((bytes, super::PageChange::Moved(_, key))) if *bytes == self.bytes => *key,
+            _ => None,
+        }
+    }
+
+    /// Whether the latest change of the bytes is known to keep the page order (for example OCR or
+    /// Text Review Apply and their Undo/Redo).
+    pub fn same_page_order(&self) -> bool {
+        matches!(
+            &self.moved,
+            Some((bytes, super::PageChange::SameOrder)) if *bytes == self.bytes
+        )
     }
 
     /// Freezes `op` against the byte revision `revision` the view read, whose pages are `pages`.
@@ -275,6 +289,7 @@ impl PilotEdit {
             parsed,
             metadata,
             equalized,
+            source_text_not_preserved,
         } = committed;
         let map = Arc::new(map);
         let key = Arc::make_mut(&mut self.history)
@@ -290,13 +305,15 @@ impl PilotEdit {
         self.unpublished = true;
         self.generation += 1;
         self.bytes += 1;
-        self.moved = Some((self.bytes, map, Some(key)));
+        self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
         Ok(match equalized {
             Some(outcome) => Paged::Equalized {
                 changed: true,
                 outcome,
             },
-            None => Paged::Done,
+            None => Paged::Done {
+                source_text_not_preserved,
+            },
         })
     }
 }
@@ -583,10 +600,11 @@ impl PageTicket {
             }
             _ => None,
         };
+        let source_text_not_preserved = insertion.as_ref().is_some_and(|(_, _, omitted)| *omitted);
         let (batched_jobs, extra, map) = jobs(
             &op,
             count,
-            insertion.as_ref().map(|(_, path)| path.as_path()),
+            insertion.as_ref().map(|(_, path, _)| path.as_path()),
         )?;
         let mut on_progress = on_progress;
         let batch_count = batched_jobs.len() as u64;
@@ -697,6 +715,7 @@ impl PageTicket {
                         parsed,
                         metadata: read_metadata,
                         equalized,
+                        source_text_not_preserved,
                     }),
                     equalized,
                 ))
