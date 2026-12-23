@@ -2,7 +2,7 @@ export default {
     app: {
         title: 'EVB Viewer',
         description:
-            "Outils hors ligne pour nettoyer des scans bruts et des fichiers DjVu, effectuer l'OCR, ajouter des annotations et exporter des PDF sur macOS, Windows et Linux. Gratuit et sous licence MIT.",
+            "Outils hors ligne pour nettoyer des scans bruts et des fichiers DjVu, effectuer l'OCR, ajouter des annotations et exporter des PDF dans le navigateur et sur macOS, Windows, Linux et Android. Gratuit et sous licence MIT.",
         seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
@@ -86,11 +86,9 @@ export default {
     home: {
         seo: {
             title: 'Application web EVB Viewer et téléchargements bureau',
-            androidDescription:
+            description:
                 'Utilisez EVB Viewer sur le Web ou téléchargez-le pour Android, macOS, Windows ou Linux. Ouvrez des scans, lancez la reconnaissance de texte et créez des PDF consultables.',
             ogTitle: 'EVB Viewer pour le travail documentaire web et bureau',
-            ogDescription:
-                "Transformez des scans bruts et des fichiers DjVu en PDF recherchables et annotables grâce au nettoyage, à l'OCR, à l'annotation et à l'export hors ligne sur macOS, Windows et Linux. Gratuit et sous licence MIT.",
         },
         hero: {
             lede: 'EVB Viewer nettoie les scans bruts et les fichiers DjVu, reconnaît leur texte et enregistre des PDF recherchables et annotables. Il fonctionne hors ligne sur macOS, Windows et Linux, gratuitement et sous licence MIT.',

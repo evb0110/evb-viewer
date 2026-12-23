@@ -2,7 +2,7 @@ export default {
     app: {
         title: 'EVB Viewer',
         description:
-            'Ferramentas offline para limpar digitalizações brutas e arquivos DjVu, fazer OCR, adicionar anotações e exportar PDFs no macOS, Windows e Linux. Gratuito e com licença MIT.',
+            'Ferramentas offline para limpar digitalizações brutas e arquivos DjVu, fazer OCR, adicionar anotações e exportar PDFs no navegador e no macOS, Windows, Linux e Android. Gratuito e com licença MIT.',
         seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
@@ -85,11 +85,9 @@ export default {
     home: {
         seo: {
             title: 'Aplicativo web EVB Viewer e downloads desktop',
-            androidDescription:
+            description:
                 'Use o EVB Viewer na web ou baixe-o para Android, macOS, Windows ou Linux. Abra digitalizações, execute o OCR e salve PDFs pesquisáveis.',
             ogTitle: 'EVB Viewer para trabalho com documentos web e desktop',
-            ogDescription:
-                'Transforme digitalizações brutas e arquivos DjVu em PDFs pesquisáveis e anotáveis com limpeza, OCR, anotações e exportação offline no macOS, Windows e Linux. Gratuito e com licença MIT.',
         },
         hero: {
             lede: 'O EVB Viewer limpa digitalizações brutas e arquivos DjVu, reconhece o texto e salva PDFs pesquisáveis e com anotações. Funciona offline no macOS, Windows e Linux, é gratuito e tem licença MIT.',

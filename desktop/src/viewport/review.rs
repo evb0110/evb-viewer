@@ -951,28 +951,21 @@ impl Viewer {
         cx.notify();
     }
 
-    fn review_doc_busy(&self, cx: &App) -> bool {
-        self.shared().is_some_and(|s| {
-            let d = s.read(cx);
-            d.saving || d.paging || d.correcting || d.ocr.active()
-        })
+    /// Locked by an Apply, a Save or other job, or a view still reopening.
+    pub(super) fn review_held(&self, cx: &App) -> bool {
+        self.review.open
+            && (self.review.applying || self.review_view_stale(cx) || self.tab_busy_active(cx))
     }
 
     fn review_locked(&self, cx: &App) -> bool {
-        self.review.applying
-            || self.review.content.is_waiting()
-            || self.review_view_stale(cx)
-            || self.review_doc_busy(cx)
+        self.review.content.is_waiting() || self.review_held(cx)
     }
 
-    /// Visual lock for controls: keeps controls at full opacity during the first
-    /// 300 ms of a page read so quick turns never flash dimmed (presses still
-    /// act on `content.current()` and ignore stale content).
+    /// Controls look locked only after 300 ms, so a quick page turn or Save never flashes them;
+    /// `review_activate` refuses a press at once.
     fn review_controls_dimmed(&self, cx: &App) -> bool {
-        self.review.applying
-            || self.review.content.controls_dimmed()
-            || self.review_view_stale(cx)
-            || self.review_doc_busy(cx)
+        self.review.content.controls_dimmed()
+            || (self.review_held(cx) && self.review_loading.is_shown())
     }
 
     fn review_tools(&self, cx: &App) -> Vec<(Tool, bool)> {
@@ -1083,6 +1076,9 @@ impl Viewer {
     }
 
     fn review_activate(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.review_tools(cx).contains(&(tool, true)) {
+            return;
+        }
         self.input("review", serde_json::json!({"tool": format!("{tool:?}")}));
         match tool {
             Tool::Previous if self.page > 1 => {
@@ -1117,9 +1113,6 @@ impl Viewer {
         let active = self.review.active;
         match tool {
             Tool::Direction => {
-                if self.review.applying {
-                    return;
-                }
                 if active.is_some() {
                     let select = self.ensure_direction_select(cx);
                     self.sync_direction_select(cx);
@@ -1127,9 +1120,6 @@ impl Viewer {
                 }
             }
             Tool::Reset | Tool::Undo | Tool::Redo => {
-                if self.review.applying {
-                    return;
-                }
                 // A click can leave focus in a paragraph whose field we are
                 // about to replace. Keep keyboard commands on the tool row.
                 if self.review_typing(window, cx)
@@ -1653,7 +1643,7 @@ impl Viewer {
         // Rule 2: controls stay in place on every page (dimmed when unavailable
         // or after 300 ms while waiting for a replacement read, never removed).
         let tools_row = {
-            let editable = has_paragraphs && !self.review.applying && !dimmed;
+            let editable = has_paragraphs && !dimmed;
             let can_undo = editable && draft.as_ref().is_some_and(|(_, d)| !d.undo.is_empty());
             let can_redo = editable && draft.as_ref().is_some_and(|(_, d)| !d.redo.is_empty());
             let can_reset = editable
@@ -4117,6 +4107,40 @@ pub(super) mod tests {
             );
         }
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_save_refuses_review_tools_at_once_but_dims_them_only_when_it_lasts(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-save-dim", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_pane(gpui::size(px(1200.0), px(800.0)));
+                ready_review_page(viewer, seeded_paragraphs_page(&["Text"]), window, cx);
+                assert!(!viewer.review_controls_dimmed(cx));
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |shared, _| shared.saving = true);
+                viewer.sync_loading_delays(cx);
+
+                assert!(viewer.review_tools(cx).contains(&(Tool::ExportDocx, false)));
+                assert!(!viewer.review_controls_dimmed(cx), "a short Save flashed");
+                viewer.review_activate(Tool::ExportDocx, window, cx);
+                assert!(viewer.dialog_kind().is_none(), "Export opened in a Save");
+
+                viewer
+                    .review_loading
+                    .force_elapsed_for_test(ui::motion::LOADING_REVEAL_DELAY);
+                assert!(viewer.review_controls_dimmed(cx));
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |shared, _| shared.saving = false);
+                viewer.sync_loading_delays(cx);
+                assert!(!viewer.review_controls_dimmed(cx));
+                viewer.review_activate(Tool::ExportDocx, window, cx);
+                assert!(viewer.dialog_kind().is_some());
+            });
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

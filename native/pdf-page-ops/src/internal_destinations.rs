@@ -911,6 +911,7 @@ pub(crate) fn collect_remapped_outline(
     root: &Object,
     remap_dest: &mut impl FnMut(&Object) -> Result<Option<Object>>,
     clone_value: &mut impl FnMut(&Object) -> Result<Object>,
+    promotes_children: impl Fn(&Dictionary) -> bool,
 ) -> Result<Option<RemappedOutlineTree>> {
     let Some((root_id, root_val)) = deref_local_with_id(source, root) else {
         return Ok(None);
@@ -922,6 +923,7 @@ pub(crate) fn collect_remapped_outline(
     if let Some(id) = root_id {
         visited.insert(id);
     }
+    let visit_limit = CATALOG_WALK_NODE_LIMIT + visited.len();
     let mut nodes: Vec<RemappedOutlineNode> = Vec::new();
     let mut root_children: Vec<usize> = Vec::new();
     let mut stack: Vec<(Option<usize>, Object, usize)> = match root_dict.get(b"First") {
@@ -945,13 +947,23 @@ pub(crate) fn collect_remapped_outline(
                 // Cut cyclic or repeated edge cleanly.
                 break;
             }
-            if nodes.len() >= CATALOG_WALK_NODE_LIMIT {
+            if visited.len() > visit_limit {
                 return Err(domain_error(
                     NativeErrorCode::TooLarge,
                     "PDF outlines exceed catalog node limit",
                 ));
             }
 
+            if promotes_children(node) {
+                // Splice the children here, before the next sibling, in source order.
+                if let Ok(next) = node.get(b"Next") {
+                    stack.push((parent_idx, next.clone(), depth));
+                }
+                if let Ok(child) = node.get(b"First") {
+                    stack.push((parent_idx, child.clone(), depth + 1));
+                }
+                break;
+            }
             let mut dict = Dictionary::new();
             for key in OUTLINE_COPY_KEYS {
                 if let Ok(value) = node.get(key) {

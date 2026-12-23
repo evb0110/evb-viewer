@@ -12,6 +12,7 @@
  * can import and execute it directly on Node 24/26 without `pnpm install`.
  */
 import { appendFileSync } from 'node:fs';
+import { shellInputs } from '../../desktop-shell-inputs.ts';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -67,10 +68,7 @@ export const DESKTOP_NATIVE_OWN_INPUTS = ['desktop/**'] as const satisfies reado
 
 export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     'public/fonts/annotation/**',
-    'packages/i18n-app/messages/**',
-    'packages/i18n-app/locales.ts',
-    'packages/i18n-core/**',
-    'packages/contracts/readerCommands.ts',
+    ...shellInputs,
     'electron/features/agent/t3ModelManifest.json',
     'scripts/win-system-dll-pattern.sh',
     'scripts/release/windows-pe-dependencies.mjs',

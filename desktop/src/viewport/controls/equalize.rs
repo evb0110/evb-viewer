@@ -917,7 +917,10 @@ fn page_count_label(count: usize, cx: &App) -> String {
     if count == 1 {
         text(cx, "equalizeSizes.pageCountOne")
     } else {
-        text(cx, "equalizeSizes.pageCountMany").replace("{count}", &count.to_string())
+        cx.global::<Settings>()
+            .active
+            .strings
+            .count("equalizeSizes.pageCountMany", count)
     }
 }
 

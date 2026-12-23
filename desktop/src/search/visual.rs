@@ -1,10 +1,16 @@
 //! One result window projected onto the text the reader actually placed.
 //! OCR decoding can give the index different separators or extra text.
-//! When offsets disagree, recover the requested occurrences by page ordinal.
-use super::{Hit, Query};
+//! A connected search rematches drifted pages on its existing engine worker.
+use super::{Event, Hit, PageText, Query, Search, Window, Work};
+use futures::channel::mpsc::UnboundedSender;
 use regex::{Regex, RegexBuilder};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc,
+};
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     sync::OnceLock,
 };
@@ -15,12 +21,39 @@ use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 #[derive(Default)]
 pub(crate) struct Visuals {
     pages: RefCell<HashMap<u32, Ranges>>,
+    worker: Option<(mpsc::Sender<Work>, UnboundedSender<Event>)>,
+    window: u64,
+    pending: Cell<Option<u32>>,
+    stop: Arc<AtomicBool>,
     pattern: OnceCell<Option<Regex>>,
 }
 
-type Ranges = HashMap<usize, (usize, usize)>;
+pub(super) type Ranges = HashMap<usize, (usize, usize)>;
 
 impl Visuals {
+    pub(crate) fn connected(search: &Search) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            worker: Some((search.requests.clone(), search.events.clone())),
+            window: NEXT.fetch_add(1, Ordering::Relaxed),
+            pages: Default::default(),
+            pattern: Default::default(),
+            pending: Default::default(),
+            stop: Default::default(),
+        }
+    }
+
+    pub fn waiting(&self, page: u32) -> bool {
+        self.pending.get().is_some() && !self.pages.borrow().contains_key(&page)
+    }
+
+    pub fn receive(&self, window: u64, page: u32, ranges: Ranges) {
+        if self.window == window && self.pending.get() == Some(page) {
+            self.pages.borrow_mut().insert(page, ranges);
+            self.pending.set(None);
+        }
+    }
+
     pub fn range(
         &self,
         text: &str,
@@ -28,30 +61,77 @@ impl Visuals {
         results: &[Hit],
         hit: &Hit,
     ) -> Option<(usize, usize)> {
-        self.pages
-            .borrow_mut()
-            .entry(hit.page_number)
-            .or_insert_with(|| {
-                let start = results.partition_point(|other| other.page_number < hit.page_number);
-                let end = results.partition_point(|other| other.page_number <= hit.page_number);
-                self.project(text, query, &results[start..end])
-            })
-            .get(&hit.page_match_index)
-            .copied()
+        if let Some(ranges) = self.pages.borrow().get(&hit.page_number) {
+            return ranges.get(&hit.page_match_index).copied();
+        }
+        if self.pending.get().is_some() {
+            return None;
+        }
+        let start = results.partition_point(|other| other.page_number < hit.page_number);
+        let end = results.partition_point(|other| other.page_number <= hit.page_number);
+        let hits = &results[start..end];
+        if hits.is_empty() {
+            return None;
+        }
+        let units: Vec<_> = text.encode_utf16().collect();
+        let ranges = if hits.iter().all(|hit| {
+            let excerpt = &hit.excerpt;
+            units
+                .get(hit.start_offset..hit.end_offset)
+                .is_some_and(|span| span.iter().copied().eq(excerpt.matched.encode_utf16()))
+                && (self.worker.is_none() || {
+                    // An inserted copy can have the same spelling at the old
+                    // offset. Let the engine compare uncertain excerpts.
+                    let before = &units[..hit.start_offset];
+                    let after = &units[hit.end_offset..];
+                    let left = excerpt.before.encode_utf16().collect::<Vec<_>>();
+                    let right = excerpt.after.encode_utf16().collect::<Vec<_>>();
+                    (if left.is_empty() {
+                        before.is_empty()
+                    } else {
+                        before.ends_with(&left)
+                    }) && (if right.is_empty() {
+                        after.is_empty()
+                    } else {
+                        after.starts_with(&right)
+                    })
+                })
+        }) {
+            hits.iter()
+                .map(|hit| (hit.page_match_index, (hit.start_offset, hit.end_offset)))
+                .collect()
+        } else if let Some((requests, events)) = &self.worker {
+            let placed = Placement {
+                window: self.window,
+                text: PageText::Text {
+                    text: text.to_owned(),
+                    incomplete: false,
+                },
+                hits: hits.to_vec(),
+                query: query.clone(),
+            };
+            if requests
+                .send(Work {
+                    placed: Some(placed),
+                    request: None,
+                    stop: self.stop.clone(),
+                    events: events.clone(),
+                })
+                .is_ok()
+            {
+                self.pending.set(Some(hit.page_number));
+                return None;
+            }
+            Ranges::new()
+        } else {
+            self.project(text, query, hits)
+        };
+        let result = ranges.get(&hit.page_match_index).copied();
+        self.pages.borrow_mut().insert(hit.page_number, ranges);
+        result
     }
 
     fn project(&self, text: &str, query: &Query, hits: &[Hit]) -> Ranges {
-        let units: Vec<_> = text.encode_utf16().collect();
-        if hits.iter().all(|hit| {
-            units
-                .get(hit.start_offset..hit.end_offset)
-                .is_some_and(|span| span.iter().copied().eq(hit.excerpt.matched.encode_utf16()))
-        }) {
-            return hits
-                .iter()
-                .map(|hit| (hit.page_match_index, (hit.start_offset, hit.end_offset)))
-                .collect();
-        }
         let Some(pattern) = self.pattern.get_or_init(|| pattern(query)) else {
             return Ranges::new();
         };
@@ -98,6 +178,60 @@ impl Visuals {
                 (ordinal, (start, utf16))
             })
             .collect()
+    }
+}
+
+impl Drop for Visuals {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+pub(super) struct Placement {
+    pub window: u64,
+    pub text: PageText,
+    pub hits: Vec<Hit>,
+    pub query: Query,
+}
+
+impl Placement {
+    pub fn ranges(&self, placed: &Window) -> Ranges {
+        let mut ranges = Ranges::new();
+        if placed.truncated {
+            return ranges;
+        }
+        let mut claimed = HashMap::new();
+        for old in &self.hits {
+            // A new occurrence in the placed text can shift every ordinal.
+            // Prefer a unique match with unchanged text on both sides, then
+            // one side. With no distinguishing context, do not paint.
+            let score = |new: &Hit| {
+                let whole_page = |hit: &Hit| {
+                    let e = &hit.excerpt;
+                    !e.prefix && !e.suffix && e.before.is_empty() && e.after.is_empty()
+                };
+                usize::from(
+                    !old.excerpt.before.trim().is_empty()
+                        && old.excerpt.before == new.excerpt.before,
+                ) + usize::from(
+                    !old.excerpt.after.trim().is_empty() && old.excerpt.after == new.excerpt.after,
+                ) + usize::from(whole_page(old) && whole_page(new))
+            };
+            let best = placed.results.iter().map(score).max().unwrap_or(0);
+            if best == 0 {
+                continue;
+            }
+            let mut matches = placed.results.iter().filter(|new| score(new) == best);
+            if let Some(found) = matches.next()
+                && matches.next().is_none()
+            {
+                let span = (found.start_offset, found.end_offset);
+                ranges.insert(old.page_match_index, span);
+                *claimed.entry(span).or_insert(0) += 1;
+            }
+        }
+        ranges.retain(|_, span| claimed.get(span) == Some(&1));
+        ranges
     }
 }
 
@@ -212,6 +346,105 @@ mod tests {
                 after: String::new(),
             },
         }
+    }
+
+    #[test]
+    #[ignore = "needs evb-engine via EVB_ENGINE_PATH or next to the test binary"]
+    fn shifted_pointed_hits_keep_the_range_matched_by_the_engine() {
+        use crate::search::{Index, Scratch, Source, Worker};
+
+        let engine = std::env::var_os("EVB_ENGINE_PATH")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| crate::engine::engine_path().unwrap());
+        let scratch = Scratch::create().unwrap();
+        let index = Index {
+            source: Source::Pdf {
+                path: scratch.path().join("unused.pdf"),
+                pages: 1,
+            },
+            revision: "placed-test".into(),
+            scratch,
+            engine,
+            next_output: std::sync::atomic::AtomicU64::new(0),
+        };
+        for (query, spelling) in [
+            ("שלום", "שָׁלוֹם"),
+            ("كتاب", "كِتَاب"),
+            ("ܫܠܡܐ", "ܫܠܵܡܵܐ"),
+            ("λογος", "λόγος"),
+            ("office", "oﬃce"),
+        ] {
+            let query = Query {
+                text: query.into(),
+                ..Query::default()
+            };
+            let n = spelling.encode_utf16().count();
+            let mut found = hit(10, 10 + n, spelling);
+            found.excerpt.after = " end".into();
+            let displayed = format!("x {spelling} end");
+            let (out, inbox) = mpsc::channel();
+            let (search, _) = Search::attach(out);
+            let visuals = Visuals::connected(&search);
+            let range = || visuals.range(&displayed, &query, std::slice::from_ref(&found), &found);
+            assert_eq!(range(), None);
+            let work = inbox.try_recv().unwrap();
+            let placed = work.placed.as_ref().unwrap();
+            let worker = Worker {
+                index: &index,
+                work: &work,
+            };
+            visuals.receive(placed.window, 1, worker.place(placed).unwrap());
+            assert_eq!(range(), Some((2, 2 + n)), "{displayed}");
+        }
+    }
+
+    #[test]
+    fn aligned_ink_is_immediate_but_an_inserted_copy_at_the_old_offset_is_not() {
+        let mut found = hit(0, 1, "x");
+        found.excerpt.after = " blue".into();
+        let query = Query {
+            text: "x".into(),
+            ..Query::default()
+        };
+        for (text, expected) in [("x blue", Some((0, 1))), ("x red x blue", None)] {
+            let (out, inbox) = mpsc::channel();
+            let (search, _) = Search::attach(out);
+            let visuals = Visuals::connected(&search);
+            assert_eq!(
+                visuals.range(text, &query, std::slice::from_ref(&found), &found),
+                expected
+            );
+            assert_eq!(inbox.try_recv().is_ok(), expected.is_none());
+        }
+    }
+
+    #[test]
+    fn an_inserted_occurrence_is_not_selected_by_ordinal() {
+        let mut old = hit(16, 17, "x");
+        old.excerpt.after = " blue".into();
+        let request = Placement {
+            window: 4,
+            text: PageText::Text {
+                text: "x red x blue".into(),
+                incomplete: false,
+            },
+            hits: vec![old],
+            query: Query {
+                text: "x".into(),
+                ..Query::default()
+            },
+        };
+        let mut green = hit(6, 7, "x");
+        green.excerpt.after = " blue".into();
+        let mut matches = Window {
+            results: vec![hit(0, 1, "x"), green.clone()],
+            truncated: false,
+            page_count: 1,
+            coverage: None,
+        };
+        assert_eq!(request.ranges(&matches).get(&0), Some(&(6, 7)));
+        matches.results[0].excerpt.after = green.excerpt.after;
+        assert!(request.ranges(&matches).is_empty());
     }
 
     #[test]

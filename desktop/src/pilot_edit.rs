@@ -509,6 +509,8 @@ pub struct PilotEdit {
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
 pub struct PreparedNote {
+    document: Arc<Slot>,
+    byte_revision: u64,
     entity: Entity,
     style: serde_json::Map<String, Value>,
     /// The box the field opened on, if a grip or the shaper changed it.
@@ -1078,14 +1080,22 @@ impl PilotEdit {
             .cloned()
             .collect();
         for note in notes {
-            if let Some(page) = page(note.page_index)
-                && let Ok(prepared) = preview(note, page, false)
-            {
-                let note = prepared.entity;
-                self.shaped
-                    .insert(note.identity.id.clone(), note.fingerprint());
-                self.appearances
-                    .insert(note.identity.id, prepared.appearance);
+            let Some(page) = page(note.page_index) else {
+                continue;
+            };
+            let id = note.identity.id.clone();
+            let fingerprint = note.fingerprint();
+            match preview(&self.document, self.bytes, note, page, false) {
+                Ok(prepared) => {
+                    self.shaped.insert(id.clone(), fingerprint);
+                    self.appearances.insert(id, prepared.appearance);
+                }
+                Err(error) if error.code == "too-large" => {
+                    // Original paint can fit a save but exceed the display PDF limit.
+                    self.appearances.remove(&id);
+                    self.shaped.insert(id, format!("refused:{fingerprint}"));
+                }
+                Err(_) => {}
             }
         }
     }
@@ -1492,32 +1502,39 @@ impl PilotEdit {
             .filter(|entity| entity.kind != Kind::TextBox || self.preview(entity).is_none())
     }
 
-    /// Checks a committed field value, never preedit, against the engine's font shaper; runs the engine,
-    /// so call it on a worker. Rect is [left, bottom, right, top] in PDF user space.
-    pub fn prepare_note(draft: NoteDraft, page: PageBox) -> Result<PreparedNote, Error> {
-        if draft.text.trim().is_empty() {
-            return Err(Error::new("free-text", "Enter text for this FreeText note"));
+    /// Captures the source for this committed field value. Run the returned shaper on a worker.
+    pub fn prepare_note(
+        &self,
+        draft: NoteDraft,
+        page: PageBox,
+    ) -> impl FnOnce() -> Result<PreparedNote, Error> + use<> {
+        let document = self.document.clone();
+        let byte_revision = self.bytes;
+        move || {
+            if draft.text.trim().is_empty() {
+                return Err(Error::new("free-text", "Enter text for this FreeText note"));
+            }
+            let mut note = Arc::unwrap_or_clone(draft.base);
+            let changed = note.fields["text"] != draft.text || !draft.style.is_empty();
+            if changed {
+                note.fields.remove("recoveryData");
+            }
+            note.fields.insert("text".into(), draft.text.into());
+            let before = kinds::bounds(&note);
+            note.fields.extend(draft.style.clone());
+            let mut prepared = preview(&document, byte_revision, note, page, changed)?;
+            prepared.style = draft.style;
+            if prepared.style.remove("rect").is_some() {
+                prepared.rect_before = before;
+            }
+            Ok(prepared)
         }
-        let mut note = Arc::unwrap_or_clone(draft.base);
-        let changed = note.fields["text"] != draft.text || !draft.style.is_empty();
-        if changed {
-            note.fields.remove("recoveryData");
-        }
-        note.fields.insert("text".into(), draft.text.into());
-        let before = kinds::bounds(&note);
-        note.fields.extend(draft.style.clone());
-        let mut prepared = preview(note, page, changed)?;
-        prepared.style = draft.style;
-        if prepared.style.remove("rect").is_some() {
-            prepared.rect_before = before;
-        }
-        Ok(prepared)
     }
 
     /// Adds a checked note to the history the document holds now, or changes the label it edits.
     pub fn accept_note(&mut self, note: PreparedNote) -> Result<(), Error> {
         let id = note.entity.identity.id.clone();
-        if let Some(current) = self.get(&id) {
+        let same_paint = if let Some(current) = self.get(&id) {
             let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.rect_before {
@@ -1530,13 +1547,22 @@ impl PilotEdit {
                 patch.insert("rect".into(), note.entity.fields["rect"].clone());
             }
             self.update(&id, patch)?;
+            self.get(&id)
+                .is_some_and(|current| same_label_paint(current, &note.entity))
         } else {
             self.push(note.entity)?;
-        }
-        if let Some(entity) = self.get(&id) {
+            true
+        };
+        // A text commit can merge with another view's style edit. Only its paint
+        // belongs to the document and page geometry that the worker shaped.
+        if same_paint
+            && Arc::ptr_eq(&self.document, &note.document)
+            && self.bytes == note.byte_revision
+            && let Some(entity) = self.get(&id)
+        {
             self.shaped.insert(id.clone(), entity.fingerprint());
+            self.appearances.insert(id, note.appearance);
         }
-        self.appearances.insert(id, note.appearance);
         Ok(())
     }
 
@@ -1675,7 +1701,7 @@ impl PilotEdit {
         let mut proposal =
             NoteDraft::new(page_index, page, rect, font_size)?.authored(self.author.clone());
         proposal.text = draft.into();
-        let note = Self::prepare_note(proposal, page)?;
+        let note = self.prepare_note(proposal, page)()?;
         let bytes = note.bytes.clone();
         self.accept_note(note)?;
         Ok(bytes)
@@ -1822,12 +1848,27 @@ impl PilotEdit {
 
     /// Takes the previews `shaped` made, on a worker, for labels that still look as they did then.
     pub fn adopt_previews(&mut self, shaped: &PilotEdit) {
-        for (id, pdf) in &shaped.appearances {
-            if let (Some(print), Some(entity)) = (shaped.shaped.get(id), self.get(id))
-                && *print == entity.fingerprint()
+        if !Arc::ptr_eq(&self.document, &shaped.document) || self.bytes != shaped.bytes {
+            return;
+        }
+        for (id, print) in &shaped.shaped {
+            let (Some(entity), Some(worker)) = (self.get(id), shaped.get(id)) else {
+                continue;
+            };
+            if !same_label_paint(entity, worker) {
+                continue;
+            }
+            let current = entity.fingerprint();
+            if print.strip_prefix("refused:") == Some(current.as_str())
+                && self.preview(entity).is_none()
             {
+                self.appearances.remove(id);
                 self.shaped.insert(id.clone(), print.clone());
+            } else if *print == current
+                && let Some(pdf) = shaped.appearances.get(id)
+            {
                 self.appearances.insert(id.clone(), pdf.clone());
+                self.shaped.insert(id.clone(), print.clone());
             }
         }
     }
@@ -2085,17 +2126,44 @@ pub(crate) fn label_height(lines: usize) -> f64 {
     1.35 * lines as f64 + 0.3
 }
 
+// The history fingerprint intentionally rounds geometry and excludes imported
+// appearance data. Neither is interchangeable when adopting a display PDF.
+fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
+    current.page_index == prepared.page_index
+        && current.author == prepared.author
+        && [
+            "rect",
+            "rotation",
+            "text",
+            "fontSize",
+            "color",
+            "source",
+            "recoveryData",
+        ]
+        .iter()
+        .all(|&key| current.fields.get(key) == prepared.fields.get(key))
+}
+
 /// The same portable shaper that writes the PDF supplies the line count and
 /// the actual type size. Its one-page PDF also serves as a display edit slice.
-fn shape_label(note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> {
+fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> {
+    let scratch = Scratch::create()?;
+    let mut editor = kinds::text_box(note, page)?;
+    let original = slot.restore_labels(std::iter::once((&mut editor, note)), &scratch)?;
+    let mut input = json!({"textBox": editor});
+    if let Some(source) = note.fields.get("source")
+        && input["textBox"].get("originalAppearance").is_none()
+    {
+        input["source"] = source.clone();
+    }
     let job = json!({"kind": "pdf-operation", "options": {
         "operation": "textBoxAppearance", "payload": {
             "page": {"view": page.view_box, "rotation": page.rotation, "userUnit": page.user_unit},
-            "textBoxes": [{"textBox": kinds::text_box(note, page)?}]
+            "textBoxes": [input]
         }
     }});
-    let scratch = Scratch::create()?;
-    let preview = engine::run(&[], &scratch, job).map_err(|mut error| {
+    let inputs: Vec<_> = original.as_deref().into_iter().collect();
+    let preview = engine::run(&inputs, &scratch, job).map_err(|mut error| {
         error.message.push_str(". The FreeText draft was kept.");
         error
     })?;
@@ -2108,8 +2176,14 @@ fn shape_label(note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> 
     ))
 }
 
-fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNote, Error> {
-    let (mut bytes, metrics) = shape_label(&note, page)?;
+fn preview(
+    document: &Arc<Slot>,
+    byte_revision: u64,
+    mut note: Entity,
+    page: PageBox,
+    fit_text: bool,
+) -> Result<PreparedNote, Error> {
+    let (mut bytes, metrics) = shape_label(document, &note, page)?;
     let mut grew_from = None;
     // The field and the PDF may wrap at different glyphs. If the writer
     // shrank changed text, measure at its chosen width with the full page
@@ -2132,7 +2206,7 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
             }
             .label_in(upright, page)
         );
-        let (_, full) = shape_label(&note, page)?;
+        let (_, full) = shape_label(document, &note, page)?;
         let lines = full["lineCount"]
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
@@ -2144,18 +2218,23 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
             grew_from = Some(before);
         }
         note.fields["rect"] = json!(fitted);
-        bytes = shape_label(&note, page)?.0;
+        bytes = shape_label(document, &note, page)?.0;
     }
-    let document = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let digest = Sha256::digest(document.as_bytes())
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let digest = Sha256::digest(encoded.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
     Ok(PreparedNote {
+        document: document.clone(),
+        byte_revision,
         entity: note,
         style: Default::default(),
         rect_before: grew_from,
-        appearance: Arc::new(Appearance { digest, document }),
+        appearance: Arc::new(Appearance {
+            digest,
+            document: encoded,
+        }),
         bytes,
     })
 }
@@ -2573,9 +2652,17 @@ fn write_batch(
     slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
-    let source = match slot {
-        Some(slot) => slot.restore_labels(&mut payload, written, &scratch)?,
-        None => None,
+    let source = match (
+        slot,
+        payload.get_mut("textBoxes").and_then(Value::as_array_mut),
+    ) {
+        (Some(slot), Some(boxes)) => slot.restore_labels(
+            boxes
+                .iter_mut()
+                .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
+            &scratch,
+        )?,
+        _ => None,
     };
     let mut inputs = vec![input];
     inputs.extend(source.as_deref());

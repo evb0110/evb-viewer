@@ -288,10 +288,26 @@ fn pump(
                         item_id: params["itemId"].as_str().map(str::to_owned),
                         text: params["delta"].as_str().unwrap_or_default().to_owned(),
                     },
-                    "item/started" if params["item"]["type"] == "mcpToolCall" => {
-                        Event::Tool(params["item"]["tool"].as_str().unwrap_or("tool").to_owned())
+                    "item/started" if params["item"]["type"] == "mcpToolCall" => Event::Tool {
+                        call: params["item"]["id"].as_str().map(str::to_owned),
+                        name: params["item"]["tool"].as_str().unwrap_or("tool").to_owned(),
+                    },
+                    "item/completed" if params["item"]["type"] == "mcpToolCall" => {
+                        let item = &params["item"];
+                        Event::ToolDone {
+                            call: item["id"].as_str().map(str::to_owned),
+                            failed: if !item["error"].is_null() || item["result"]["isError"] == true
+                            {
+                                Some(true)
+                            } else {
+                                match item["status"].as_str() {
+                                    Some("failed") => Some(true),
+                                    Some("completed") => Some(false),
+                                    _ => None,
+                                }
+                            },
+                        }
                     }
-                    "item/completed" if params["item"]["type"] == "mcpToolCall" => Event::ToolDone,
                     "item/completed" if params["item"]["type"] == "agentMessage" => {
                         Event::Message {
                             item_id: params["item"]["id"].as_str().map(str::to_owned),

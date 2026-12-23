@@ -125,6 +125,22 @@ fn shorten(text: &str, limit: usize) -> String {
 }
 
 impl Segment {
+    fn from_range(range: &crate::history::metadata::LabelRange, end_page: usize) -> Self {
+        Self {
+            start_page: range.start_page as usize,
+            end_page,
+            style: range.style.as_deref().map(|style| match style {
+                "R" => Style::UpperRoman,
+                "r" => Style::LowerRoman,
+                "A" => Style::UpperLetters,
+                "a" => Style::LowerLetters,
+                _ => Style::Decimal,
+            }),
+            prefix: range.prefix.clone(),
+            start_number: range.start_number,
+        }
+    }
+
     /// `getLabelParts`: the prefix and the numbering as text repeated a
     /// number of times, so a label of millions of letters is never built.
     fn parts(&self, page: usize) -> Vec<(String, u64)> {
@@ -309,55 +325,36 @@ impl PageLabels {
     /// Canonical segments of `ranges` over `total` pages, as
     /// `normalizePageLabelRanges` and `buildPageLabelSegments` make them.
     pub fn new(ranges: &[CatalogRange], total: usize) -> Self {
-        let mut starts: Vec<(usize, Option<Style>, String, u64)> = Vec::new();
-        for range in ranges {
-            let start = range.page_index.saturating_add(1) as usize;
-            if start < 1 || start > total {
-                continue;
-            }
-            let style = match range.style.as_deref() {
-                None => None,
-                Some("R") => Some(Style::UpperRoman),
-                Some("r") => Some(Style::LowerRoman),
-                Some("A") => Some(Style::UpperLetters),
-                Some("a") => Some(Style::LowerLetters),
-                Some(_) => Some(Style::Decimal),
-            };
-            let entry = (
-                start,
-                style,
-                range.prefix.clone().unwrap_or_default(),
-                range.start.filter(|start| *start >= 1).unwrap_or(1),
-            );
-            starts.retain(|existing| existing.0 != start);
-            starts.push(entry);
-        }
-        if total > 0 && !starts.iter().any(|entry| entry.0 == 1) {
-            starts.push((1, Some(Style::Decimal), String::new(), 1));
-        }
-        starts.sort_by_key(|entry| entry.0);
-        let mut canonical: Vec<(usize, Option<Style>, String, u64)> = Vec::new();
-        for entry in starts {
-            if let Some(previous) = canonical.last()
-                && previous.1 == entry.1
-                && previous.2 == entry.2
-                && (entry.1.is_none() || previous.3 + (entry.0 - previous.0) as u64 == entry.3)
-            {
-                continue;
-            }
-            canonical.push(entry);
-        }
-        let segments = canonical
+        let total_pages = u32::try_from(total).unwrap_or(u32::MAX);
+        let ranges: Vec<_> = ranges
+            .iter()
+            .filter_map(|row| {
+                let start_page = u32::try_from(row.page_index.checked_add(1)?).ok()?;
+                (start_page <= total_pages).then(|| crate::history::metadata::LabelRange {
+                    start_page,
+                    prefix: row.prefix.clone().unwrap_or_default(),
+                    style: row.style.clone(),
+                    start_number: row.start.unwrap_or(1),
+                })
+            })
+            .collect();
+        Self::from_ranges(&ranges, total)
+    }
+
+    /// The labels of the one-based ranges in document history.
+    pub fn from_ranges(ranges: &[crate::history::metadata::LabelRange], total: usize) -> Self {
+        let ranges =
+            crate::history::metadata::canonical(ranges, u32::try_from(total).unwrap_or(u32::MAX));
+        let segments: Vec<_> = ranges
             .iter()
             .enumerate()
-            .map(|(index, (start, style, prefix, number))| Segment {
-                start_page: *start,
-                end_page: canonical.get(index + 1).map_or(total, |next| next.0 - 1),
-                style: *style,
-                prefix: prefix.clone(),
-                start_number: *number,
+            .map(|(index, range)| {
+                let end = ranges
+                    .get(index + 1)
+                    .map_or(total, |next| next.start_page as usize - 1);
+                Segment::from_range(range, end)
             })
-            .collect::<Vec<_>>();
+            .collect();
         let implicit = matches!(segments.as_slice(), [only]
             if only.style == Some(Style::Decimal) && only.prefix.is_empty() && only.start_number == 1);
         let widest_label = if implicit {
@@ -391,20 +388,6 @@ impl PageLabels {
             dirty: false,
             widest_label,
         }
-    }
-
-    /// The labels of `ranges` (one-based start pages, as the document's history holds them).
-    pub fn from_ranges(ranges: &[crate::history::metadata::LabelRange], total: usize) -> Self {
-        let ranges: Vec<CatalogRange> = ranges
-            .iter()
-            .map(|range| CatalogRange {
-                page_index: u64::from(range.start_page.saturating_sub(1)),
-                style: range.style.clone(),
-                prefix: Some(range.prefix.clone()),
-                start: Some(range.start_number),
-            })
-            .collect();
-        Self::new(&ranges, total)
     }
 
     /// These labels, marked as differing from the saved file's or not.
@@ -544,6 +527,48 @@ mod tests {
             prefix: (!prefix.is_empty()).then(|| prefix.to_owned()),
             start: Some(start),
         }
+    }
+
+    // Compare CPU cost, not wall time: a busy runner may deschedule this thread.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opening_individually_numbered_pages_does_not_scan_every_earlier_label() {
+        use crate::history::metadata::Metadata;
+        use serde_json::json;
+
+        fn cpu_ns() -> u64 {
+            std::fs::read_to_string("/proc/thread-self/schedstat")
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        }
+
+        fn open(total: u32) -> u64 {
+            let mut rows: Vec<_> = (2..total)
+                .map(|page| json!({"pageIndex": page, "prefix": format!("Leaf {page}")}))
+                .collect();
+            rows.push(json!({"pageIndex": 1, "style": "r", "start": 3}));
+            rows.push(json!({"pageIndex": total, "prefix": "outside"}));
+            rows.push(json!({"pageIndex": total - 1, "prefix": "2"}));
+            let catalog = json!({"pageLabels": rows});
+            let started = cpu_ns();
+            let meta = Metadata::from_catalog(&catalog, total);
+            let labels = PageLabels::from_ranges(meta.labels.as_ref().unwrap(), total as usize);
+            let elapsed = cpu_ns() - started;
+            assert_eq!(labels.label(1).as_deref(), Some("1"));
+            assert_eq!(labels.label(2).as_deref(), Some("iii"));
+            assert_eq!(labels.label(total as usize).as_deref(), Some("2"));
+            assert_eq!(labels.find("2", total as usize), Some(total as usize));
+            elapsed
+        }
+
+        // Eight times the book should cost much less than 64 times the work.
+        let small = open(4096).min(open(4096));
+        let large = open(32768);
+        assert!(large < small * 32, "4096: {small} ns; 32768: {large} ns");
     }
 
     /// Labels shown and inputs resolved as `pdfPageLabels.ts` records them,

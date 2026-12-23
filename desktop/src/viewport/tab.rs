@@ -1633,9 +1633,7 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
-        if target.page != self.page {
-            self.hold_picture(false);
-        }
+        self.hold_for_jump(target.page);
         self.page = target.page;
         let geometry = self.layout(self.viewport, self.scale_factor);
         let anchor = Anchor {

@@ -1,8 +1,8 @@
 //! A small HTTP/1.1 server bound to 127.0.0.1, enough for JSON-RPC over POST
 //! as `createHttpHandler.ts` serves it: one request per connection, a 16 KiB
 //! header and a 1 MiB body limit, no chunked bodies. A request is cancelled
-//! when its client disconnects or the server stops, so a tool call never
-//! applies an effect for a caller that has gone.
+//! when its client disconnects or the server stops, which ends its reply wait.
+//! An admitted document operation has its own lifetime.
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},

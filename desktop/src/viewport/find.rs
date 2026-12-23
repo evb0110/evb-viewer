@@ -32,8 +32,25 @@ use serde_json::json;
 use std::time::Instant;
 
 #[cfg(test)]
-mod tests {
-    use super::search::Excerpt;
+pub(super) mod tests {
+    use super::{Hit, search::Excerpt};
+
+    pub(crate) fn hit(page: u32, ordinal: usize, start: usize, text: &str) -> Hit {
+        Hit {
+            page_number: page,
+            page_match_index: ordinal,
+            match_index: ordinal,
+            start_offset: start,
+            end_offset: start + text.len(),
+            excerpt: Excerpt {
+                prefix: false,
+                suffix: false,
+                before: String::new(),
+                matched: text.into(),
+                after: String::new(),
+            },
+        }
+    }
 
     /// A DjVu match low on a tall page comes into view from the same page,
     /// another page and a turned one, continuous or one page at a time, and
@@ -99,20 +116,7 @@ mod tests {
                     let found = viewer.found_mut().unwrap();
                     // Page 1's head word, its foot word, then page 3's foot word.
                     for (index, (page, start)) in [(1, 0), (1, 4), (3, 4)].into_iter().enumerate() {
-                        found.results.push(super::Hit {
-                            page_number: page,
-                            page_match_index: index,
-                            match_index: index,
-                            start_offset: start,
-                            end_offset: start + 3,
-                            excerpt: Excerpt {
-                                prefix: false,
-                                suffix: false,
-                                before: String::new(),
-                                matched: "hit".into(),
-                                after: String::new(),
-                            },
-                        });
+                        found.results.push(hit(page, index, start, "hit"));
                     }
                     cx.notify();
                 })
@@ -184,20 +188,11 @@ mod tests {
         super::super::tab::tests::with_reader(cx, |viewer, window, cx| {
             viewer.toggle_sidebar(window, cx);
             viewer.run_search("", cx);
-            viewer.found_mut().unwrap().results.push(super::Hit {
-                page_number: 1,
-                page_match_index: 0,
-                match_index: 0,
-                start_offset: 0,
-                end_offset: 3,
-                excerpt: Excerpt {
-                    prefix: false,
-                    suffix: false,
-                    before: String::new(),
-                    matched: "hit".into(),
-                    after: String::new(),
-                },
-            });
+            viewer
+                .found_mut()
+                .unwrap()
+                .results
+                .push(hit(1, 0, 0, "hit"));
             let mut event = ScrollEvent {
                 delta: ScrollDelta::Lines(point(0., -1.)),
                 ..Default::default()
@@ -782,20 +777,7 @@ mod tests {
                 if let Some(found) = viewer.found_mut() {
                     // The list shows the matches of a query.
                     found.query.text = "sample".into();
-                    found.results.push(super::Hit {
-                        page_number: 1,
-                        page_match_index: 0,
-                        match_index: 0,
-                        start_offset: 0,
-                        end_offset: 6,
-                        excerpt: Excerpt {
-                            prefix: false,
-                            suffix: false,
-                            before: String::new(),
-                            matched: "sample".into(),
-                            after: String::new(),
-                        },
-                    });
+                    found.results.push(hit(1, 0, 0, "sample"));
                     found.current = Some(0);
                 }
                 cx.notify();
@@ -1331,6 +1313,14 @@ impl Viewer {
     }
 
     fn search_event(&mut self, document: u64, event: Event, cx: &mut Context<Self>) {
+        let visuals = if matches!(&event, Event::Results { .. }) {
+            self.document
+                .as_ref()
+                .and_then(|d| d.search.as_ref())
+                .map(|(worker, _)| search::visual::Visuals::connected(worker))
+        } else {
+            None
+        };
         let Some(found) = self
             .found_mut()
             .filter(|found| found.document == document && !found.cancelled)
@@ -1338,6 +1328,11 @@ impl Viewer {
             return;
         };
         match event {
+            Event::Placed {
+                window,
+                page,
+                ranges,
+            } => found.visuals.receive(window, page, ranges),
             Event::Progress { scanned, total } => found.progress = Some((scanned, total)),
             Event::Failed {
                 generation,
@@ -1365,7 +1360,7 @@ impl Viewer {
                 found.truncated = window.truncated;
                 found.coverage = window.coverage;
                 found.results = window.results;
-                found.visuals = Default::default();
+                found.visuals = visuals.unwrap_or_default();
                 if !provisional && !found.truncated {
                     found.total = Some(found.results.last().map_or(0, |hit| hit.match_index + 1));
                 }
@@ -1601,6 +1596,15 @@ impl Viewer {
             "windowLen": found.results.len()})
     }
 
+    /// The page of a chosen match still to be brought into view.
+    pub(super) fn page_to_reveal(&self) -> Option<usize> {
+        let found = self.found().filter(|found| found.reveal)?;
+        found
+            .results
+            .get(found.current?)
+            .map(|hit| hit.page_number as usize)
+    }
+
     /// Scrolls the current match into view once its page's text is here.
     /// Returns whether the view moved.
     pub(super) fn reveal_match(&mut self) -> bool {
@@ -1626,6 +1630,12 @@ impl Viewer {
             }
             _ => return false,
         };
+        if located.is_none()
+            && matches!(&document.source, Source::Pdf(_))
+            && found.visuals.waiting(mark.hit.page_number)
+        {
+            return false;
+        }
         let mut moved = false;
         if let Some((fraction, [x0, top, x1, bottom])) = located {
             let (area_left, area_top) = (f64::from(self.origin.0), f64::from(self.origin.1));
@@ -1650,6 +1660,7 @@ impl Viewer {
             scroll.left = geometry.reveal_left(scroll, number, across);
             if scroll != self.scroll {
                 moved = true;
+                self.hold_for_jump(page);
                 self.scroll = scroll;
                 self.geometry = Some(geometry);
                 self.rested = false;

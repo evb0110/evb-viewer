@@ -165,7 +165,7 @@ pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
         data: PdfCatalog,
     }
     let scratch = Scratch::create()?;
-    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readCatalog" } });
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readOpeningCatalog" } });
     Ok(run_typed::<Report>(&[pdf], &scratch, job)?.report.data)
 }
 
@@ -249,8 +249,8 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match events.recv_timeout(Duration::from_millis(40)) {
-            Ok(RunEvent::Progress { completed, total }) => {
-                on_progress(completed, total);
+            Ok(RunEvent::Progress(progress)) => {
+                on_progress(progress.completed, progress.total);
             }
             Ok(RunEvent::Finished(result)) => break result,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -293,7 +293,7 @@ fn run_typed<R: DeserializeOwned>(
     stdin.write_all(&line)?;
     drop(stdin);
     let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-    let result = parse_reply_typed::<R>(reader, &mut |_, _| ());
+    let result = parse_reply_typed::<R>(reader, &mut |_| ());
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
@@ -309,11 +309,16 @@ fn run_typed<R: DeserializeOwned>(
 
 /// What a `run` engine reports, checked at the pipe.
 #[derive(Debug)]
+pub struct Progress {
+    pub completed: u32,
+    pub total: u32,
+    pub phase: Option<String>,
+    pub page: Option<u32>,
+}
+
+#[derive(Debug)]
 pub enum RunEvent<R = Value> {
-    Progress {
-        completed: u32,
-        total: u32,
-    },
+    Progress(Progress),
     /// The last event: the job's result, its error, or a broken stream.
     Finished(Result<JobResult<R>, Error>),
 }
@@ -430,8 +435,8 @@ impl RunProcess {
             .name("evb-run-events".into())
             .spawn(move || {
                 let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-                let result = parse_reply_typed::<R>(reader, &mut |completed, total| {
-                    events(RunEvent::Progress { completed, total })
+                let result = parse_reply_typed::<R>(reader, &mut |progress| {
+                    events(RunEvent::Progress(progress))
                 });
                 events(RunEvent::Finished(result));
             })?;
@@ -463,6 +468,8 @@ struct RawEvent<R> {
     kind: String,
     completed: Option<u32>,
     total: Option<u32>,
+    phase: Option<String>,
+    page: Option<u32>,
     result: Option<JobResult<R>>,
     code: Option<String>,
     message: Option<String>,
@@ -485,7 +492,7 @@ struct PageSizesReport {
 #[cfg(test)]
 fn parse_reply(
     reader: impl BufRead,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<JobResult, Error> {
     parse_reply_typed::<Value>(reader, progress)
 }
@@ -493,7 +500,7 @@ fn parse_reply(
 /// Streams NDJSON replies from `evb-engine run` directly into `R`.
 fn parse_reply_typed<R: DeserializeOwned>(
     reader: impl BufRead,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<JobResult<R>, Error> {
     let stream = serde_json::Deserializer::from_reader(reader).into_iter::<RawEvent<R>>();
     for item in stream {
@@ -509,7 +516,12 @@ fn parse_reply_typed<R: DeserializeOwned>(
                 let (Some(completed), Some(total)) = (event.completed, event.total) else {
                     return Err(Error::new("protocol", "malformed progress reply"));
                 };
-                progress(completed, total);
+                progress(Progress {
+                    completed,
+                    total,
+                    phase: event.phase,
+                    page: event.page,
+                });
                 continue;
             }
             "error" => {
@@ -537,7 +549,7 @@ fn parse_reply_typed<R: DeserializeOwned>(
 /// Parses and validates a `readPageSizes` NDJSON stream directly into `PageSizes`.
 #[cfg(test)]
 fn parse_page_sizes_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
-    let report = parse_reply_typed::<PageSizesReport>(reader, &mut |_, _| ())?.report;
+    let report = parse_reply_typed::<PageSizesReport>(reader, &mut |_| ())?.report;
     validate_page_sizes(report.data)
 }
 
@@ -1365,7 +1377,7 @@ mod tests {
                 serde_json::to_string(name).unwrap()
             );
             assert_eq!(
-                parse_reply(reply.as_bytes(), &mut |_, _| ())
+                parse_reply(reply.as_bytes(), &mut |_| ())
                     .err()
                     .map(|e| e.code),
                 Some("protocol".into()),
@@ -1375,7 +1387,7 @@ mod tests {
         // Recorded shape: the engine writes each job's output to `<job>/output`.
         let reply = br#"{"type":"result","result":{"output":"9f2c/output","kind":"image-export","report":{}}}"#;
         assert_eq!(
-            parse_reply(&reply[..], &mut |_, _| ())
+            parse_reply(&reply[..], &mut |_| ())
                 .unwrap()
                 .output
                 .as_deref(),
@@ -1543,7 +1555,7 @@ mod tests {
     #[test]
     fn reports_an_engine_error() {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
-        let error = parse_reply(&reply[..], &mut |_, _| ()).err().unwrap();
+        let error = parse_reply(&reply[..], &mut |_| ()).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
     }
 

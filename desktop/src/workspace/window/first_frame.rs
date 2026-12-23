@@ -113,6 +113,8 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
             _ => shown.push((*bounds, *side)),
         }
     }
+    // A clip is rounded outward, so what it leaves may pass its own box by one device pixel.
+    let inside = |a: &[f32; 4], b: &[f32; 4]| covers_within(a, b, 1. / scale + 0.01);
     let mut crowded = Vec::new();
     for (bar, _) in &shown {
         let is_toolbar = (bar[3] - toolbar).abs() <= 1.;
@@ -127,11 +129,11 @@ fn drawn(window: &Window, cx: &App) -> (Outlines, Vec<[[f32; 4]; 2]>) {
                 continue;
             }
             let cut = is_toolbar && (bounds[3] - control).abs() <= 0.5 && !covers(mask, bounds);
-            if cut || !covers(bar, &seen) && !covers(&seen, bar) {
+            if cut || !inside(bar, &seen) && !inside(&seen, bar) {
                 crowded.push([*bar, *bounds]);
             }
             for other in &controls {
-                if meet(&seen, other) && !covers(&seen, other) && !covers(other, &seen) {
+                if meet(&seen, other) && !inside(&seen, other) && !inside(other, &seen) {
                     crowded.push([*other, seen]);
                 }
             }
@@ -169,8 +171,13 @@ fn meet(a: &[f32; 4], b: &[f32; 4]) -> bool {
 
 /// Whether `b` is inside `a`.
 fn covers(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    covers_within(a, b, 0.5)
+}
+
+/// Whether `b` is inside `a` or passes it by no more than `slack`.
+fn covers_within(a: &[f32; 4], b: &[f32; 4], slack: f32) -> bool {
     [0, 1].into_iter().all(|side| {
-        b[side] >= a[side] - 0.5 && b[side] + b[side + 2] <= a[side] + a[side + 2] + 0.5
+        b[side] >= a[side] - slack && b[side] + b[side + 2] <= a[side] + a[side + 2] + slack
     })
 }
 
@@ -390,11 +397,11 @@ impl Rig {
 
     fn divider(&mut self) -> Point<Pixels> {
         self.handle
-            .update(&mut self.view, |w, _, _| {
+            .update(&mut self.view, |w, window, _| {
                 let Node::Split { id, .. } = &w.model.layout else {
                     panic!("the window is not split");
                 };
-                w.split_divider_center_for_test(id)
+                w.split_divider_center_for_test(id, window)
             })
             .unwrap()
             .unwrap()
@@ -650,7 +657,9 @@ fn the_toolbar_knows_the_exact_page_area(cx: &mut TestAppContext) {
             rig.resize(1200.);
             rig.run(split);
             if split == Action::SplitRight {
-                rig.drag_divider([348., 349., 350.5, 351., 477., 611., 733.]);
+                rig.drag_divider([
+                    346.5, 347., 347.5, 348., 348.5, 349., 349.5, 350.5, 351., 477., 611., 733.,
+                ]);
             }
             for step in 0..6 {
                 rig.check("one pixel wider with a split", |rig| {

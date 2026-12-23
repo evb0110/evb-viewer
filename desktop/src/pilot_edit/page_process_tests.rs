@@ -729,6 +729,60 @@ fn catalog(pdf: &Path) -> serde_json::Value {
     engine::run(&[pdf], &scratch, job).unwrap().report["data"].clone()
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn deleting_a_page_preserves_the_closed_outline_through_undo_redo_and_save() {
+    let mut doc = check_pdf("delete-outlines", |path| {
+        fs::write(
+            path,
+            include_bytes!("../../../native/pdf-page-ops/tests/fixtures/delete-outlines.pdf"),
+        )
+        .unwrap();
+    });
+    let snapshot = doc.source.with_extension("inspect.pdf");
+    let inspect = |path: &Path, deleted: bool| {
+        fs::copy(path, &snapshot).unwrap();
+        let result = Command::new("qpdf")
+            .args(["--json=2", "--json-key=outlines", "--json-key=qpdf", "--"])
+            .arg(&snapshot)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let pdf: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let items = pdf["outlines"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        if deleted {
+            assert_eq!(items[0]["title"], "Survivor");
+            assert_eq!(items[0]["destpageposfrom1"], 2);
+        } else {
+            assert_eq!(items[0]["title"], "Same");
+            assert_eq!(items[0]["kids"][0]["title"], "Named");
+            assert_eq!(items[0]["kids"][0]["kids"][0]["destpageposfrom1"], 3);
+        }
+        assert_eq!(items[1]["title"], "Same");
+        let closed = items[1]["object"].as_str().unwrap();
+        assert_eq!(
+            pdf["qpdf"][1][format!("obj:{closed}")]["value"]["/Count"],
+            -1
+        );
+        assert_eq!(items[1]["kids"][0]["title"], "Remote");
+        assert_eq!(items[2]["title"], "Folder");
+    };
+    inspect(&doc.source, false);
+    run(&mut doc, PageOp::Delete { pages: vec![1] }).unwrap();
+    inspect(&current(&doc), true);
+    assert!(doc.edits.undo());
+    inspect(&current(&doc), false);
+    assert!(doc.edits.redo());
+    inspect(&current(&doc), true);
+    doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+    inspect(&doc.source, true);
+}
+
 /// Section 9.2: labels, a bookmark and the opening page are one history with the annotations. Save
 /// writes them, an independent read finds them, `/Info` stays; a page operation takes an unsaved label
 /// edit into its bytes first and the engine moves every part with the pages; Undo brings it back unsaved.
@@ -846,40 +900,98 @@ fn painted_labels(path: &Path) {
 #[test]
 #[ignore = "requires evb-engine, pdftoppm and EVB_PAGES_CHECK_DIR"]
 fn label_write_restores_both_painted_forms_after_edit_save_undo_save() {
+    use base64::Engine as _;
     let mut doc = check_pdf("painted-labels", painted_labels);
     let pages = boxes(&doc);
-    let render = |page: usize| {
+    let render = |path: &Path, page: usize| {
         let result = Command::new("pdftoppm")
             .args(["-r", "72", "-f", &page.to_string(), "-singlefile"])
-            .arg(&doc.source)
+            .arg(path)
             .output()
             .unwrap();
         assert!(result.status.success() && result.stdout.starts_with(b"P6"));
         result.stdout
     };
-    let originals = [render(1), render(2)];
+    let originals = [render(&doc.source, 1), render(&doc.source, 2)];
     for (i, page) in pages.iter().enumerate() {
         let entity = doc.edits.get(&format!("label-{i}")).unwrap();
         assert_eq!(entity.fields.contains_key("recoveryData"), i == 0);
         let mut draft = super::NoteDraft::editing(entity).unwrap();
         draft.text = "Changed label".into();
         doc.edits
-            .accept_note(PilotEdit::prepare_note(draft, *page).unwrap())
+            .accept_note(doc.edits.prepare_note(draft, *page)().unwrap())
             .unwrap();
     }
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     for (i, original) in originals.iter().enumerate() {
-        assert!(&render(i + 1) != original, "edit on page {}", i + 1);
+        assert!(
+            &render(&doc.source, i + 1) != original,
+            "edit on page {}",
+            i + 1
+        );
     }
     assert!(doc.edits.undo() && doc.edits.undo());
+    doc.edits
+        .regenerate_previews(|i| pages.get(i as usize).copied());
+    for (i, original) in originals.iter().enumerate() {
+        let label = doc.edits.get(&format!("label-{i}")).unwrap();
+        let preview = doc.edits.preview(label).unwrap();
+        let path = doc.source.with_extension(format!("preview-{i}.pdf"));
+        fs::write(
+            &path,
+            base64::engine::general_purpose::STANDARD
+                .decode(&preview.document)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(&render(&path, 1) == original, "preview on page {}", i + 1);
+    }
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     for (i, original) in originals.iter().enumerate() {
         assert!(
-            &render(i + 1) == original,
+            &render(&doc.source, i + 1) == original,
             "original appearance on page {}",
             i + 1
         );
     }
+
+    // Hold the first pane's red shape while the second pane changes the color.
+    let id = "label-0";
+    assert!(doc.edits.recolor(id, "#ff0000").unwrap());
+    let mut draft = super::NoteDraft::editing(doc.edits.get(id).unwrap()).unwrap();
+    draft.text = "New words".into();
+    let held = doc.edits.prepare_note(draft, pages[0])().unwrap();
+    let path = doc.source.with_extension("merged.pdf");
+    fs::write(&path, &held.bytes).unwrap();
+    let red = render(&path, 1);
+    assert!(doc.edits.recolor(id, "#0000ff").unwrap());
+    doc.edits.accept_note(held).unwrap();
+    let live = doc.edits.get(id).unwrap();
+    assert_eq!(live.fields["text"], "New words");
+    assert_eq!(live.fields["color"], "#0000ff");
+    assert!(doc.edits.preview(live).is_none());
+    doc.edits
+        .regenerate_previews(|i| pages.get(i as usize).copied());
+    let current = doc.edits.preview(doc.edits.get(id).unwrap()).unwrap();
+    fs::write(
+        &path,
+        base64::engine::general_purpose::STANDARD
+            .decode(&current.document)
+            .unwrap(),
+    )
+    .unwrap();
+    let blue = render(&path, 1);
+    assert!(blue != red, "the display still has the held red paint");
+    assert!(!doc.edits.stale_previews());
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(
+        render(&doc.source, 1) == blue,
+        "the merged preview differs from Save"
+    );
+    assert!(doc.edits.undo());
+    let undone = doc.edits.get(id).unwrap();
+    assert_eq!(undone.fields["text"], "Original label");
+    assert_eq!(undone.fields["color"], "#0000ff");
 }
 
 #[test]
@@ -900,7 +1012,7 @@ fn label_write_commits_style_and_text_together_and_undo_restores_both() {
     draft.restyle_label("fontSize", serde_json::json!(22.));
     draft.restyle_label("color", serde_json::json!("#123456"));
     doc.edits
-        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
         .unwrap();
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
@@ -934,7 +1046,7 @@ fn label_write_fits_a_dragged_draft_and_undo_restores_its_original_box() {
         "rect",
         serde_json::json!({"left":0.2,"top":0.25,"width":0.4,"height":0.16}),
     );
-    let prepared = PilotEdit::prepare_note(draft, page).unwrap();
+    let prepared = doc.edits.prepare_note(draft, page)().unwrap();
     doc.edits.accept_note(prepared).unwrap();
     doc.edits.save(None, &doc.revision, &[page]).unwrap();
     let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
@@ -979,7 +1091,7 @@ fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
         .collect::<Vec<_>>()
         .join("\n");
     doc.edits
-        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .accept_note(doc.edits.prepare_note(draft, pages[0])().unwrap())
         .unwrap();
     doc.edits.save(None, &doc.revision, &pages).unwrap();
     let saved = PilotEdit::read_annotations(&doc.source).unwrap().remove(0);
@@ -1016,7 +1128,7 @@ fn label_write_keeps_the_width_and_direction_of_a_quarter_turned_drag() {
             super::NoteDraft::label(i as u32, displayed.label_in(upright, page), 18., rotation);
         draft.text = "Turn test".into();
         doc.edits
-            .accept_note(PilotEdit::prepare_note(draft, page).unwrap())
+            .accept_note(doc.edits.prepare_note(draft, page)().unwrap())
             .unwrap();
     }
     let accessible = doc.edits.note_edits(&pages).added;
@@ -1339,7 +1451,7 @@ fn label_write_recovers_a_second_edit_before_the_first_save() {
     assert_eq!(note.text, "Second");
     assert!(!edits.can_undo());
     edits
-        .accept_note(PilotEdit::prepare_note(note, pages[0]).unwrap())
+        .accept_note(edits.prepare_note(note, pages[0])().unwrap())
         .unwrap();
     edits.save(None, &doc.revision, &pages).unwrap();
     let read = || {

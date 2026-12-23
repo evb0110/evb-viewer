@@ -1,6 +1,6 @@
 // The Swift driver captures only the viewer, without shadow, at backing scale.
-// Anchor to the bottom of its content. No pixel search or rescaling can hide
-// a shifted page, stale tile, or a screenshot of the wrong window.
+// Anchor to the bottom of its content for replay. Check actual-size placement
+// against the source photograph separately, without aligning the captures.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -67,6 +67,25 @@ async function frame(index) {
     assert.equal(image.width, clientWidth);
     assert.ok(vx >= 0 && vy >= 0 && vw > 0 && vh > 0 && vx + vw <= clientWidth && vy + vh <= height);
     assert.ok(title >= 0 && title <= 100 * rest.scaleFactor);
+    if (zoom && (index === 1 || index === 3)) {
+        // At the commanded 100%, a PDF point is one logical pixel. In zoom.pdf
+        // the 612 x 792 page paints its photo at (50, 520), size 144 x 108.
+        // Check its top and left edges in the window, without the replay's
+        // page rectangle, matrix or engine pixels.
+        const [sx, sy] = rest.scroll;
+        const left = vx + toDevice(Math.max(20, (rest.viewport[0] - 612) / 2) - sx) + toDevice(50);
+        const top = vy + toDevice(20 - sy) + toDevice(792 - 520 - 108);
+        function pixel(x, y) {
+            assert.ok(x >= vx && x < vx + vw && y >= vy && y < vy + vh, 'source photo anchor outside the viewport');
+            return luma(context.getImageData(x, title + y, 1, 1).data, 0);
+        }
+        // Allow for edge antialiasing. Just outside is paper; just inside the
+        // upper-left part of this photograph is dark.
+        const dx = toDevice(20);
+        const dy = toDevice(16);
+        assert.ok(pixel(left - 2, top + dy) > 240 && pixel(left + 2, top + dy) < 190, 'source photo anchor: left edge');
+        assert.ok(pixel(left + dx, top - 2) > 240 && pixel(left + dx, top + 2) < 190, 'source photo anchor: top edge');
+    }
     const frames = [];
     for (const { page, device, matrix } of rest.pages) {
         const [x, y, w, h] = device;

@@ -69,7 +69,7 @@ pub(crate) fn assign_page_structure_file_id(
 ) -> Result<()> {
     let mut material = Vec::new();
     let (tag, previous): (u8, Option<&Document>) = match edit {
-        PageStructureEdit::Delete(pages) => {
+        PageStructureEdit::Delete(pages) | PageStructureEdit::DeleteAndPruneBookmarks(pages) => {
             for &page in pages {
                 material.extend_from_slice(&page.to_le_bytes());
             }
