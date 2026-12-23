@@ -468,7 +468,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     severity: OcrDiagnosticSeverity::Info,
                     page_number: Some(page.page_number),
                     message: format!(
-                        "Used {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
+                        "Initial render used {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
                     ),
                 });
             }
@@ -495,7 +495,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
         let mut finish_outcome = |ord_idx: usize,
                                   page: &PolicyPageRequest,
-                                  init_diags: Vec<OcrDiagnostic>,
+                                  mut init_diags: Vec<OcrDiagnostic>,
                                   result: std::result::Result<PageCpuOutcome, String>,
                                   pdf: &mut OcrPdfSession<'_, _>,
                                   page_threads: &PageThreads,
@@ -522,6 +522,14 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     }) => {
                         current = match pdf.prepare_page_raster(page.page_number, lifted_dpi) {
                             Ok(prepared) => page_threads.run(|threads| {
+                                for diagnostic in &mut init_diags {
+                                    if diagnostic.code == OcrDiagnosticCode::SourceDpiLimited {
+                                        diagnostic.message = format!(
+                                            "{}; reread at {lifted_dpi} DPI to improve recognition of small text",
+                                            diagnostic.message
+                                        );
+                                    }
+                                }
                                 recognize_page_cpu(
                                     page,
                                     prepared,
@@ -1321,6 +1329,14 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
             && diagnostic.severity == OcrDiagnosticSeverity::Warning
         {
             diagnostic.code = OcrDiagnosticCode::RasterDpiLimited;
+        } else if diagnostic.code == OcrDiagnosticCode::SourceDpiLimited
+            && diagnostic.severity == OcrDiagnosticSeverity::Info
+        {
+            // Old checkpoints do not record whether the first render was
+            // followed by an upsample. Do not claim it was the final DPI.
+            if let Some(rest) = diagnostic.message.strip_prefix("Used ") {
+                diagnostic.message = format!("Initial render used {rest}");
+            }
         }
     }
     Ok(Some(checkpoint))

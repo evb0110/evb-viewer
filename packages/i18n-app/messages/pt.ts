@@ -1276,7 +1276,7 @@ export default {
                 'A página {page} parece um impresso antigo, mas os modelos de impressos antigos não estavam disponíveis, por isso o s longo (ſ), o æ e as ligaduras podem ser mal lidos.',
             preprocessingGeometryChanged:
                 'Página {page}: a limpeza da digitalização alterou a geometria da página; foi utilizada a imagem original.',
-            sourceDpiLimited: 'Página {page}: a resolução de origem limitou os DPI efetivos do OCR.',
+            sourceDpiLimited: 'Página {page}: a resolução de origem limitou os DPI iniciais do OCR.',
             rasterDpiLimited: 'Página {page}: o limite de tamanho do raster de OCR reduziu os DPI efetivos.',
             existingTextSkipped: 'Página {page}: o texto existente foi preservado.',
             noTextRecognized: 'Página {page}: não foi reconhecido texto; a página não foi alterada.',
