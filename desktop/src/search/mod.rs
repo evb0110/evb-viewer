@@ -985,23 +985,26 @@ impl Worker<'_> {
                 result = Err(Error::new("cancelled", "search cancelled"));
                 break;
             }
-            opened.session.read_djvu(
-                u64::from(page),
-                json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
-            )?;
-            let text = match djvu::answer(&mut opened.session, DJVU_TIMEOUT)? {
-                Reply::Data {
-                    data: Some(data), ..
-                } => djvu_page(&data["value"]),
-                _ => String::new(),
+            let text = if opened.document.pages[page as usize - 1].is_none() {
+                PageText::Unavailable
+            } else {
+                opened.session.read_djvu(
+                    u64::from(page),
+                    json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
+                )?;
+                match djvu::answer(&mut opened.session, DJVU_TIMEOUT)? {
+                    Reply::Data {
+                        generation,
+                        data: Some(data),
+                        ..
+                    } if generation == u64::from(page) => PageText::Text {
+                        text: djvu_page(&data["value"]),
+                        incomplete: false,
+                    },
+                    _ => return Err(Error::new("protocol", "expected DjVu page text")),
+                }
             };
-            let text = budgeted(
-                PageText::Text {
-                    text,
-                    incomplete: false,
-                },
-                &mut total_bytes,
-            );
+            let text = budgeted(text, &mut total_bytes);
             write_record(file, page, &text)?;
             self.progress(page, total);
             let over = text == PageText::OverBudget;
