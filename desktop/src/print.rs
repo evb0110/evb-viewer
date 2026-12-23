@@ -24,14 +24,23 @@ struct Request {
     file: PathBuf,
     printer: Option<String>,
     save_to: Option<PathBuf>,
-    #[cfg(target_os = "linux")]
-    // None only for --print, whose documented fallback is the default queue.
-    dialog_parent: Option<String>,
+    #[cfg(any(target_os = "linux", windows))]
+    // None only for --print, which has no window. Its documented fallback on
+    // Linux is the default queue.
+    dialog_parent: Option<DialogParent>,
     #[cfg(windows)]
     expected_sheets: Option<u32>,
     #[cfg(windows)]
     stop: crate::jobs::Stop,
 }
+
+/// The window the system print dialog belongs to: a portal parent identifier.
+#[cfg(target_os = "linux")]
+pub(crate) type DialogParent = String;
+/// The window the system print dialog belongs to: an `HWND`, as a number so
+/// that it can cross to the thread that shows the dialog.
+#[cfg(windows)]
+pub(crate) type DialogParent = isize;
 
 #[cfg(any(target_os = "macos", windows, test))]
 impl Request {
@@ -76,7 +85,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
         file: args.next()?.into(),
         printer: None,
         save_to: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         dialog_parent: None,
         #[cfg(windows)]
         expected_sheets: None,
@@ -123,13 +132,13 @@ pub(crate) fn deliver_prepared(
     printer: Option<String>,
     #[cfg(windows)] sheets: u32,
     #[cfg(windows)] stop: crate::jobs::Stop,
-    #[cfg(target_os = "linux")] parent: String,
+    #[cfg(any(target_os = "linux", windows))] parent: DialogParent,
 ) -> Result<serde_json::Value, Error> {
     let request = Request {
         file: title,
         printer,
         save_to: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         dialog_parent: Some(parent),
         #[cfg(windows)]
         expected_sheets: Some(sheets),
@@ -143,12 +152,23 @@ pub(crate) fn deliver_prepared(
 /// can open behind the reader. Wayland requires an exported xdg-foreign token,
 /// which GPUI does not expose, so use the portal's optional parent there.
 #[cfg(target_os = "linux")]
-pub(crate) fn dialog_parent(window: &gpui::Window) -> String {
+pub(crate) fn dialog_parent(window: &gpui::Window) -> DialogParent {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Xcb(id)) => format!("x11:{:x}", id.window),
         Ok(RawWindowHandle::Xlib(id)) => format!("x11:{:x}", id.window),
         _ => String::new(),
+    }
+}
+
+/// Without an owner the dialog opens behind the reader, which then waits for an
+/// answer nobody can see.
+#[cfg(windows)]
+pub(crate) fn dialog_parent(window: &gpui::Window) -> DialogParent {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        _ => 0,
     }
 }
 
@@ -424,12 +444,12 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
-    use super::{Request, raster};
+    use super::{DialogParent, Request, raster};
     use crate::engine::{self, Error};
     use serde_json::{Value, json};
     use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path, ptr};
     use windows_sys::Win32::{
-        Foundation::GlobalFree,
+        Foundation::{GlobalFree, HWND},
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DIB_RGB_COLORS, DeleteDC,
             GET_DEVICE_CAPS_INDEX, GetDeviceCaps, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY,
@@ -446,7 +466,7 @@ mod platform {
     /// Open the dialog before spending time on rasters. The prepared PDF
     /// already has the user's page selection and imposition applied.
     pub fn deliver(path: &Path, title: &str, request: &Request) -> Result<Value, Error> {
-        let printer = Printer::open(request.printer.as_deref())?;
+        let printer = Printer::open(request.printer.as_deref(), request.dialog_parent)?;
         raster::check(&request.stop)?;
         let sheets = engine::read_page_sizes(path)?.page_count;
         if sheets == 0
@@ -485,12 +505,12 @@ mod platform {
     struct Printer(HDC);
 
     impl Printer {
-        fn open(name: Option<&str>) -> Result<Self, Error> {
+        fn open(name: Option<&str>, parent: Option<DialogParent>) -> Result<Self, Error> {
             let dc = match name {
                 Some(name) => unsafe {
                     CreateDCW(ptr::null(), wide(name).as_ptr(), ptr::null(), ptr::null())
                 },
-                None => dialog()?,
+                None => dialog(parent.unwrap_or_default())?,
             };
             if dc.is_null() {
                 return Err(Error::new("printer", "no such printer"));
@@ -586,9 +606,10 @@ mod platform {
     }
 
     /// The system print dialog. It returns the chosen printer's context.
-    fn dialog() -> Result<HDC, Error> {
+    fn dialog(parent: DialogParent) -> Result<HDC, Error> {
         let mut dialog = PRINTDLGW {
             lStructSize: size_of::<PRINTDLGW>() as u32,
+            hwndOwner: parent as HWND,
             Flags: PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS | PD_USEDEVMODECOPIESANDCOLLATE,
             ..unsafe { std::mem::zeroed() }
         };
