@@ -2,6 +2,7 @@
   "query": {
     "kind": "text",
     "pageNumber": 1,
+    "includeGlyphlessFonts": true,
     "options": {
       "includeMarkedContent": true,
       "disableNormalization": true,

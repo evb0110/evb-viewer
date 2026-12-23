@@ -54,6 +54,8 @@ enum EvbQuery {
     Text {
         page_number: u32,
         options: TextOptions,
+        #[serde(default)]
+        include_glyphless_fonts: bool,
     },
 }
 
@@ -125,14 +127,131 @@ pub fn evb_read_viewer_data<S: ByteSource>(
         EvbQuery::Text {
             page_number,
             options,
-        } => session.execute_reader_query(
-            ReaderQuery::Text {
-                page_number,
-                options,
-            },
-            None,
-        ),
+            include_glyphless_fonts,
+        } => {
+            let raw = session.execute_reader_query(
+                ReaderQuery::Text {
+                    page_number,
+                    options,
+                },
+                None,
+            )?;
+            if include_glyphless_fonts {
+                identify_glyphless_fonts(session, raw)
+            } else {
+                Ok(raw)
+            }
+        }
     }
+}
+
+/// A painted monospace can have the same ascent, descent and 500-unit advances
+/// as an OCR font. Identify the tiny glyphless program itself, without reading
+/// arbitrary font programs or making a failed optional lookup hide page text.
+fn identify_glyphless_fonts<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    raw: Vec<u8>,
+) -> Result<Vec<u8>> {
+    if !std::str::from_utf8(&raw).is_ok_and(|s| s.contains("\"monospace\"")) {
+        return Ok(raw);
+    }
+    let mut reply: Value = serde_json::from_slice(&raw)?;
+    let Some(styles) = reply
+        .pointer_mut("/content/styles")
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(raw);
+    };
+    let mut found = false;
+    let (source, len, indexes) = session.active_backing();
+    let Ok((reader, index, streams)) = indexes.reader(&source, len, ObjectHeaders::Viewer) else {
+        return Ok(raw);
+    };
+    let mut target = TargetedLoader::sharing_object_streams(&reader, index, streams);
+    for (name, style) in styles {
+        if style["fontFamily"] != "monospace"
+            || style["ascent"] != 1.0
+            || style["descent"] != -0.001
+        {
+            continue;
+        }
+        let Some((n, g)) = name.strip_prefix("f_").and_then(|s| s.split_once('_')) else {
+            continue;
+        };
+        let (Ok(n), Ok(g)) = (n.parse(), g.parse()) else {
+            continue;
+        };
+        if glyphless_program(&source, &mut target, (n, g)) == Some(true) {
+            style["glyphlessFont"] = Value::Bool(true);
+            found = true;
+        }
+    }
+    if found {
+        let marked = session.serialize_viewer_data(&reply)?;
+        // Preserve a valid page whose added hint would exceed the reply limit.
+        if marked != br#"{"kind":"unsupported"}"# {
+            return Ok(marked);
+        }
+    }
+    Ok(raw)
+}
+
+fn glyphless_program<S: ByteSource + ?Sized>(
+    source: &S,
+    target: &mut TargetedLoader<'_, '_, S>,
+    id: lopdf::ObjectId,
+) -> Option<bool> {
+    use std::io::Read;
+    const FONT: &[u8] = include_bytes!("../tesseract/pdf.ttf");
+    let font = target.ensure_resolved_object(Object::Reference(id)).ok()?;
+    let font = font.as_dict().ok()?;
+    if font.get(b"BaseFont").and_then(Object::as_name).ok()? != b"GlyphLessFont"
+        || font.get(b"Subtype").and_then(Object::as_name).ok()? != b"Type0"
+    {
+        return None;
+    }
+    let descendants = target
+        .ensure_resolved_object(font.get(b"DescendantFonts").ok()?.clone())
+        .ok()?;
+    let child = target
+        .ensure_resolved_object(descendants.as_array().ok()?.first()?.clone())
+        .ok()?;
+    let descriptor = target
+        .ensure_resolved_object(child.as_dict().ok()?.get(b"FontDescriptor").ok()?.clone())
+        .ok()?;
+    let file = descriptor
+        .as_dict()
+        .ok()?
+        .get(b"FontFile2")
+        .ok()?
+        .as_reference()
+        .ok()?;
+    target.ensure_object(file).ok()?;
+    let dict = &target
+        .document
+        .get_object(file)
+        .ok()?
+        .as_stream()
+        .ok()?
+        .dict;
+    let (offset, len) = target.stream_range(file)?;
+    if len > 2 * FONT.len() as u64 {
+        return None;
+    }
+    let mut bytes = vec![0; len as usize];
+    source.read_at(offset, &mut bytes).ok()?;
+    if let Ok(filter) = dict.get(b"Filter") {
+        if filter.as_name().ok()? != b"FlateDecode" {
+            return None;
+        }
+        let mut decoded = Vec::new();
+        flate2::read::ZlibDecoder::new(&bytes[..])
+            .take(FONT.len() as u64 + 1)
+            .read_to_end(&mut decoded)
+            .ok()?;
+        return Some(decoded == FONT);
+    }
+    Some(bytes == FONT)
 }
 
 /// Reads compact `/PageLabels` ranges sparsely before any dense expansion.
@@ -463,6 +582,84 @@ mod tests {
         assert!(
             err.to_string().contains("depth limit"),
             "unexpected error: {err}"
+        );
+    }
+    #[test]
+    fn only_the_embedded_glyphless_program_opts_into_ocr_geometry() {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let known = crate::ocr_layer::add_tesseract_font(&mut doc);
+        let other = crate::ocr_layer::add_tesseract_font(&mut doc);
+        // Same BaseFont, advances and descriptor. Change only the font program.
+        let child = doc
+            .get_dictionary(other)
+            .unwrap()
+            .get(b"DescendantFonts")
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .as_reference()
+            .unwrap();
+        let descriptor = doc
+            .get_dictionary(child)
+            .unwrap()
+            .get(b"FontDescriptor")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let file = doc
+            .get_dictionary(descriptor)
+            .unwrap()
+            .get(b"FontFile2")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        doc.get_object_mut(file)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap()
+            .content[0] ^= 1;
+        let show = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT 3 Tr /OCR 20 Tf 10 80 Td <0067> Tj ET BT /Other 20 Tf 40 80 Td <0079> Tj ET"
+                .to_vec(),
+        ));
+        let page=doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),200.into(),100.into()],
+            "Resources"=>dictionary!{"Font"=>dictionary!{"OCR"=>known,"Other"=>other}},"Contents"=>show});
+        doc.objects.insert(
+            pages,
+            dictionary! {"Type"=>"Pages","Count"=>1,"Kids"=>vec![page.into()]}.into(),
+        );
+        let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+        doc.trailer.set("Root", root);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let query = |opt_in| {
+            let query = serde_json::json!({"kind":"text","pageNumber":1,"options":{"includeCharMetrics":true},"includeGlyphlessFonts":opt_in});
+            let response =
+                read_viewer_data(&data[..], data.len() as u64, query.to_string().as_bytes())
+                    .unwrap();
+            serde_json::from_slice::<Value>(&response).unwrap()
+        };
+        let plain = query(false);
+        let mut witnessed = query(true);
+        let styles = witnessed["content"]["styles"].as_object_mut().unwrap();
+        assert_eq!(
+            styles[&format!("f_{}_{}", other.0, other.1)].get("glyphlessFont"),
+            None
+        );
+        assert_eq!(
+            styles
+                .get_mut(&format!("f_{}_{}", known.0, known.1))
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("glyphlessFont"),
+            Some(Value::Bool(true))
+        );
+        assert_eq!(
+            plain, witnessed,
+            "identification must not change the text or any other style metric"
         );
     }
 }

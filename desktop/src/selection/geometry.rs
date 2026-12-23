@@ -2,7 +2,8 @@
 //! Work in each run's own axes until the last step, including for skewed OCR.
 mod bands;
 
-use super::{Direction, Item, Style};
+use super::{Direction, Entry, Item, Style};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use unicode_bidi::{Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
@@ -31,8 +32,92 @@ pub(super) fn inverse([a, b, c, d, e, f]: [f64; 6], [x, y]: [f64; 2]) -> [f64; 2
     ]
 }
 
+/// A GlyphLessFont shared by EVB and Tesseract describes cap height, not
+/// descender depth. As in Stable, infer a band only for words that actually
+/// share an upright baseline. Individually fitted words keep their PDF boxes.
+pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec<Option<f64>> {
+    let fonts: HashSet<_> = styles
+        .iter()
+        .filter(|(_, style)| style.glyphless_font)
+        .map(|(name, _)| name)
+        .collect();
+    if fonts.is_empty() {
+        return Vec::new();
+    }
+
+    struct Row {
+        members: Vec<usize>,
+        words: usize,
+        y: f64,
+        cap: f64,
+        left: f64,
+        right: f64,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    let mut ended = true;
+    for (i, entry) in items.iter().enumerate() {
+        let Entry::Item(item) = entry else { continue };
+        if item.str.is_empty() {
+            ended |= item.has_eol;
+            continue;
+        }
+        let [_, b, c, cap, x, y] = item.transform;
+        if b != 0.0
+            || c != 0.0
+            || cap <= 0.0
+            || item.dir == Direction::Ttb
+            || !item
+                .font_name
+                .as_ref()
+                .is_some_and(|name| fonts.contains(name))
+        {
+            continue;
+        }
+        let word = usize::from(!item.str.trim().is_empty());
+        if !ended
+            && let Some(last) = rows.last_mut()
+            && last.y == y
+            && last.cap == cap
+        {
+            last.members.push(i);
+            last.words += word;
+            last.left = last.left.min(x);
+            last.right = last.right.max(x + item.width);
+        } else {
+            rows.push(Row {
+                members: vec![i],
+                words: word,
+                y,
+                cap,
+                left: x,
+                right: x + item.width,
+            });
+        }
+        ended = item.has_eol;
+    }
+    let mut bands = vec![None; items.len()];
+    for (i, row) in rows.iter().enumerate().filter(|(_, row)| row.words >= 2) {
+        // The measured cap already contains accent ink. Only the extension
+        // below the baseline may yield to the next row, never the cap itself.
+        let mut descent = row.cap / 3.;
+        for next in [i.checked_sub(1).and_then(|j| rows.get(j)), rows.get(i + 1)]
+            .into_iter()
+            .flatten()
+        {
+            let gap = row.y - (next.y + next.cap);
+            if next.y < row.y && row.left < next.right && next.left < row.right {
+                descent = descent.min((gap - 1.0_f64.min(gap.max(0.) * 0.5)).max(0.));
+            }
+        }
+        for &member in &row.members {
+            bands[member] = Some(descent / row.cap);
+        }
+    }
+    bands
+}
+
 impl Run {
-    pub fn new(index: usize, offset: usize, item: &Item, style: &Style) -> Self {
+    pub fn new(index: usize, offset: usize, item: &Item, style: &Style, band: Option<f64>) -> Self {
         let bytes = offset..offset + item.str.len();
         let [a, b, c, d, x, y] = item.transform;
         let vertical = item.dir == Direction::Ttb;
@@ -42,8 +127,13 @@ impl Run {
             [-c * advance, -d * advance, a, b, x - a / 2.0, y - b / 2.0]
         } else {
             let advance = item.width / a.hypot(b);
-            let bottom = style.descent.unwrap_or(-0.2);
-            let height = style.ascent.unwrap_or(1.0 + bottom) - bottom;
+            let (bottom, height) = match band {
+                Some(descent) => (-descent, 1.0 + descent),
+                None => {
+                    let bottom = style.descent.unwrap_or(-0.2);
+                    (bottom, style.ascent.unwrap_or(1.0 + bottom) - bottom)
+                }
+            };
             [
                 a * advance,
                 b * advance,
