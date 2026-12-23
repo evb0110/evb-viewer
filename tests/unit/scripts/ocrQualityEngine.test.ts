@@ -57,6 +57,31 @@ describe('OCR quality evb-engine helpers', () => {
         expect(legacyErrorLimitFailures(ceilings, good, good, lost)).toHaveLength(2);
     });
 
+    it('writes a failed full outcome if the only error is in a clean language', async () => {
+        const { fullQualityOutcome } = await import(resolve('scripts/test-ocr-quality-corpus.mjs'));
+        const { LANGUAGE_CODES } = await import(resolve('scripts/ocrLanguageQualityFixtures.mjs'));
+        const report = {
+            fixture: { pageCount: LANGUAGE_CODES.length, extractorPageCounts: { viewerText: LANGUAGE_CODES.length } },
+            languages: LANGUAGE_CODES.map((language: string) => ({
+                language,
+                sampleCount: 1,
+                invalidFixtureCount: 0,
+                coverageGaps: [],
+                scores: {
+                    rawOcr: { faithful: { cer: 0, wer: 0 } },
+                    viewerText: { faithful: { cer: 0, wer: 0 } },
+                    popplerText: { faithful: { cer: 0, wer: 0 } },
+                },
+            })),
+        };
+        expect(fullQualityOutcome([], report)).toEqual({ status: 'passed', failures: [] });
+        report.languages.find((row: { language: string }) => row.language === 'eng').scores.viewerText.faithful.wer = 0.01;
+        expect(fullQualityOutcome([], report)).toMatchObject({
+            status: 'failed',
+            failures: [{ id: 'clean-languages', failures: expect.arrayContaining([expect.stringContaining('eng: viewerText wer')]) }],
+        });
+    });
+
     it('resolves evb-engine binary from EVB_ENGINE_PATH or standard workspace paths', () => {
         const envHit = resolveEvbEngineBinary('/repo', {
             env: { EVB_ENGINE_PATH: '/custom/bin/evb-engine' },

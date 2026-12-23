@@ -1092,7 +1092,7 @@ export function formatCleanLanguageSummary(report) {
     return `MLOCR-02 clean raster passed: ${report.languages.length} languages within baseline (rawOcr=${stages.rawOcr}, wordCount=${stages.wordCount}, meanConfidence=${stages.meanConfidence}, viewerText=${stages.viewerText}, popplerText=${stages.popplerText})`;
 }
 
-function assertCleanLanguageReport(report) {
+export function fullQualityOutcome(caseFailures, report) {
     const pagesPerLanguage = report.fixture.pageCount / LANGUAGE_CODES.length;
     const reportedLanguages = report.languages.map((language) => language.language);
     const failures = [
@@ -1130,10 +1130,8 @@ function assertCleanLanguageReport(report) {
             ];
         }),
     ];
-    if (failures.length > 0) {
-        throw new Error(`MLOCR-02 clean raster regression:\n${failures.join('\n')}`);
-    }
-    process.stdout.write(`${formatCleanLanguageSummary(report)}\n`);
+    const allFailures = failures.length ? [...caseFailures, { id: 'clean-languages', failures }] : caseFailures;
+    return { status: allFailures.length ? 'failed' : 'passed', failures: allFailures };
 }
 
 export function legacyErrorLimitFailures(testCase, rawOcr, viewerText, popplerText) {
@@ -1940,11 +1938,12 @@ async function main() {
                             failures.push({ id: syriacReport.id, failures: syriacReport.failures });
                         }
 
+                        const outcome = fullQualityOutcome(failures, cleanLanguageReport);
                         await writeReportJsonIfRequested({
                             schemaVersion: 1,
                             mode: 'full',
                             subset: null,
-                            status: failures.length === 0 ? 'passed' : 'failed',
+                            ...outcome,
                             totalDurationMs: Number(process.hrtime.bigint() - runStartedAt) / 1_000_000,
                             recognitionPreset,
                             preprocessingCoverage: [...preprocessingCoverage],
@@ -1954,13 +1953,12 @@ async function main() {
                             degradedReport,
                             earlyPrintReport,
                             syriacReport,
-                            failures,
                         });
 
-                        if (failures.length > 0) {
-                            throw new Error(`OCR quality regression:\n${JSON.stringify(failures, null, 2)}`);
+                        if (outcome.failures.length > 0) {
+                            throw new Error(`OCR quality regression:\n${JSON.stringify(outcome.failures, null, 2)}`);
                         }
-                        assertCleanLanguageReport(cleanLanguageReport);
+                        process.stdout.write(`${formatCleanLanguageSummary(cleanLanguageReport)}\n`);
                         if (required && !preprocessingCoverage.has('clean-applied')) {
                             await reportIncomplete(['required OCR quality coverage did not exercise successful clean preprocessing']);
                         } else {
