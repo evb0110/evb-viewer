@@ -71,6 +71,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         window::open(options, vec![Seed::blank()], None, cx);
@@ -87,6 +88,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints,
         });
         options
@@ -218,6 +220,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
         });
         let page = crate::layout::PageBox {
@@ -376,6 +379,48 @@ fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     }
 }
 
+/// A write that failed is not on disk, however often a quit asks, until it was written again.
+#[gpui::test]
+fn a_failed_checkpoint_stays_unwritten_until_it_is_written_again(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("checkpoint-retry");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store);
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    // A file where the checkpoints' folder belongs fails every write.
+    let folder = root.join(crate::workspace::checkpoint::WORKSPACES_DIR);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::write(&folder, b"").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer::start(checkpoints.clone()));
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let written = |cx: &mut gpui::TestAppContext| {
+        let answer = cx.update(|cx| {
+            write_checkpoints(cx);
+            checkpoints_written(cx)
+        });
+        futures::executor::block_on(answer).unwrap()
+    };
+    assert!(!written(cx));
+    assert!(!written(cx), "nothing changed, and nothing is on disk");
+
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(written(cx));
+    assert_eq!(checkpoints.read_all().unwrap().len(), 1);
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// W42: a shutdown does not wait for the 400 ms checkpoint delay. Preservation writes the window's
 /// pending checkpoint and the open note's latest drafts now, and the next start finds the note.
 #[gpui::test]
@@ -396,6 +441,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
@@ -820,6 +866,7 @@ fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::Tes
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
     });
@@ -1157,6 +1204,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -1330,6 +1378,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -5379,6 +5428,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -5457,6 +5507,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -7578,6 +7629,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
@@ -8063,6 +8115,7 @@ fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::Tes
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
@@ -8180,6 +8233,7 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         let shared =
@@ -8279,6 +8333,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         let shared = document::recovered(path.clone(), edits, Default::default(), cx);

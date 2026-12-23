@@ -1766,7 +1766,7 @@ impl Viewer {
                     "scan-page-list-sash",
                     PanelResize::PageList,
                     page_list_w,
-                    [0.0, ui::Sash::REACH],
+                    [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
                     "scanCleanup.pages.resize",
                 ))
                 .child(make_sash(

@@ -2051,7 +2051,7 @@ impl Viewer {
                 axis: Axis::Horizontal,
                 at: width,
                 gap,
-                reach: [0.0, ui::Sash::REACH],
+                reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
                 line: gap,
                 rest: gpui::transparent_black(),
                 hover: theme.hover,

@@ -3670,11 +3670,14 @@ impl WorkspaceWindow {
         }
         self.checkpoint_due = false;
         let stored = self.capture(cx);
-        // Unchanged apart from its time: nothing to write.
+        // Unchanged apart from its time, and on disk: nothing to write.
         let mut key = stored.clone();
         key.workspace.captured_at = 0;
         let bytes = key.encode();
-        if tag.is_none() && self.last_written.as_deref() == Some(&bytes) {
+        if tag.is_none()
+            && self.last_written.as_deref() == Some(&bytes)
+            && !session::checkpoint_failed(&self.id, cx)
+        {
             return;
         }
         self.last_written = Some(bytes);

@@ -61,7 +61,7 @@ enum Job {
         window: String,
         tag: &'static str,
     },
-    /// Answers once every job queued before it is done: true when no write since the last barrier failed.
+    /// Answers once every job queued before it is done: true when every open window's last write succeeded.
     Barrier(oneshot::Sender<bool>),
 }
 
@@ -70,6 +70,8 @@ enum Job {
 struct Writer {
     sender: mpsc::Sender<Job>,
     closed: Arc<Mutex<HashSet<String>>>,
+    /// Windows whose last write failed, so what they hold is not on disk yet.
+    failed: Arc<Mutex<HashSet<String>>>,
     checkpoints: Checkpoints,
 }
 
@@ -77,11 +79,11 @@ impl Writer {
     fn start(checkpoints: Checkpoints) -> Self {
         let (sender, receiver) = mpsc::channel::<Job>();
         let closed = Arc::new(Mutex::new(HashSet::new()));
-        let (store, shut) = (checkpoints.clone(), closed.clone());
+        let failed = Arc::new(Mutex::new(HashSet::new()));
+        let (store, shut, unwritten) = (checkpoints.clone(), closed.clone(), failed.clone());
         let _ = thread::Builder::new()
             .name("evb-checkpoints".into())
             .spawn(move || {
-                let mut failed = false;
                 for job in receiver {
                     let tag = match job {
                         Job::Write {
@@ -100,21 +102,26 @@ impl Writer {
                                     "evb-viewer-next: cannot write a workspace checkpoint: {error}"
                                 );
                             }
+                            if result.is_ok() {
+                                unwritten.lock().unwrap().remove(&window);
+                            } else {
+                                unwritten.lock().unwrap().insert(window);
+                            }
                             if let Some(written) = written {
                                 let _ = written.send(result.is_ok());
                             }
                             if result.is_err() {
-                                failed = true;
                                 continue;
                             }
                             tag
                         }
                         Job::Barrier(done) => {
-                            let _ = done.send(!std::mem::take(&mut failed));
+                            let _ = done.send(unwritten.lock().unwrap().is_empty());
                             continue;
                         }
                         Job::Remove { window, tag } => {
                             let _closed = shut.lock().unwrap();
+                            unwritten.lock().unwrap().remove(&window);
                             if let Err(error) = store.remove(&window) {
                                 stderr_line!(
                                     "evb-viewer-next: cannot remove a workspace checkpoint: {error}"
@@ -132,6 +139,7 @@ impl Writer {
         Self {
             sender,
             closed,
+            failed,
             checkpoints,
         }
     }
@@ -491,12 +499,21 @@ pub fn checkpoint(
     }
 }
 
+/// The window's last write failed: the same checkpoint has to be written again.
+pub fn checkpoint_failed(window: &str, cx: &App) -> bool {
+    let writer = &cx.global::<Session>().writer;
+    writer
+        .as_ref()
+        .is_some_and(|writer| writer.failed.lock().unwrap().contains(window))
+}
+
 /// A window closed for good: its checkpoint goes now, and no queued write brings it back
 /// (`discardWorkspaceCheckpoint`).
 pub fn retire_checkpoint(window: &str, cx: &App) {
     if let Some(writer) = &cx.global::<Session>().writer {
         let mut closed = writer.closed.lock().unwrap();
         closed.insert(window.to_owned());
+        writer.failed.lock().unwrap().remove(window);
         if let Err(error) = writer.checkpoints.remove(window) {
             stderr_line!("evb-viewer-next: cannot remove a closed window's checkpoint: {error}");
         }
