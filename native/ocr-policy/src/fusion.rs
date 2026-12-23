@@ -167,7 +167,14 @@ fn rebuild<'a>(
     passes: &[Reading],
     paragraph: &mut Vec<&'a Piece>,
 ) -> Option<Line> {
-    spans::resolve(&mut work.spans, work.anchor, work.syr, dominant, passes);
+    spans::resolve(
+        &mut work.spans,
+        work.anchor,
+        work.syr,
+        dominant,
+        passes,
+        work.axis.horizontal() && work.source.direction == Direction::Ltr,
+    );
     let mut ordered = labelled(&work.spans, passes);
     let mut line = work.source.clone();
     (line.direction, line.lang) = label(
