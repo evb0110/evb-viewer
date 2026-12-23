@@ -210,17 +210,16 @@ pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, bool), 
         }
         _ => {
             let mut source_text_not_preserved = false;
-            let (effective, _converted) =
-                expand_indirect(sources, &|| false, &mut |files, job| {
-                    let scratch = Scratch::swept().map_err(Error::from)?;
-                    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-                    let result = engine::run(&files, &scratch, job)?;
-                    source_text_not_preserved |=
-                        result.report["sourceTextNotPreserved"].as_bool() == Some(true);
-                    let output = result.output.ok_or_else(no_pdf)?;
-                    Ok((output, scratch))
-                })
-                .map_err(|error| error.unwrap_or_else(no_pdf))?;
+            let (effective, _converted) = expand_indirect(sources, &|| false, &mut |files, job| {
+                let scratch = Scratch::swept().map_err(Error::from)?;
+                let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+                let result = engine::run(&files, &scratch, job)?;
+                source_text_not_preserved |=
+                    result.report["sourceTextNotPreserved"].as_bool() == Some(true);
+                let output = result.output.ok_or_else(no_pdf)?;
+                Ok((output, scratch))
+            })
+            .map_err(|error| error.unwrap_or_else(no_pdf))?;
             let scratch = Scratch::swept()?;
             let result = engine::run(
                 &effective.iter().map(PathBuf::as_path).collect::<Vec<_>>(),

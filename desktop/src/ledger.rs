@@ -177,8 +177,11 @@ pub fn host_available_memory() -> Option<u64> {
             if status == 0 { u64::from(val) } else { 0 }
         }
         let page_size = sysctl_u64(c"hw.pagesize").filter(|&p| p > 0)?;
+        // macOS keeps free pages few and fills the rest with cached files it drops
+        // on demand, so counting only free pages leaves big jobs one worker. This
+        // is what `MemAvailable` counts on Linux.
         let pages = sysctl_u32(c"vm.page_free_count")
-            + sysctl_u32(c"vm.page_speculative_count")
+            + sysctl_u32(c"vm.page_pageable_external_count")
             + sysctl_u32(c"vm.page_purgeable_count");
         (pages > 0).then(|| pages.saturating_mul(page_size))
     }
@@ -671,6 +674,27 @@ mod tests {
         assert_eq!(Tier::Medium.policy().read_ahead_pages, 2);
         assert_eq!(Tier::Large.policy().read_ahead_pages, 4);
         assert!(host_memory().is_some_and(|bytes| bytes > 0));
+    }
+
+    /// Cached files are memory a job may use. Leaving them out gave a busy Mac
+    /// about 400 MB "available" and one-worker scan detection, four times slower.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn available_memory_counts_cached_files() {
+        let pages = |name: &str| -> u64 {
+            let out = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", name])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        let cached = pages("vm.page_pageable_external_count") * pages("hw.pagesize");
+        // Half, because the number moves while the two readings are taken.
+        assert!(host_available_memory().unwrap() >= cached / 2);
     }
 
     /// Section 5.5 at M15 + V-R06 combined CPU+GPU budgeting: shares split the

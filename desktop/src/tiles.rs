@@ -765,11 +765,9 @@ impl<I> Tiles<I> {
                 break;
             }
             let release_bytes = if is_disk {
-                self.disk_thumbnails
-                    .get(&key)
-                    .map_or(key.bytes(), |entry| {
-                        entry.lease.cpu().saturating_add(entry.lease.gpu())
-                    })
+                self.disk_thumbnails.get(&key).map_or(key.bytes(), |entry| {
+                    entry.lease.cpu().saturating_add(entry.lease.gpu())
+                })
             } else {
                 self.entries.get(&key).map_or(key.bytes(), |entry| {
                     entry.lease.cpu().saturating_add(entry.lease.gpu())
@@ -1202,9 +1200,8 @@ impl<I> Tiles<I> {
         }
         if let Some(holder) = self.larger_committed_thumbnail_key(demand) {
             if let Some((key, entry)) = self.entries.get_key_value(holder)
-                && let State::UploadPending(image)
-                | State::Visible(image)
-                | State::Retained(image) = &entry.state
+                && let State::UploadPending(image) | State::Visible(image) | State::Retained(image) =
+                    &entry.state
             {
                 return Some((key, image));
             }
@@ -1283,9 +1280,10 @@ impl<I> Tiles<I> {
 
     /// Whether `key` is currently tracked as a sidebar/rail thumbnail entry.
     pub fn is_thumbnail(&self, key: &TileKey) -> bool {
-        self.entries
-            .get(key)
-            .map_or_else(|| self.disk_thumbnails.contains_key(key), |entry| entry.thumbnail)
+        self.entries.get(key).map_or_else(
+            || self.disk_thumbnails.contains_key(key),
+            |entry| entry.thumbnail,
+        )
     }
 
     /// Whether this exact page raster (`probe`) was already painted sharp on
@@ -4032,7 +4030,8 @@ mod tests {
     }
 
     #[test]
-    fn disk_thumbnail_never_answers_sharp_request_while_rail_keeps_it_and_engine_reuses_exact_hits() {
+    fn disk_thumbnail_never_answers_sharp_request_while_rail_keeps_it_and_engine_reuses_exact_hits()
+    {
         let mut ledger = Ledger::new(Policy::for_memory(Some(16 << 30)));
         let mut tiles = Tiles::<u32>::default();
         let small = TileKey {

@@ -369,7 +369,10 @@ fn cancel_retry_never_joins_aborted_download_preserves_siblings_and_serializes_p
     //    is never visible as joinable in `inner.tasks`.
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(21);
-    let server = serve(200, vec![Reply::Slow(body.clone()), Reply::Body(body.clone())]);
+    let server = serve(
+        200,
+        vec![Reply::Slow(body.clone()), Reply::Body(body.clone())],
+    );
     let store = models(dir.path(), &server.url, &body);
     let task1 = store.join("eng");
     {

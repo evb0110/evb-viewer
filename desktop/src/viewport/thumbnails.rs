@@ -2478,7 +2478,8 @@ mod tests {
         {
             let _ = doc.tiles.delivered(1, true, &mut viewer.ledger);
             let image = gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 4))]);
-            doc.tiles.uploaded(&key, Arc::new(image), &mut viewer.ledger);
+            doc.tiles
+                .uploaded(&key, Arc::new(image), &mut viewer.ledger);
             sent.push(key);
         }
         sent

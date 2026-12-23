@@ -7651,7 +7651,11 @@ mod tests {
                     "a real exact viewport request must go out for sharp pixels"
                 );
                 assert!(!doc.tiles.is_thumbnail(&thumb_key));
-                assert_eq!(doc.tiles.next_rail_request(in_flight_gen + 1, &viewer.ledger), None);
+                assert_eq!(
+                    doc.tiles
+                        .next_rail_request(in_flight_gen + 1, &viewer.ledger),
+                    None
+                );
                 let (_, rail_img) = doc
                     .tiles
                     .thumbnail_image(&thumb_key)
@@ -7699,7 +7703,10 @@ mod tests {
             assert!(dropped1.is_empty());
             let dropped2 = viewer.painted(vec![thumb_key.clone()], false, window, cx);
             assert_eq!(
-                dropped2.iter().filter(|img| Arc::ptr_eq(img, &disk_img)).count(),
+                dropped2
+                    .iter()
+                    .filter(|img| Arc::ptr_eq(img, &disk_img))
+                    .count(),
                 1,
                 "retired disk preview must drop exactly once after a frame without it"
             );
@@ -7791,7 +7798,14 @@ mod tests {
                 assert!(!doc.preview_cached_pages.contains(&1));
                 assert!(doc._preview_warm_task.is_none());
                 viewer.prepare_rail(rail_bounds, 1.0, cx);
-                assert!(!viewer.document.as_ref().unwrap().preview_loading_pages.contains(&1));
+                assert!(
+                    !viewer
+                        .document
+                        .as_ref()
+                        .unwrap()
+                        .preview_loading_pages
+                        .contains(&1)
+                );
                 // Trying to warm again must not retry the refused page in this open pass.
                 let before_queued = opened.reader.queued_tiles().len();
                 viewer.dispatch_next_idle_preview(doc_id, cx);
@@ -7912,7 +7926,10 @@ mod tests {
                 user_unit: 1.0,
             };
             let viewport_h = 600.0 + layout::GUTTER * 2.0;
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(viewport_h as f32)));
+            let bounds = Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(1200.), px(viewport_h as f32)),
+            );
 
             // 1. Mixed heights (500x600 and 500x300) in continuous Fit Height:
             // indicator stays on page 1 (scale 1.0), pointer is on page 2 (scale 2.0).
@@ -7948,7 +7965,10 @@ mod tests {
             // 2. Pointer in the side gutter beside page 2 uses page 2's row scale too.
             viewer.zoom = Zoom::FitHeight;
             viewer.page = 1;
-            viewer.scroll = Scroll { left: 0.0, top: 200.0 };
+            viewer.scroll = Scroll {
+                left: 0.0,
+                top: 200.0,
+            };
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 1);
             let p2_gutter_before = viewer.geometry.as_ref().unwrap().page_rects[1];
@@ -7972,7 +7992,10 @@ mod tests {
             }
             viewer.zoom = Zoom::FitHeight;
             viewer.page = 1;
-            viewer.scroll = Scroll { left: 0.0, top: 200.0 };
+            viewer.scroll = Scroll {
+                left: 0.0,
+                top: 200.0,
+            };
             viewer.prepare(bounds, 1.0, false, cx);
             let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
             let pointer_eq = point(

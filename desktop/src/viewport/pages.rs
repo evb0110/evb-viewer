@@ -1011,7 +1011,14 @@ mod tests {
                 viewer.set_opening_page(Some(4), cx);
                 assert_eq!(viewer.rail_opening_page(), Some(5));
 
-                viewer.dispatch_on(reset_action, Origin::Menu, reset_target, reset_pages, window, cx);
+                viewer.dispatch_on(
+                    reset_action,
+                    Origin::Menu,
+                    reset_target,
+                    reset_pages,
+                    window,
+                    cx,
+                );
                 assert_eq!(
                     viewer.rail_opening_page(),
                     Some(5),

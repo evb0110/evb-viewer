@@ -4499,8 +4499,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let candidate_bytes = b"%PDF-1.4\noptimized-picker-copy\n";
-        let (dir, source, view, cx) =
-            ready_save_copy_tab("optimize-picker", candidate_bytes, cx);
+        let (dir, source, view, cx) = ready_save_copy_tab("optimize-picker", candidate_bytes, cx);
         let candidate_path = dir.join("candidate.pdf");
         let dest = dir.join("optimized-copy.pdf");
         let stale_dest = dir.join("stale-copy.pdf");
@@ -4592,7 +4591,11 @@ mod tests {
                 viewer.dismiss(window, cx);
                 assert!(viewer.optimize_dialog().is_none());
                 viewer.controls.set_picker(true);
-                viewer.finish_optimize_save_pick(Ok(Err("late portal failure")), source.clone(), cx);
+                viewer.finish_optimize_save_pick(
+                    Ok(Err("late portal failure")),
+                    source.clone(),
+                    cx,
+                );
                 assert!(viewer.optimize_dialog().is_none());
             });
         });

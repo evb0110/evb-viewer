@@ -401,11 +401,7 @@ impl EstimateStore {
         }
     }
 
-    fn leave_in_flight(
-        store_mutex: &Mutex<Self>,
-        key: &EstimateKey,
-        entry: &Arc<InFlightEntry>,
-    ) {
+    fn leave_in_flight(store_mutex: &Mutex<Self>, key: &EstimateKey, entry: &Arc<InFlightEntry>) {
         let mut guard = store_mutex.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.waiters = state.waiters.saturating_sub(1);
@@ -1066,16 +1062,10 @@ mod tests {
             let key = key.clone();
             let compute2_calls = compute2_calls.clone();
             std::thread::spawn(move || {
-                EstimateStore::get_or_compute(
-                    &store,
-                    key,
-                    &Stop::default(),
-                    Instant::now(),
-                    |_| {
-                        compute2_calls.fetch_add(1, Ordering::SeqCst);
-                        Ok(vec![])
-                    },
-                )
+                EstimateStore::get_or_compute(&store, key, &Stop::default(), Instant::now(), |_| {
+                    compute2_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec![])
+                })
             })
         };
         std::thread::sleep(Duration::from_millis(30));
@@ -1142,13 +1132,9 @@ mod tests {
             let store = store.clone();
             let key = key_sib.clone();
             std::thread::spawn(move || {
-                EstimateStore::get_or_compute(
-                    &store,
-                    key,
-                    &Stop::default(),
-                    Instant::now(),
-                    |_| panic!("sibling must join leader"),
-                )
+                EstimateStore::get_or_compute(&store, key, &Stop::default(), Instant::now(), |_| {
+                    panic!("sibling must join leader")
+                })
             })
         };
         // Wait until follower has joined the in-flight entry.
@@ -1274,17 +1260,12 @@ mod tests {
         assert_eq!(hit_v1, est_v1);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        let got_v2 = EstimateStore::get_or_compute(
-            &store,
-            key_v2,
-            &Stop::default(),
-            Instant::now(),
-            |_| {
+        let got_v2 =
+            EstimateStore::get_or_compute(&store, key_v2, &Stop::default(), Instant::now(), |_| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok(est_v2.clone())
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         assert_eq!(got_v2, est_v2);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
