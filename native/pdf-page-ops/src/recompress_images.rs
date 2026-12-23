@@ -1050,6 +1050,8 @@ fn recompress_images_in(
         structural,
         instructions,
         MAX_PIN_TRAVERSAL_NODES,
+        // This standalone operation has no host grant. Keep the ambient pool.
+        usize::MAX,
         || Ok(()),
     )
 }
@@ -1059,6 +1061,7 @@ pub(crate) fn recompress_images_with_pin_budget(
     structural: Option<StructuralSource<'_>>,
     instructions: &RecompressImagesFile,
     max_pin_nodes: usize,
+    workers: usize,
     check_cancel: impl Fn() -> Result<()>,
 ) -> Result<PassReport> {
     assert_plaintext_base(
@@ -1136,11 +1139,24 @@ pub(crate) fn recompress_images_with_pin_budget(
     };
 
     #[cfg(not(target_family = "wasm"))]
-    if uses.len() > 1 {
+    let (workers, pool) = if uses.len() > 1 && workers > 1 && workers < rayon::current_num_threads()
+    {
+        // Both image work and its encoder pair share this pool. If the host
+        // cannot start its threads, the existing serial path needs no new ones.
+        match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+            Ok(pool) => (workers, Some(pool)),
+            Err(_) => (1, None),
+        }
+    } else {
+        (workers, None)
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    if uses.len() > 1 && workers > 1 {
         use rayon::prelude::*;
 
         const RECOMPRESS_BATCH_BYTES: usize = 32 * 1024 * 1024;
-        let max_batch_items = (rayon::current_num_threads() * 2).max(8);
+        let max_batch_items = (workers.min(rayon::current_num_threads()) * 2).max(8);
         let mut iter = uses.into_iter().peekable();
         while iter.peek().is_some() {
             check_cancel()?;
@@ -1160,24 +1176,21 @@ pub(crate) fn recompress_images_with_pin_budget(
                 }
             }
             let doc = &incremental.previous_document;
-            let outcomes: Vec<_> = if batch.len() == 1 {
-                batch
-                    .into_iter()
-                    .map(|(id, usage, job)| {
-                        let (result, replacement) =
-                            execute_image_job(doc, job, &usage, instructions);
-                        (id, usage, result, replacement)
-                    })
-                    .collect()
-            } else {
-                batch
-                    .into_par_iter()
-                    .map(|(id, usage, job)| {
-                        let (result, replacement) =
-                            execute_image_job(doc, job, &usage, instructions);
-                        (id, usage, result, replacement)
-                    })
-                    .collect()
+            let compress = || {
+                let image = |(id, usage, job): (_, ImageUse, _)| {
+                    let (result, replacement) =
+                        execute_image_job(doc, job, &usage, instructions, true);
+                    (id, usage, result, replacement)
+                };
+                if batch.len() == 1 {
+                    batch.into_iter().map(image).collect::<Vec<_>>()
+                } else {
+                    batch.into_par_iter().map(image).collect()
+                }
+            };
+            let outcomes = match &pool {
+                Some(pool) => pool.install(compress),
+                None => compress(),
             };
             for (id, usage, result, replacement) in outcomes {
                 commit_outcome(incremental, id, &usage, result, replacement)?;
@@ -1191,8 +1204,13 @@ pub(crate) fn recompress_images_with_pin_budget(
             } else {
                 prepare_lossy_image_job(incremental, structural, id, instructions)?
             };
-            let (result, replacement) =
-                execute_image_job(&incremental.previous_document, job, &usage, instructions);
+            let (result, replacement) = execute_image_job(
+                &incremental.previous_document,
+                job,
+                &usage,
+                instructions,
+                workers > 1,
+            );
             commit_outcome(incremental, id, &usage, result, replacement)?;
         }
     }
@@ -1205,8 +1223,13 @@ pub(crate) fn recompress_images_with_pin_budget(
         } else {
             prepare_lossy_image_job(incremental, structural, id, instructions)?
         };
-        let (result, replacement) =
-            execute_image_job(&incremental.previous_document, job, &usage, instructions);
+        let (result, replacement) = execute_image_job(
+            &incremental.previous_document,
+            job,
+            &usage,
+            instructions,
+            workers > 1,
+        );
         commit_outcome(incremental, id, &usage, result, replacement)?;
     }
     if instructions.strip_thumbnails {
@@ -1409,6 +1432,7 @@ fn execute_image_job(
     job: PreparedImageJob,
     usage: &ImageUse,
     instructions: &RecompressImagesFile,
+    parallel_codecs: bool,
 ) -> (ImageResult, Option<(Dictionary, Vec<u8>)>) {
     match job {
         PreparedImageJob::UnsupportedZero => (ImageResult::unsupported(0), None),
@@ -1416,7 +1440,9 @@ fn execute_image_job(
             dict,
             is_dct,
             bytes,
-        } => execute_lossless_image_job(document, dict, is_dct, bytes, instructions),
+        } => {
+            execute_lossless_image_job(document, dict, is_dct, bytes, instructions, parallel_codecs)
+        }
         PreparedImageJob::LossyJpeg {
             dict,
             admission,
@@ -1438,6 +1464,7 @@ fn execute_lossless_image_job(
     is_dct: bool,
     bytes: Vec<u8>,
     instructions: &RecompressImagesFile,
+    parallel_codecs: bool,
 ) -> (ImageResult, Option<(Dictionary, Vec<u8>)>) {
     let source_bytes = bytes.len() as u64;
     if is_dct {
@@ -1456,7 +1483,7 @@ fn execute_lossless_image_job(
     let Some(canonical) = canonical_bilevel(document, &dict, &bytes) else {
         return (ImageResult::unsupported(source_bytes), None);
     };
-    let Some((codec, data, entries)) = encode_smallest_bilevel(&canonical) else {
+    let Some((codec, data, entries)) = encode_smallest_bilevel(&canonical, parallel_codecs) else {
         return (ImageResult::unsupported(source_bytes), None);
     };
     let new_bytes = data.len() as u64;
@@ -1779,6 +1806,7 @@ mod tests {
             Some(&source as StructuralSource),
             &instructions(r#"{"targetDpi": 72, "quality": 75, "maxByteRatio": 1}"#),
             3,
+            1,
             || Ok(()),
         )
         .unwrap();

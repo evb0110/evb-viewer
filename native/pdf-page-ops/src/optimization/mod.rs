@@ -85,6 +85,7 @@ fn validate(data: &[u8], expected_pages: u32) -> Result<Vec<String>> {
 fn recompress(
     input: &mut Vec<u8>,
     instructions: RecompressImagesFile,
+    workers: usize,
     check_cancel: impl Fn() -> Result<()>,
 ) -> Result<PassReport> {
     let mut pdf = SourcePdf::open_append_base(input.as_slice(), input.len() as u64)?;
@@ -94,6 +95,7 @@ fn recompress(
         Some(&pdf as StructuralSource),
         &instructions,
         MAX_PIN_TRAVERSAL_NODES,
+        workers,
         check_cancel,
     )?;
     if report.changed {
@@ -203,7 +205,7 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
             strip_thumbnails: metadata && settings.strip_thumbnails,
             strip_pdfa: metadata && strip_pdfa,
         };
-        let report = recompress(&mut input, instructions, || {
+        let report = recompress(&mut input, instructions, host.workers(), || {
             Ok(host.progress(total - 3, total)?)
         })?;
         if !lossless && !report.has_remaining_lossless_candidates {
@@ -387,6 +389,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;
         if !report.has_remaining_lossless_candidates {
@@ -425,6 +428,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf2 as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;
         diagnostics.record_pass(&mut changed, &report);
@@ -441,6 +445,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             Some(&pdf as StructuralSource),
             &instructions,
             MAX_PIN_TRAVERSAL_NODES,
+            host.workers(),
             || Ok(host.progress(total - 3, total)?),
         )?;
         diagnostics.record_pass(&mut changed, &report);

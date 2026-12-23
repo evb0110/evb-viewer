@@ -98,6 +98,29 @@ impl Host for Fixture {
 }
 
 #[test]
+fn one_worker_runs_both_bilevel_codecs_on_the_job_thread() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("optimize-one-worker-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let host = Fixture {
+        bytes: include_bytes!("../../../../tests/fixtures/optimize-searchable-ccitt.pdf").to_vec(),
+        root: root.clone(),
+    };
+    let options = serde_json::from_value(json!({"preset":"lossless"}))?;
+    let before = crate::lossless_images::CODEC_CALLS.get();
+    let report = optimize(&host, &options);
+    let calls = crate::lossless_images::CODEC_CALLS.get() - before;
+    fs::remove_dir_all(root)?;
+    let report = report?;
+    assert_eq!(report.outcome, OptimizeOutcome::Ready);
+    assert_eq!(report.diagnostics.lossless_bilevel_reencoded, 3);
+    assert_eq!(
+        calls, 6,
+        "each picture tries both encoders on its one worker"
+    );
+    Ok(())
+}
+
+#[test]
 fn optimize_fixtures() -> Result<()> {
     let root = std::env::temp_dir().join(format!("optimize-{}", std::process::id()));
     for row in golden()["fixtures"].as_array().unwrap() {

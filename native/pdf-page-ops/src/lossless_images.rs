@@ -322,27 +322,37 @@ pub(crate) enum BilevelCodec {
     CcittG4,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CODEC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The smallest lossless encoding of `image` and the dictionary entries that
 /// read it back with black painted black, or `None` when neither encoder ran.
 /// The `/Filter`, `/DecodeParms` and `/Decode` entries are always written
 /// together so the stored polarity and its reading cannot disagree.
 pub(crate) fn encode_smallest_bilevel(
     image: &CanonicalBilevel,
+    parallel: bool,
 ) -> Option<(BilevelCodec, Vec<u8>, Dictionary)> {
+    let encode = |codec: fn(&[u8], u32, u32) -> evb_image_codecs::Result<Vec<u8>>| {
+        #[cfg(test)]
+        CODEC_CALLS.set(CODEC_CALLS.get() + 1);
+        codec(&image.rows, image.width, image.height).ok()
+    };
+    let ccitt = || encode(evb_image_codecs::bilevel::encode_ccitt_g4);
+    let jbig2 = || encode(evb_image_codecs::bilevel::encode_jbig2_generic);
     #[cfg(not(target_family = "wasm"))]
-    let (ccitt, jbig2) = rayon::join(
-        || evb_image_codecs::bilevel::encode_ccitt_g4(&image.rows, image.width, image.height).ok(),
-        || {
-            evb_image_codecs::bilevel::encode_jbig2_generic(&image.rows, image.width, image.height)
-                .ok()
-        },
-    );
+    let (ccitt, jbig2) = if parallel {
+        rayon::join(ccitt, jbig2)
+    } else {
+        (ccitt(), jbig2())
+    };
     #[cfg(target_family = "wasm")]
-    let (ccitt, jbig2) = (
-        evb_image_codecs::bilevel::encode_ccitt_g4(&image.rows, image.width, image.height).ok(),
-        evb_image_codecs::bilevel::encode_jbig2_generic(&image.rows, image.width, image.height)
-            .ok(),
-    );
+    let (ccitt, jbig2) = {
+        let _ = parallel;
+        (ccitt(), jbig2())
+    };
     let mut best: Option<(BilevelCodec, Vec<u8>)> = ccitt.map(|data| (BilevelCodec::CcittG4, data));
     if let Some(data) = jbig2 {
         if best
