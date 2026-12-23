@@ -32,6 +32,18 @@ pub struct OptimizeDiagnostics {
     pub changed_page_numbers: Vec<u32>,
 }
 
+impl OptimizeDiagnostics {
+    fn record_pass(&mut self, changed: &mut BTreeSet<u32>, report: &PassReport) {
+        changed.extend(report.changed_pages.iter().copied());
+        let s = &report.summary;
+        self.recompressed_images += s.jpeg_recompressed;
+        self.flate_converted_images += s.flate_converted;
+        self.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
+        self.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
+        self.thumbnails_stripped += s.thumbnails_stripped;
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -189,13 +201,7 @@ pub fn optimize(host: &impl Host, options: &OptimizeOptions) -> Result<Report> {
         if !lossless && !report.has_remaining_lossless_candidates {
             skip_followup_lossless = true;
         }
-        changed.extend(report.changed_pages);
-        let s = report.summary;
-        diagnostics.recompressed_images += s.jpeg_recompressed;
-        diagnostics.flate_converted_images += s.flate_converted;
-        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
-        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
-        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+        diagnostics.record_pass(&mut changed, &report);
     }
     let optimized_pages = changed.len() as u32;
     diagnostics.changed_page_numbers = changed.into_iter().take(50).collect();
@@ -320,23 +326,21 @@ fn write_optimized_from_incremental<S: ByteSource>(
 }
 
 #[cfg(not(target_family = "wasm"))]
-#[allow(clippy::too_many_arguments)]
 fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
     host: &impl Host,
     source: &S,
     source_len: u64,
     settings: &Settings,
     page_count: u32,
-    total: u32,
     strip_pdfa: bool,
-    replaced: &[u32],
-    diagnostics: &mut OptimizeDiagnostics,
-    changed: &mut BTreeSet<u32>,
-) -> Result<u64> {
+) -> Result<(u64, OptimizeDiagnostics, BTreeSet<u32>)> {
     use crate::job_source::{scratch_source, ChainedSource};
     use evb_pdf_reader::pdf_source::RangeCacheSource;
 
+    let total = page_count * 2 + 4;
     let lossy = settings.mode == OptimizeMode::Lossy;
+    let mut diagnostics = OptimizeDiagnostics::default();
+    let mut changed = BTreeSet::new();
     let make_instructions = |lossless: bool, metadata: bool| RecompressImagesFile {
         lossless_only: lossless,
         target_dpi: if lossless {
@@ -349,7 +353,7 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
         skip_pages: if lossless && !settings.lossless_image_optimization {
             (1..=page_count).collect()
         } else {
-            replaced.to_vec()
+            Vec::new()
         },
         color_mode: if settings.color_mode == OptimizeColor::Original {
             RecompressColorMode::Original
@@ -380,17 +384,12 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
         if !report.has_remaining_lossless_candidates {
             need_lossless_pass = false;
         }
-        changed.extend(report.changed_pages);
-        let s = report.summary;
-        diagnostics.recompressed_images += s.jpeg_recompressed;
-        diagnostics.flate_converted_images += s.flate_converted;
-        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
-        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
-        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+        diagnostics.record_pass(&mut changed, &report);
 
         if !need_lossless_pass {
             host.progress(total - 2, total)?;
-            return write_optimized_from_incremental(host, source, pdf, base);
+            let written = write_optimized_from_incremental(host, source, pdf, base)?;
+            return Ok((written, diagnostics, changed));
         }
         if report.changed {
             let tail = appended_revision_bytes(&mut base)?;
@@ -420,17 +419,11 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             MAX_PIN_TRAVERSAL_NODES,
             || Ok(host.progress(total - 3, total)?),
         )?;
-        changed.extend(report.changed_pages);
-        let s = report.summary;
-        diagnostics.recompressed_images += s.jpeg_recompressed;
-        diagnostics.flate_converted_images += s.flate_converted;
-        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
-        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
-        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+        diagnostics.record_pass(&mut changed, &report);
         host.progress(total - 2, total)?;
         let written = write_optimized_from_incremental(host, &chained, pdf2, base2);
         let _ = host.remove("opt-pass0-tail");
-        return written;
+        return Ok((written?, diagnostics, changed));
     }
 
     if need_lossless_pass {
@@ -442,16 +435,11 @@ fn run_file_backed_recompress_and_rewrite<S: ByteSource>(
             MAX_PIN_TRAVERSAL_NODES,
             || Ok(host.progress(total - 3, total)?),
         )?;
-        changed.extend(report.changed_pages);
-        let s = report.summary;
-        diagnostics.recompressed_images += s.jpeg_recompressed;
-        diagnostics.flate_converted_images += s.flate_converted;
-        diagnostics.lossless_jpeg_stripped += s.lossless_jpeg_stripped;
-        diagnostics.lossless_bilevel_reencoded += s.lossless_bilevel_reencoded;
-        diagnostics.thumbnails_stripped += s.thumbnails_stripped;
+        diagnostics.record_pass(&mut changed, &report);
     }
     host.progress(total - 2, total)?;
-    write_optimized_from_incremental(host, source, pdf, base)
+    let written = write_optimized_from_incremental(host, source, pdf, base)?;
+    Ok((written, diagnostics, changed))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -489,20 +477,13 @@ fn optimize_file_backed(
     let total = page_count * 2 + 4;
     host.progress(total - 3, total)?;
 
-    let mut diagnostics = OptimizeDiagnostics::default();
-    let mut changed = BTreeSet::new();
-
-    let optimized_bytes = run_file_backed_recompress_and_rewrite(
+    let (optimized_bytes, mut diagnostics, changed) = run_file_backed_recompress_and_rewrite(
         host,
         &source,
         original_bytes,
         settings,
         page_count,
-        total,
         strip_pdfa,
-        &[],
-        &mut diagnostics,
-        &mut changed,
     )?;
 
     let optimized_pages = changed.len() as u32;
