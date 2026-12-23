@@ -4724,6 +4724,11 @@ fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::Test
     cx.run_until_parked();
     let handles = cx.read(workspaces);
     let open = |window: usize, tab: usize, cx: &mut gpui::TestAppContext| {
+        // Use compact width so "..." opens the full MoreTools modal sheet.
+        {
+            let visual = gpui::VisualTestContext::from_window(handles[window].window(), cx);
+            visual.simulate_resize(gpui::size(gpui::px(600.), gpui::px(700.)));
+        }
         let viewer = handles[window]
             .update(cx, |w, window, cx| {
                 let viewer = w.agent_tabs().1[tab].3.clone();
@@ -8912,6 +8917,147 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     cx.update(quit);
     cx.run_until_parked();
     assert!(cx.read(workspaces).is_empty());
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// N3: A tab's export toast stays hidden while another tab is active, keeps
+/// ticking without restarting on return, never revives after expiry, and shows
+/// a fresh toast when a new export finishes on that tab.
+#[gpui::test]
+fn tab_switch_does_not_restart_or_revive_tab_toast_and_shows_new_outcome(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("toast-tab-switch");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seed = |name: &str, cx: &App| {
+            let path = root.join(name);
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+        };
+        let first = seed("first.pdf", cx);
+        let second = seed("second.pdf", cx);
+        window::open(options, vec![first, second], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(workspaces)[0];
+    let (tab0_id, tab0_viewer, tab1_id, toasts) = handle
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (
+                tabs[0].0.clone(),
+                tabs[0].3.clone(),
+                tabs[1].0.clone(),
+                w.toasts(),
+            )
+        })
+        .unwrap();
+
+    let draw = |cx: &mut gpui::TestAppContext| {
+        let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+        visual.refresh().unwrap();
+        cx.run_until_parked();
+    };
+
+    // Activate tab 0 and finish an export on it.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+            tab0_viewer.update(cx, |v, cx| {
+                v.set_export_outcome_for_test("Exported to PNG", cx);
+            });
+        })
+        .unwrap();
+    draw(cx);
+
+    let toast_id = format!("export-{tab0_id}");
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id.clone()]
+    );
+    let initial_remaining = cx
+        .read(|cx| toasts.read(cx).remaining(&toast_id))
+        .expect("export toast must have a finite lifetime");
+
+    // Switch to tab 1: toast hides, but keeps ticking in the background.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab1_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert!(
+        cx.read(|cx| toasts.read(cx).visible_ids()).is_empty(),
+        "tab 0's toast must stay hidden while tab 1 is active"
+    );
+
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+
+    // Switch back to tab 0: countdown must have progressed (never restarted).
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id.clone()]
+    );
+    let after_return = cx
+        .read(|cx| toasts.read(cx).remaining(&toast_id))
+        .expect("toast should still have remaining time");
+    assert!(
+        after_return <= initial_remaining.saturating_sub(std::time::Duration::from_millis(1500)),
+        "returning to tab 0 must not restart toast countdown: initial={initial_remaining:?}, after={after_return:?}"
+    );
+
+    // Switch back to tab 1 and let the remaining lifetime expire while hidden.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab1_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    cx.executor()
+        .advance_clock(initial_remaining + std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    // Returning to tab 0 must NEVER revive the expired toast.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert!(
+        cx.read(|cx| toasts.read(cx).visible_ids()).is_empty(),
+        "expired toast must never reappear on return to tab 0"
+    );
+
+    // Running a NEW export with the exact same message on tab 0 must show a fresh toast.
+    handle
+        .update(cx, |_, _, cx| {
+            tab0_viewer.update(cx, |v, cx| {
+                v.set_export_outcome_for_test("Exported to PNG", cx);
+            });
+        })
+        .unwrap();
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id],
+        "a new export outcome on tab 0 must show even with the same message"
+    );
 
     std::fs::remove_dir_all(root).unwrap();
 }

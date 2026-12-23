@@ -2771,11 +2771,13 @@ impl Viewer {
                                     .role(Role::Button)
                                     .aria_label(chevron_label.to_owned())
                                     .size(px(25.6 * scale))
+                                    .rounded(px(4. * scale))
                                     .flex_none()
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .cursor_default()
+                                    .hover(move |s| s.bg(theme.row_action_hover))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -2994,7 +2996,9 @@ impl Viewer {
                                             .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                     })
                                     .hover(move |s| {
-                                        s.opacity(1.0).bg(theme.elevated).border_color(theme.border)
+                                        s.opacity(1.0)
+                                            .bg(theme.row_action_hover)
+                                            .border_color(theme.border)
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();

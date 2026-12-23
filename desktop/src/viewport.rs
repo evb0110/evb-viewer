@@ -2620,7 +2620,9 @@ impl Viewer {
         if self.shell_key(event, window, cx) {
             // Enter and Escape are field actions. Leave character input
             // to the OS without forwarding it to the reader shortcuts.
-            if !self.controls.entering_page() || event.keystroke.key == "tab" {
+            let entering_text =
+                self.controls.entering_page() || self.controls.menu_search_focused(window, cx);
+            if !entering_text || event.keystroke.key == "tab" {
                 cx.stop_propagation();
             }
             return;

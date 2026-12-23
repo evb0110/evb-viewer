@@ -714,4 +714,48 @@ mod tests {
             "dismissing tooltips in one App must not hide tooltips in another App"
         );
     }
+
+    #[gpui::test]
+    fn offscreen_mouse_move_on_window_occlusion_clears_hover_and_cancels_tooltip(
+        cx: &mut TestAppContext,
+    ) {
+        // Mirrors the sequence `dispatch_clear_hover` in `gpui_platform_macos`
+        // emits when another app covers the window (for example, Finder after
+        // clicking Reveal in Folder): an offscreen MouseMove followed by
+        // MouseExited must cancel pending tooltips, hide visible tooltips, and
+        // still allow hovering again once the pointer returns inside.
+        let (mut cx, _) = open_probe(cx, vec!["Covered.pdf"], true);
+        let row0 = point(px(50.), px(15.));
+        let offscreen = point(px(-1.), px(-1.));
+
+        // 1. Pending tooltip before delay elapses.
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.simulate_mouse_move(offscreen, None, Default::default());
+        draw(&mut cx);
+        cx.executor().advance_clock(TOOLTIP_DELAY);
+        cx.run_until_parked();
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "pending tooltip must not open after pointer leaves via offscreen clear"
+        );
+
+        // 2. Returning inside the window re-enables the tooltip; moving offscreen hides it again.
+        cx.simulate_mouse_move(row0, None, Default::default());
+        cx.executor()
+            .advance_clock(TOOLTIP_DELAY + Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(
+            tooltip_quads_painted(&mut cx) > 0,
+            "returning pointer into window must show tooltip again"
+        );
+        cx.simulate_mouse_move(offscreen, None, Default::default());
+        assert_eq!(
+            tooltip_quads_painted(&mut cx),
+            0,
+            "visible tooltip must hide immediately when window is occluded"
+        );
+    }
 }

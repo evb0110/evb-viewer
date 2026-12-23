@@ -9,12 +9,13 @@
 
 use super::tooltip::TooltipExt as _;
 use crate::{
+    field::{CancelSearch, CommitSearch, Down, Up},
     shell::{settings::Settings, theme::Theme as Colors},
     ui::tokens::{
-        self, CONTROL_HEIGHT_MD, CONTROL_HEIGHT_XS, CONTROL_RADIUS, FONT_SIZE_SM, FONT_SIZE_XS,
-        ICON_SIZE_SM, OPACITY_DISABLED, OUTLINE_LOADING_ICON_HEIGHT, RADIUS_SM, RADIUS_XS,
-        SPACE_2XL, SPACE_3XL, SPACE_3XS, SPACE_4XL, SPACE_9XL, SPACE_LG, SPACE_SM,
-        TEXT_SIZE_BODY_SM, TEXT_SIZE_KICKER,
+        self, CONTROL_HEIGHT_MD, CONTROL_HEIGHT_SM, CONTROL_HEIGHT_XS, CONTROL_RADIUS,
+        FONT_SIZE_SM, FONT_SIZE_XS, ICON_SIZE_SM, OPACITY_DISABLED, OUTLINE_LOADING_ICON_HEIGHT,
+        RADIUS_SM, RADIUS_XS, SPACE_2XL, SPACE_3XL, SPACE_3XS, SPACE_4XL, SPACE_9XL, SPACE_LG,
+        SPACE_SM, TEXT_SIZE_BODY_SM, TEXT_SIZE_KICKER,
     },
 };
 use gpui::{
@@ -299,6 +300,18 @@ impl MenuAnchor {
             ),
         }
     }
+}
+
+pub type MenuSearchFilter<T> = Rc<dyn Fn(&str) -> Vec<MenuEntry<T>>>;
+
+/// Optional search header inside a [`Menu`]: filters a caller-supplied catalog
+/// (for example every command, including those currently in the toolbar) in place
+/// inside the menu panel.
+pub struct MenuSearch<T> {
+    pub placeholder: SharedString,
+    pub clear_label: SharedString,
+    pub empty_label: SharedString,
+    pub filter: MenuSearchFilter<T>,
 }
 
 /// A row was chosen. Emitted before [`MenuClosed`].
@@ -773,6 +786,7 @@ struct OpenSubmenu {
     index: usize,
     popup: Entity<PopupMenu>,
     anchor: Point<Pixels>,
+    corner: Anchor,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     _dismiss: Subscription,
 }
@@ -866,12 +880,24 @@ enum RichFocus {
     BookmarkSwatch { entry: usize, swatch: usize },
 }
 
+struct MenuSearchState<T: 'static> {
+    field: Entity<super::SearchField>,
+    _sub: Subscription,
+    query: String,
+    filtered: Vec<MenuEntry<T>>,
+    placeholder: SharedString,
+    clear_label: SharedString,
+    empty_label: SharedString,
+    filter: MenuSearchFilter<T>,
+}
+
 /// Anchored menu panel for context menus containing rich inline blocks (colour
 /// dots on section headings, inline annotation swatch grids, bookmark style
-/// toggles and circular swatches) alongside standard items and submenus.
+/// toggles and circular swatches), toolbar dropdowns, and searchable menus.
 struct RichMenuPanel<T: 'static> {
     label: SharedString,
     entries: Vec<MenuEntry<T>>,
+    search: Option<MenuSearchState<T>>,
     min_width: f32,
     scroll: Option<ScrollHandle>,
     layout: MenuLayout,
@@ -884,9 +910,42 @@ struct RichMenuPanel<T: 'static> {
 }
 
 impl<T: Clone + 'static> RichMenuPanel<T> {
+    fn filtering(&self) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|search| !search.query.trim().is_empty())
+    }
+
+    fn active_entries(&self) -> &[MenuEntry<T>] {
+        match &self.search {
+            Some(search) if !search.query.trim().is_empty() => &search.filtered,
+            _ => &self.entries,
+        }
+    }
+
+    fn has_inline_controls(&self) -> bool {
+        self.active_entries().iter().any(|entry| {
+            matches!(
+                entry,
+                MenuEntry::ColorSwatches { .. } | MenuEntry::BookmarkStyle { .. }
+            )
+        })
+    }
+
+    fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search.as_ref().is_some_and(|search| {
+            search
+                .field
+                .read(cx)
+                .field()
+                .focus_handle(cx)
+                .is_focused(window)
+        })
+    }
+
     fn row_groups(&self) -> Vec<Vec<RichFocus>> {
         let mut groups = Vec::new();
-        for (ix, entry) in self.entries.iter().enumerate() {
+        for (ix, entry) in self.active_entries().iter().enumerate() {
             match entry {
                 MenuEntry::Item(MenuItem {
                     disabled: false, ..
@@ -946,18 +1005,19 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
     }
 
     fn preferred_in_group(&self, group: &[RichFocus]) -> RichFocus {
+        let entries = self.active_entries();
         for &stop in group {
             let selected = match stop {
                 RichFocus::ColorSwatch { entry, swatch } => {
                     matches!(
-                        self.entries.get(entry),
+                        entries.get(entry),
                         Some(MenuEntry::ColorSwatches { swatches, .. })
                             if swatches.get(swatch).is_some_and(|s| s.selected)
                     )
                 }
                 RichFocus::BookmarkSwatch { entry, swatch } => {
                     matches!(
-                        self.entries.get(entry),
+                        entries.get(entry),
                         Some(MenuEntry::BookmarkStyle { swatches, .. })
                             if swatches.get(swatch).is_some_and(|s| s.selected)
                     )
@@ -1067,7 +1127,8 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         match focus {
             RichFocus::Row(ix) => self.activate_row(ix, window, cx),
             RichFocus::ColorSwatch { entry, swatch } => {
-                if let Some(MenuEntry::ColorSwatches { swatches, .. }) = self.entries.get(entry)
+                if let Some(MenuEntry::ColorSwatches { swatches, .. }) =
+                    self.active_entries().get(entry)
                     && let Some(sw) = swatches.get(swatch)
                     && !sw.disabled
                 {
@@ -1076,7 +1137,8 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                 }
             }
             RichFocus::BookmarkToggle { entry, toggle } => {
-                if let Some(MenuEntry::BookmarkStyle { toggles, .. }) = self.entries.get(entry)
+                if let Some(MenuEntry::BookmarkStyle { toggles, .. }) =
+                    self.active_entries().get(entry)
                     && let Some(t) = toggles.get(toggle)
                     && !t.disabled
                 {
@@ -1085,7 +1147,8 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                 }
             }
             RichFocus::BookmarkSwatch { entry, swatch } => {
-                if let Some(MenuEntry::BookmarkStyle { swatches, .. }) = self.entries.get(entry)
+                if let Some(MenuEntry::BookmarkStyle { swatches, .. }) =
+                    self.active_entries().get(entry)
                     && let Some(sw) = swatches.get(swatch)
                     && !sw.disabled
                 {
@@ -1121,7 +1184,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             disabled: false,
             entries,
             ..
-        }) = self.entries.get(ix)
+        }) = self.active_entries().get(ix)
         else {
             return;
         };
@@ -1151,8 +1214,15 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             window,
             move |this, popup, _: &DismissEvent, window, cx| {
                 if this.submenu.as_ref().is_some_and(|s| s.popup == *popup) {
+                    let was_focused = popup.focus_handle(cx).contains_focused(window, cx);
                     this.submenu = None;
-                    window.focus(&panel_focus, cx);
+                    if was_focused && !this.search_focused(window, cx) {
+                        if let Some(search) = &this.search {
+                            window.focus(&search.field.read(cx).field().focus_handle(cx), cx);
+                        } else {
+                            window.focus(&panel_focus, cx);
+                        }
+                    }
                     cx.notify();
                 }
             },
@@ -1160,16 +1230,27 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         if focus_submenu {
             popup.focus_handle(cx).focus(window, cx);
         }
-        let anchor = self
-            .submenu_bounds
-            .borrow()
-            .get(&ix)
-            .map(|b| point(b.right() + px(2.), b.top()))
-            .unwrap_or_else(|| point(px(self.min_width), px(0.)));
+        let scale = cx
+            .try_global::<Settings>()
+            .map_or(1.0, |settings| settings.active.scale());
+        let viewport_w = window.viewport_size().width;
+        let (anchor, corner) = match self.submenu_bounds.borrow().get(&ix) {
+            Some(b) => {
+                let open_right = b.right() + px(2.) + px(tokens::MENU_MIN_WIDTH * scale)
+                    <= viewport_w - px(MENU_MARGIN);
+                if open_right {
+                    (point(b.right() + px(2.), b.top()), Anchor::TopLeft)
+                } else {
+                    (point(b.left() - px(2.), b.top()), Anchor::TopRight)
+                }
+            }
+            None => (point(px(self.min_width), px(0.)), Anchor::TopLeft),
+        };
         self.submenu = Some(OpenSubmenu {
             index: ix,
             popup,
             anchor,
+            corner,
             bounds: Rc::new(Cell::new(Bounds::default())),
             _dismiss: dismiss,
         });
@@ -1177,7 +1258,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
     }
 
     fn activate_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match self.entries.get(ix) {
+        match self.active_entries().get(ix) {
             Some(MenuEntry::Item(item)) if !item.disabled => {
                 let value = item.value.clone();
                 self.choose_and_close(value, window, cx);
@@ -1216,8 +1297,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         let highlighted_text: gpui::Hsla = rgba(palette.text_highlighted).into();
         let base_bg: gpui::Hsla = rgba(palette.bg).into();
 
+        let entries = self.active_entries();
+        let filtering = self.filtering();
         // Preserve consistent icon column alignment within each section.
-        let iconic = self.entries.iter().any(|entry| match entry {
+        let iconic = entries.iter().any(|entry| match entry {
             MenuEntry::Item(item) => item.icon.is_some(),
             MenuEntry::Submenu { icon, .. } => icon.is_some(),
             _ => false,
@@ -1238,6 +1321,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         } else {
             None
         };
+        let search_header_h = if self.search.is_some() {
+            px((CONTROL_HEIGHT_SM + 2. * SPACE_LG) * scale + 1.)
+        } else {
+            px(0.)
+        };
         let item_icon_size = if toolbar {
             tokens::TOOLBAR_ICON_SIZE
         } else {
@@ -1245,16 +1333,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         };
         let mut body = div()
             .id("menu-rich-body")
+            .debug_selector(|| "menu-rich-body".into())
             .flex()
             .flex_col()
             .when_some(self.scroll.as_ref(), |body, scroll| {
-                // The panel's top and bottom borders sit outside the scrolling body.
-                body.max_h(toolbar_height.map_or_else(
-                    || menu_max_height(window),
-                    |height| (height - px(2.)).max(px(0.)),
-                ))
-                .overflow_y_scroll()
-                .track_scroll(scroll)
+                // The panel's top and bottom borders and optional search header sit outside the scrolling body.
+                let limit = toolbar_height.unwrap_or_else(|| menu_max_height(window))
+                    - search_header_h
+                    - px(2.);
+                body.max_h(limit.max(px(0.)))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
             })
             // Stable pads the toolbar panel and group by 4px each, plus scrollbar gutters.
             .when(toolbar, |body| {
@@ -1290,7 +1379,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             }
         };
 
-        for (ix, entry) in self.entries.iter().enumerate() {
+        for (ix, entry) in entries.iter().enumerate() {
             match entry {
                 MenuEntry::Separator => {
                     body = body.child(
@@ -1304,7 +1393,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 MenuEntry::Label(text) => {
                     body = body.child(
                         div()
-                            .px(s(SPACE_3XL))
+                            .when(self.scroll.is_some(), |el| el.flex_none())
+                            .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                             .py(s(SPACE_SM))
                             .child(heading(ix, text)),
                     );
@@ -1733,15 +1823,17 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     let bounds_map = self.submenu_bounds.clone();
                     let mut row = div()
                         .id(("menu-rich-submenu", ix))
+                        .debug_selector(move || format!("menu-rich-row-{ix}"))
                         .role(Role::MenuItem)
                         .aria_label(label.clone())
                         .when(highlighted && !disabled, |el| el.aria_active_descendant())
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(s(SPACE_3XL))
+                        .gap(s(if toolbar { SPACE_9XL } else { SPACE_3XL }))
                         .h(s(ROW_HEIGHT))
-                        .px(s(SPACE_3XL))
+                        .when(self.scroll.is_some(), |row| row.flex_none())
+                        .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
                         .rounded(s(CONTROL_RADIUS - 1.))
                         .text_size(s(FONT_SIZE_SM))
                         .text_color(colors.text)
@@ -1774,12 +1866,12 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         row = row.child(
                             svg()
                                 .path(icon)
-                                .size(s(ICON_SIZE))
+                                .size(s(item_icon_size))
                                 .flex_none()
                                 .text_color(icon_color),
                         );
                     } else if iconic {
-                        row = row.child(div().size(s(ICON_SIZE)).flex_none());
+                        row = row.child(div().size(s(item_icon_size)).flex_none());
                     }
                     row = row
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
@@ -1806,12 +1898,103 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             }
         }
 
+        if filtering
+            && entries.is_empty()
+            && let Some(search) = &self.search
+        {
+            body = body.child(
+                div()
+                    .id("menu-search-empty")
+                    .role(Role::Status)
+                    .aria_label(search.empty_label.clone())
+                    .flex_none()
+                    .px(s(if toolbar { SPACE_9XL + 1. } else { SPACE_3XL }))
+                    .py(s(SPACE_3XL))
+                    .text_size(s(FONT_SIZE_SM))
+                    .text_color(colors.muted)
+                    .child(search.empty_label.clone()),
+            );
+        }
+
+        let search_header = self.search.as_ref().map(|search| {
+            let field_entity = search.field.read(cx).field().clone();
+            let up_field = field_entity.clone();
+            let search_entity = search.field.clone();
+            div()
+                .id("menu-search-header")
+                .debug_selector(|| "menu-search-header".into())
+                .flex_none()
+                .px(s(SPACE_3XL))
+                .py(s(SPACE_LG))
+                .border_b_1()
+                .border_color(colors.border)
+                .capture_action(cx.listener(move |this, _: &Down, _, cx| {
+                    if !field_entity.read(cx).is_composing() {
+                        cx.stop_propagation();
+                        this.step_row(1, cx);
+                    }
+                }))
+                .capture_action(cx.listener(move |this, _: &Up, _, cx| {
+                    if !up_field.read(cx).is_composing() {
+                        cx.stop_propagation();
+                        this.step_row(-1, cx);
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &CommitSearch, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(focus) = this.highlighted.or_else(|| this.first_focus()) {
+                        this.activate_focus(focus, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(move |this, _: &CancelSearch, window, cx| {
+                    cx.stop_propagation();
+                    if this.filtering() {
+                        search_entity.update(cx, |s, cx| s.clear(window, cx));
+                    } else {
+                        let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
+                    }
+                }))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    let m = event.keystroke.modifiers;
+                    let plain = !(m.control || m.platform || m.alt || m.function);
+                    if event.keystroke.key == "tab" && plain {
+                        cx.stop_propagation();
+                        let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
+                    } else if event.keystroke.key == "right"
+                        && plain
+                        && !m.shift
+                        && !this.filtering()
+                        && let Some(RichFocus::Row(ix)) = this.highlighted
+                        && matches!(
+                            this.active_entries().get(ix),
+                            Some(MenuEntry::Submenu {
+                                disabled: false,
+                                ..
+                            })
+                        )
+                    {
+                        cx.stop_propagation();
+                        this.open_submenu(ix, true, window, cx);
+                    }
+                }))
+                .child(
+                    super::search_field(
+                        &search.field,
+                        "menu-search",
+                        search.placeholder.clone(),
+                        search.clear_label.clone(),
+                        cx,
+                    )
+                    .neutral_small(),
+                )
+        });
+
         let submenu_layer = self.submenu.as_ref().map(|sub| {
             let bounds_cell = sub.bounds.clone();
             deferred(
                 anchored()
                     .position(sub.anchor)
-                    .anchor(Anchor::TopLeft)
+                    .anchor(sub.corner)
                     .snap_to_window_with_margin(px(8.))
                     .child(super::motion::menu_in(
                         div().relative().child(sub.popup.clone()).child(
@@ -1828,6 +2011,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
 
         div()
             .id("menu-rich-panel")
+            .debug_selector(|| "menu-rich-panel".into())
             .role(Role::Menu)
             .aria_label(self.label.clone())
             .track_focus(&self.focus)
@@ -1871,6 +2055,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                 },
             ))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // While the search box has focus, `search_header` and `Field`
+                // own keyboard input (spaces, cursor arrows, text entry, IME).
+                if this.search_focused(window, cx) {
+                    return;
+                }
                 match event.keystroke.key.as_str() {
                     "down" => {
                         cx.stop_propagation();
@@ -1881,13 +2070,18 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         this.step_row(-1, cx);
                     }
                     "tab" => {
-                        cx.stop_propagation();
-                        let delta = if event.keystroke.modifiers.shift {
-                            -1
+                        if this.has_inline_controls() {
+                            cx.stop_propagation();
+                            let delta = if event.keystroke.modifiers.shift {
+                                -1
+                            } else {
+                                1
+                            };
+                            this.step_linear(delta, cx);
                         } else {
-                            1
-                        };
-                        this.step_linear(delta, cx);
+                            cx.stop_propagation();
+                            let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
+                        }
                     }
                     "left" => {
                         if this.step_horizontal(-1, cx) {
@@ -1899,7 +2093,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             cx.stop_propagation();
                         } else if let Some(RichFocus::Row(ix)) = this.highlighted
                             && matches!(
-                                this.entries.get(ix),
+                                this.active_entries().get(ix),
                                 Some(MenuEntry::Submenu {
                                     disabled: false,
                                     ..
@@ -1918,11 +2112,19 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     }
                     "escape" => {
                         cx.stop_propagation();
-                        let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
+                        if let Some(search) = &this.search
+                            && !search.query.trim().is_empty()
+                        {
+                            let field = search.field.clone();
+                            field.update(cx, |s, cx| s.clear(window, cx));
+                        } else {
+                            let _ = this.owner.update(cx, |menu, cx| menu.close(window, cx));
+                        }
                     }
                     _ => {}
                 }
             }))
+            .children(search_header)
             .child(body)
             .children(submenu_layer)
     }
@@ -1943,9 +2145,158 @@ impl<T: Clone + 'static> Menu<T> {
         self.open.is_some()
     }
 
+    pub fn search_focused(&self, window: &Window, cx: &App) -> bool {
+        matches!(
+            &self.open,
+            Some(Open {
+                content: OpenContent::Rich { panel, .. },
+                ..
+            }) if panel.read(cx).search_focused(window, cx)
+        )
+    }
+
     /// The values of the open menu's enabled rows, submenus included, in reading order.
     pub fn values(&self) -> &[T] {
         &self.values
+    }
+
+    /// Open a toolbar menu with a pinned search box at its top that filters a
+    /// caller-supplied command catalog in place.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_searchable(
+        &mut self,
+        label: impl Into<SharedString>,
+        entries: Vec<MenuEntry<T>>,
+        search: MenuSearch<T>,
+        anchor: MenuAnchor,
+        min_width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = match self.open.take() {
+            Some(open) => open.previous,
+            None => window.focused(cx),
+        };
+        self.values.clear();
+        collect(&entries, &mut self.values);
+        let this = cx.entity().downgrade();
+        let label = label.into();
+        let focus = cx.focus_handle();
+        let panel_focus = focus.clone();
+        let owner_entity = cx.entity();
+        let search_field = super::SearchField::new("", search.placeholder.clone(), cx);
+        let search_focus = search_field.read(cx).field().focus_handle(cx);
+        let panel = cx.new(|cx| {
+            let chosen = cx.subscribe_in(
+                &owner_entity,
+                window,
+                |this: &mut RichMenuPanel<T>, menu, _: &MenuChosen<T>, window, cx| {
+                    this.submenu = None;
+                    menu.update(cx, |m, cx| m.close(window, cx));
+                },
+            );
+            let sub = cx.subscribe(
+                &search_field,
+                |panel: &mut RichMenuPanel<T>, _, event: &super::SearchChanged, cx| {
+                    let Some(state) = &mut panel.search else {
+                        return;
+                    };
+                    state.query = event.0.clone();
+                    state.filtered = if state.query.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        (state.filter)(&state.query)
+                    };
+                    panel.submenu = None;
+                    panel.highlighted = if panel.filtering() {
+                        panel.first_focus()
+                    } else {
+                        None
+                    };
+                    if let Some(scroll) = &panel.scroll {
+                        scroll.scroll_to_item(0);
+                    }
+                    cx.notify();
+                },
+            );
+            RichMenuPanel {
+                label,
+                entries,
+                search: Some(MenuSearchState {
+                    field: search_field,
+                    _sub: sub,
+                    query: String::new(),
+                    filtered: Vec::new(),
+                    placeholder: search.placeholder,
+                    clear_label: search.clear_label,
+                    empty_label: search.empty_label,
+                    filter: search.filter,
+                }),
+                min_width,
+                scroll: Some(ScrollHandle::new()),
+                layout: MenuLayout::Toolbar(min_width),
+                highlighted: None,
+                focus: panel_focus,
+                owner: this,
+                submenu: None,
+                submenu_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+                _chosen: chosen,
+            }
+        });
+        window.focus(&search_focus, cx);
+        self.open = Some(Open {
+            _shown: Shown::menu(window, cx),
+            content: OpenContent::Rich { panel, focus },
+            anchor,
+            previous,
+        });
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn scroll_max_offset(&self, cx: &App) -> Option<Pixels> {
+        let open = self.open.as_ref()?;
+        match &open.content {
+            OpenContent::Rich { panel, .. } => {
+                panel.read(cx).scroll.as_ref().map(|s| s.max_offset().y)
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn active_values(&self, cx: &App) -> Vec<T> {
+        let Some(open) = self.open.as_ref() else {
+            return Vec::new();
+        };
+        match &open.content {
+            OpenContent::Rich { panel, .. } => {
+                let mut out = Vec::new();
+                collect(panel.read(cx).active_entries(), &mut out);
+                out
+            }
+            _ => self.values.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn active_row_labels(&self, cx: &App) -> Vec<String> {
+        let Some(open) = self.open.as_ref() else {
+            return Vec::new();
+        };
+        match &open.content {
+            OpenContent::Rich { panel, .. } => panel
+                .read(cx)
+                .active_entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    MenuEntry::Item(item) => Some(item.label.to_string()),
+                    MenuEntry::Submenu { label, .. } => Some(format!("{label} >")),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Open `entries` at `anchor`, at least `min_width` wide (a `ui::tokens`
@@ -2025,6 +2376,7 @@ impl<T: Clone + 'static> Menu<T> {
                 RichMenuPanel {
                     label,
                     entries,
+                    search: None,
                     min_width,
                     scroll: (toolbar || pdf_context).then(ScrollHandle::new),
                     layout,
@@ -2150,6 +2502,7 @@ impl<T: Clone + 'static> Menu<T> {
                 OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
                 OpenContent::Rich { panel, focus } => {
                     focus.contains_focused(window, cx)
+                        || panel.read(cx).search_focused(window, cx)
                         || panel.read(cx).submenu.as_ref().is_some_and(|sub| {
                             sub.popup.focus_handle(cx).contains_focused(window, cx)
                         })
@@ -3612,5 +3965,94 @@ mod tests {
         // Right immediately opens the File submenu and Enter chooses its first row (no Down needed).
         press(cx, "right enter");
         assert_eq!(seen.borrow().as_slice(), &["chosen open-file", "closed"]);
+    }
+
+    #[gpui::test]
+    fn toolbar_menu_and_searchable_menu_have_no_sliver_scroll_when_window_has_room(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(crate::field::install);
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        let trigger = Bounds::new(point(px(1200.), px(44.)), gpui::size(px(36.), px(36.)));
+
+        // Plain toolbar menu with room: max_offset.y == 0.
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                menu.open(
+                    "Scan & OCR",
+                    (0..8)
+                        .map(|i| MenuItem::new("item", format!("Action {i}")).into())
+                        .collect(),
+                    MenuAnchor::BelowEnd(trigger),
+                    MenuLayout::Toolbar(240.),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.read(|cx| host.read(cx).menu.read(cx).scroll_max_offset(cx)),
+            Some(px(0.)),
+            "toolbar menu that fits must not scroll by a sliver"
+        );
+        press(cx, "tab");
+        assert_eq!(seen.take(), ["closed"], "Tab must close a toolbar menu");
+
+        // Searchable toolbar menu at right edge: max_offset.y == 0, Tab closes, search filters.
+        let search = MenuSearch {
+            placeholder: "Search tools".into(),
+            clear_label: "Clear".into(),
+            empty_label: "No results".into(),
+            filter: Rc::new(|q| {
+                if q.to_lowercase().contains("save") {
+                    vec![MenuItem::new("save", "Save").into()]
+                } else {
+                    Vec::new()
+                }
+            }),
+        };
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                menu.open_searchable(
+                    "More tools",
+                    vec![
+                        MenuItem::new("open", "Open File…").into(),
+                        MenuEntry::Submenu {
+                            label: "File".into(),
+                            icon: Some("ph:file"),
+                            disabled: false,
+                            entries: vec![MenuItem::new("export", "Export").into()],
+                        },
+                    ],
+                    search,
+                    MenuAnchor::BelowEnd(trigger),
+                    260.,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            cx.read(|cx| host.read(cx).menu.read(cx).scroll_max_offset(cx)),
+            Some(px(0.)),
+            "searchable toolbar menu that fits must not scroll by a sliver"
+        );
+        // Hovering a submenu and clicking back on the search box must keep
+        // focus in Search tools so typing still filters immediately.
+        let sub_center = cx.debug_bounds("menu-rich-row-1").unwrap().center();
+        cx.simulate_mouse_move(sub_center, None, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let search_center = cx.debug_bounds("menu-search-header").unwrap().center();
+        cx.simulate_click(search_center, Default::default());
+        cx.run_until_parked();
+        cx.simulate_input("save");
+        cx.run_until_parked();
+        press(cx, "enter");
+        assert_eq!(seen.take(), ["chosen save", "closed"]);
     }
 }

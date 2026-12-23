@@ -1822,7 +1822,7 @@ impl Viewer {
                                     el.opacity(0.0)
                                         .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                 })
-                                .hover(move |s| s.bg(theme.selected.opacity(0.6)))
+                                .hover(move |s| s.bg(theme.row_action_hover))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_, _: &MouseDownEvent, _, cx| {

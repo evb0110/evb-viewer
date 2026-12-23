@@ -82,7 +82,14 @@ pub(crate) fn strokes<'a>(
     quads: impl Iterator<Item = Quad> + 'a,
 ) -> impl Iterator<Item = Stroke> + 'a {
     let mut quads = quads.peekable();
-    std::iter::from_fn(move || loop {
+    std::iter::from_fn(move || next_stroke(subtype, &mut quads))
+}
+
+fn next_stroke(
+    subtype: &str,
+    quads: &mut std::iter::Peekable<impl Iterator<Item = Quad>>,
+) -> Option<Stroke> {
+    loop {
         let mut quad = quads.next()?;
         while let Some(merged) = quads.peek().and_then(|b| joined(quad, *b)) {
             quad = merged;
@@ -140,5 +147,5 @@ pub(crate) fn strokes<'a>(
             rise: (lift * nx, lift * ny),
             steps,
         });
-    })
+    }
 }

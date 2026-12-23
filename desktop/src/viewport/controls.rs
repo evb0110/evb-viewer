@@ -360,6 +360,12 @@ impl Controls {
             .is_some_and(|(menu, _)| menu.read(cx).is_open())
     }
 
+    pub(super) fn menu_search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|(menu, _)| menu.read(cx).search_focused(window, cx))
+    }
+
     pub(super) fn mark_menu_stale(&mut self) {
         self.menu_stale = true;
     }
@@ -1276,36 +1282,66 @@ impl Viewer {
         if entries.is_empty() {
             return;
         }
+        let menu = self.menu_to_open(&label, &entries, None, window, cx);
+        menu.update(cx, |menu, cx| {
+            menu.open(label, entries, anchor, layout, window, cx)
+        });
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_searchable_menu(
+        &mut self,
+        label: String,
+        entries: Vec<ui::MenuEntry<Choice>>,
+        search: ui::MenuSearch<Choice>,
+        anchor: ui::MenuAnchor,
+        min_width: f32,
+        trigger: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = self.menu_to_open(&label, &entries, Some(trigger), window, cx);
+        menu.update(cx, |menu, cx| {
+            menu.open_searchable(label, entries, search, anchor, min_width, window, cx)
+        });
+        cx.notify();
+    }
+
+    /// The one menu of this view, ready to be filled: open editors are committed and the
+    /// focus to give back is remembered.
+    fn menu_to_open(
+        &mut self,
+        label: &str,
+        entries: &[ui::MenuEntry<Choice>],
+        trigger: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ui::Menu<Choice>> {
         self.commit_inline_editors(window, cx);
         self.controls.menu_stale = false;
-        self.controls.menu_trigger = None;
+        self.controls.menu_trigger = trigger;
         if !self.controls.menu_open(cx) {
             self.controls.menu_focus = window.focused(cx);
         }
         // The menu's commands in reading order, for lanes that walk it with the keyboard.
         let mut values = Vec::new();
-        ui::menu::collect(&entries, &mut values);
+        ui::menu::collect(entries, &mut values);
         self.record(json!({"event": "menu", "label": label,
             "commands": values.iter().map(Choice::name).collect::<Vec<_>>()}));
-        let menu = match &self.controls.menu {
-            Some((menu, _)) => menu.clone(),
-            None => {
-                let menu = ui::Menu::new(cx);
-                let chosen = cx.subscribe_in(
-                    &menu,
-                    window,
-                    |viewer, _, ui::MenuChosen(choice): &ui::MenuChosen<Choice>, window, cx| {
-                        viewer.chosen(choice.clone(), window, cx)
-                    },
-                );
-                self.controls.menu = Some((menu.clone(), chosen));
-                menu
-            }
-        };
-        menu.update(cx, |menu, cx| {
-            menu.open(label, entries, anchor, layout, window, cx)
-        });
-        cx.notify();
+        if let Some((menu, _)) = &self.controls.menu {
+            return menu.clone();
+        }
+        let menu = ui::Menu::new(cx);
+        let chosen = cx.subscribe_in(
+            &menu,
+            window,
+            |viewer, _, ui::MenuChosen(choice): &ui::MenuChosen<Choice>, window, cx| {
+                viewer.chosen(choice.clone(), window, cx)
+            },
+        );
+        self.controls.menu = Some((menu.clone(), chosen));
+        menu
     }
 
     pub(super) fn chosen(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {

@@ -1405,7 +1405,7 @@ fn render_picker_content(
                                         .p(px(tokens::SPACE_3XS))
                                         .rounded(px(tokens::RADIUS_XS))
                                         .when(!show_star, |el| el.opacity(0.0))
-                                        .hover(|s| s.opacity(1.0))
+                                        .hover(move |s| s.opacity(1.0).bg(theme.row_action_hover))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
