@@ -1760,16 +1760,16 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
 
     let mut chunk_sizes = Vec::new();
     let outcome = copy::copy_in_portions(&req, false, copy::MAX_COPY_BYTES, |chunk, emit| {
-        assert!(
-            chunk.len() <= copy::COPY_PORTION_PAGES,
-            "portion exceeded COPY_PORTION_PAGES: {}",
-            chunk.len()
-        );
-        chunk_sizes.push(chunk.len());
-        for &p in chunk {
+        let mut count = 0;
+        for p in chunk {
+            count += 1;
             emit(p, Ok(format!("Page {p}")));
         }
-    });
+        assert!((1..=copy::COPY_PORTION_PAGES).contains(&count));
+        chunk_sizes.push(count);
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(outcome.copied_pages, 2_000);
     assert_eq!(outcome.failed_pages, 0);
     assert!(!outcome.truncated);
@@ -1779,26 +1779,67 @@ fn copy_in_portions_streams_2000_pages_without_double_buffering_and_reports_fail
 
     // Partial failure reporting: failed pages are counted and remaining pages still copy.
     let partial = copy::copy_in_portions(&req, false, copy::MAX_COPY_BYTES, |chunk, emit| {
-        for &p in chunk {
+        for p in chunk {
             if p == 500 || p == 1500 {
                 emit(p, Err(format!("page {p} unreadable")));
             } else {
                 emit(p, Ok(format!("P{p}")));
             }
         }
-    });
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(partial.copied_pages, 1_998);
     assert_eq!(partial.failed_pages, 2);
     assert!(!partial.truncated);
 
     // Tight byte ceiling sets `truncated = true` instead of silently losing text.
+    let mut requested = Vec::new();
     let truncated = copy::copy_in_portions(&req, false, 64, |chunk, emit| {
-        for &p in chunk {
+        for p in chunk {
+            requested.push(p);
             emit(p, Ok(format!("Page {p} body text")));
         }
-    });
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(requested, [2, 3, 4, 5]);
     assert!(truncated.truncated);
     assert!(truncated.text.len() <= 64);
+}
+
+#[test]
+fn copy_full_buffer_never_pulls_another_page() {
+    for (pages, cap, first, last, expected, shortened) in [
+        (3, 5, None, None, 3, false),     // The final byte fits.
+        (80, 127, None, None, 64, true),  // The next portion starts full.
+        (80, 3, None, None, 2, true),     // Inside one portion.
+        (3, 1, Some("X"), None, 0, true), // The resident first page fills it.
+        (2, 1, None, Some(""), 1, false), // An empty resident tail still fits.
+        (2, 1, None, Some("Y"), 1, true), // A nonempty resident tail does not.
+        (2, 3, Some("X"), Some("Y"), 0, false),
+    ] {
+        let request = copy::CopyRequest {
+            first_page: 1,
+            first_offset: 0,
+            last_page: pages,
+            last_offset: None,
+            first_text: first.map(str::to_owned),
+            last_text: last.map(str::to_owned),
+        };
+        let mut requests = 0;
+        let result = copy::copy_in_portions(&request, false, cap, |pages, emit| {
+            for page in pages {
+                requests += 1;
+                emit(page, Ok("X".into()));
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(requests, expected);
+        assert_eq!(result.text.len(), cap);
+        assert_eq!(result.truncated, shortened);
+    }
 }
 
 #[test]
@@ -2011,9 +2052,11 @@ fn paragraph_copy_across_unloaded_pages_follows_the_selected_text() {
     };
     let copy = |middle: &str, collapse| {
         copy::copy_in_portions(&request, collapse, 100, |pages, emit| {
-            assert_eq!(pages, [2]);
+            assert_eq!(pages.collect::<Vec<_>>(), [2]);
             emit(2, Ok(middle.into()));
+            Ok(())
         })
+        .unwrap()
         .text
     };
     for (middle, expected) in [

@@ -8,7 +8,7 @@ use super::{Inventory, text_query};
 use crate::{application::grant::Grant, engine::Reply, session::Session};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{cell::Cell, path::Path, time::Duration};
 
 /// Maximum number of pages requested per portion during multi-page Copy.
 pub(crate) const COPY_PORTION_PAGES: usize = 64;
@@ -182,9 +182,12 @@ pub(crate) fn copy_in_portions<F>(
     collapse_paragraphs: bool,
     max_bytes: usize,
     mut read_portion: F,
-) -> CopyOutcome
+) -> Result<CopyOutcome, String>
 where
-    F: FnMut(&[usize], &mut dyn FnMut(usize, Result<String, String>)),
+    F: FnMut(
+        &mut dyn Iterator<Item = usize>,
+        &mut dyn FnMut(usize, Result<String, String>),
+    ) -> Result<(), String>,
 {
     let mut output = String::new();
     let mut paragraph_break = false;
@@ -193,12 +196,12 @@ where
     let mut truncated = false;
 
     if request.first_page == 0 || request.first_page > request.last_page {
-        return CopyOutcome {
+        return Ok(CopyOutcome {
             text: output,
             copied_pages,
             failed_pages,
             truncated,
-        };
+        });
     }
 
     let mut page = request.first_page;
@@ -237,30 +240,27 @@ where
             }
         }
 
-        if !truncated && !to_read.is_empty() {
-            read_portion(&to_read, &mut |_p, result| {
-                if truncated {
-                    return;
-                }
-                match result {
-                    Ok(text) => {
-                        if append_page_text(
-                            &mut output,
-                            &text,
-                            collapse_paragraphs,
-                            max_bytes,
-                            &mut paragraph_break,
-                        ) {
-                            copied_pages += 1;
-                        } else {
-                            truncated = true;
-                        }
-                    }
-                    Err(_) => {
-                        failed_pages += 1;
+        if !truncated && let Some(&last_read) = to_read.last() {
+            let full = Cell::new(output.len() == max_bytes);
+            let mut pending = to_read.into_iter().take_while(|_| !full.get());
+            read_portion(&mut pending, &mut |p, result| match result {
+                Ok(text) => {
+                    if append_page_text(
+                        &mut output,
+                        &text,
+                        collapse_paragraphs,
+                        max_bytes,
+                        &mut paragraph_break,
+                    ) {
+                        copied_pages += 1;
+                        full.set(output.len() == max_bytes && p != last_read);
+                    } else {
+                        full.set(true);
                     }
                 }
-            });
+                Err(_) => failed_pages += 1,
+            })?;
+            truncated = full.get();
         }
 
         // Handle a trailing preloaded last_page after reading preceding pages in the portion.
@@ -285,12 +285,12 @@ where
         page = end.saturating_add(1);
     }
 
-    CopyOutcome {
+    Ok(CopyOutcome {
         text: output,
         copied_pages,
         failed_pages,
         truncated,
-    }
+    })
 }
 
 fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
@@ -299,11 +299,15 @@ fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
     loop {
         match session.next(OPEN_TIMEOUT) {
             Some(Ok(Reply::Opened)) => return Ok(session),
-            Some(Ok(_)) => continue,
-            Some(Err(error)) => {
+            Some(Ok(Reply::Failed {
+                generation: None,
+                error,
+            }))
+            | Some(Err(error)) => {
                 let _ = session.close();
                 return Err(error.to_string());
             }
+            Some(Ok(_)) => continue,
             None => {
                 let _ = session.close();
                 return Err("Timed out opening document for Copy".to_owned());
@@ -313,6 +317,7 @@ fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
 }
 
 enum PageReadError {
+    Changed(String),
     Page(String),
     Transport(String),
 }
@@ -334,6 +339,16 @@ fn read_one_page_text(
                 data,
                 ..
             })) if got == generation => break data,
+            Some(Ok(Reply::Failed {
+                generation: Some(got),
+                error,
+            })) if got == generation => {
+                return Err(if error.code == "stale-revision" {
+                    PageReadError::Changed(error.to_string())
+                } else {
+                    PageReadError::Page(error.to_string())
+                });
+            }
             Some(Ok(_)) => continue,
             Some(Err(error)) => return Err(PageReadError::Transport(error.to_string())),
             None => {
@@ -372,7 +387,7 @@ pub(crate) fn copy_pdf_file(
     let mut session = Some(open_copy_session(&grant.path, &revision)?);
     let mut generation = 1u64;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
-        for &page in chunk {
+        for page in chunk {
             let start_offset = if page == request.first_page {
                 request.first_offset
             } else {
@@ -391,8 +406,10 @@ pub(crate) fn copy_pdf_file(
             };
             match read_one_page_text(active, req_gen, page, start_offset, end_offset) {
                 Ok(text) => emit(page, Ok(text)),
+                Err(PageReadError::Changed(error)) => return Err(error),
                 Err(PageReadError::Page(error)) => emit(page, Err(error)),
                 Err(PageReadError::Transport(error)) => {
+                    grant.recheck().map_err(|error| error.message)?;
                     if let Ok(reopened) = open_copy_session(&grant.path, &revision)
                         && let Some(old) = session.replace(reopened)
                     {
@@ -402,10 +419,15 @@ pub(crate) fn copy_pdf_file(
                 }
             }
         }
+        Ok(())
     });
     if let Some(active) = session.take() {
         let _ = active.close();
     }
     grant.recheck().map_err(|error| error.message)?;
-    Ok(outcome)
+    outcome
 }
+
+#[cfg(all(test, unix))]
+#[path = "copy_process_tests.rs"]
+mod process_tests;

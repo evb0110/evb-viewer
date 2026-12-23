@@ -4875,7 +4875,16 @@ impl WorkspaceWindow {
                     .size_full()
                     .child(bounds)
                     .child(first)
-                    .child(ui::Sash::placeholder(sash_axis))
+                    .child({
+                        // The same whole device pixels `split_lengths` leaves free.
+                        let gap = window.pixel_snap(px(ui::Sash::GAP));
+                        let placeholder = ui::Sash::placeholder(sash_axis);
+                        if horizontal {
+                            placeholder.w(gap)
+                        } else {
+                            placeholder.h(gap)
+                        }
+                    })
                     .child(second)
                     .child(divider)
                     .into_any_element()

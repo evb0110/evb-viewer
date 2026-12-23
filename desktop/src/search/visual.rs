@@ -365,6 +365,7 @@ mod tests {
             revision: "placed-test".into(),
             scratch,
             engine,
+            next_output: std::sync::atomic::AtomicU64::new(0),
         };
         for (query, spelling) in [
             ("שלום", "שָׁלוֹם"),
