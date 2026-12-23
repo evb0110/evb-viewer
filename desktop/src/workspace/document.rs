@@ -394,6 +394,13 @@ impl SharedDocument {
         cx.notify();
     }
 
+    /// Advances the document's byte generation and drops any queued scan run whose admitted basis
+    /// is now stale so its working read lease is released immediately.
+    pub(super) fn advance_generation(&mut self) {
+        self.generation += 1;
+        self.scan.expire_queued_run(self.generation);
+    }
+
     /// Replaces the history after a change made in one view; every view projects it.
     pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
         // Editing waits while a page operation runs; its result replaces the live state.
@@ -410,7 +417,7 @@ impl SharedDocument {
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
         if self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes()) {
             self.working = edits.working().map(std::sync::Arc::new);
-            self.generation += 1;
+            self.advance_generation();
             self.moved(edits.moved(), edits.moved_checkpoint());
         }
         self.edits = Some(edits);
@@ -700,7 +707,7 @@ impl SharedDocument {
             }
         }
         if changed_bytes {
-            self.generation += 1;
+            self.advance_generation();
         }
         self.drafts.stored = None;
         self.persist_drafts(cx);

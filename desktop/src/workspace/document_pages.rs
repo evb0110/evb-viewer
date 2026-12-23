@@ -60,7 +60,7 @@ impl SharedDocument {
     /// `finish_pages` and `set_edits` record one.
     #[cfg(test)]
     pub fn commit_moved(&mut self, map: PageMap, cx: &mut Context<Self>) {
-        self.generation += 1;
+        self.advance_generation();
         self.moved(Some(Arc::new(map)), None);
         cx.notify();
     }
@@ -162,9 +162,9 @@ impl SharedDocument {
             Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
         ) {
             self.working = edits.working().map(Arc::new);
-            self.generation += 1;
             let moved = edits.moved();
             let checkpoint = edits.moved_checkpoint();
+            self.advance_generation();
             self.moved(moved, checkpoint);
         }
         session::log(
