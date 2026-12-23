@@ -363,6 +363,125 @@ fn the_header_check_follows_validate_traineddata_file() {
     assert!(!check(&traineddata(0)[..900]), "too small");
 }
 
+#[test]
+fn cancel_retry_never_joins_aborted_download_preserves_siblings_and_serializes_publish() {
+    // 1. Last leave must serialize with join under the registry lock so an aborted task
+    //    is never visible as joinable in `inner.tasks`.
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(21);
+    let server = serve(200, vec![Reply::Slow(body.clone()), Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let task1 = store.join("eng");
+    {
+        let inner = store.shared.lock();
+        let store_bg = store.clone();
+        let task1_bg = task1.clone();
+        let leaver = thread::spawn(move || store_bg.shared.leave("eng", &task1_bg));
+        // Give the leaver thread time to run: before the fix it latches `abort = true`
+        // while `task1` is still registered in `inner.tasks`.
+        thread::sleep(Duration::from_millis(40));
+        let still_registered = inner
+            .tasks
+            .get("eng")
+            .is_some_and(|current| Arc::ptr_eq(current, &task1));
+        let abort_latched = lock(&task1).abort.load(Ordering::SeqCst);
+        assert!(
+            !(still_registered && abort_latched),
+            "last leave must not latch abort while task is still joinable in registry"
+        );
+        drop(inner);
+        leaver.join().unwrap();
+    }
+    // A fresh caller immediately after leave must start a new download and succeed.
+    assert_eq!(ensure(&store, "eng").0, Ok(()));
+    assert_eq!(fs::read(store.path("eng")).unwrap(), body);
+
+    // 2. Surviving sibling completes undisturbed when another waiter cancels.
+    let dir2 = tempfile::tempdir().unwrap();
+    let body2 = traineddata(22);
+    let server2 = serve(200, vec![Reply::Slow(body2.clone())]);
+    let store2 = models(dir2.path(), &server2.url, &body2);
+    let cancel_a = Cancel::default();
+    let stopper_a = cancel_a.clone();
+    let store2_a = store2.clone();
+    let t_a = thread::spawn(move || {
+        store2_a.ensure(&["eng"], &cancel_a, &mut |p| {
+            if p.received > 0 {
+                stopper_a.cancel();
+            }
+        })
+    });
+    let store2_b = store2.clone();
+    let t_b = thread::spawn(move || ensure(&store2_b, "eng").0);
+    assert!(t_a.join().unwrap().unwrap_err().cancelled());
+    assert_eq!(t_b.join().unwrap(), Ok(()));
+    assert_eq!(fs::read(store2.path("eng")).unwrap(), body2);
+    assert_eq!(server2.gets.load(Ordering::SeqCst), 1);
+
+    // 3. Permit is held until old worker cleanup finishes (concurrency = 1):
+    //    cancel first download and retry immediately; max active permits never exceeds 1.
+    let dir3 = tempfile::tempdir().unwrap();
+    let body3 = traineddata(23);
+    let server3 = serve(
+        200,
+        vec![Reply::Slow(body3.clone()), Reply::Body(body3.clone())],
+    );
+    let pin3 = Pin {
+        url: server3.url.clone(),
+        sha256: digest(&body3),
+        bytes: body3.len() as u64,
+    };
+    let store3 = Models::with(
+        dir3.path().to_owned(),
+        Box::new(move |code| registry::model(code).map(|_| pin3.clone())),
+        fast(),
+        1,
+    );
+    let cancel3 = Cancel::default();
+    let stopper3 = cancel3.clone();
+    let res3 = store3.ensure(&["eng"], &cancel3, &mut |p| {
+        if p.received > 0 {
+            stopper3.cancel();
+        }
+    });
+    assert!(res3.unwrap_err().cancelled());
+    // Retry immediately while old worker may still be winding down.
+    let retry_store = store3.clone();
+    let retry = thread::spawn(move || ensure(&retry_store, "eng").0);
+    while !retry.is_finished() {
+        assert!(
+            store3.shared.lock().active <= 1,
+            "active downloads must never exceed concurrency=1"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(retry.join().unwrap(), Ok(()));
+    assert_eq!(fs::read(store3.path("eng")).unwrap(), body3);
+    assert!(leftovers(dir3.path()).is_empty());
+
+    // 4. Overlapping publication to the same installed model stays serialized and valid.
+    let dir4 = tempfile::tempdir().unwrap();
+    let body4 = traineddata(24);
+    let server4 = serve(200, vec![Reply::Body(body4.clone())]);
+    let store4 = models(dir4.path(), &server4.url, &body4);
+    let pin4 = (store4.shared.pin)("eng").unwrap();
+    let publishers: Vec<_> = (0..4)
+        .map(|_| {
+            let shared = store4.shared.clone();
+            let pin = pin4.clone();
+            thread::spawn(move || {
+                let abort = AtomicBool::new(false);
+                shared.attempt("eng", &pin, &abort, &mut |_| {})
+            })
+        })
+        .collect();
+    for handle in publishers {
+        assert_eq!(handle.join().unwrap(), Ok(()));
+    }
+    assert_eq!(fs::read(store4.path("eng")).unwrap(), body4);
+    assert!(leftovers(dir4.path()).is_empty());
+}
+
 /// The real pins against evb-ocr-models: `cargo test -- --ignored pinned_models`.
 #[test]
 #[ignore = "downloads from the network"]
