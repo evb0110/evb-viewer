@@ -766,6 +766,7 @@ pub struct Viewer {
     log: Option<Rc<crate::workspace::session::Trace>>,
     last_input: Instant,
     rested: bool,
+    rested_unavailable: bool,
     painted_frames: u64,
     next_document: u64,
     script: std::collections::VecDeque<Step>,
@@ -952,6 +953,7 @@ impl Viewer {
             log,
             last_input: Instant::now(),
             rested: false,
+            rested_unavailable: false,
             painted_frames: 0,
             next_document: 0,
             script: options.script.iter().copied().collect(),
@@ -1156,6 +1158,17 @@ impl Viewer {
             && now.saturating_duration_since(self.last_input) > Duration::from_secs(4)
     }
 
+    pub(crate) fn has_rested_document(&self) -> bool {
+        let Some(document) = &self.document else {
+            return false;
+        };
+        self.rested
+            && !self.rested_unavailable
+            && !document.source.unavailable(self.page)
+            && !document.tiles.has_refusal_for_page(self.page as u32)
+            && self.health.problem.is_none()
+    }
+
     #[cfg(test)]
     pub(crate) fn rested_for_test(&self) -> bool {
         self.rested
@@ -1164,6 +1177,9 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn set_rested_for_test(&mut self, rested: bool) {
         self.rested = rested;
+        if !rested {
+            self.rested_unavailable = false;
+        }
     }
 
     #[cfg(test)]
@@ -4160,6 +4176,11 @@ impl Viewer {
             return;
         }
         if refused || document.source.unavailable(self.page) {
+            if matches!(self.status, Status::Presenting) {
+                self.status = Status::Open;
+                return;
+            }
+            self.rested_unavailable = true;
             self.rested = true;
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
@@ -4189,8 +4210,10 @@ impl Viewer {
             self.status = Status::Open;
             return;
         }
+        self.rested_unavailable = false;
         self.rested = true;
         crate::application::update::page_ready(cx);
+        cx.defer(crate::default_app::document_rested);
         if self.can_schedule_preview_warm() {
             self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }
@@ -8174,6 +8197,92 @@ mod tests {
             assert_eq!(
                 open_shell.shell_labels.first().map(|(_, l)| l.as_ref()),
                 Some("1")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn refused_first_page_ends_opening_shows_error_card_and_blocks_default_app_offer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.status = Status::Presenting;
+            viewer.rested = false;
+            viewer.sync_loading_delays(cx);
+            viewer
+                .opening_delay
+                .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+            assert!(viewer.opening_indicator_shown(cx));
+
+            let initial = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(initial.refused.is_empty());
+            let first_key = viewer.planned.first().cloned().expect("planned first tile");
+            viewer
+                .document
+                .as_mut()
+                .expect("document")
+                .tiles
+                .refuse(first_key);
+
+            // First paint with the refused page shows the error card and ends Presenting.
+            let frame1 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                frame1.refused.len(),
+                1,
+                "error card must be placed for page 1"
+            );
+            viewer.painted(Vec::new(), !frame1.refused.is_empty(), window, cx);
+            assert!(
+                matches!(viewer.status, Status::Open),
+                "refused first page must leave Status::Presenting"
+            );
+
+            // Next render dismisses the opening indicator while keeping the error card.
+            viewer.sync_loading_delays(cx);
+            assert!(
+                !viewer.opening_indicator_shown(cx),
+                "opening indicator must not remain over a refused page error card"
+            );
+            let frame2 = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(frame2.refused.len(), 1, "error card must remain visible");
+            viewer.painted(Vec::new(), !frame2.refused.is_empty(), window, cx);
+            assert!(viewer.rested);
+            assert!(
+                !viewer.has_rested_document(),
+                "default-app offer must not treat a refused page as a shown document"
+            );
+
+            // An unavailable DjVu page likewise ends Status::Presenting and keeps has_rested_document false.
+            let (mut djvu, _) = Djvu::new(crate::engine::DjvuDocument {
+                epoch: 0,
+                doc_type: "bundled".into(),
+                pages: vec![
+                    None,
+                    Some(crate::engine::DjvuPageSize {
+                        width: 1000,
+                        height: 1400,
+                        dpi: 300,
+                        rotation: 0,
+                    }),
+                ],
+                page_count: 2,
+            })
+            .expect("djvu with unavailable page 1");
+            djvu.refuse(1);
+            viewer.document.as_mut().expect("document").source = Source::Djvu(djvu);
+            viewer.status = Status::Presenting;
+            viewer.rested = false;
+            viewer.rested_unavailable = false;
+            viewer.painted(Vec::new(), false, window, cx);
+            assert!(matches!(viewer.status, Status::Open));
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.opening_indicator_shown(cx));
+            viewer.painted(Vec::new(), false, window, cx);
+            assert!(viewer.rested);
+            assert!(
+                !viewer.has_rested_document(),
+                "default-app offer must not treat an unavailable page as a shown document"
             );
         });
     }

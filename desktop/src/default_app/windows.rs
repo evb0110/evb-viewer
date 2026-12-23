@@ -1,0 +1,254 @@
+//! Windows default-app queries via `AssocQueryStringW` and opening Windows Default Apps settings.
+
+use super::{MakeDefaultOutcome, Status};
+use std::{
+    env,
+    path::Path,
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_SUCCESS, S_FALSE, S_OK},
+    System::{
+        Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ,
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+        },
+    },
+    UI::{
+        Shell::{ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW, ShellExecuteW},
+        WindowsAndMessaging::SW_SHOWNORMAL,
+    },
+};
+
+const REGISTERED_APP_NAME: &str = "EVB Viewer Next";
+const REGISTERED_APPLICATIONS_KEY: &str = r"Software\RegisteredApplications";
+const PDF_OPEN_COMMAND_KEY: &str = r"Software\Classes\EVBViewerNext.pdf\shell\open\command";
+const SETTINGS_URI: &str = "ms-settings:defaultapps?registeredAppUser=EVB%20Viewer%20Next";
+const FILE_TYPES: &[(&str, &str)] = &[
+    (".pdf", "EVBViewerNext.pdf"),
+    (".djvu", "EVBViewerNext.djvu"),
+];
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn from_wide(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+fn read_reg_string(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
+    let subkey_w = wide(subkey);
+    let mut hkey: HKEY = null_mut();
+    // SAFETY: `subkey_w` is NUL-terminated; `hkey` is closed before returning.
+    let opened = unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if opened != ERROR_SUCCESS {
+        return None;
+    }
+    let name_w = value_name.map(wide);
+    let name_ptr = name_w.as_ref().map_or(null(), |w| w.as_ptr());
+    let mut reg_type: u32 = 0;
+    let mut bytes: u32 = 0;
+    // SAFETY: Query required byte size first with null data buffer.
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_ptr,
+            null(),
+            &mut reg_type,
+            null_mut(),
+            &mut bytes,
+        )
+    };
+    if status != ERROR_SUCCESS || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) || bytes < 2 {
+        unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    let mut read_bytes = (buf.len() * 2) as u32;
+    // SAFETY: `buf` holds at least `read_bytes` bytes; `hkey` is closed right after.
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name_ptr,
+            null(),
+            &mut reg_type,
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut read_bytes,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let used_units = (read_bytes as usize / 2).min(buf.len());
+    Some(from_wide(&buf[..used_units]))
+}
+
+fn parse_command_executable(command: &str) -> Option<&str> {
+    let trimmed = command.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let exe = &rest[..end];
+        (!exe.is_empty()).then_some(exe)
+    } else {
+        let exe = trimmed.split_whitespace().next()?;
+        (!exe.is_empty()).then_some(exe)
+    }
+}
+
+fn normalize_windows_path(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = resolved.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw).replace('/', "\\");
+    stripped.to_ascii_lowercase()
+}
+
+fn windows_paths_equal(a: &Path, b: &Path) -> bool {
+    normalize_windows_path(a) == normalize_windows_path(b)
+}
+
+fn is_installed_next_exe(current_exe: &Path) -> bool {
+    let has_registered_app = read_reg_string(
+        HKEY_CURRENT_USER,
+        REGISTERED_APPLICATIONS_KEY,
+        Some(REGISTERED_APP_NAME),
+    )
+    .or_else(|| {
+        read_reg_string(
+            HKEY_LOCAL_MACHINE,
+            REGISTERED_APPLICATIONS_KEY,
+            Some(REGISTERED_APP_NAME),
+        )
+    })
+    .is_some();
+    if !has_registered_app {
+        return false;
+    }
+    let command = read_reg_string(HKEY_CURRENT_USER, PDF_OPEN_COMMAND_KEY, None)
+        .or_else(|| read_reg_string(HKEY_LOCAL_MACHINE, PDF_OPEN_COMMAND_KEY, None));
+    let Some(command) = command else {
+        return false;
+    };
+    let Some(exe) = parse_command_executable(&command) else {
+        return false;
+    };
+    windows_paths_equal(Path::new(exe), current_exe)
+}
+
+fn assoc_query_string(assoc_str: ASSOCSTR, ext: &str) -> Option<String> {
+    let ext_w = wide(ext);
+    let mut len: u32 = 0;
+    // SAFETY: Sizing query with null output buffer and NUL-terminated extension.
+    let hr =
+        unsafe { AssocQueryStringW(0, assoc_str, ext_w.as_ptr(), null(), null_mut(), &mut len) };
+    if (hr != S_OK && hr != S_FALSE) || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` has capacity `len` UTF-16 code units.
+    let hr = unsafe {
+        AssocQueryStringW(
+            0,
+            assoc_str,
+            ext_w.as_ptr(),
+            null(),
+            buf.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if hr != S_OK {
+        return None;
+    }
+    let text = from_wide(&buf);
+    (!text.is_empty()).then_some(text)
+}
+
+pub(super) fn status() -> Status {
+    let Ok(current_exe) = env::current_exe() else {
+        return Status::Unknown;
+    };
+    if !is_installed_next_exe(&current_exe) {
+        return Status::Unknown;
+    }
+    for &(ext, expected_progid) in FILE_TYPES {
+        let progid_matches = assoc_query_string(ASSOCSTR_PROGID, ext)
+            .is_some_and(|progid| progid.eq_ignore_ascii_case(expected_progid));
+        let exe_matches = assoc_query_string(ASSOCSTR_EXECUTABLE, ext)
+            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), &current_exe));
+        if !progid_matches && !exe_matches {
+            return Status::NotDefault;
+        }
+    }
+    Status::Default
+}
+
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: Balanced with the successful `CoInitializeEx` on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+pub(super) fn make_default() -> Result<MakeDefaultOutcome, String> {
+    let Ok(current_exe) = env::current_exe() else {
+        return Err("cannot determine current executable".to_owned());
+    };
+    if !is_installed_next_exe(&current_exe) {
+        return Err("EVB Viewer Next is not registered in Windows Default Apps".to_owned());
+    }
+    // SAFETY: Initializing STA COM on this worker thread for the Shell protocol handler.
+    let com_hr = unsafe {
+        CoInitializeEx(
+            null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let _com = ComGuard(com_hr >= 0);
+
+    let verb = wide("open");
+    let uri = wide(SETTINGS_URI);
+    // SAFETY: Both strings are NUL-terminated and live through the ShellExecuteW call.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            uri.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code <= 32 {
+        return Err(format!(
+            "ShellExecuteW could not open Windows Default Apps (code {code})"
+        ));
+    }
+    Ok(MakeDefaultOutcome::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_quoted_and_unquoted_windows_open_commands() {
+        assert_eq!(
+            parse_command_executable(
+                r#""C:\Users\evb\AppData\Local\Programs\EVB Viewer Next\evb-viewer-next.exe" "%1""#
+            ),
+            Some(r"C:\Users\evb\AppData\Local\Programs\EVB Viewer Next\evb-viewer-next.exe")
+        );
+        assert_eq!(
+            parse_command_executable(r"C:\work\evb-viewer-next.exe %1"),
+            Some(r"C:\work\evb-viewer-next.exe")
+        );
+    }
+}

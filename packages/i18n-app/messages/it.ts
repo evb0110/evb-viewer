@@ -1523,9 +1523,11 @@ export default {
         defaultViewer: {
             title: 'Visualizzatore predefinito',
             message: 'Vuoi impostare EVB Viewer come applicazione predefinita per i file PDF e DjVu?',
+            messageNext: 'Vuoi impostare EVB Viewer Next come applicazione predefinita per i file PDF e DjVu?',
             setDefault: 'Imposta',
             notNow: 'Non ora',
             dontAskAgain: 'Non chiedere più',
+            setFailed: 'Impossibile impostare EVB Viewer Next come app predefinita.',
             instructionsTitle: 'Come impostare come predefinito',
             instructionsMac:
                 '1. Fare clic destro su un file PDF nel Finder\n2. Selezionare "Ottieni informazioni"\n3. In "Apri con", selezionare EVB Viewer\n4. Fare clic su "Modifica tutti"\n\nRipetere per i file .djvu se necessario.',
@@ -2199,6 +2201,9 @@ export default {
         themeDark: 'Scuro',
         language: 'Lingua',
         systemTitleBar: 'Usa la barra del titolo di sistema per le nuove finestre',
+        defaultViewer: 'App predefinita',
+        defaultViewerDescription: 'Apri i file PDF e DjVu in EVB Viewer Next per impostazione predefinita.',
+        defaultViewerAlreadyDefault: 'EVB Viewer Next è la tua app predefinita per PDF e DjVu.',
         uiScale: 'Dimensione dell’interfaccia',
         uiScaleDescription: 'Auto si adatta sui display Windows con scala superiore al 100%. Scegli un preset per sovrascrivere.',
         uiScaleAuto: 'Auto',

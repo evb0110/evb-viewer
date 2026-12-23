@@ -639,6 +639,7 @@ pub fn run(
             session::set_stable_import(import_outcome, cx);
         }
         shutdown::install(cx);
+        crate::default_app::install(!diagnostic, cx);
         // The first use sweeps what a session that crashed left in job scratch.
         if !diagnostic {
             cx.background_executor()

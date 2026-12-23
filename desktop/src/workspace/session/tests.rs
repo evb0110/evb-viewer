@@ -6438,6 +6438,163 @@ fn stable_import_empty_summary_shows_no_toast(cx: &mut gpui::TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = dir.path().join("sample.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(dir.path())));
+        cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
+        // Simulate 2nd interactive start and NotDefault status.
+        Settings::set_preference(
+            crate::shell::settings::PreferenceEdit::DefaultViewerPrompt(
+                crate::shell::settings::DefaultViewerPromptState {
+                    starts: 2,
+                    dismissals: 0,
+                    last_dismissed_at_ms: None,
+                },
+            ),
+            cx,
+        );
+        crate::default_app::install_for_test(true, crate::default_app::Status::NotDefault, cx);
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    // No open rested document yet -> offer must not show.
+    cx.update(crate::default_app::maybe_show_offer);
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(!toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID));
+    });
+
+    // Open a document while another notice is showing -> offer must stay blocked even after rest.
+    let _keep = cx.read(|cx| {
+        cx.global::<Session>().readers.inert_pdf_pages(
+            pdf.clone(),
+            vec![crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            }],
+        )
+    });
+    let opened = crate::viewport::Opened::open(
+        pdf,
+        None,
+        cx.read(|cx| cx.global::<Session>().readers.clone()),
+        None,
+    )
+    .expect("open inert pdf");
+    cx.update(|cx| {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_error_notice("another notice".into(), None, cx);
+        });
+        present(opened, false, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let viewer = handle
+            .read(cx)
+            .unwrap()
+            .agent_tabs()
+            .1
+            .into_iter()
+            .find(|(_, _, _, v)| v.read(cx).shared().is_some())
+            .expect("opened document tab")
+            .3
+            .clone();
+        viewer.update(cx, |v, _| v.set_rested_for_test(true));
+        crate::default_app::maybe_show_offer(cx);
+    });
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(
+            !toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID),
+            "another notice must block the default-app offer toast"
+        );
+    });
+
+    // Clear the blocking notice -> offer toast appears with EVB Viewer Next wording and buttons.
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            toasts.update(cx, |host, cx| {
+                host.dismiss_all(window, cx);
+            });
+        })
+        .unwrap();
+    let (dismiss_x, dont_ask) = cx.update(|cx| {
+        assert_eq!(
+            default_app_offer_target(cx).map(|(_, rested, blocker)| (rested, blocker)),
+            Some((true, false)),
+            "expected rested document and no blockers"
+        );
+        crate::default_app::maybe_show_offer(cx);
+        let toasts = handle.read(cx).unwrap().toasts();
+        let host = toasts.read(cx);
+        let item = host
+            .item_for_test(crate::default_app::OFFER_TOAST_ID)
+            .expect("default-app offer toast must appear");
+        assert!(
+            item.description
+                .as_deref()
+                .is_some_and(|d| d.contains("EVB Viewer Next")),
+            "toast description must name EVB Viewer Next: {:?}",
+            item.description
+        );
+        assert_eq!(item.actions.len(), 2);
+        assert_eq!(item.actions[0].label.as_ref(), "Set as Default");
+        assert!(item.actions[0].is_primary());
+        assert_eq!(item.actions[1].label.as_ref(), "Don't Ask Again");
+        assert!(!item.actions[1].is_primary());
+        (
+            item.on_dismiss.clone().expect("X callback"),
+            item.actions[1].on_click.clone(),
+        )
+    });
+
+    // Simulate X (Not Now): records dismissal count + timestamp, does NOT suppress yet.
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            dismiss_x(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let active = &cx.global::<Settings>().active;
+        assert!(!active.suppress_default_viewer_prompt);
+        assert_eq!(active.default_viewer_prompt.dismissals, 1);
+        assert!(active.default_viewer_prompt.last_dismissed_at_ms.is_some());
+    });
+
+    // Simulate clicking "Don't Ask Again": sets suppressDefaultViewerPrompt = true.
+    handle
+        .window()
+        .update(cx, |_, window, cx| {
+            dont_ask(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let active = &cx.global::<Settings>().active;
+        assert!(active.suppress_default_viewer_prompt);
+        let toasts = handle.read(cx).unwrap().toasts();
+        assert!(!toasts.read(cx).contains(crate::default_app::OFFER_TOAST_ID));
+    });
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side

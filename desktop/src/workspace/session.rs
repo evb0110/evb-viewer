@@ -748,6 +748,33 @@ pub fn show_about(cx: &mut App) {
     });
 }
 
+/// Returns the target workspace window and its `(has_rested_document, has_other_notice_or_dialog)`
+/// state for evaluating the default-app offer toast.
+pub(crate) fn default_app_offer_target(cx: &mut App) -> Option<(WorkspaceHandle, bool, bool)> {
+    if !cx.has_global::<Session>() {
+        return None;
+    }
+    let handle = front(cx).or_else(|| workspaces(cx).into_iter().next())?;
+    let (has_rested, has_blocker) = handle
+        .update(cx, |workspace, window, cx| {
+            workspace.default_app_offer_readiness(window, cx)
+        })
+        .ok()?;
+    Some((handle, has_rested, has_blocker))
+}
+
+/// Removes any open default-app offer toast from all workspace windows without triggering X.
+pub(crate) fn remove_default_app_offer(cx: &mut App) {
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.remove_default_app_offer(cx);
+        });
+    }
+}
+
 fn target_window(
     target: Option<&crate::application::OpenTarget>,
     cx: &App,
