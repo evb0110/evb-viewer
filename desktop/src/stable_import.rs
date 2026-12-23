@@ -1200,18 +1200,21 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
     };
 
     let next_path = scan::preferences::path(next_dir);
-    let mut next_value = match read_next_json(&next_path) {
-        ReadNextJson::Missing => json!({
-            "schemaVersion": 2,
-            "settings": {},
-            "documentOverrides": {},
-        }),
+    let (mut next_value, was_pre_ink) = match read_next_json(&next_path) {
+        ReadNextJson::Missing => (
+            json!({
+                "schemaVersion": 2,
+                "settings": {},
+                "documentOverrides": {},
+            }),
+            false,
+        ),
         ReadNextJson::Ok(value) => {
             let schema = value.get("schemaVersion").and_then(Value::as_u64);
             if !matches!(schema, Some(1 | 2)) {
                 return StepResult::Done { copied: false };
             }
-            value
+            (value, schema == Some(1))
         }
         ReadNextJson::Corrupt => return StepResult::Done { copied: false },
         ReadNextJson::IoError => return StepResult::Retry { copied: false },
@@ -1224,6 +1227,9 @@ fn import_scan_cleanup(stable_dir: &Path, next_dir: &Path) -> StepResult {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    if was_pre_ink {
+        scan::preferences::migrate_pre_ink_settings(&mut next_settings);
+    }
 
     let mut changed = false;
     for (key, value) in stable_settings {
@@ -2663,5 +2669,128 @@ mod tests {
         let loaded = Settings::load(Some(&next_supported));
         assert!(quarantined_files(&next_supported).is_empty());
         assert!(loaded.active.dark);
+    }
+
+    #[test]
+    fn importing_scan_binarization_preserves_legacy_alignment_and_explicit_v2_choices() {
+        use crate::scan::settings::{Alignment, Binarization};
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // Donor 1: Stable with Wolf binarization (default alignment).
+        let stable_wolf = dir.path().join("stable-wolf");
+        fs::create_dir_all(&stable_wolf).unwrap();
+        write_json(
+            &scan::preferences::path(&stable_wolf),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "binarization": "wolf" },
+                "documentOverrides": {},
+            }),
+        );
+
+        // 1. Next v1 with legacy top-center (which means Ink) + unrelated field:
+        //    importing Wolf upgrades schema to 2 while keeping decoded alignment as Ink.
+        let next_v1_top = dir.path().join("next-v1-top");
+        fs::create_dir_all(&next_v1_top).unwrap();
+        write_json(
+            &scan::preferences::path(&next_v1_top),
+            &json!({
+                "schemaVersion": 1,
+                "settings": { "pageAlignment": "top-center", "thickness": 2 },
+                "documentOverrides": {},
+            }),
+        );
+        let outcome = run_sync(&stable_wolf, &next_v1_top);
+        assert_eq!(outcome.copied, vec![Part::ScanCleanup]);
+        let decoded = scan::preferences::load(&next_v1_top, 1.0)
+            .unwrap()
+            .preferences;
+        assert_eq!(decoded.binarization, Binarization::Wolf);
+        assert_eq!(
+            decoded.page_alignment,
+            Alignment::Ink,
+            "v1 legacy top-center must remain Ink after v1->v2 import write"
+        );
+        assert_eq!(decoded.thickness, 2);
+
+        // 2. Next v1 with ABSENT pageAlignment + Stable v2 donor with explicit TopCenter:
+        //    absent alignment stays absent before merge so donor TopCenter is imported.
+        let stable_top = dir.path().join("stable-v2-top");
+        fs::create_dir_all(&stable_top).unwrap();
+        write_json(
+            &scan::preferences::path(&stable_top),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "pageAlignment": "top-center" },
+                "documentOverrides": {},
+            }),
+        );
+        let next_v1_absent = dir.path().join("next-v1-absent");
+        fs::create_dir_all(&next_v1_absent).unwrap();
+        write_json(
+            &scan::preferences::path(&next_v1_absent),
+            &json!({
+                "schemaVersion": 1,
+                "settings": { "thickness": 1 },
+                "documentOverrides": {},
+            }),
+        );
+        let outcome = run_sync(&stable_top, &next_v1_absent);
+        assert_eq!(outcome.copied, vec![Part::ScanCleanup]);
+        let decoded = scan::preferences::load(&next_v1_absent, 1.0)
+            .unwrap()
+            .preferences;
+        assert_eq!(
+            decoded.page_alignment,
+            Alignment::TopCenter,
+            "v1 file with absent pageAlignment must accept donor's explicit TopCenter"
+        );
+        assert_eq!(decoded.thickness, 1);
+
+        // 3. Next v2 with explicit TopCenter + Stable Wolf: keeps TopCenter and copies Wolf.
+        let next_v2_top = dir.path().join("next-v2-top");
+        fs::create_dir_all(&next_v2_top).unwrap();
+        write_json(
+            &scan::preferences::path(&next_v2_top),
+            &json!({
+                "schemaVersion": 2,
+                "settings": { "pageAlignment": "top-center" },
+                "documentOverrides": {},
+            }),
+        );
+        let outcome = run_sync(&stable_wolf, &next_v2_top);
+        assert_eq!(outcome.copied, vec![Part::ScanCleanup]);
+        let decoded = scan::preferences::load(&next_v2_top, 1.0)
+            .unwrap()
+            .preferences;
+        assert_eq!(decoded.binarization, Binarization::Wolf);
+        assert_eq!(decoded.page_alignment, Alignment::TopCenter);
+
+        // 4. No-copy control: Next v1 already sets binarization -> file bytes stay untouched.
+        let next_v1_nocopy = dir.path().join("next-v1-nocopy");
+        fs::create_dir_all(&next_v1_nocopy).unwrap();
+        let nocopy_bytes =
+            b"{\"schemaVersion\":1,\"settings\":{\"pageAlignment\":\"top-center\",\"binarization\":\"sauvola\"}}\n";
+        fs::write(scan::preferences::path(&next_v1_nocopy), nocopy_bytes).unwrap();
+        let outcome = run_sync(&stable_wolf, &next_v1_nocopy);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(scan::preferences::path(&next_v1_nocopy)).unwrap(),
+            nocopy_bytes,
+            "no-copy import must leave v1 scan preferences bytes untouched"
+        );
+
+        // 5. Refused schema (v99): untouched.
+        let next_v99 = dir.path().join("next-scan-v99");
+        fs::create_dir_all(&next_v99).unwrap();
+        let v99_bytes = b"{\"schemaVersion\":99,\"settings\":{}}\n";
+        fs::write(scan::preferences::path(&next_v99), v99_bytes).unwrap();
+        let outcome = run_sync(&stable_wolf, &next_v99);
+        assert!(outcome.copied.is_empty());
+        assert_eq!(
+            fs::read(scan::preferences::path(&next_v99)).unwrap(),
+            v99_bytes
+        );
     }
 }
