@@ -206,6 +206,8 @@ struct Rig {
 
 impl Rig {
     fn new(root: PathBuf, cx: &mut TestAppContext) -> Self {
+        // A test reader sends no tiles, and a slow machine takes long for a change.
+        crate::viewport::NO_LOADING_INDICATORS.set(true);
         cx.update(|cx| {
             let options = session::tests::test_session(cx);
             cx.set_global(gpui::DebugBelow);
@@ -260,11 +262,6 @@ impl Rig {
 
     fn settle(&mut self) -> Frame {
         self.view.run_until_parked();
-        self.with(|w, _, cx| {
-            for viewer in w.tabs.values() {
-                viewer.update(cx, |viewer, _| viewer.delay_opening_notice_for_test());
-            }
-        });
         let mut last = Frame::default();
         for _ in 0..6 {
             let handle = self.handle;
@@ -421,6 +418,7 @@ impl Rig {
     }
 
     fn finish(self) {
+        crate::viewport::NO_LOADING_INDICATORS.set(false);
         std::fs::remove_dir_all(&self.root).unwrap();
         assert!(
             self.wrong.is_empty(),

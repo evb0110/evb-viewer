@@ -361,6 +361,12 @@ enum Source {
 /// finishing within 300 ms never flash a loading indicator.
 pub(crate) const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
 
+#[cfg(test)]
+thread_local! {
+    /// Set by a test whose readers send no tiles, so that a slow machine shows no indicator.
+    pub(crate) static NO_LOADING_INDICATORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Default)]
 pub(crate) struct DelayedLoading {
     since: Option<Instant>,
@@ -378,7 +384,7 @@ impl DelayedLoading {
             return false;
         }
         let since = *self.since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= LOADING_REVEAL_DELAY {
+        if self.is_shown() {
             self._timer = None;
             return true;
         }
@@ -393,6 +399,10 @@ impl DelayedLoading {
     }
 
     pub(crate) fn is_shown(&self) -> bool {
+        #[cfg(test)]
+        if NO_LOADING_INDICATORS.get() {
+            return false;
+        }
         self.since
             .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
     }
@@ -5053,13 +5063,6 @@ impl Viewer {
         document.pages = pages;
         document.pages_generation += 1;
         cx.notify();
-    }
-
-    /// A test reader sends no tiles. Starts the wait for the notice that the document is opening
-    /// again, so it does not come up in the middle of a test.
-    #[cfg(test)]
-    pub(crate) fn delay_opening_notice_for_test(&mut self) {
-        self.opening_delay.clear();
     }
 
     #[cfg(test)]
