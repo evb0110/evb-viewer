@@ -546,6 +546,7 @@ impl Viewer {
         if self.combine_busy() {
             return;
         }
+        self.close_menu(window, cx);
         self.controls.dialog = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
