@@ -93,10 +93,9 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            // The content witness can settle a metadata change only for the original input.
-            // A candidate started on a different named file is not covered by that witness.
-            if (engine::file_revision(&destination)? != *read
-                && (read != revision || self.document.changed_since_crash))
+            // OCR can reopen this mutable path between preflight, recognition and writing.
+            // Equal destination bytes at adoption do not establish what the engine read.
+            if engine::file_revision(&destination)? != *read
                 || self.document.destination(document)?.is_none()
             {
                 return Err(changed());

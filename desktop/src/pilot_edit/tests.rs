@@ -1724,8 +1724,12 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
 }
 
 #[test]
-fn ocr_p10_timestamp_only_changes_keep_the_result_but_new_bytes_do_not() {
-    for (changed, should_apply) in [(false, true), (true, false)] {
+fn ocr_p10_mutable_source_requires_unchanged_revision() {
+    for (changed, touched, should_apply) in [
+        (false, false, true),
+        (false, true, false),
+        (true, true, false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source.pdf");
         std::fs::write(&path, ORIGINAL).unwrap();
@@ -1739,11 +1743,13 @@ fn ocr_p10_timestamp_only_changes_keep_the_result_but_new_bytes_do_not() {
         if changed {
             std::fs::write(&path, b"%PDF-1.4\n% new page\n").unwrap();
         }
-        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_modified(
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400_000),
-        )
-        .unwrap();
+        if touched {
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400_000),
+            )
+            .unwrap();
+        }
         let candidate = dir.path().join("candidate.pdf");
         std::fs::write(&candidate, ORIGINAL).unwrap();
         let result = edits.adopt_ocr(
@@ -1756,11 +1762,14 @@ fn ocr_p10_timestamp_only_changes_keep_the_result_but_new_bytes_do_not() {
         assert_eq!(
             result.is_ok(),
             should_apply,
-            "candidate adoption on changed bytes={changed}: {result:?}"
+            "candidate adoption on mutable source changed={changed}, touched={touched}: {result:?}"
         );
-        if let Ok(adopted) = result {
-            edits.ocr_adopted(adopted);
-            assert!(edits.dirty());
+        match result {
+            Ok(adopted) => {
+                edits.ocr_adopted(adopted);
+                assert!(edits.dirty());
+            }
+            Err(error) => assert_eq!(error.code, "revision"),
         }
     }
 }
@@ -1809,4 +1818,44 @@ fn ocr_p10_review_recovered_no_copy_doc_rejects_second_external_change() {
             "recovered OCR source changed after start = {overwrite}: {got:?}"
         );
     }
+}
+
+#[test]
+fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("document.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&path).unwrap();
+    let edits = PilotEdit::new(
+        path.clone(),
+        Some(Store::open(&dir.path().join("store")).unwrap()),
+    );
+    edits.remember_content(u64::MAX);
+    let basis = edits.ocr_basis().unwrap();
+    // Another program rewrites the open PDF between preflight and recognition.
+    let replacement = b"%PDF-1.7\n% another edition\n%%EOF\n";
+    std::fs::write(&path, replacement).unwrap();
+    let candidate = dir.path().join("candidate.pdf");
+    std::fs::copy(&basis.input, &candidate).unwrap();
+    assert_eq!(std::fs::read(&candidate).unwrap(), replacement);
+    // Validation later sees the restored source with the same original bytes but a new file revision.
+    std::fs::write(&path, ORIGINAL).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400_000))
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+    assert_ne!(engine::file_revision(&path).unwrap(), revision);
+    let outcome = edits.adopt_ocr(
+        &basis,
+        &revision,
+        &candidate,
+        &NoteDrafts::default(),
+        &|| false,
+    );
+    assert_eq!(outcome.unwrap_err().code, "revision");
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+    assert!(edits.working().is_none());
 }
