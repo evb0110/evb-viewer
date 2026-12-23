@@ -8241,3 +8241,68 @@ fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_kee
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("quit-busy-doc-ops");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("busy.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1);
+
+    // 1. Text Review Apply (`correcting`) blocks Quit.
+    cx.update(|cx| shared.update(cx, |doc, _| doc.correcting = true));
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1, "correcting must block Quit");
+    assert!(!cx.read(is_quitting));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.correcting = false));
+
+    // 2. Page operation (`paging`) blocks Quit.
+    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = true));
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1, "paging must block Quit");
+    assert!(!cx.read(is_quitting));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = false));
+
+    // 3. OCR adoption (`ocr.applying()`) blocks Quit.
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = crate::ocr::session::Status::Applying;
+        });
+    });
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1, "OCR adoption must block Quit");
+    assert!(!cx.read(is_quitting));
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = crate::ocr::session::Status::Idle;
+        });
+    });
+
+    // 4. Positive control: once idle, Quit closes the window cleanly.
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+
+    std::fs::remove_dir_all(root).unwrap();
+}
