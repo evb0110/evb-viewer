@@ -769,7 +769,6 @@ pub struct Viewer {
     search_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
-    review_loading: DelayedLoading,
     scan_loading: DelayedLoading,
     /// The complete frame on screen, kept for the next page turn or zoom.
     last_complete_frame: Option<HeldFrame>,
@@ -931,7 +930,6 @@ impl Viewer {
             search_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
-            review_loading: DelayedLoading::default(),
             scan_loading: DelayedLoading::default(),
             last_complete_frame: None,
             page_turn_hold: None,

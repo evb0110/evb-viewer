@@ -8,6 +8,7 @@ pub mod color_picker;
 pub mod dialog;
 pub mod disclosure;
 pub mod icon_button;
+pub mod kept;
 pub mod markdown;
 pub mod menu;
 pub mod motion;
@@ -43,6 +44,8 @@ pub use gpui_component::{
 };
 #[allow(unused_imports)]
 pub use icon_button::IconButton;
+#[allow(unused_imports)]
+pub use kept::Kept;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{
     Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem,
