@@ -459,13 +459,14 @@ describe('Android SAF publication', () => {
             });
             expect(savedEvents).toEqual([{ name: 'report.pdf', location: 'downloads' }]);
 
-            // Second save updates the same URI in place with baseline witness guard.
+            // Second save writes a new pending row, replaces the old row, and teaches the caller the new URI.
+            const uri2 = 'content://media/external_primary/downloads/78';
             const v2 = new TextEncoder().encode('%PDF-1.7-second-edit');
             await file.truncate(0);
             await file.writeAt(0, v2);
             const w2 = await file.witness(v2.length);
-            shell.beginDocument.mockResolvedValueOnce({ id: 'tx-2', uri });
-            shell.finishDocument.mockResolvedValueOnce({ ok: true, savedUri: uri, savedName: 'report.pdf' });
+            shell.beginDocument.mockResolvedValueOnce({ id: 'tx-2', uri: uri2 });
+            shell.finishDocument.mockResolvedValueOnce({ ok: true, savedUri: uri2, savedName: 'report.pdf' });
             const stage2 = vi.fn().mockResolvedValue(undefined);
             const second = await androidSafPublication.publish(
                 androidDownloadsDestination(uri),
@@ -476,8 +477,9 @@ describe('Android SAF publication', () => {
             expect(second).toEqual({
                 status: 'published',
                 witness: w2,
-                destination: androidDownloadsDestination(uri),
+                destination: androidDownloadsDestination(uri2),
             });
+            expect(stage2).toHaveBeenCalledExactlyOnceWith(w2, androidDownloadsDestination(uri2));
             expect(shell.beginDocument).toHaveBeenLastCalledWith({
                 name: 'document.pdf',
                 mime: 'application/pdf',
@@ -492,7 +494,7 @@ describe('Android SAF publication', () => {
             shell.beginDocument.mockResolvedValueOnce({ id: '', conflict: true });
             const stage3 = vi.fn().mockResolvedValue(undefined);
             const third = await androidSafPublication.publish(
-                androidDownloadsDestination(uri),
+                androidDownloadsDestination(uri2),
                 { file, path: 'doc', length: v2.length },
                 w2,
                 stage3,
@@ -502,9 +504,9 @@ describe('Android SAF publication', () => {
 
             // Witness checks delegate to statDocument.
             shell.statDocument.mockResolvedValueOnce({ exists: true, witness: w2, name: 'report.pdf' });
-            expect(await androidSafPublication.witness(androidDownloadsDestination(uri))).toBe(w2);
+            expect(await androidSafPublication.witness(androidDownloadsDestination(uri2))).toBe(w2);
             shell.statDocument.mockResolvedValueOnce({ exists: false });
-            expect(await androidSafPublication.witness(androidDownloadsDestination(uri))).toBeNull();
+            expect(await androidSafPublication.witness(androidDownloadsDestination(uri2))).toBeNull();
         } finally {
             stop();
         }

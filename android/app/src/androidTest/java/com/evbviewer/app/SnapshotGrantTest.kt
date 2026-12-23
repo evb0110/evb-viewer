@@ -191,7 +191,7 @@ class SnapshotGrantTest {
         val v2 = Base64.encodeToString(v2Bytes, Base64.NO_WRAP)
         val v3Bytes = pdfBytes()
         val v3 = Base64.encodeToString(v3Bytes, Base64.NO_WRAP)
-        var createdUri: android.net.Uri? = null
+        val createdUris = mutableListOf<android.net.Uri>()
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 await("workspace") {
@@ -224,15 +224,40 @@ class SnapshotGrantTest {
                             }
                             const first = await write('$v1');
                             const stat1 = await shell.statDocument({ uri: first.savedUri });
+                            // Aborted midstream repeat Save must leave the old PDF completely intact.
+                            const partialBytes = Uint8Array.from(atob('$v2'), c => c.charCodeAt(0));
+                            const aborted = await shell.beginDocument({
+                                purpose: 'save-downloads',
+                                name: 'document.pdf',
+                                mime: 'application/pdf',
+                                size: partialBytes.length,
+                                targetUri: first.savedUri,
+                                expectedWitness: stat1.witness,
+                            });
+                            const half = partialBytes.subarray(0, Math.floor(partialBytes.length / 2));
+                            const halfKey = aborted.id + ':0';
+                            const halfHeader = new TextEncoder().encode(halfKey + '\n');
+                            const halfAck = new Promise(resolve =>
+                                EvbDocumentOutput.addEventListener('message', e => resolve(e.data), { once: true }));
+                            EvbDocumentOutput.postMessage(new Uint8Array([...halfHeader, ...half]).buffer);
+                            if (await halfAck !== halfKey) return JSON.stringify({ error: 'half-ack' });
+                            const pendingStatWhileWriting = await shell.statDocument({ uri: aborted.uri });
+                            await shell.finishDocument({ id: aborted.id, abort: true });
+                            const statAfterAbort = await shell.statDocument({ uri: first.savedUri });
+
                             const second = await write('$v2', { targetUri: first.savedUri, expectedWitness: stat1.witness });
+                            const oldGone2 = !(await shell.statDocument({ uri: first.savedUri })).exists;
                             const stat2 = await shell.statDocument({ uri: second.savedUri });
                             const third = await write('$v3', { targetUri: second.savedUri, expectedWitness: stat2.witness });
+                            const oldGone3 = !(await shell.statDocument({ uri: second.savedUri })).exists;
                             const stat3 = await shell.statDocument({ uri: third.savedUri });
                             const conflict = await write('$v1', { targetUri: third.savedUri, expectedWitness: stat2.witness });
                             return JSON.stringify({
-                                uri: first.savedUri,
-                                sameUri2: second.savedUri === first.savedUri,
-                                sameUri3: third.savedUri === first.savedUri,
+                                uris: [first.savedUri, second.savedUri, third.savedUri],
+                                replacedUri2: second.savedUri !== first.savedUri && oldGone2,
+                                replacedUri3: third.savedUri !== second.savedUri && oldGone3,
+                                pendingHidden: pendingStatWhileWriting.exists === false,
+                                intactAfterAbort: statAfterAbort.exists === true && statAfterAbort.witness === stat1.witness,
                                 name1: first.savedName,
                                 name2: second.savedName,
                                 name3: third.savedName,
@@ -251,9 +276,14 @@ class SnapshotGrantTest {
                     raw != null && raw != "null"
                 }
                 val parsed = org.json.JSONObject(org.json.JSONTokener(raw).nextValue().toString())
-                createdUri = android.net.Uri.parse(parsed.getString("uri"))
-                assertEquals(true, parsed.getBoolean("sameUri2"))
-                assertEquals(true, parsed.getBoolean("sameUri3"))
+                val uris = parsed.getJSONArray("uris")
+                for (index in 0 until uris.length()) {
+                    createdUris.add(android.net.Uri.parse(uris.getString(index)))
+                }
+                assertEquals(true, parsed.getBoolean("pendingHidden"))
+                assertEquals(true, parsed.getBoolean("intactAfterAbort"))
+                assertEquals(true, parsed.getBoolean("replacedUri2"))
+                assertEquals(true, parsed.getBoolean("replacedUri3"))
                 assertEquals(name, parsed.getString("name1"))
                 assertEquals(name, parsed.getString("name2"))
                 assertEquals(name, parsed.getString("name3"))
@@ -262,7 +292,7 @@ class SnapshotGrantTest {
                 assertEquals(true, parsed.getBoolean("conflict"))
             }
         } finally {
-            createdUri?.let { resolver.delete(it, null, null) }
+            createdUris.forEach { runCatching { resolver.delete(it, null, null) } }
         }
     }
 }

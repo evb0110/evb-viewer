@@ -2,9 +2,12 @@ package com.evbviewer.app.documents
 
 import android.content.ClipData
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.print.PrintManager
@@ -25,6 +28,7 @@ import com.getcapacitor.PluginCall
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -76,6 +80,105 @@ internal data class OutputSpec(
     }
 }
 
+internal interface DownloadsOutputHandle {
+    val output: OutputStream
+    fun finishWrite(expectedSize: Long)
+    fun closeQuietly()
+}
+
+internal interface DownloadsMediaStore {
+    fun openPublishedInput(uri: String): InputStream?
+    fun openPendingInput(uri: String): InputStream?
+    fun displayName(uri: String): String?
+    fun createPending(name: String, mime: String): Pair<String, DownloadsOutputHandle>
+    fun publishPending(uri: String)
+    fun rename(uri: String, displayName: String)
+    fun delete(uri: String)
+}
+
+internal sealed class BeginDownloadsResult {
+    data object Conflict : BeginDownloadsResult()
+    data class Started(val uri: String, val pending: PendingDownload) : BeginDownloadsResult()
+}
+
+internal class PendingDownload(
+    val uri: String,
+    val replaceUri: String?,
+    val replaceExpectedWitness: String?,
+    val targetName: String,
+    val size: Long,
+    val handle: DownloadsOutputHandle,
+    private val deletePending: (String) -> Unit,
+) {
+    val writer = DocumentWriter(handle.output, size)
+    var published: Boolean = false
+
+    fun abort() {
+        handle.closeQuietly()
+        if (!published) {
+            runCatching { deletePending(uri) }
+        }
+    }
+}
+
+internal class DownloadsPublication(private val store: DownloadsMediaStore) {
+    fun begin(
+        name: String,
+        mime: String,
+        size: Long,
+        targetUri: String?,
+        expectedWitness: String?,
+    ): BeginDownloadsResult {
+        var replaceUri: String? = null
+        var replaceExpectedWitness: String? = null
+        var targetName = name
+        if (targetUri != null) {
+            val existingWitness = runCatching { store.openPublishedInput(targetUri)?.use(::contentWitnessV2) }.getOrNull()
+            if (existingWitness != null) {
+                if (expectedWitness != null && existingWitness != expectedWitness) {
+                    return BeginDownloadsResult.Conflict
+                }
+                replaceUri = targetUri
+                replaceExpectedWitness = expectedWitness ?: existingWitness
+                targetName = store.displayName(targetUri) ?: name
+            }
+        }
+        val (created, handle) = store.createPending(targetName, mime)
+        return BeginDownloadsResult.Started(
+            created,
+            PendingDownload(created, replaceUri, replaceExpectedWitness, targetName, size, handle, store::delete),
+        )
+    }
+
+    fun finish(pending: PendingDownload): Pair<String, String> {
+        pending.handle.finishWrite(pending.size)
+        requireNotNull(store.openPendingInput(pending.uri)).use(pending.writer::verify)
+        val replaceUri = pending.replaceUri
+        if (replaceUri != null) {
+            val currentWitness = runCatching { store.openPublishedInput(replaceUri)?.use(::contentWitnessV2) }.getOrNull()
+            check(
+                currentWitness == null ||
+                    pending.replaceExpectedWitness == null ||
+                    currentWitness == pending.replaceExpectedWitness,
+            )
+        }
+        // Publish the verified new row before deleting the old one so Downloads holds a
+        // complete PDF at every moment, even if the process is killed between steps.
+        store.publishPending(pending.uri)
+        pending.published = true
+        if (replaceUri != null) {
+            runCatching { store.delete(replaceUri) }
+            runCatching { store.rename(pending.uri, pending.targetName) }
+        }
+        return pending.uri to (store.displayName(pending.uri) ?: pending.targetName)
+    }
+
+    fun stat(uri: String): Pair<String, String?>? {
+        val witness = runCatching { store.openPublishedInput(uri)?.use(::contentWitnessV2) }.getOrNull() ?: return null
+        return witness to store.displayName(uri)
+    }
+}
+
 internal class DocumentOutputs(
     private val activity: ComponentActivity,
     private val webView: WebView,
@@ -87,17 +190,15 @@ internal class DocumentOutputs(
         val uri: Uri?,
         val file: File?,
         val output: OutputStream,
-        val fd: ParcelFileDescriptor? = null,
-        val isPendingCreate: Boolean = false,
-        private val deletePending: ((Uri) -> Unit)? = null,
+        val download: PendingDownload? = null,
     ) {
-        val writer = DocumentWriter(output, spec.size)
+        val writer = download?.writer ?: DocumentWriter(output, spec.size)
         fun abort() {
-            runCatching { output.close() }
-            runCatching { fd?.close() }
-            if (isPendingCreate) {
-                uri?.let { pendingUri -> runCatching { deletePending?.invoke(pendingUri) } }
+            if (download != null) {
+                download.abort()
+                return
             }
+            runCatching { output.close() }
             file?.delete()
             file?.parentFile?.delete()
         }
@@ -108,6 +209,89 @@ internal class DocumentOutputs(
     private val supported = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
 
+    private val downloads = DownloadsPublication(object : DownloadsMediaStore {
+        private val resolver get() = activity.contentResolver
+        private val collection get() = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+        private fun isPending(uri: Uri): Boolean = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { cursor ->
+                cursor.moveToFirst() && !cursor.isNull(0) && cursor.getInt(0) != 0
+            } ?: false
+        }.getOrDefault(false)
+
+        override fun openPublishedInput(uri: String): InputStream? {
+            val parsed = Uri.parse(uri)
+            if (isPending(parsed)) return null
+            return try {
+                resolver.openInputStream(parsed)
+            } catch (_: FileNotFoundException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+
+        override fun openPendingInput(uri: String): InputStream? = resolver.openInputStream(Uri.parse(uri))
+
+        override fun displayName(uri: String): String? = queryDisplayName(Uri.parse(uri))
+
+        override fun createPending(name: String, mime: String): Pair<String, DownloadsOutputHandle> {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$EVB_DOWNLOADS_SUBDIR")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val created = requireNotNull(resolver.insert(collection, values))
+            val pfd = try {
+                requireNotNull(resolver.openFileDescriptor(created, "rw"))
+            } catch (error: Exception) {
+                runCatching { resolver.delete(created, null, null) }
+                throw error
+            }
+            val output = ParcelFileDescriptor.AutoCloseOutputStream(pfd)
+            val handle = object : DownloadsOutputHandle {
+                override val output: OutputStream = output
+                override fun finishWrite(expectedSize: Long) {
+                    output.flush()
+                    output.channel.truncate(expectedSize)
+                    runCatching { pfd.fileDescriptor.sync() }
+                    output.close()
+                }
+                override fun closeQuietly() {
+                    runCatching { output.close() }
+                    runCatching { pfd.close() }
+                }
+            }
+            return created.toString() to handle
+        }
+
+        override fun publishPending(uri: String) {
+            val updated = resolver.update(
+                Uri.parse(uri),
+                ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                null,
+                null,
+            )
+            check(updated > 0)
+        }
+
+        override fun rename(uri: String, displayName: String) {
+            resolver.update(
+                Uri.parse(uri),
+                ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, displayName) },
+                null,
+                null,
+            )
+        }
+
+        override fun delete(uri: String) {
+            resolver.delete(Uri.parse(uri), null, null)
+        }
+    })
+
     init {
         worker.execute {
             val roots = listOf("document-shares", "document-print", "engine-inputs").map { File(activity.cacheDir, it) }
@@ -115,6 +299,7 @@ internal class DocumentOutputs(
                 root.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
                     ?.forEach { it.deleteRecursively() }
             }
+            cleanupOrphanedPendingDownloads()
         }
         if (supported) {
             WebViewCompat.addWebMessageListener(webView, "EvbDocumentOutput", setOf("https://localhost")) { _, message, _, main, reply ->
@@ -139,6 +324,43 @@ internal class DocumentOutputs(
         }
     }
 
+    private fun cleanupOrphanedPendingDownloads() {
+        runCatching {
+            val base = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val expectedPath = "${Environment.DIRECTORY_DOWNLOADS}/$EVB_DOWNLOADS_SUBDIR"
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+                MediaStore.MediaColumns.RELATIVE_PATH,
+            )
+            val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val queryArgs = Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+                }
+                activity.contentResolver.query(base, projection, queryArgs, null)
+            } else {
+                @Suppress("DEPRECATION")
+                activity.contentResolver.query(
+                    MediaStore.setIncludePending(base),
+                    projection,
+                    "${MediaStore.MediaColumns.IS_PENDING} = 1",
+                    null,
+                    null,
+                )
+            }
+            cursor?.use { rows ->
+                while (rows.moveToNext()) {
+                    val id = rows.getLong(0)
+                    val owner = rows.getString(1)
+                    val relative = rows.getString(2)?.trimEnd('/')
+                    if (owner == activity.packageName && relative.equals(expectedPath, ignoreCase = true)) {
+                        runCatching { activity.contentResolver.delete(ContentUris.withAppendedId(base, id), null, null) }
+                    }
+                }
+            }
+        }
+    }
+
     private fun queryDisplayName(uri: Uri): String? = runCatching {
         activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) safeName(cursor.getString(0)) else null
@@ -146,76 +368,22 @@ internal class DocumentOutputs(
     }.getOrNull()
 
     private fun beginDownloads(call: PluginCall, spec: OutputSpec) {
-        val resolver = activity.contentResolver
-        val id = UUID.randomUUID().toString()
-        val existing = spec.targetUri
-        if (existing != null) {
-            val existingWitness = try {
-                resolver.openInputStream(existing)?.use(::contentWitnessV2)
-            } catch (_: FileNotFoundException) {
-                null
-            } catch (_: SecurityException) {
-                null
-            } catch (_: IllegalArgumentException) {
-                null
+        when (val result = downloads.begin(spec.name, spec.mime, spec.size, spec.targetUri?.toString(), spec.expectedWitness)) {
+            BeginDownloadsResult.Conflict -> {
+                call.resolve(JSObject().apply {
+                    put("id", "")
+                    put("conflict", true)
+                })
             }
-            if (existingWitness != null) {
-                if (spec.expectedWitness != null && existingWitness != spec.expectedWitness) {
-                    call.resolve(JSObject().apply {
-                        put("id", "")
-                        put("conflict", true)
-                    })
-                    return
-                }
-                val pfd = try {
-                    resolver.openFileDescriptor(existing, "rw")
-                } catch (_: FileNotFoundException) {
-                    null
-                } catch (_: SecurityException) {
-                    null
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
-                if (pfd != null) {
-                    val output = ParcelFileDescriptor.AutoCloseOutputStream(pfd)
-                    output.channel.position(0)
-                    transfers[id] = Transfer(spec, existing, null, output, fd = pfd, isPendingCreate = false)
-                    call.resolve(JSObject().apply {
-                        put("id", id)
-                        put("uri", existing.toString())
-                    })
-                    return
-                }
+            is BeginDownloadsResult.Started -> {
+                val id = UUID.randomUUID().toString()
+                transfers[id] = Transfer(spec, Uri.parse(result.uri), null, result.pending.handle.output, download = result.pending)
+                call.resolve(JSObject().apply {
+                    put("id", id)
+                    put("uri", result.uri)
+                })
             }
         }
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, spec.name)
-            put(MediaStore.MediaColumns.MIME_TYPE, spec.mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$EVB_DOWNLOADS_SUBDIR")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val created = requireNotNull(resolver.insert(collection, values))
-        val pfd = try {
-            requireNotNull(resolver.openFileDescriptor(created, "rw"))
-        } catch (error: Exception) {
-            runCatching { resolver.delete(created, null, null) }
-            throw error
-        }
-        val output = ParcelFileDescriptor.AutoCloseOutputStream(pfd)
-        transfers[id] = Transfer(
-            spec,
-            created,
-            null,
-            output,
-            fd = pfd,
-            isPendingCreate = true,
-            deletePending = { resolver.delete(it, null, null) },
-        )
-        call.resolve(JSObject().apply {
-            put("id", id)
-            put("uri", created.toString())
-        })
     }
 
     fun begin(call: PluginCall, spec: OutputSpec, uri: Uri?) {
@@ -259,23 +427,16 @@ internal class DocumentOutputs(
             try {
                 val uri = Uri.parse(requireNotNull(call.getString("uri")))
                 require(isOwnedMediaStoreDownloadsUri(uri))
-                val witness = try {
-                    activity.contentResolver.openInputStream(uri)?.use(::contentWitnessV2)
-                } catch (_: FileNotFoundException) {
-                    null
-                } catch (_: SecurityException) {
-                    null
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
-                if (witness == null) {
+                val stat = downloads.stat(uri.toString())
+                if (stat == null) {
                     call.resolve(JSObject().apply { put("exists", false) })
                     return@execute
                 }
+                val (witness, name) = stat
                 val result = JSObject().apply {
                     put("exists", true)
                     put("witness", witness)
-                    queryDisplayName(uri)?.let { put("name", it) }
+                    name?.let { put("name", it) }
                 }
                 call.resolve(result)
             } catch (_: Exception) {
@@ -295,23 +456,20 @@ internal class DocumentOutputs(
             }
             try {
                 requireNotNull(transfer)
+                if (transfer.download != null) {
+                    val (savedUri, savedName) = downloads.finish(transfer.download)
+                    call.resolve(JSObject().apply {
+                        put("ok", true)
+                        put("savedUri", savedUri)
+                        put("savedName", savedName)
+                    })
+                    return@execute
+                }
                 transfer.output.flush()
                 if (transfer.spec.purpose == "engine") (transfer.output as FileOutputStream).fd.sync()
-                if (transfer.spec.purpose == "save-downloads") {
-                    (transfer.output as? FileOutputStream)?.channel?.truncate(transfer.spec.size)
-                    runCatching { transfer.fd?.fileDescriptor?.sync() }
-                }
                 transfer.output.close()
                 val input = transfer.uri?.let { activity.contentResolver.openInputStream(it) } ?: transfer.file?.inputStream()
                 requireNotNull(input).use(transfer.writer::verify)
-                if (transfer.isPendingCreate && transfer.uri != null) {
-                    activity.contentResolver.update(
-                        transfer.uri,
-                        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
-                        null,
-                        null,
-                    )
-                }
                 val result = JSObject().apply { put("ok", true) }
                 if (transfer.spec.purpose == "ocr-model") {
                     val file = requireNotNull(transfer.file)
@@ -325,10 +483,7 @@ internal class DocumentOutputs(
                     call.resolve(result)
                     return@execute
                 }
-                if (transfer.spec.purpose == "save-downloads" && transfer.uri != null) {
-                    result.put("savedUri", transfer.uri.toString())
-                    result.put("savedName", queryDisplayName(transfer.uri) ?: transfer.spec.name)
-                } else if (transfer.uri != null && transfer.spec.mime == "application/pdf" && call.getBoolean("returnFile") == true) {
+                if (transfer.uri != null && transfer.spec.mime == "application/pdf" && call.getBoolean("returnFile") == true) {
                     // Only issue a receipt after byte-for-byte verification. Missing provider
                     // metadata must not turn a completed copy into a failed (and retried) save.
                     sources.receipt(transfer.uri, transfer.spec)?.let { result.put("file", it) }
