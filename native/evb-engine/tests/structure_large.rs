@@ -303,8 +303,8 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         guarded.bytes_read.load(Ordering::Relaxed)
     );
 
-    // 2. Prove mutating eager structure ops and lossy optimize reject oversize BEFORE reading any bytes,
-    //    and file-backed lossless/optimize rewrites reject oversize single streams without touching the sparse hole.
+    // 2. Prove remaining eager structure ops and rasterizing lossy optimize reject oversize BEFORE reading any bytes,
+    //    and file-backed streaming ops reject oversize single streams without touching the sparse hole.
     let zero_read_host = GuardedSparseHost {
         path: pdf_path.clone(),
         total_len: layout.total_len,
@@ -313,16 +313,8 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         bytes_read: AtomicU64::new(0),
         forbid_all_reads: true,
     };
-    for op in [
-        Operation::Rewrite,
-        Operation::ConformanceRepair,
-        Operation::Rotate {
-            rotations: vec![evb_pdf_page_ops::structure::Rotation {
-                degrees: 90,
-                range: "1".into(),
-            }],
-        },
-    ] {
+    {
+        let op = Operation::ConformanceRepair;
         let source = (
             evb_pdf_page_ops::job_source(&zero_read_host, 0),
             layout.total_len,
@@ -334,6 +326,13 @@ fn sparse_over_2gib_single_stream_structure_and_too_large_gates() {
         assert_eq!(native.code, NativeErrorCode::TooLarge, "{op:?}");
     }
     for op in [
+        Operation::Rewrite,
+        Operation::Rotate {
+            rotations: vec![evb_pdf_page_ops::structure::Rotation {
+                degrees: 90,
+                range: "1".into(),
+            }],
+        },
         Operation::LosslessRewrite,
         Operation::OptimizeRewrite { recompress: true },
     ] {

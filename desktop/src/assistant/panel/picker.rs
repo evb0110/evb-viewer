@@ -1168,7 +1168,7 @@ fn render_picker_content(
             theme.border
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.focus(&search_focus_click, cx);
+            crate::ui::focus_on_press(&search_focus_click, window, cx);
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let mods = &event.keystroke.modifiers;

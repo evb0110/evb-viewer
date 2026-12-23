@@ -11,7 +11,7 @@ import { parse } from 'yaml';
 import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos-dmgs.mjs';
 import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
-import { linuxFloor, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
+import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
@@ -58,7 +58,6 @@ test('Next stays isolated by default for all five targets', () => {
         assert.equal(next.expected.macTeam, null);
         assert.equal(next.expected.windowsPublisher, null);
         assert.equal(updateMetadata(next, ''), undefined);
-        assert.equal(macBundleInfo(next, shipping).CFBundleDocumentTypes, undefined);
     }
 });
 
@@ -81,9 +80,25 @@ test('Next releases keep a separate install, updater and profile on every target
     assert.equal(info.CFBundleVersion, version);
     assert.equal(info.CFBundleExecutable, 'evb-viewer-next');
     assert.equal(info.LSMinimumSystemVersion, '14.0');
-    assert.equal(info.CFBundleDocumentTypes, undefined);
-    assert.equal(info.UTImportedTypeDeclarations, undefined);
     assert.equal(info.LSUIElement, undefined);
+});
+
+test('Next can open every Stable file type and never claims to be its default', () => {
+    const extensions = shipping.fileAssociations.map(({ ext }) => ext);
+    const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
+    assert.deepEqual(
+        info.CFBundleDocumentTypes.flatMap((type) => type.CFBundleTypeExtensions),
+        extensions,
+    );
+    assert.ok(info.CFBundleDocumentTypes.every((type) => type.LSHandlerRank === 'Alternate'));
+    assert.equal(info.UTImportedTypeDeclarations[0].UTTypeIdentifier, 'com.lizardtech.djvu');
+    assert.deepEqual(linuxMimeTypes(shipping), ['application/pdf', 'image/vnd.djvu', 'image/jp2', 'image/vnd.djvu+multipage']);
+    const installer = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    assert.deepEqual(
+        [...installer.matchAll(/^ {2}!insertmacro evbNextType \$\{ACTION\} (\w+) /gmu)].map(([, ext]) => ext),
+        extensions,
+    );
+    assert.doesNotMatch(installer, /WriteRegStr HKCU "Software\\Classes\\\.\$\{EXT\}"/u);
 });
 
 test('Next uses the Stable Finder layout with its own artwork at both display scales', async () => {

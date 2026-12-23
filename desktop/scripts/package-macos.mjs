@@ -53,6 +53,17 @@ export function macBundleInfo(plan, shipping) {
         CFBundleVersion: plan.version,
         LSMinimumSystemVersion: shipping.mac.minimumSystemVersion,
         NSHighResolutionCapable: true,
+        // Finder offers Next under Open With. Alternate never takes the default
+        // from an installed Stable, Preview or another viewer.
+        CFBundleDocumentTypes: shipping.fileAssociations.map(({ ext, role }) => ({
+            CFBundleTypeName: ext,
+            CFBundleTypeExtensions: [ext],
+            CFBundleTypeRole: role,
+            CFBundleTypeIconFile: 'icon.icns',
+            LSHandlerRank: 'Alternate',
+        })),
+        // Without Stable's DjVu type no app can become the DjVu default.
+        UTImportedTypeDeclarations: shipping.mac.extendInfo.UTImportedTypeDeclarations,
     };
 }
 

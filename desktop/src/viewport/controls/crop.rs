@@ -982,8 +982,7 @@ impl Viewer {
                                 .line_height(relative(tokens::LINE_HEIGHT_SM))
                                 .text_color(theme.text)
                                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                    window.prevent_default();
-                                    window.focus(&focus_handle, cx);
+                                    ui::focus_on_press(&focus_handle, window, cx);
                                 })
                                 .child(label.clone()),
                         )

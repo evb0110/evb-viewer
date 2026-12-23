@@ -9,9 +9,11 @@ mod djvu;
 use crate::{djvu_read::DjvuReadTask, Result};
 use evb_native_support::{NativeError, NativeErrorCode, NativeErrorEnvelope};
 use evb_pdf_page_ops::{
-    release_held_tile_pictures, release_prepared_tile_pages, FileOperation, FileReport,
-    FileRequest, FileRequestIo, FileRequestRunner,
+    evb_read_viewer_data, evb_read_viewer_slice_with_prefix, release_held_tile_pictures,
+    release_prepared_tile_pages, FileOperation, FileReport, FileRequest, FileRequestIo,
+    FileRequestRunner,
 };
+use evb_pdf_reader::pdf_source::{viewer::ViewerSourceSession, ByteSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
 use sha2::{Digest, Sha256};
@@ -195,10 +197,42 @@ fn current(document: Option<&Document>) -> Result<&Document> {
     Ok(document)
 }
 
+struct ViewFileSource {
+    file: File,
+    len: u64,
+}
+
+impl ByteSource for ViewFileSource {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        if offset
+            .checked_add(buffer.len() as u64)
+            .is_none_or(|end| end > self.len)
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buffer)
+    }
+
+    fn copy_range(&self, mut offset: u64, mut len: u64, output: &mut impl Write) -> io::Result<()> {
+        let mut buffer = vec![0; len.min(1 << 20) as usize];
+        while len > 0 {
+            let count = len.min(buffer.len() as u64) as usize;
+            self.read_at(offset, &mut buffer[..count])?;
+            output.write_all(&buffer[..count])?;
+            offset += count as u64;
+            len -= count as u64;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct View {
     document: Option<Document>,
     interned: HashMap<String, String>,
+    pdf_reader: Option<ViewerSourceSession<ViewFileSource>>,
     djvu: Option<djvu::Session>,
     djvu_opens: u64,
     memory_mb: Option<usize>,
@@ -208,6 +242,22 @@ struct View {
 impl View {
     fn document(&self) -> Result<&Document> {
         current(self.document.as_ref())
+    }
+
+    /// Persistent PDF viewer session for the open revision, lazily opened on
+    /// first read and dropped on open/release/close so repeated text, structure,
+    /// annotation and slice reads reuse the xref index, page tree and font cache.
+    fn pdf_reader(&mut self) -> Result<&mut ViewerSourceSession<ViewFileSource>> {
+        let document = current(self.document.as_ref())?;
+        if self.pdf_reader.is_none() {
+            let file = document.file.try_clone()?;
+            let len = document.len;
+            self.pdf_reader = Some(ViewerSourceSession::persistent(
+                ViewFileSource { file, len },
+                len,
+            )?);
+        }
+        Ok(self.pdf_reader.as_mut().expect("pdf reader initialized"))
     }
 
     /// The open revision and its DjVu session.
@@ -266,6 +316,7 @@ impl View {
                 self.djvu_opens += u64::from(djvu.is_some());
                 let (session, opened) = djvu.unzip();
                 release_prepared_tile_pages();
+                self.pdf_reader = None;
                 self.djvu = session;
                 self.memory_mb = memory_mb;
                 self.document = Some(document);
@@ -340,18 +391,50 @@ impl View {
                 page,
                 payload,
             } => {
-                let host = Host::new(self.document()?, &self.interned, MAX_READ_BYTES, None);
-                let operation = match operation {
-                    ViewerRead::ReadViewerData => FileOperation::ReadViewerData,
-                    ViewerRead::ReadViewerSlice => FileOperation::ReadViewerSlice,
+                let tail = payload.get().as_bytes();
+                let valid = match operation {
+                    ViewerRead::ReadViewerData => page.is_none() && !tail.is_empty(),
+                    ViewerRead::ReadViewerSlice => page.is_some_and(|p| p != 0) && !tail.is_empty(),
                 };
-                let report = host.execute(operation, page.as_slice(), payload.get().as_bytes())?;
-                let data = if report.data.is_empty() {
-                    None
-                } else {
-                    Some(RawValue::from_string(String::from_utf8(report.data)?)?)
-                };
-                Ok((Reply::Data { generation, data }, host.sink.into_inner()))
+                if !valid {
+                    return Err("A read takes one source and no other input".into());
+                }
+                let session = self.pdf_reader()?;
+                match operation {
+                    ViewerRead::ReadViewerData => {
+                        let result = evb_read_viewer_data(session, tail);
+                        session.finish_request();
+                        let bytes = result?;
+                        let data = if bytes.is_empty() {
+                            None
+                        } else {
+                            Some(RawValue::from_string(String::from_utf8(bytes)?)?)
+                        };
+                        Ok((Reply::Data { generation, data }, Vec::new()))
+                    }
+                    ViewerRead::ReadViewerSlice => {
+                        let result = evb_read_viewer_slice_with_prefix(
+                            session,
+                            page.expect("checked above"),
+                            tail,
+                            0,
+                        );
+                        session.finish_request();
+                        let bytes = result?;
+                        if bytes.len() > MAX_READ_BYTES {
+                            return Err(
+                                io::Error::other("Unexpected view reply offset or size").into()
+                            );
+                        }
+                        Ok((
+                            Reply::Data {
+                                generation,
+                                data: None,
+                            },
+                            bytes,
+                        ))
+                    }
+                }
             }
             Request::Intern { digest, document } => {
                 if hex(&Sha256::digest(document.as_bytes())) != digest {
@@ -366,6 +449,7 @@ impl View {
             }
             Request::Release => {
                 release_prepared_tile_pages();
+                self.pdf_reader = None;
                 self.interned.clear();
                 if let Some(session) = &mut self.djvu {
                     session.release();
@@ -669,4 +753,54 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+#[test]
+fn view_read_reuses_persistent_pdf_reader_session() {
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pdf = root.join("tests/fixtures/pdf-raster/policy.pdf");
+    let mut view = View::default();
+
+    let (reply, _) = view
+        .respond(Request::Open {
+            path: pdf.to_string_lossy().into_owned(),
+            revision: "rev-1".into(),
+            memory_mb: Some(1024),
+            components: Vec::new(),
+        })
+        .unwrap();
+    assert!(matches!(reply, Reply::Opened { .. }));
+    assert!(view.pdf_reader.is_none());
+
+    let query = |gen: u64| Request::Read {
+        generation: gen,
+        operation: ViewerRead::ReadViewerData,
+        page: None,
+        payload: RawValue::from_string(r#"{"kind":"document"}"#.into()).unwrap(),
+    };
+
+    let (r1, _) = view.respond(query(1)).unwrap();
+    assert!(matches!(r1, Reply::Data { data: Some(_), .. }));
+    let first_ptr = view
+        .pdf_reader
+        .as_ref()
+        .expect("first read initializes persistent PDF reader") as *const _;
+
+    let (r2, _) = view.respond(query(2)).unwrap();
+    assert!(matches!(r2, Reply::Data { data: Some(_), .. }));
+    let second_ptr = view
+        .pdf_reader
+        .as_ref()
+        .expect("second read keeps persistent PDF reader") as *const _;
+    assert_eq!(
+        first_ptr, second_ptr,
+        "repeated Request::Read must reuse the persistent ViewerSourceSession"
+    );
+
+    let (rel, _) = view.respond(Request::Release).unwrap();
+    assert!(matches!(rel, Reply::Released));
+    assert!(view.pdf_reader.is_none());
 }

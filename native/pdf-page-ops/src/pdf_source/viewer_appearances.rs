@@ -71,7 +71,7 @@ pub(crate) fn read_viewer_slice_with_prefix<S: ByteSource>(
     evb_read_viewer_slice_with_prefix(&mut session, page_number, tail, prefix_len)
 }
 
-pub(crate) fn evb_read_viewer_slice_with_prefix<S: ByteSource>(
+pub fn evb_read_viewer_slice_with_prefix<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
     tail: &[u8],

@@ -1,6 +1,6 @@
 use crate::{policy::*, Result};
 use evb_pdf_page_ops::ScanSource;
-use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_PDF_BYTES, MAX_TILE_PIXELS};
+use evb_pdf_tile::{ImageBudget, SinglePageSlice, TileBackground, MAX_PDF_BYTES};
 use evb_scan_cleanup::{
     engine::{document_analysis::AlternateView, lossless_placement::PdfPageGeometry},
     job::Page,
@@ -1154,26 +1154,30 @@ pub fn region(
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > limit("bw") {
         return Err("Invalid scan tile size".into());
     }
-    let mut slice = SinglePageSlice::open(source.slice_view(number, media, MAX_PDF_BYTES)?)
-        .map_err(|e| e.to_string())?;
+    let mut slice = SinglePageSlice::open_with_image_budget(
+        source.slice_view(number, media, MAX_PDF_BYTES)?,
+        ImageBudget::for_job(),
+    )
+    .map_err(|e| e.to_string())?;
     let mut data = format!("P6\n{w} {h}\n255\n").into_bytes();
     data.try_reserve_exact((w * h * 3) as usize)?;
     let mut matrix = affine(|x, y| point(v, full_width as f64, full_height as f64, x, y));
     matrix[4] -= left as f64;
     matrix[5] -= top_px as f64;
-    let rows = (MAX_TILE_PIXELS / w as u32).min(1024);
-    let mut top = 0;
-    while top < h as u32 {
-        let count = rows.min(h as u32 - top);
-        let rgba = slice
-            .render_tile(w as u32, count, TileBackground::OpaqueWhite, matrix)
-            .map_err(|e| e.to_string())?;
-        for px in rgba.chunks_exact(4) {
-            data.extend_from_slice(&px[..3]);
-        }
-        top += count;
-        matrix[5] -= count as f64;
-    }
+    slice
+        .render_rows(
+            w as u32,
+            h as u32,
+            TileBackground::OpaqueWhite,
+            matrix,
+            |rows| {
+                for px in rows.chunks_exact(4) {
+                    data.extend_from_slice(&px[..3]);
+                }
+                Ok::<_, evb_native_support::NativeError>(())
+            },
+        )
+        .map_err(|e| e.to_string())?;
     Ok(data)
 }
 

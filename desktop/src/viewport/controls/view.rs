@@ -700,7 +700,7 @@ impl Viewer {
                 .text_color(theme.text)
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    window.focus(&focus_field.focus_handle(cx), cx);
+                    crate::ui::focus_on_press(&focus_field.focus_handle(cx), window, cx);
                 })
                 .on_mouse_down_out(cx.listener(|viewer, _, window, cx| {
                     viewer.blur_page_editor(window, cx);
@@ -1060,7 +1060,7 @@ impl Viewer {
             .bg(theme.hover)
             .cursor_text()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus_field.focus_handle(cx), cx);
+                crate::ui::focus_on_press(&focus_field.focus_handle(cx), window, cx);
             })
             .child(field)
             .child(

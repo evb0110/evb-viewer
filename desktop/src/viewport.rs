@@ -8059,6 +8059,12 @@ mod tests {
             cx.debug_bounds("start-page").is_some(),
             "empty tab must render Start page"
         );
+        // The canvas behind the page leaves the keyboard to a clicked field.
+        let search = cx.debug_bounds("recent-search").unwrap();
+        cx.simulate_click(search.center(), gpui::Modifiers::default());
+        cx.simulate_input("plan");
+        let query = view.read_with(cx, |viewer, cx| viewer.controls.recent_query(cx));
+        assert_eq!(query, "plan");
         // 2. While Status::Opening or pending queue is active on a tab that showed Start,
         // the Start page stays painted (no grey blank flash), and after 300ms the
         // opening indicator appears over it.

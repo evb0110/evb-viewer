@@ -13,11 +13,21 @@ use serde::Serialize;
 
 const INSPECT_PDF_OPTIMIZE_FORMAT: &str = "evb-pdf-inspect-optimize";
 /// Pages walked and classified before the report is marked partial.
-const MAX_INSPECT_PAGES: u32 = 10_000;
+/// Desktop walks up to the document page-count ceiling so 20k+ page books are
+/// not cut short halfway; WASM and Android keep the 10k-page bound.
+const MAX_INSPECT_PAGES: u32 = if cfg!(any(target_family = "wasm", target_os = "android")) {
+    10_000
+} else {
+    MAX_PATH_INPUT_PDF_PAGES as u32
+};
 /// Decoded content the image walk may read across the document.
 const MAX_INSPECT_CONTENT_BYTES: usize = 256 * 1024 * 1024;
 /// Streams inventoried before the byte breakdown is marked partial.
-const MAX_INSPECT_STREAMS: usize = 500_000;
+const MAX_INSPECT_STREAMS: usize = if cfg!(any(target_family = "wasm", target_os = "android")) {
+    500_000
+} else {
+    2_000_000
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
@@ -690,5 +700,14 @@ mod tests {
     #[test]
     fn malformed_input_fails_instead_of_reporting() {
         assert!(inspect_pdf_optimize_from_source(&b"not a pdf"[..], 9).is_err());
+    }
+
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    #[test]
+    fn desktop_inspect_limits_do_not_truncate_20k_page_documents() {
+        const {
+            assert!(MAX_INSPECT_PAGES >= 20_000);
+            assert!(MAX_INSPECT_STREAMS >= 1_000_000);
+        }
     }
 }
