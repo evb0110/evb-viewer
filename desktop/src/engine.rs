@@ -128,7 +128,7 @@ pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
         data: PdfCatalog,
     }
     let scratch = Scratch::create()?;
-    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readCatalog" } });
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readOpeningCatalog" } });
     Ok(run_typed::<Report>(&[pdf], &scratch, job)?.report.data)
 }
 
