@@ -187,7 +187,7 @@ struct OutlineCache {
     tree: Vec<Value>,
     /// Every entry with children.
     parents: BTreeSet<Path>,
-    /// What `Outline::collapsed` and `rows` were derived from.
+    /// Inputs to the closed branch set, not the highlighted row.
     shown_for: (DisplayMode, BTreeSet<Path>, BTreeSet<Path>),
     rows: Arc<Vec<Row>>,
     page_index: PageIndex,
@@ -1395,14 +1395,17 @@ impl Viewer {
             .page_index
             .active_path_set(page, outline.active.as_ref());
         // A pending rename stays in view even when the page moves on.
-        let mut current = active_paths.clone();
-        if let Some(rename) = &outline.rename {
-            current.extend(ancestors(&rename.path));
+        let mut current = BTreeSet::new();
+        if outline.display == DisplayMode::ExpandCurrentPath {
+            current.extend(active_paths.intersection(&cache.parents).cloned());
+            if let Some(rename) = &outline.rename {
+                current.extend(ancestors(&rename.path));
+            }
         }
         let shown_for = (outline.display, outline.expanded.clone(), current);
         if cache.rows.is_empty() || cache.shown_for != shown_for {
             let (display, expanded, current) = &shown_for;
-            outline.collapsed = cache
+            let collapsed: BTreeSet<_> = cache
                 .parents
                 .iter()
                 .filter(|path| match display {
@@ -1414,7 +1417,16 @@ impl Viewer {
                 })
                 .cloned()
                 .collect();
-            cache.rows = Arc::new(rows(&cache.tree, &outline.collapsed));
+            // A changed branch below a closed ancestor does not change the row list.
+            if cache.rows.is_empty()
+                || outline
+                    .collapsed
+                    .symmetric_difference(&collapsed)
+                    .any(|path| (1..path.len()).all(|depth| !collapsed.contains(&path[..depth])))
+            {
+                cache.rows = Arc::new(rows(&cache.tree, &collapsed));
+            }
+            outline.collapsed = collapsed;
             cache.shown_for = shown_for;
         }
         Some((cache.rows.clone(), active_paths, is_djvu))
@@ -3931,6 +3943,91 @@ mod tests {
         });
         cx.run_until_parked();
         (dir, view, cx)
+    }
+
+    #[gpui::test]
+    fn page_jumps_reuse_the_rows_when_only_the_highlight_changes(cx: &mut gpui::TestAppContext) {
+        let items: Vec<_> = (0..4).map(|i| new_entry(&format!("Page {i}"), i)).collect();
+        let (dir, view, cx) = outline_tab("bookmarks-row-reuse", items.clone(), cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let expected = rows(&items, &BTreeSet::new());
+                let mut previous = viewer.sync_outline().unwrap().0;
+                let mut built = 0;
+                for mode in [
+                    DisplayMode::ExpandCurrentPath,
+                    DisplayMode::TopLevelOnly,
+                    DisplayMode::ExpandAll,
+                ] {
+                    viewer.set_display_mode(mode, cx);
+                    for page in [4, 2, 3, 1] {
+                        viewer.page = page;
+                        let (shown, active, _) = viewer.sync_outline().unwrap();
+                        if !Arc::ptr_eq(&previous, &shown) {
+                            built += shown.len();
+                        }
+                        assert_eq!(*shown, expected);
+                        assert_eq!(active, BTreeSet::from([vec![page - 1]]));
+                        assert!(viewer.outline().unwrap().collapsed.is_empty());
+                        previous = shown;
+                    }
+                }
+                assert_eq!(built, 0, "highlight changes must not rebuild bookmark rows");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cached_rows_follow_open_branches_rename_and_edits(cx: &mut gpui::TestAppContext) {
+        let mut items = vec![
+            json!({"title":"Part A","items":[{"title":"A1","pageIndex":0,"bold":true},{"title":"A2","pageIndex":1,"pageYRatio":0.5}]}),
+            json!({"title":"Part B","items":[{"title":"B1","pageIndex":2,"italic":true},{"title":"B2","pageIndex":3}]}),
+        ];
+        let (dir, view, cx) = outline_tab("bookmarks-row-visibility", items.clone(), cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let check = |viewer: &mut Viewer,
+                             items: &[Value],
+                             closed: &[usize],
+                             current: [usize; 2]| {
+                    let (shown, active, _) = viewer.sync_outline().unwrap();
+                    let collapsed = closed.iter().map(|i| vec![*i]).collect();
+                    assert_eq!(viewer.outline().unwrap().collapsed, collapsed);
+                    assert_eq!(*shown, rows(items, &collapsed));
+                    assert_eq!(active, BTreeSet::from([vec![current[0]], current.to_vec()]));
+                    shown
+                };
+                viewer.page = 1;
+                let first = check(viewer, &items, &[1], [0, 0]);
+                viewer.page = 2;
+                assert!(Arc::ptr_eq(&first, &check(viewer, &items, &[1], [0, 1])));
+                viewer.outline().unwrap().selection = Selection::single(Some(vec![0, 1]));
+                viewer.start_rename(window, cx);
+                viewer.page = 4;
+                check(viewer, &items, &[], [1, 1]);
+                viewer.finish_rename(false, window, cx);
+                check(viewer, &items, &[0], [1, 1]);
+
+                viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
+                check(viewer, &items, &[0, 1], [1, 1]);
+                viewer.set_expanded(&vec![1], true, cx);
+                check(viewer, &items, &[0], [1, 1]);
+                viewer.set_expanded(&vec![1], false, cx);
+                check(viewer, &items, &[0, 1], [1, 1]);
+                viewer.set_display_mode(DisplayMode::ExpandAll, cx);
+                check(viewer, &items, &[], [1, 1]);
+                viewer.edit_outline("rename", cx, |items| {
+                    edit::rename(items, &[1, 1], "Updated")
+                });
+                items[1]["items"][1]["title"] = json!("Updated");
+                check(viewer, &items, &[], [1, 1]);
+                viewer.handle_undo_redo(false, window, cx);
+                items[1]["items"][1]["title"] = json!("B2");
+                check(viewer, &items, &[], [1, 1]);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn select_path(view: &gpui::Entity<Viewer>, path: &[usize], cx: &mut gpui::VisualTestContext) {
