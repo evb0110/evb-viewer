@@ -205,6 +205,7 @@ pub struct NumberField {
     /// `ClickEvent` does not double-step (while AT-SPI synthetic clicks still step).
     consumed_click: Option<bool>,
     hold_task: Option<Task<()>>,
+    blur: Option<(gpui::WindowId, Subscription)>,
     _observe: Subscription,
 }
 
@@ -279,9 +280,25 @@ impl NumberField {
                 active_stepper: None,
                 consumed_click: None,
                 hold_task: None,
+                blur: None,
                 _observe: observe,
             }
         })
+    }
+
+    fn ensure_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let window_id = window.window_handle().window_id();
+        if self.blur.as_ref().is_some_and(|(id, _)| *id == window_id) {
+            return;
+        }
+        let focus = self.field.focus_handle(cx);
+        let sub = cx.on_blur(&focus, window, |this: &mut Self, window, cx| {
+            let field = this.field.read(cx);
+            if !field.is_disabled() && !field.is_composing() {
+                this.commit(window, cx);
+            }
+        });
+        self.blur = Some((window_id, sub));
     }
 
     pub fn field(&self) -> &Entity<Field> {
@@ -716,21 +733,10 @@ impl RenderOnce for NumberFieldElement {
         let focused = !self.disabled && field_focus.is_focused(window);
         let is_empty = field.read(cx).text().is_empty();
 
-        // Track focus transitions to commit on blur.
-        let was_focused = window.use_keyed_state((self.id.clone(), "blur-track"), cx, |_, _| false);
-        let prev_focused = *was_focused.read(cx);
-        if prev_focused != focused {
-            was_focused.update(cx, |flag, _| *flag = focused);
-            if prev_focused && !focused && !self.disabled {
-                let commit_entity = self.entity.clone();
-                let window_handle = window.window_handle();
-                cx.defer(move |cx| {
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        commit_entity.update(cx, |this, cx| this.commit(window, cx));
-                    });
-                });
-            }
-        }
+        // Subscribe directly to blur so leaving the field (click elsewhere, Tab,
+        // panel/tab switch, or unmounting the control while focused) always commits.
+        self.entity
+            .update(cx, |this, cx| this.ensure_blur(window, cx));
 
         if suffix_changed {
             let suffix = self.unit_suffix.as_ref().map(|s| s.to_string());

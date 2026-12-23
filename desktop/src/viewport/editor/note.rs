@@ -3,7 +3,7 @@
 use super::{Editor, Settings, Theme, Viewer};
 use crate::{
     history::annotations::Kind,
-    pilot_edit::{AnnotationEdit, NoteDraft, kinds},
+    pilot_edit::{NoteDraft, kinds},
     ui::{self, tokens},
     viewport::comments::{display_timestamp_ms, time_label},
 };
@@ -104,26 +104,34 @@ impl Frame {
     }
 
     fn opening_origin(self, marker: Point<Pixels>) -> Point<Pixels> {
-        // Stable starts at (14, 112) in the workspace, then clamps to the pane.
-        let origin = self.clamp(point(px(14.), px(112.)));
-        let clearance = px(tokens::NOTE_ANCHOR_SIZE * 0.5 + 8.);
+        let pin_radius = px(tokens::NOTE_ANCHOR_SIZE * 0.5);
+        let gap = px(12.);
+        let clearance = pin_radius + px(8.);
         let blocked = Bounds::new(
             marker - point(clearance, clearance),
             size(clearance * 2., clearance * 2.),
         );
-        if !Bounds::new(origin, self.size).intersects(&blocked) {
-            return origin;
-        }
-        [
-            point(blocked.right().ceil(), origin.y),
-            point((blocked.left() - self.size.width).floor(), origin.y),
-            point(origin.x, blocked.bottom().ceil()),
-            point(origin.x, (blocked.top() - self.size.height).floor()),
+        let side_y = (marker.y - px(28.)).round();
+        let vert_x = (marker.x - self.size.width * 0.5).round();
+        // Place beside the marker in order: right, else left, else below, else above,
+        // clamped inside the pane and never covering the marker.
+        let candidates = [
+            point((marker.x + pin_radius + gap).ceil(), side_y),
+            point(
+                (marker.x - pin_radius - gap - self.size.width).floor(),
+                side_y,
+            ),
+            point(vert_x, (marker.y + pin_radius + gap).ceil()),
+            point(
+                vert_x,
+                (marker.y - pin_radius - gap - self.size.height).floor(),
+            ),
         ]
-        .map(|candidate| self.clamp(candidate))
-        .into_iter()
-        .find(|candidate| !Bounds::new(*candidate, self.size).intersects(&blocked))
-        .unwrap_or(origin)
+        .map(|candidate| self.clamp(candidate));
+        candidates
+            .into_iter()
+            .find(|candidate| !Bounds::new(*candidate, self.size).intersects(&blocked))
+            .unwrap_or(candidates[0])
     }
 
     fn anchor(self, origin: Point<Pixels>) -> Point<f32> {
@@ -211,14 +219,20 @@ impl Viewer {
             .edit_snapshot()
             .filter(|(_, edits)| edits.get(&id).is_some());
         if let Some((_, mut edits)) = existing {
-            match edits.change_selection([(id.as_str(), AnnotationEdit::Color(color))]) {
-                Ok(changed) => {
+            let session_key = self
+                .editor
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.session_undo_key);
+            let mut patch = serde_json::Map::new();
+            patch.insert("color".into(), serde_json::json!(color));
+            match edits.update_session(&id, patch, session_key) {
+                Ok(next_key) => {
                     if let Some(draft) = &mut self.editor.draft {
                         draft.note.set_color(color);
+                        draft.session_undo_key = next_key;
                     }
-                    if changed {
-                        self.commit_edits(edits, cx);
-                    }
+                    self.commit_edits(edits, cx);
                 }
                 Err(error) => self.editor.feedback(error.message),
             }
@@ -405,7 +419,11 @@ impl Viewer {
         ui::note_tooltip_overlay(label, marker_bounds, window.viewport_size().width, cx)
     }
 
-    fn delete_open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::viewport) fn delete_open_note(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             return;
         }
@@ -465,11 +483,6 @@ impl Viewer {
             .edits
             .as_ref()
             .is_some_and(|edits| edits.get(draft.note.id()).is_some());
-        if existing_note {
-            self.editor
-                .note_placements
-                .insert(draft.note.id().to_owned(), (anchor, draft.window.size));
-        }
         let is_new_sticky = draft.note.annotation().kind == Kind::Note && !existing_note;
         let can_delete_header = existing_note || draft.note.markup_comment();
 
@@ -724,28 +737,29 @@ impl Viewer {
         let pin_radius = pin_size * 0.5;
         let (connector, new_pin) = {
             let in_pane = pane.contains(&marker_center);
-            let connector = in_pane.then(|| {
-                let edge = connector_edge(card_bounds, marker_center);
-                let dx = f32::from(marker_center.x - edge.x);
-                let dy = f32::from(marker_center.y - edge.y);
-                let dist = (dx * dx + dy * dy).sqrt();
-                let target = if dist > pin_radius + 1.0 {
-                    point(
-                        marker_center.x - px(dx / dist * pin_radius),
-                        marker_center.y - px(dy / dist * pin_radius),
-                    )
-                } else {
-                    edge
-                };
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        paint_dashed_connector(window, edge, target, note_theme.border);
-                    },
-                )
-                .absolute()
-                .inset_0()
-            });
+            let connector = in_pane
+                .then(|| {
+                    let edge = connector_edge(card_bounds, marker_center);
+                    let dx = f32::from(marker_center.x - edge.x);
+                    let dy = f32::from(marker_center.y - edge.y);
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    // Omit the connector when the note sits right beside its marker.
+                    (dist - pin_radius > 24.0).then(|| {
+                        let target = point(
+                            marker_center.x - px(dx / dist * pin_radius),
+                            marker_center.y - px(dy / dist * pin_radius),
+                        );
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                paint_dashed_connector(window, edge, target, note_theme.border);
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                    })
+                })
+                .flatten();
             let pin = (is_new_sticky && in_pane).then(|| {
                 let pin_offset =
                     marker_center - pane.origin - point(px(pin_radius), px(pin_radius));
@@ -758,8 +772,9 @@ impl Viewer {
                     .size(px(pin_size))
                     .rounded_full()
                     .border_1()
-                    .border_color(note_theme.border)
-                    .bg(note_theme.pin_bg)
+                    .border_color(note_theme.pin_selected_border)
+                    .bg(note_theme.pin_selected_bg)
+                    .opacity(0.92)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -827,10 +842,14 @@ impl Viewer {
             return;
         };
         if let Some(grab) = draft.window.grab {
-            draft.window.anchor = Some(frame.anchor(frame.clamp(pointer - grab)));
+            let anchor = frame.anchor(frame.clamp(pointer - grab));
+            draft.window.anchor = Some(anchor);
+            let id = draft.note.id().to_owned();
+            let size = draft.window.size;
             if !held {
                 draft.window.grab = None;
             }
+            self.editor.note_placements.insert(id, (anchor, size));
             self.rested = false;
             cx.notify();
             return;
@@ -847,11 +866,15 @@ impl Viewer {
             let next_h = (resize.start_size.height + delta.y)
                 .clamp(min_h, max_h)
                 .round();
-            draft.window.size = Some(size(next_w, next_h));
-            draft.window.anchor = Some(frame.anchor(resize.origin));
+            let anchor = frame.anchor(resize.origin);
+            let next_size = Some(size(next_w, next_h));
+            draft.window.size = next_size;
+            draft.window.anchor = Some(anchor);
+            let id = draft.note.id().to_owned();
             if !held {
                 draft.window.resize = None;
             }
+            self.editor.note_placements.insert(id, (anchor, next_size));
             self.rested = false;
             cx.notify();
         }
@@ -2074,6 +2097,237 @@ mod tests {
             shrunk.size
         );
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opening_origin_places_note_beside_marker_right_left_below_above_and_never_covers_marker() {
+        let pane = Bounds::new(point(px(0.), px(80.)), size(px(1200.), px(720.)));
+        let frame = Frame {
+            page: pane,
+            pane,
+            size: size(px(NOTE_DEFAULT_WIDTH), px(NOTE_DEFAULT_HEIGHT)),
+        };
+        let pin_r = px(tokens::NOTE_ANCHOR_SIZE * 0.5);
+
+        // 1. Center marker -> opens immediately to the RIGHT of the marker (never far left).
+        let center = point(px(500.), px(350.));
+        let right = frame.opening_origin(center);
+        assert!(
+            right.x >= center.x + pin_r && right.x <= center.x + pin_r + px(24.),
+            "center marker should open to its right: {right:?}"
+        );
+
+        // 2. Right-edge marker -> opens to the LEFT of the marker.
+        let near_right = point(px(1050.), px(350.));
+        let left = frame.opening_origin(near_right);
+        assert!(
+            left.x + frame.size.width <= near_right.x - pin_r,
+            "right-edge marker should open to its left: {left:?}"
+        );
+
+        // 3. Narrow pane (no room left or right) -> opens BELOW when marker is near top.
+        let narrow = Bounds::new(point(px(0.), px(80.)), size(px(440.), px(720.)));
+        let narrow_frame = Frame {
+            page: narrow,
+            pane: narrow,
+            size: size(px(NOTE_DEFAULT_WIDTH), px(NOTE_DEFAULT_HEIGHT)),
+        };
+        let top_mid = point(px(220.), px(140.));
+        let below = narrow_frame.opening_origin(top_mid);
+        assert!(
+            below.y >= top_mid.y + pin_r,
+            "narrow pane top marker should open below: {below:?}"
+        );
+
+        // 4. Narrow pane with marker near bottom -> opens ABOVE.
+        let bottom_mid = point(px(220.), px(720.));
+        let above = narrow_frame.opening_origin(bottom_mid);
+        assert!(
+            above.y + narrow_frame.size.height <= bottom_mid.y - pin_r,
+            "narrow pane bottom marker should open above: {above:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn open_sticky_note_blocks_nothing_selects_new_note_and_clears_selection_on_close(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            shell::{catalog::Command, commands::Action},
+            viewport::{context_menu::CanvasChoice, styles::Target, tab::Panel},
+        };
+
+        let (dir, view, cx) = editable_tab("note-n7-flow", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let first = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_sticky_draft(first, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input("First note");
+        cx.run_until_parked();
+
+        // While note #1 is open, tools/menus/page commands stay enabled (not blocked).
+        let first_id = cx.update(|window, cx| {
+            let viewer = view.read(cx);
+            let focus = viewer.focus_state(window, cx);
+            for action in [
+                Action::Reader(Command::QuickNote),
+                Action::Reader(Command::Save),
+                Action::Reader(Command::SaveAs),
+                Action::Image,
+                Action::PasteImage,
+                Action::Draw,
+                Action::Highlight,
+                Action::RotatePagesClockwise,
+                Action::DeletePages,
+                Action::Reader(Command::Crop),
+            ] {
+                assert!(
+                    action.state(focus).enabled,
+                    "open sticky note must not disable {action:?}"
+                );
+            }
+            assert!(!viewer.editor.blocked(), "open note must not set blocked()");
+            let id = viewer.editor.sticky_draft().unwrap().id().to_owned();
+            assert_eq!(viewer.editor.selected, vec![id.clone()]);
+            id
+        });
+
+        // Add a second note via context-menu AddNoteHere while note #1 is open:
+        // commits note #1 first, opens note #2, and selects note #2 (NOT note #1!).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let generation = viewer.shown_generation();
+                viewer.run_canvas_choice(
+                    CanvasChoice::AddNoteHere {
+                        page: 1,
+                        page_point: [320., 520.],
+                        generation,
+                    },
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input("Second note");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let second_id = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get(&first_id).unwrap().fields["contents"],
+                "First note"
+            );
+            let id = viewer.editor.sticky_draft().unwrap().id().to_owned();
+            assert_ne!(id, first_id);
+            assert_eq!(
+                viewer.editor.selected,
+                vec![id.clone()],
+                "new note must be selected instead of the first note"
+            );
+            let controls = viewer.style_controls(cx).unwrap();
+            assert_eq!(controls.target, Target::Selected);
+            id
+        });
+
+        // Closing the new note commits it and leaves nothing selected.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.escape_note(window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.editor.composing());
+            assert!(
+                viewer.editor.selected.is_empty(),
+                "closing a note must leave nothing selected that the user did not select"
+            );
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.get(&second_id).unwrap().fields["contents"],
+                "Second note"
+            );
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn dragged_note_position_is_kept_across_close_and_reopen(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+
+        let (dir, view, cx) = editable_tab("note-keep-drag", cx);
+        cx.simulate_resize(size(px(1200.), px(820.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.tab.sidebar = None;
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_sticky_draft(draft, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_input("Dragged note");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let before = cx.debug_bounds("note-window").unwrap();
+        let grab = point(before.left() + px(24.), before.top() + px(14.));
+        let to = grab + point(px(140.), px(-90.));
+        cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dragged = cx.debug_bounds("note-window").unwrap();
+        assert!(
+            (f32::from(dragged.origin.x - before.origin.x) - 140.0).abs() <= 4.0
+                && (f32::from(dragged.origin.y - before.origin.y) + 90.0).abs() <= 4.0,
+            "drag should move the note window: before={before:?} dragged={dragged:?}"
+        );
+
+        // Close and reopen the note -> dragged position must be preserved.
+        let note_id = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let id = viewer.editor.sticky_draft().unwrap().id().to_owned();
+                viewer.escape_note(window, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let entity = viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(&note_id)
+                    .unwrap()
+                    .clone();
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let reopened = cx.debug_bounds("note-window").unwrap();
+        assert!(
+            (f32::from(reopened.origin.x - dragged.origin.x)).abs() <= 2.0
+                && (f32::from(reopened.origin.y - dragged.origin.y)).abs() <= 2.0,
+            "reopened note must keep its dragged position: dragged={dragged:?} reopened={reopened:?}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

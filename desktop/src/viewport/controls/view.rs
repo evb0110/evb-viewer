@@ -4348,6 +4348,94 @@ mod tests {
     }
 
     #[gpui::test]
+    fn zoom_popover_commits_valid_edited_zoom_on_blur_and_toggle_keeps_old_on_empty_or_escape(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-blur-commit", cx);
+
+        // 1. Typing valid zoom and blurring commits it instead of dropping it.
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "180", window, cx));
+            window.draw(cx).clear(cx);
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!((viewer.scale(viewer.viewport) - 1.8).abs() < 0.01);
+        });
+
+        // 2. Typing valid zoom and clicking the zoom toggle button commits it.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "210", window, cx));
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!((viewer.scale(viewer.viewport) - 2.1).abs() < 0.01);
+        });
+
+        // 3. Empty or invalid text keeps previous zoom on blur.
+        for bad in ["", "not-a-zoom"] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+                field.update(cx, |f, cx| f.replace_text_in_range(None, bad, window, cx));
+                window.draw(cx).clear(cx);
+                let focus = view.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.controls.zoom_popover_field().is_none());
+                assert!((viewer.scale(viewer.viewport) - 2.1).abs() < 0.01);
+            });
+        }
+
+        // 4. Escape cancels without committing.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| f.replace_text_in_range(None, "350", window, cx));
+            window.dispatch_action(Box::new(crate::field::CancelZoom), cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(viewer.controls.zoom_popover_field().is_none());
+            assert!((viewer.scale(viewer.viewport) - 2.1).abs() < 0.01);
+        });
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn confirm_close_places_discard_first_visually_but_cancel_has_initial_focus(
         cx: &mut gpui::TestAppContext,
     ) {

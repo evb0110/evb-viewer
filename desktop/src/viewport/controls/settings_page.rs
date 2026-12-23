@@ -611,12 +611,25 @@ impl Viewer {
         }
     }
 
-    pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn commit_settings_inline_editors(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_author_name(cx);
-        if let Some(page) = self.controls.settings_page.take() {
-            // Closing the page does not blur the field being edited.
-            page.assistant
-                .update(cx, |assistant, cx| assistant.commit_all(window, cx));
+        if let Some(assistant) = self
+            .controls
+            .settings_page
+            .as_ref()
+            .map(|page| page.assistant.clone())
+        {
+            assistant.update(cx, |assistant, cx| assistant.commit_all(window, cx));
+        }
+    }
+
+    pub(super) fn close_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_settings_inline_editors(window, cx);
+        if self.controls.settings_page.take().is_some() {
             window.focus(&self.focus, cx);
             self.record(serde_json::json!({"event": "settings-page", "open": false}));
             cx.notify();

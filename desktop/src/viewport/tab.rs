@@ -1149,6 +1149,7 @@ impl Viewer {
         if let Some(document) = &mut self.document {
             document.project(edits);
         }
+        self.hide_edited_label();
         // ED-34 (C9): a whiteboard opens with the draw tool armed.
         if self.is_whiteboard(cx) && self.editor.tool.is_none() {
             self.hand = false;
@@ -1652,6 +1653,7 @@ impl Viewer {
 
     /// Hides or shows the sidebar; its query, selection and the reading position stay.
     pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_editors(window, cx);
         let page = self.page;
         if self.tab.sidebar.is_none() {
             self.tab.sidebar = Some(Sidebar::new(false, String::new(), page, cx));

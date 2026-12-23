@@ -808,6 +808,24 @@ impl Field {
     }
 
     #[cfg(test)]
+    pub(crate) fn select_range_for_test(
+        &mut self,
+        anchor: usize,
+        head: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.anchor = anchor.min(self.text.len());
+        self.set_caret(
+            head.min(self.text.len()),
+            Affinity::Downstream,
+            true,
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
     }

@@ -139,6 +139,10 @@ impl DocumentHistory {
         self.ledger.can_redo()
     }
 
+    pub fn last_command_key(&self) -> Option<u64> {
+        self.ledger.last_applied_key()
+    }
+
     #[cfg(test)]
     pub fn annotations_mut(&mut self) -> &mut AnnotationStore {
         &mut self.annotations
@@ -188,6 +192,33 @@ impl DocumentHistory {
         let command = self.annotations.update(id, patch, now)?;
         self.record(command);
         Ok(())
+    }
+
+    /// Updates `id` and folds its `after` snapshot into `session_key` when that
+    /// entry is still the newest applied annotation command for `id`, keeping
+    /// one undo step per writing session across repeated Saves.
+    pub fn update_coalesced(
+        &mut self,
+        id: &str,
+        patch: Map<String, Value>,
+        now: i64,
+        session_key: Option<u64>,
+    ) -> Result<Option<u64>, Error> {
+        let command = self.annotations.update(id, patch, now)?;
+        if let Some(key) = session_key
+            && let Some(discarded) = self.ledger.coalesce_applied(key, None, |existing| {
+                let Command::Annotation(existing) = existing else {
+                    return false;
+                };
+                existing.coalesce_single(id, &command)
+            })
+        {
+            self.annotations.release(&command.ids);
+            self.release(discarded);
+            return Ok(Some(key));
+        }
+        self.record(command);
+        Ok(self.ledger.last_applied_key())
     }
 
     pub fn batch(

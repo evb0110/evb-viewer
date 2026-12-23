@@ -316,9 +316,12 @@ fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
     });
     cx.run_until_parked();
     cx.read(|cx| {
+        assert!(a.read(cx).note_draft(cx).is_none());
+        // N6: Save keeps the note open on its owning tab with clean draft state.
+        assert_eq!(b.read(cx).note_draft(cx).unwrap().text, "Second view");
+        assert!(b.read(cx).unsaved_note_draft(cx).is_none());
         for tab in [&a, &b] {
             let viewer = tab.read(cx);
-            assert!(viewer.note_draft(cx).is_none());
             let mut edits = viewer.edit_snapshot().unwrap().1;
             assert_eq!(edits.live().count(), 1);
             assert_eq!(
@@ -1028,6 +1031,139 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
             viewer.commit_note(window, cx);
             assert!(viewer.editor.composing());
             assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
+        });
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses_one_undo_step(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+
+    let (dir, view, cx) = editable_tab("save-keeps-note-open", cx);
+    let save = Action::Reader(Command::Save);
+
+    // 1. Open a brand-new sticky note, type "Hello", select "el" (1..3), then Save.
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            let fresh = NoteDraft::sticky(0, PAGE, [120., 620.], "#ffd400");
+            viewer.open_sticky_draft(fresh, window, cx);
+        });
+    });
+    cx.simulate_input("Hello");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(Some(1..3), "el", window, cx);
+            f.select_range_for_test(1, 3, window, cx);
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.run_action(save, Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Window stays open, focus/caret/selection stay, text is in history, draft is clean.
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.editor.composing(),
+            "Save must not close an open note"
+        );
+        assert!(
+            viewer.editor.draft_focus(cx).unwrap().is_focused(window),
+            "Save must keep keyboard focus in the open note field"
+        );
+        let field = viewer.editor.draft.as_ref().unwrap().field.read(cx);
+        assert_eq!(field.text(), "Hello");
+        assert_eq!(
+            field.caret(),
+            (1, 3),
+            "Save must preserve caret and selection"
+        );
+        assert!(
+            viewer.unsaved_note_draft(cx).is_none(),
+            "saved text must no longer count as unsaved draft"
+        );
+        let edits = viewer.edit_snapshot().unwrap().1;
+        assert_eq!(edits.live().count(), 1);
+        assert_eq!(edits.live().next().unwrap().fields["contents"], "Hello");
+    });
+
+    // 2. Typing more marks the note unsaved again; second Save keeps it open too.
+    cx.update(|window, cx| {
+        let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| f.select_range_for_test(5, 5, window, cx));
+    });
+    cx.simulate_input(" world");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.has_unsaved_note(cx),
+            "typing after Save must count as unsaved again"
+        );
+        assert!(viewer.unsaved(cx));
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.run_action(save, Origin::Toolbar, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(viewer.editor.composing());
+        assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
+        assert_eq!(
+            viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .live()
+                .next()
+                .unwrap()
+                .fields["contents"],
+            "Hello world"
+        );
+    });
+
+    // 3. Type "!", close the note, then press document Undo ONCE -> entire writing session undone!
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.escape_note(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.editor.composing());
+            assert_eq!(
+                viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .live()
+                    .next()
+                    .unwrap()
+                    .fields["contents"],
+                "Hello world!"
+            );
+            viewer.history(false, cx);
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.live().count(),
+                0,
+                "one Undo must undo the whole writing session across repeated Saves"
+            );
+            assert!(!edits.can_undo());
         });
     });
 

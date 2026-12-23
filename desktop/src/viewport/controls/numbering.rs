@@ -173,6 +173,14 @@ impl SidebarNumbering {
         &self.opening
     }
 
+    pub(in crate::viewport) fn commit_inline(&self, window: &mut Window, cx: &mut App) {
+        for field in [&self.start, &self.opening] {
+            if !field.read(cx).field().read(cx).is_composing() {
+                field.update(cx, |number, cx| number.commit(window, cx));
+            }
+        }
+    }
+
     fn sync_locale(&mut self, cx: &mut App) {
         let marker = text(cx, STYLES[0].1);
         if self.style_locale_marker != marker {
@@ -1131,6 +1139,78 @@ mod tests {
         assert_eq!(labels.label(2).as_deref(), Some("2"));
         assert_eq!(labels.label(3).as_deref(), Some("APP-1"));
         assert_eq!(labels.label(4).as_deref(), Some("4"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn opening_page_number_field_commits_on_panel_switch_and_save(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        use gpui::EntityInputHandler as _;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("opening-commit", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        labels: Some(Vec::new()),
+                        opening: Some(crate::history::metadata::Opening(None)),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::NumberPages, Origin::Menu, target, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        // Type page 2 into the Opening Page NumberField and switch sidebar panel (unmounting it).
+        cx.update(|window, cx| {
+            let opening_field = view
+                .read(cx)
+                .tab
+                .sidebar
+                .as_ref()
+                .and_then(|s| s.numbering.as_ref())
+                .expect("numbering state")
+                .opening
+                .read(cx)
+                .field()
+                .clone();
+            let focus = opening_field.focus_handle(cx);
+            window.focus(&focus, cx);
+            opening_field.update(cx, |f, cx| {
+                f.select_all_text(window, cx);
+                f.replace_text_in_range(None, "2", window, cx);
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let opening = cx.read(|cx| {
+            view.read(cx)
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .metadata()
+                .opening
+                .and_then(|opening| opening.0)
+        });
+        assert_eq!(
+            opening,
+            Some(1),
+            "switching sidebar panel must commit typed opening page before unmounting"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

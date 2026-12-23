@@ -7248,16 +7248,17 @@ fn r17_1_clicking_toolbar_keeps_active_pane_and_text_selection(cx: &mut gpui::Te
 }
 
 /// R17.1 edge case 3: switching panes while a page number or custom zoom is
-/// half-typed cancels the transient input and never applies it to either pane.
+/// typed commits the valid input to the pane that owned it and never applies it
+/// to the newly active pane.
 #[gpui::test]
-fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
+fn r17_1_switching_pane_commits_typed_page_and_zoom_only_to_previous_pane(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = crate::store::testing::scratch("r17-1-cancel-transients");
+    let root = crate::store::testing::scratch("r17-1-commit-transients");
     let (handle, mut view, (_, tab_a, viewer_a), (_, tab_b, viewer_b)) =
         two_pane_pdf_split(&root, cx);
 
-    // 1. Half-typed page number in Pane A, then switch to Pane B.
+    // 1. Typed page number in Pane A, then switch to Pane B.
     assert_eq!(view.read(|cx| viewer_a.read(cx).page_for_test()), 1);
     assert_eq!(view.read(|cx| viewer_b.read(cx).page_for_test()), 1);
     view.update(|window, cx| {
@@ -7277,27 +7278,26 @@ fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
 
     assert!(
         !view.read(|cx| viewer_a.read(cx).page_editor_open_for_test()),
-        "switching pane must cancel Pane A's half-typed page editor"
+        "switching pane must close Pane A's page editor"
     );
     assert_eq!(
         view.read(|cx| viewer_a.read(cx).page_for_test()),
-        1,
-        "half-typed page must not commit to Pane A"
+        3,
+        "valid typed page must commit to Pane A"
     );
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).page_for_test()),
         1,
-        "half-typed page must not apply to Pane B"
+        "typed page must not apply to Pane B"
     );
 
-    // 2. Half-typed custom zoom in Pane A, then switch to Pane B.
+    // 2. Typed custom zoom in Pane A, then switch to Pane B.
     handle
         .update(&mut view, |w, window, cx| {
             w.activate_tab(&tab_a, window, cx);
         })
         .unwrap();
     view.run_until_parked();
-    let zoom_a_before = view.read(|cx| viewer_a.read(cx).zoom_scale_for_test());
     let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
     view.update(|window, cx| {
         viewer_a.update(cx, |v, cx| {
@@ -7318,15 +7318,14 @@ fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
         !view.read(|cx| viewer_a.read(cx).zoom_popover_open_for_test()),
         "switching pane must close Pane A's zoom popover"
     );
-    assert_eq!(
-        view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()),
-        zoom_a_before,
-        "half-typed zoom must not apply to Pane A"
+    assert!(
+        (view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()) - 2.75).abs() < 0.01,
+        "valid typed zoom must commit to Pane A"
     );
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
         zoom_b_before,
-        "half-typed zoom must not apply to Pane B"
+        "typed zoom must not apply to Pane B"
     );
 
     std::fs::remove_dir_all(root).unwrap();

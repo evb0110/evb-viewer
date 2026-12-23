@@ -4589,9 +4589,8 @@ impl Render for Viewer {
         }
         self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
+            self.commit_inline_editors(window, cx);
             self.close_menu(window, cx);
-            self.close_page_editor(controls::FocusReturn::None, window, cx);
-            self.close_zoom_popover(controls::FocusReturn::None, window, cx);
         }
         self.sync_inline_editors(window, cx);
         // Only shown tabs render (`health.rs`); a view shown again takes
@@ -5070,9 +5069,8 @@ impl Viewer {
         Option<gpui::AnyElement>,
     ) {
         if self.controls.take_menu_stale() {
+            self.commit_inline_editors(window, cx);
             self.close_menu(window, cx);
-            self.close_page_editor(controls::FocusReturn::None, window, cx);
-            self.close_zoom_popover(controls::FocusReturn::None, window, cx);
         }
         self.sync_inline_editors(window, cx);
         #[cfg(test)]
@@ -5106,15 +5104,9 @@ impl Viewer {
             && self.controls.zoom_popover_field().is_none()
     }
 
-    /// Cancels transient toolbar state (half-typed page/zoom inputs and open
-    /// menus) without committing when switching active pane or tab (R17.1).
-    pub(super) fn cancel_toolbar_transients(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.cancel_page_editor(controls::FocusReturn::None, window, cx);
-        self.close_zoom_popover(controls::FocusReturn::None, window, cx);
+    /// Commits active inline editors and closes any open menu when leaving a pane or tab.
+    pub(crate) fn leave_toolbar_transients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_editors(window, cx);
         self.close_menu(window, cx);
     }
 

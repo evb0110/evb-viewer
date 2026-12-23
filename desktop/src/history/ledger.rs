@@ -159,6 +159,43 @@ impl<C> Ledger<C> {
         self.applied < self.entries.len()
     }
 
+    pub fn last_applied_key(&self) -> Option<u64> {
+        self.applied
+            .checked_sub(1)
+            .map(|index| self.entries[index].key)
+    }
+
+    /// Updates the newest applied entry in place when it still carries `key`,
+    /// discarding any undone redo tail. Returns `None` if `key` is no longer
+    /// at the top of the applied stack or if `update` declines to coalesce.
+    #[must_use]
+    pub fn coalesce_applied(
+        &mut self,
+        key: u64,
+        bytes: Option<u64>,
+        update: impl FnOnce(&mut C) -> bool,
+    ) -> Option<Vec<C>> {
+        if self.executing {
+            return None;
+        }
+        let index = self.applied.checked_sub(1)?;
+        if self.entries[index].key != key {
+            return None;
+        }
+        if !update(&mut self.entries[index].command) {
+            return None;
+        }
+        if let Some(bytes) = bytes {
+            self.entries[index].bytes = bytes;
+        }
+        let discarded = self
+            .entries
+            .drain(self.applied..)
+            .map(|entry| entry.command)
+            .collect();
+        Some(discarded)
+    }
+
     pub fn next_undo_source(&self) -> Option<Source> {
         self.applied
             .checked_sub(1)
