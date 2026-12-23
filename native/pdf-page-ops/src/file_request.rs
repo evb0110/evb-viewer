@@ -41,6 +41,7 @@ pub enum FileOperation {
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ReadCatalog,
+    ReadOpeningCatalog,
     Conformance,
     OcrTextVisibility,
     ReadPageSizes,
@@ -532,6 +533,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             GetPageGeometry
             | ReadCatalog
+            | ReadOpeningCatalog
             | Conformance
             | OcrTextVisibility
             | ReadPageSizes
@@ -631,11 +633,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 };
                 FileReport::json(serde_json::to_vec(&append_admission_json(admission))?)
             }
-            ReadCatalog => {
+            ReadCatalog | ReadOpeningCatalog => {
+                let include_bookmarks = operation == ReadCatalog;
                 let source =
-                    &SourcePdf::open_for_catalog_with_open_action(self.source(0), len)?.document;
+                    &SourcePdf::open_catalog_projection(self.source(0), len, include_bookmarks)?
+                        .document;
                 let catalog = if tail.is_empty() {
                     let mut catalog = read_pdf_document_catalog_with_opening_page(source);
+                    if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
+                    {
+                        fields.remove("bookmarks");
+                    }
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
                     }
