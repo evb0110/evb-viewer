@@ -3519,6 +3519,7 @@ impl Viewer {
                     width: key.rect[2],
                     height: key.rect[3],
                     preview: document.tiles.is_thumbnail(&key),
+                    view: document.tiles.unfinished_area(&key),
                     slice: document
                         .changed_pages
                         .get(&key.page)
@@ -3784,6 +3785,7 @@ impl Viewer {
             width,
             height,
             preview: true,
+            view: None,
             slice: slice.clone(),
         };
         if document

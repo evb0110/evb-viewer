@@ -835,6 +835,44 @@ impl<I> Tiles<I> {
         Some(key)
     }
 
+    /// The area around the tiles of `key`'s page that are still to be drawn
+    /// for the same view, `[x, y, width, height]` from `key`'s corner. `None`
+    /// for the last one and for thumbnails.
+    pub fn unfinished_area(&self, key: &TileKey) -> Option<[i32; 4]> {
+        let area = |keys: &[TileKey]| {
+            let [mut left, mut top, width, height] = key.rect;
+            let (mut right, mut bottom) = (left + width, top + height);
+            for other in keys.iter().filter(|other| {
+                other.same_raster(key)
+                    && self.entries.get(*other).is_some_and(|entry| {
+                        matches!(entry.state, State::Reserved | State::Decoding)
+                    })
+            }) {
+                let [x, y, width, height] = other.rect;
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x + width), bottom.max(y + height));
+            }
+            [left, top, right - left, bottom - top]
+        };
+        let visible = &self.plan[..self.viewport_plan_len];
+        let area = if visible.contains(key) {
+            area(visible)
+        } else if self.ahead.contains(key) {
+            area(&self.ahead)
+        } else {
+            return None;
+        };
+        let [x, y, width, height] = area;
+        (area != key.rect).then(|| {
+            [
+                x as i32 - key.rect[0] as i32,
+                y as i32 - key.rect[1] as i32,
+                width as i32,
+                height as i32,
+            ]
+        })
+    }
+
     /// The next offscreen read-ahead viewport tile request to send, if the policy allows one more in flight.
     pub fn next_ahead_request(&mut self, generation: u64, ledger: &Ledger) -> Option<TileKey> {
         if self.in_flight.len() >= ledger.policy().in_flight {
@@ -1994,6 +2032,36 @@ mod tests {
         let centred = grid(2048, 512, [512, 0, 1536, 512], 256);
         assert_eq!(centred.len(), 8);
         assert!(centred.iter().all(|tile| (512..1536).contains(&tile[0])));
+    }
+
+    #[test]
+    fn a_request_names_the_area_its_view_still_waits_for() {
+        let mut ledger = Ledger::new(Policy {
+            read_ahead: true,
+            read_ahead_pages: 1,
+            ..Policy::CONSTRAINED
+        });
+        let mut tiles = Tiles::<u32>::default();
+        let visible = [512, 0, 1024].map(|x| key(1, 1, 1.0, x));
+        let ahead = [0, 512].map(|x| key(1, 2, 1.0, x));
+        tiles.plan_ahead(visible.to_vec(), ahead.to_vec(), &mut ledger);
+        let mut areas = Vec::new();
+        for seq in 0..5 {
+            let key = tiles.next_request(seq, &ledger).unwrap();
+            areas.push(tiles.unfinished_area(&key));
+            tiles.delivered(seq, true, &mut ledger);
+            tiles.uploaded(&key, 0, &mut ledger);
+        }
+        assert_eq!(
+            areas,
+            [
+                Some([-512, 0, 1536, 512]),
+                Some([0, 0, 1536, 512]),
+                None,
+                Some([0, 0, 1024, 512]),
+                None,
+            ]
+        );
     }
 
     /// M07's P02 page-entry blank: the next page's tiles are decoded after
