@@ -162,7 +162,7 @@ cp -R android/app/src/main/assets/public "$newAssets/public"
 node --input-type=module <<'NODE'
 import { readFileSync } from 'node:fs';
 const web = JSON.parse(readFileSync('android/app/src/main/assets/evb-web-manifest.json', 'utf8'));
-if (web.version !== '0.1.606' || web.bridgeAbi !== 8) throw Error('Build the current Android workspace with EVB_APP_VERSION=0.1.606 first');
+if (web.version !== '0.1.606' || web.bridgeAbi !== 9) throw Error('Build the current Android workspace with EVB_APP_VERSION=0.1.606 first');
 NODE
 
 build() {
@@ -182,7 +182,7 @@ NODE
     gradle "$project" "-PevbChannel=$channel" :app:packageRelease
     local apk="$work/feed/EVB-Viewer-$version-android-arm64.apk"
     cp "$project/android/app/build/outputs/apk/release/app-release.apk" "$apk"
-    if [[ "$abi" == 8 ]]; then
+    if [[ "$abi" == 9 ]]; then
         node --input-type=module - "$work" "$assets" "$current" "$channel" <<'NODE'
 import { createAndroidReleaseArtifacts } from './scripts/release/androidReleaseArtifacts.mjs';
 const [work, assets, commitSha, channel] = process.argv.slice(2);
@@ -197,12 +197,12 @@ NODE
     fi
 }
 
-# The three ABI 8 fixtures intentionally share the candidate web payload.
+# The three ABI 9 fixtures intentionally share the candidate web payload.
 # Their embedded/native release metadata, signed manifests and APKs differ.
 echo "Historical .605 $historical; channel-aware candidate $current"
-build "$work/new" 0.1.606 106060 stable 8
-build "$work/new" 0.1.607-nightly.20261215.1 106061 nightly 8
-build "$work/new" 0.1.607 106070 stable 8
+build "$work/new" 0.1.606 106060 stable 9
+build "$work/new" 0.1.607-nightly.20261215.1 106061 nightly 9
+build "$work/new" 0.1.607 106070 stable 9
 cp "$work/feed/"*.{apk,json.sig} "$work/new/android/app/src/androidTest/assets/"
 cp "$work/feed/"*web-manifest.json "$work/new/android/app/src/androidTest/assets/"
 cp "$work/feed/"EVB-Viewer-0.1.606-android-{arm64.apk,web-manifest.json,web-manifest.json.sig} "$work/old/android/app/src/androidTest/assets/"
