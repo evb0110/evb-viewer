@@ -283,24 +283,40 @@ impl Viewer {
                 if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
                     return;
                 }
-                match result {
-                    // The selection follows its pages when this view reads the new bytes.
-                    Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => {
-                        viewer.editor.feedback_key("");
-                        viewer.record(json!({"event": "page-operation-done", "operation": name}));
-                    }
-                    Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
-                        viewer.editor.feedback_key("");
-                        viewer.record(
-                            json!({"event": "page-operation-unchanged", "operation": name}),
-                        );
-                    }
-                    Err(error) => viewer.page_op_failed(name, &error, cx),
-                }
+                viewer.finish_page_op(name, result, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub(super) fn finish_page_op(
+        &mut self,
+        name: &'static str,
+        result: Result<Paged, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            // The selection follows its pages when this view reads the new bytes.
+            Ok(Paged::Done {
+                source_text_not_preserved,
+            }) => {
+                self.editor.feedback_key("");
+                if source_text_not_preserved {
+                    cx.emit(super::TabEvent::DjvuSourceTextOmitted);
+                }
+                self.record(json!({"event": "page-operation-done", "operation": name}));
+            }
+            Ok(Paged::Equalized { changed: true, .. }) => {
+                self.editor.feedback_key("");
+                self.record(json!({"event": "page-operation-done", "operation": name}));
+            }
+            Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => {
+                self.editor.feedback_key("");
+                self.record(json!({"event": "page-operation-unchanged", "operation": name}));
+            }
+            Err(error) => self.page_op_failed(name, &error, cx),
+        }
     }
 
     pub(super) fn page_op_failed(
@@ -489,7 +505,7 @@ impl Viewer {
                     return;
                 }
                 match result {
-                    Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => {
+                    Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => {
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event": "page-operation-done", "operation": name}));
                     }
@@ -803,5 +819,63 @@ mod tests {
                 "success toast must offer Show in folder"
             );
         });
+    }
+
+    #[gpui::test]
+    fn insert_emits_djvu_text_loss_warning_only_on_committed_loss(cx: &mut gpui::TestAppContext) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("insert-djvu-warn", cx);
+        let emitted = Arc::new(AtomicUsize::new(0));
+        let seen = emitted.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event, _| {
+                if matches!(event, super::super::TabEvent::DjvuSourceTextOmitted) {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+            .detach();
+        });
+
+        // Single PDF or raster-only insert with no text loss stays silent.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op(
+                    "insert",
+                    Ok(Paged::Done {
+                        source_text_not_preserved: false,
+                    }),
+                    cx,
+                );
+            });
+        });
+        assert_eq!(emitted.load(Ordering::SeqCst), 0);
+
+        // Cancelled or failed insert never emits the warning.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op("insert", Err(Error::new("cancelled", "Cancelled")), cx);
+                viewer.finish_page_op("insert", Err(Error::new("insert", "failed")), cx);
+            });
+        });
+        assert_eq!(emitted.load(Ordering::SeqCst), 0);
+
+        // Committed insert whose DjVu text was not preserved emits the warning once.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.finish_page_op(
+                    "insert",
+                    Ok(Paged::Done {
+                        source_text_not_preserved: true,
+                    }),
+                    cx,
+                );
+            });
+        });
+        assert_eq!(emitted.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

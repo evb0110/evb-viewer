@@ -1165,7 +1165,7 @@ impl Viewer {
                             "skippedPattern": outcome.skipped_pattern,
                         }));
                     }
-                    Ok(Paged::Done) => {
+                    Ok(Paged::Done { .. }) => {
                         viewer.controls.dialog = None;
                         if let Some(prev) = focus_after {
                             let _ = window_handle.update(cx, |_, window, cx| {

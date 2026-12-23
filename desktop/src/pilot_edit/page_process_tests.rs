@@ -395,7 +395,7 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     );
     testing::clear();
 
-    assert!(matches!(moved.unwrap(), Paged::Done));
+    assert!(matches!(moved.unwrap(), Paged::Done { .. }));
     assert_eq!(numbers(&current(&check)), ["4", "2", "3"]);
     let view_map = check.edits.moved().unwrap();
     assert_eq!(view_map.map(2), Some(0));
@@ -1855,7 +1855,9 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done
+        Paged::Done {
+            source_text_not_preserved: false,
+        }
     );
     let pages = boxes(&doc);
 

@@ -297,6 +297,8 @@ pub enum TabEvent {
         document: Entity<SharedDocument>,
         source_text_not_preserved: bool,
     },
+    /// A committed Insert converted a DjVu whose embedded text was not carried over.
+    DjvuSourceTextOmitted,
     /// Another view of this tab's document opens beside it, at `view`'s place.
     OpenView {
         document: Option<Entity<SharedDocument>>,

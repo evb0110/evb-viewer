@@ -159,7 +159,7 @@ impl SharedDocument {
         self.requires_save_as = edits.needs_save_as();
         if matches!(
             result,
-            Ok(Paged::Done | Paged::Equalized { changed: true, .. })
+            Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
         ) {
             self.working = edits.working().map(Arc::new);
             self.generation += 1;
@@ -170,7 +170,7 @@ impl SharedDocument {
         session::log(
             json!({"event": "page-operation", "operation": name,
             "outcome": match &result {
-                Ok(Paged::Done | Paged::Equalized { changed: true, .. }) => "done".to_owned(),
+                Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => "done".to_owned(),
                 Ok(Paged::Unchanged | Paged::Equalized { changed: false, .. }) => "unchanged".to_owned(),
                 Err(error) => error.code.clone(),
             }}),

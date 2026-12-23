@@ -1557,6 +1557,22 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    fn push_djvu_source_text_omitted(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let message = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("djvu.sourceTextOmitted");
+        // The remaining sentences describe a standalone conversion.
+        let message = message
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or(message)
+            .trim_end();
+        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, format!("DjVu · {message}"));
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+    }
+
     pub(super) fn add_kept_notice(
         &mut self,
         original: PathBuf,
@@ -2164,24 +2180,11 @@ impl WorkspaceWindow {
             } => {
                 self.open_shared(document.clone(), None, window, cx);
                 if *source_text_not_preserved {
-                    let message = cx
-                        .global::<Settings>()
-                        .active
-                        .strings
-                        .text("djvu.sourceTextOmitted");
-                    // The remaining sentences describe a standalone conversion.
-                    let message = message
-                        .split_inclusive(". ")
-                        .next()
-                        .unwrap_or(message)
-                        .trim_end();
-                    let item = ui::ToastItem::new(
-                        "combine-djvu-text",
-                        ui::ToastTone::Warning,
-                        format!("DjVu · {message}"),
-                    );
-                    self.toasts.update(cx, |host, cx| host.push(item, cx));
+                    self.push_djvu_source_text_omitted("combine-djvu-text", cx);
                 }
+            }
+            TabEvent::DjvuSourceTextOmitted => {
+                self.push_djvu_source_text_omitted("insert-djvu-text", cx);
             }
             TabEvent::OpenView {
                 document,

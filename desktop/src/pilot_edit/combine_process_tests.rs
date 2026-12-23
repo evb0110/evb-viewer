@@ -529,7 +529,7 @@ fn every_format_combines_with_pdfs_and_indirect_djvu_and_a_corrupt_file_is_named
     // The same list without it combines.
     assert_eq!(pages(&[list[0].clone(), list[2].clone()]), 2);
     // Images inserted as pages take the same conversion, DjVu included.
-    let (_scratch, one) = combine::one_pdf(&[w01("webp-lossy.webp"), djvu]).unwrap();
+    let (_scratch, one, _) = combine::one_pdf(&[w01("webp-lossy.webp"), djvu]).unwrap();
     assert_eq!(
         engine::read_page_sizes(&one).unwrap().pages.len(),
         1 + djvu_pages

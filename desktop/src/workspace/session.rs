@@ -848,7 +848,8 @@ pub(crate) fn open_image_in(
     };
     let image = path.clone();
     let task = cx.background_executor().spawn(async move {
-        let (_scratch, pdf) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
+        let (_scratch, pdf, _) =
+            crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
         let name = crate::pilot_edit::combine::combined_name(std::slice::from_ref(&image));
         crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &pdf)
             .map(|edits| (edits, name))
