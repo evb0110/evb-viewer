@@ -728,23 +728,6 @@ impl Viewer {
         self.raw_busy_or_saving(cx) && self.busy_loading.is_shown()
     }
 
-    pub(super) fn sync_dialog_loading_delays(&mut self, cx: &mut Context<Self>) {
-        if let Some(dialog) = &mut self.controls.dialog {
-            match &mut dialog.panel {
-                Panel::Optimize(opt) => opt.sync_loading_delays(cx),
-                Panel::Ocr(ocr) => ocr.sync_loading_delays(cx),
-                _ => {}
-            }
-        }
-        if let Some(Dialog {
-            panel: Panel::Optimize(opt),
-            ..
-        }) = &mut self.controls.hidden_optimize
-        {
-            opt.sync_loading_delays(cx);
-        }
-    }
-
     /// Painted chrome focus state: hides transient `busy` / `saving` states for the
     /// first 300 ms and omits `modal` so opening a dialog never greys out toolbar,
     /// status bar, or sidebar chrome behind the modal scrim, while `focus_state`

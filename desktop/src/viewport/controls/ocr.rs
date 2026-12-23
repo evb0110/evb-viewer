@@ -19,7 +19,7 @@ use crate::{
     shell::{settings::Settings, status, theme::Theme},
     ui::{
         self, Badge, BadgeSize, BadgeTone, BadgeVariant, Checkbox, CheckboxSize, DialogButton,
-        IconButton, ProgressBar, dialog::ButtonKind, tokens,
+        IconButton, Kept, ProgressBar, dialog::ButtonKind, tokens,
     },
     workspace::document::SharedDocument,
 };
@@ -155,11 +155,13 @@ pub(in crate::viewport) struct OcrDialog {
     choices: Vec<(Act, Entity<ui::Select<usize>>)>,
     /// Diagnostics of the last failed or partial run are on the clipboard.
     logs_copied: bool,
-    /// Each model's state; seeded from `document.ocr.cached_states` on reopen so
-    /// installed languages never flash as downloads during background refresh.
-    states: Option<HashMap<&'static str, State>>,
-    /// The session generation `states` was last refreshed at.
-    read_at: Option<u64>,
+    /// Each model's state keyed by `Some(generation)` (`None` when seeded from
+    /// `document.ocr.cached_states` on reopen so installed languages never flash
+    /// as downloads during the background refresh).
+    states: Kept<Option<u64>, HashMap<&'static str, State>>,
+    /// Whether this dialog has already refreshed at least once (returning to old
+    /// results on reopen is silent; a run finishing while open announces).
+    has_refreshed: bool,
     /// A run finished while this panel was open. Returning to old results is silent.
     announce_result: bool,
     /// A refusal to start, as a message key.
@@ -167,14 +169,7 @@ pub(in crate::viewport) struct OcrDialog {
     /// Whether the user has started keyboard navigation on the current page.
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
-    pub(super) inventory_loading: crate::viewport::DelayedLoading,
     _changes: Vec<Subscription>,
-}
-
-impl OcrDialog {
-    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Viewer>) {
-        self.inventory_loading.active(self.states.is_none(), cx);
-    }
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -277,6 +272,10 @@ impl Viewer {
                 }
             }));
         }
+        let mut states = Kept::new();
+        if let Some(cached) = cached_states {
+            states.set_ready(None, cached);
+        }
         self.show_panel(
             Panel::Ocr(Box::new(OcrDialog {
                 page: Page::Main,
@@ -286,12 +285,11 @@ impl Viewer {
                 search_frame,
                 choices,
                 logs_copied: false,
-                states: cached_states,
-                read_at: None,
+                states,
+                has_refreshed: false,
                 announce_result: false,
                 refusal: None,
                 keyboard_nav: false,
-                inventory_loading: crate::viewport::DelayedLoading::default(),
                 _changes: changes,
             })),
             window,
@@ -307,14 +305,34 @@ impl Viewer {
             return;
         };
         let generation = document.read(cx).ocr.generation;
-        let Some(dialog) = self.ocr_dialog_mut() else {
-            return;
+        let key = Some(generation);
+        let models = session::models(cx);
+        let started = {
+            let Some(dialog) = self.ocr_dialog_mut() else {
+                return;
+            };
+            dialog.states.load(
+                key,
+                cx,
+                |viewer| viewer.ocr_dialog_mut().map(|d| &mut d.states),
+                move || session::states(&models),
+                |viewer, _, states, cx| {
+                    if let Some(doc) = viewer.ocr_document() {
+                        doc.update(cx, |doc, _| {
+                            doc.ocr.cached_states = Some(states.clone());
+                        });
+                    }
+                    states
+                },
+            )
         };
-        if dialog.read_at == Some(generation) {
+        if !started {
             return;
         }
-        dialog.announce_result = dialog.read_at.replace(generation).is_some();
-        dialog.logs_copied = false;
+        if let Some(dialog) = self.ocr_dialog_mut() {
+            dialog.announce_result = std::mem::replace(&mut dialog.has_refreshed, true);
+            dialog.logs_copied = false;
+        }
         // An outcome displayed in this dialog does not need a second
         // announcement from the status bar when the dialog closes.
         if document.read(cx).ocr.unseen {
@@ -323,27 +341,6 @@ impl Viewer {
                 cx.notify();
             });
         }
-        let models = session::models(cx);
-        let task = cx
-            .background_executor()
-            .spawn(async move { session::states(&models) });
-        cx.spawn(async move |viewer, cx| {
-            let states = task.await;
-            let _ = viewer.update(cx, |viewer, cx| {
-                if let Some(doc) = viewer.ocr_document() {
-                    doc.update(cx, |doc, _| {
-                        doc.ocr.cached_states = Some(states.clone());
-                    });
-                }
-                if let Some(dialog) = viewer.ocr_dialog_mut()
-                    && dialog.read_at == Some(generation)
-                {
-                    dialog.states = Some(states);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn ocr_dialog_mut(&mut self) -> Option<&mut OcrDialog> {
@@ -456,7 +453,7 @@ impl Viewer {
         let session = &document.ocr;
         let form = dialog.draft.as_ref().unwrap_or(&session.settings);
         let failed = session.failed_models();
-        let states = dialog.states.as_ref();
+        let states = dialog.states.shown();
         let state = |code: &'static str| {
             states
                 .and_then(|states| states.get(code).copied())
@@ -1103,7 +1100,7 @@ impl Viewer {
         let session = &document.ocr;
         let form = ocr.draft.as_ref().unwrap_or(&session.settings);
         let failed = session.failed_models();
-        let states = ocr.states.as_ref();
+        let states = ocr.states.shown();
         let state = |code: &'static str| {
             states
                 .and_then(|states| states.get(code).copied())
@@ -1503,7 +1500,7 @@ impl Viewer {
 
                 let downloads = form.download_count(&state);
                 if states.is_none() {
-                    if ocr.inventory_loading.is_shown() {
+                    if ocr.states.waiting_shown() {
                         footer_leading = Some(
                             div()
                                 .id("ocr-download-status")
@@ -1587,7 +1584,7 @@ impl Viewer {
                         )));
 
                 if states.is_none() {
-                    if ocr.inventory_loading.is_shown() {
+                    if ocr.states.waiting_shown() {
                         body = body.child(
                             div()
                                 .py(pad(tokens::SPACE_9XL))
@@ -2348,7 +2345,7 @@ mod tests {
                 viewer.open_ocr(window, cx);
                 let dialog = viewer.ocr_dialog().expect("dialog open");
                 assert_eq!(
-                    dialog.states.as_ref().and_then(|s| s.get("eng")).copied(),
+                    dialog.states.shown().and_then(|s| s.get("eng")).copied(),
                     Some(State::Installed),
                     "reopen must seed from cached_states so installed models never flash missing"
                 );
@@ -2482,6 +2479,44 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("ocr-results-panel").is_some());
         assert!(cx.debug_bounds("ocr-results-warning").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_language_picker_stays_stable_across_every_frame_on_inventory_refresh(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-every-frame", cx);
+        let doc = cx.read(|cx| view.read(cx).ocr_document().unwrap());
+        let mut seeded = HashMap::new();
+        seeded.insert("eng", State::Installed);
+        cx.update(|_, cx| {
+            doc.update(cx, |doc, _| {
+                doc.ocr.cached_states = Some(seeded);
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_ocr(window, cx);
+                viewer.ocr_activate(Act::Languages, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let selectors = ["ocr-selected-row-eng", "ocr-language-available"];
+        let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
+            cx.update(|_, cx| {
+                doc.update(cx, |doc, cx| {
+                    doc.ocr.generation += 1;
+                    cx.notify();
+                });
+            });
+        });
+        assert!(
+            frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
+            "expected OCR language picker rows present on first and last frame: {frames:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

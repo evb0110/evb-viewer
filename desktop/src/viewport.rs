@@ -769,7 +769,6 @@ pub struct Viewer {
     search_loading: DelayedLoading,
     notes_loading: DelayedLoading,
     bookmarks_loading: DelayedLoading,
-    scan_loading: DelayedLoading,
     /// The complete frame on screen, kept for the next page turn or zoom.
     last_complete_frame: Option<HeldFrame>,
     /// The picture before a page turn, zoom or view mode change, shown until
@@ -930,7 +929,6 @@ impl Viewer {
             search_loading: DelayedLoading::default(),
             notes_loading: DelayedLoading::default(),
             bookmarks_loading: DelayedLoading::default(),
-            scan_loading: DelayedLoading::default(),
             last_complete_frame: None,
             page_turn_hold: None,
             stretched: Default::default(),
@@ -4452,9 +4450,6 @@ impl Viewer {
         self.tab_busy_loading.active(tab_busy, cx);
         let searching = self.found().is_some_and(|found| found.searching);
         self.search_loading.active(searching, cx);
-        let scan_pending = self.scan_preview_pending();
-        self.scan_loading.active(scan_pending, cx);
-        self.sync_dialog_loading_delays(cx);
         crate::assistant::runtime::sync_checking_delay(cx);
     }
 
@@ -8528,8 +8523,6 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
-                viewer.scan_loading.clear();
-                viewer.scan_loading.active(true, cx);
             });
             window.draw(cx).clear(cx);
         });
@@ -8540,8 +8533,9 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer
-                    .scan_loading
-                    .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+                    .scan
+                    .preview
+                    .force_waiting_elapsed_for_test(LOADING_REVEAL_DELAY);
                 cx.notify();
             });
             window.draw(cx).clear(cx);

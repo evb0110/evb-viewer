@@ -27,7 +27,7 @@ use crate::{
     },
     ui::{
         self, Badge, BadgeSize, BadgeTone, BadgeVariant, Checkbox, CheckboxSize, DialogButton,
-        Disclosure, IconButton, NumberChanged, NumberCommitted, NumberDensity, NumberField,
+        Disclosure, IconButton, Kept, NumberChanged, NumberCommitted, NumberDensity, NumberField,
         NumberFieldConfig, ProgressBar, RadioCard, RadioCardGroup, RadioCardVariant, SegmentOption,
         SegmentedControl, Select, SelectChanged, SelectOption, Slider, SliderChanged, SliderRange,
         SliderReleased, TooltipExt as _, tokens,
@@ -35,7 +35,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription, Task,
+    MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription,
     Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
@@ -79,8 +79,7 @@ enum PreviewZoom {
 }
 
 #[derive(Clone)]
-enum PreviewStatus {
-    Loading,
+enum PreviewContent {
     Ready {
         before: Arc<RenderImage>,
         after: Arc<RenderImage>,
@@ -90,6 +89,8 @@ enum PreviewStatus {
     Unavailable,
 }
 
+type PreviewKey = (PathBuf, PathBuf, u32);
+
 /// Sample page comparison state (`PdfOptimizePreviewCompare.vue`).
 struct Preview {
     pages: Vec<u32>,
@@ -97,9 +98,7 @@ struct Preview {
     layout: PreviewLayout,
     side: PreviewSide,
     zoom: PreviewZoom,
-    status: PreviewStatus,
-    loading: bool,
-    task: Option<Task<()>>,
+    content: Kept<PreviewKey, PreviewContent>,
 }
 
 impl Preview {
@@ -110,9 +109,7 @@ impl Preview {
             layout: PreviewLayout::default(),
             side: PreviewSide::default(),
             zoom: PreviewZoom::default(),
-            status: PreviewStatus::Loading,
-            loading: true,
-            task: None,
+            content: Kept::new(),
         }
     }
 }
@@ -208,8 +205,8 @@ pub(in crate::viewport) struct OptimizeDialog {
     custom_dpi_chosen: bool,
     /// The PDF/A level the copy would lose, and whether the reader accepted it.
     pdfa: Option<(String, bool)>,
-    /// `None` while the document is being inspected; `Some(None)` when inspection failed.
-    inspection: Option<Option<Inspection>>,
+    /// Background inspection result (`Some(None)` when inspection failed).
+    inspection: Kept<PathBuf, Option<Inspection>>,
     state: State,
     _run: Option<gpui::Task<()>>,
     edit_generation: Option<u64>,
@@ -226,8 +223,6 @@ pub(in crate::viewport) struct OptimizeDialog {
     dpi_field: Entity<NumberField>,
     quality_slider: Entity<Slider>,
     preview_page_select: Entity<Select<u32>>,
-    pub(super) inspect_loading: crate::viewport::DelayedLoading,
-    pub(super) preview_loading: crate::viewport::DelayedLoading,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -343,7 +338,7 @@ impl OptimizeDialog {
             reveal_max_resolution: Rc::new(Cell::new(false)),
             custom_dpi_chosen: false,
             pdfa: None,
-            inspection: None,
+            inspection: Kept::new(),
             state: State::Choosing,
             _run: None,
             edit_generation: None,
@@ -354,16 +349,8 @@ impl OptimizeDialog {
             dpi_field,
             quality_slider,
             preview_page_select,
-            inspect_loading: crate::viewport::DelayedLoading::default(),
-            preview_loading: crate::viewport::DelayedLoading::default(),
             _subscriptions: subscriptions,
         }
-    }
-
-    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Viewer>) {
-        self.inspect_loading.active(self.inspection.is_none(), cx);
-        let preview_active = self.preview.as_ref().is_some_and(|p| p.loading);
-        self.preview_loading.active(preview_active, cx);
     }
 
     pub(super) fn running(&self) -> bool {
@@ -422,7 +409,7 @@ impl OptimizeDialog {
     }
 
     fn ineligible(&self) -> Option<&'static str> {
-        self.inspection.as_ref()?.as_ref()?.ineligible
+        self.inspection.shown()?.as_ref()?.ineligible
     }
 
     fn needs_pdfa_consent(&self) -> bool {
@@ -432,7 +419,7 @@ impl OptimizeDialog {
     fn can_optimize(&self) -> bool {
         self.ineligible().is_none()
             && !self.needs_pdfa_consent()
-            && self.inspection.is_some()
+            && self.inspection.shown().is_some()
             && !self.is_running()
     }
 
@@ -446,7 +433,7 @@ impl OptimizeDialog {
     }
 
     fn inspected(&self) -> Option<&Inspection> {
-        self.inspection.as_ref()?.as_ref()
+        self.inspection.shown()?.as_ref()
     }
 
     fn sync_controls(&self, values: &Values, window: Option<&mut Window>, cx: &mut App) {
@@ -664,12 +651,17 @@ impl Viewer {
             let shared = shared.read(cx);
             (shared.view_path(), shared.protected)
         };
-        let task = cx
-            .background_executor()
-            .spawn(async move { optimize::inspect(&path) });
-        cx.spawn_in(window, async move |this, cx| {
-            let inspected = task.await;
-            let _ = this.update_in(cx, |viewer, window, cx| {
+        let Some((_, dialog)) = self.optimize_dialog() else {
+            return;
+        };
+        let read_path = path.clone();
+        dialog.inspection.load_in(
+            path,
+            window,
+            cx,
+            |viewer| viewer.optimize_dialog().map(|(_, d)| &mut d.inspection),
+            move || optimize::inspect(&read_path),
+            move |viewer, _, inspected, window, cx| {
                 let event = match &inspected {
                     Ok(found) => json!({"event": "optimize-inspected", "pages": found.page_count,
                         "recommended": found.recommended.map(|index| PRESETS[index].0),
@@ -678,10 +670,9 @@ impl Viewer {
                     Err(error) => json!({"event": "optimize-inspected", "error": error.code}),
                 };
                 viewer.record(event);
-                viewer.optimize_apply_inspection(inspected.ok(), protected, window, cx);
-            });
-        })
-        .detach();
+                viewer.optimize_apply_inspection(inspected.ok(), protected, window, cx)
+            },
+        );
     }
 
     fn optimize_apply_inspection(
@@ -690,9 +681,9 @@ impl Viewer {
         protected: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<Inspection> {
         let Some((selected, dialog)) = self.optimize_dialog() else {
-            return;
+            return found;
         };
         let mut sync_values = None;
         if let Some(found) = &mut found {
@@ -718,11 +709,10 @@ impl Viewer {
                 sync_values = Some(Values::of_preset(index));
             }
         }
-        dialog.inspection = Some(found);
         if let Some(values) = sync_values {
             dialog.sync_controls(&values, Some(window), cx);
         }
-        cx.notify();
+        found
     }
 
     fn optimize_select_preset(
@@ -1495,18 +1485,19 @@ impl Viewer {
         let Some(&page) = preview.pages.get(preview.at) else {
             return;
         };
-        preview.loading = true;
-        // Keep the previous Before/After pair painted until the new page arrives.
-        if !matches!(preview.status, PreviewStatus::Ready { .. }) {
-            preview.status = PreviewStatus::Loading;
-        }
-        let candidate = candidate.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { optimize::render_pair(&source, &candidate.output.path, page) });
-        preview.task = Some(cx.spawn(async move |this, cx| {
-            let rendered = task.await;
-            let _ = this.update(cx, |viewer, cx| {
+        let output_path = candidate.output.path.clone();
+        let key: PreviewKey = (source.clone(), output_path.clone(), page);
+        preview.content.load(
+            key,
+            cx,
+            |viewer| {
+                viewer
+                    .optimize_dialog()
+                    .and_then(|(_, d)| d.preview.as_mut())
+                    .map(|p| &mut p.content)
+            },
+            move || optimize::render_pair(&source, &output_path, page),
+            move |viewer, _, rendered, _| {
                 let event = match &rendered {
                     Ok((before, after)) => json!({"event": "optimize-preview", "page": page,
                         "width": before.width(), "height": before.height(),
@@ -1516,23 +1507,17 @@ impl Viewer {
                     }
                 };
                 viewer.record(event);
-                if let Some((_, dialog)) = viewer.optimize_dialog()
-                    && let Some(preview) = &mut dialog.preview
-                {
-                    preview.loading = false;
-                    preview.status = match rendered {
-                        Ok((before, after)) => PreviewStatus::Ready {
-                            width: before.width(),
-                            height: before.height(),
-                            before: image_of(before),
-                            after: image_of(after),
-                        },
-                        Err(_) => PreviewStatus::Unavailable,
-                    };
+                match rendered {
+                    Ok((before, after)) => PreviewContent::Ready {
+                        width: before.width(),
+                        height: before.height(),
+                        before: image_of(before),
+                        after: image_of(after),
+                    },
+                    Err(_) => PreviewContent::Unavailable,
                 }
-                cx.notify();
-            });
-        }));
+            },
+        );
     }
 
     /// Save Copy…: a new file the reader names, then this tab opens it.
@@ -1802,8 +1787,8 @@ impl Viewer {
         // 1. Structured document summary header
         body = body.child(render_summary_header(
             &file_name,
-            dialog.inspection.as_ref(),
-            dialog.inspect_loading.is_shown(),
+            dialog.inspection.shown(),
+            dialog.inspection.waiting_shown(),
             &strings,
             theme,
             scale,
@@ -3150,6 +3135,7 @@ impl Viewer {
         controls_row = controls_row.child(zoom_control);
 
         let toolbar = div()
+            .debug_selector(|| "optimize-preview-toolbar".into())
             .flex()
             .flex_wrap()
             .items_center()
@@ -3207,19 +3193,24 @@ impl Viewer {
                 );
             }
 
-            let viewport: AnyElement = match &preview.status {
-                PreviewStatus::Ready {
+            let viewport: AnyElement = match preview.content.shown() {
+                Some(PreviewContent::Ready {
                     before,
                     after,
                     width,
                     height,
-                } => {
+                }) => {
                     let image = match pane {
                         PreviewSide::Before => before.clone(),
                         PreviewSide::After => after.clone(),
                     };
+                    let sel = match pane {
+                        PreviewSide::Before => "optimize-preview-image-before",
+                        PreviewSide::After => "optimize-preview-image-after",
+                    };
                     match preview.zoom {
                         PreviewZoom::Fit => div()
+                            .debug_selector(move || sel.into())
                             .flex()
                             .flex_1()
                             .min_h_0()
@@ -3238,6 +3229,7 @@ impl Viewer {
                             .into_any_element(),
                         PreviewZoom::Actual => div()
                             .id(("optimize-preview-vp", pane_ix))
+                            .debug_selector(move || sel.into())
                             .flex()
                             .flex_1()
                             .min_h_0()
@@ -3253,7 +3245,7 @@ impl Viewer {
                             .into_any_element(),
                     }
                 }
-                PreviewStatus::Loading | PreviewStatus::Unavailable => {
+                None | Some(PreviewContent::Unavailable) => {
                     div().flex_1().min_h_0().w_full().into_any_element()
                 }
             };
@@ -3262,9 +3254,9 @@ impl Viewer {
             stage = stage.child(figure);
         }
 
-        let show_preview_loading = dialog.preview_loading.is_shown();
-        match &preview.status {
-            PreviewStatus::Loading if show_preview_loading => {
+        let show_preview_loading = preview.content.waiting_shown();
+        match preview.content.shown() {
+            None if show_preview_loading => {
                 stage = stage.child(
                     div()
                         .id("optimize-preview-loading")
@@ -3284,8 +3276,8 @@ impl Viewer {
                         .child(strings.text("optimizePdf.preview.loading").to_owned()),
                 );
             }
-            PreviewStatus::Loading => {}
-            PreviewStatus::Unavailable => {
+            None => {}
+            Some(PreviewContent::Unavailable) => {
                 stage = stage.child(
                     div()
                         .id("optimize-preview-unavailable")
@@ -3307,7 +3299,7 @@ impl Viewer {
                         .child(strings.text("optimizePdf.preview.unavailable").to_owned()),
                 );
             }
-            PreviewStatus::Ready { .. } if preview.loading && show_preview_loading => {
+            Some(PreviewContent::Ready { .. }) if show_preview_loading => {
                 stage = stage.child(
                     div()
                         .id("optimize-preview-refresh-bar")
@@ -3324,7 +3316,7 @@ impl Viewer {
                         ),
                 );
             }
-            PreviewStatus::Ready { .. } => {}
+            Some(PreviewContent::Ready { .. }) => {}
         }
 
         div()
@@ -3926,8 +3918,10 @@ mod tests {
                     image_count: 12,
                     ..Inspection::default()
                 };
-                viewer.optimize_apply_inspection(Some(found), false, window, cx);
+                let applied = viewer.optimize_apply_inspection(Some(found), false, window, cx);
+                let source = viewer.shared().unwrap().read(cx).view_path();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.inspection.set_ready(source, applied);
                 assert_eq!(
                     dialog.preset, 0,
                     "late inspection must not overwrite user's chosen preset"
@@ -3947,8 +3941,10 @@ mod tests {
                     image_count: 12,
                     ..Inspection::default()
                 };
-                viewer.optimize_apply_inspection(Some(found), false, window, cx);
+                let applied = viewer.optimize_apply_inspection(Some(found), false, window, cx);
+                let source = viewer.shared().unwrap().read(cx).view_path();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.inspection.set_ready(source, applied);
                 assert_eq!(dialog.preset, 3);
                 assert!(!dialog.user_selected_preset);
             });
@@ -3975,11 +3971,14 @@ mod tests {
                 viewer.optimize_open(window, cx);
                 let generation = viewer.shared().unwrap().read(cx).generation;
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                dialog.inspection = Some(Some(Inspection {
-                    file_bytes: 2_000_000,
-                    page_count: 3,
-                    ..Inspection::default()
-                }));
+                dialog.inspection.set_ready(
+                    source.clone(),
+                    Some(Inspection {
+                        file_bytes: 2_000_000,
+                        page_count: 3,
+                        ..Inspection::default()
+                    }),
+                );
                 dialog.state = State::Ready(
                     test_candidate(copy.clone(), Choice::Preset(2), 3),
                     generation,
@@ -4036,11 +4035,14 @@ mod tests {
                 viewer.optimize_open(window, cx);
                 let generation = viewer.shared().unwrap().read(cx).generation;
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                dialog.inspection = Some(Some(Inspection {
-                    file_bytes: 2_000_000,
-                    page_count: 3,
-                    ..Inspection::default()
-                }));
+                dialog.inspection.set_ready(
+                    source.clone(),
+                    Some(Inspection {
+                        file_bytes: 2_000_000,
+                        page_count: 3,
+                        ..Inspection::default()
+                    }),
+                );
                 dialog.state = State::Ready(
                     test_candidate(candidate.clone(), Choice::Preset(2), 3),
                     generation,
@@ -4293,10 +4295,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, _| {
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                assert!(matches!(
-                    dialog.preview.as_ref().unwrap().status,
-                    PreviewStatus::Loading
-                ));
+                assert!(dialog.preview.as_ref().unwrap().content.shown().is_none());
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4315,11 +4314,14 @@ mod tests {
                 viewer.optimize_open(window, cx);
                 let generation = viewer.shared().unwrap().read(cx).generation;
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                dialog.inspection = Some(Some(Inspection {
-                    file_bytes: 2_000_000,
-                    page_count: 3,
-                    ..Inspection::default()
-                }));
+                dialog.inspection.set_ready(
+                    source.clone(),
+                    Some(Inspection {
+                        file_bytes: 2_000_000,
+                        page_count: 3,
+                        ..Inspection::default()
+                    }),
+                );
                 dialog.preset = 2;
                 dialog.state = State::Ready(
                     test_candidate(copy.clone(), Choice::Preset(2), 3),
@@ -4402,12 +4404,16 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 let generation = viewer.shared().unwrap().read(cx).generation;
+                let source = viewer.shared().unwrap().read(cx).view_path();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
-                dialog.inspection = Some(Some(Inspection {
-                    file_bytes: 2_000_000,
-                    page_count: 4,
-                    ..Inspection::default()
-                }));
+                dialog.inspection.set_ready(
+                    source,
+                    Some(Inspection {
+                        file_bytes: 2_000_000,
+                        page_count: 4,
+                        ..Inspection::default()
+                    }),
+                );
                 dialog.state = State::Ready(
                     test_candidate(copy.clone(), Choice::Preset(2), 4),
                     generation,
@@ -4445,7 +4451,10 @@ mod tests {
                 if let Some((_, dialog)) = viewer.optimize_dialog()
                     && let Some(preview) = &mut dialog.preview
                 {
-                    preview.status = PreviewStatus::Unavailable;
+                    preview.content.set_ready(
+                        (PathBuf::new(), PathBuf::new(), 1),
+                        PreviewContent::Unavailable,
+                    );
                     cx.notify();
                 }
             });
@@ -4475,8 +4484,10 @@ mod tests {
                     image_count: 5,
                     ..Inspection::default()
                 };
-                viewer.optimize_apply_inspection(Some(found), false, window, cx);
+                let applied = viewer.optimize_apply_inspection(Some(found), false, window, cx);
+                let source = viewer.shared().unwrap().read(cx).view_path();
                 let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.inspection.set_ready(source, applied);
                 assert!(
                     !dialog.can_optimize(),
                     "PDF/A consent must gate Optimize until accepted"
@@ -4649,6 +4660,104 @@ mod tests {
                 assert!(viewer.optimize_dialog().is_none());
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn optimize_preview_controls_and_images_stay_stable_across_every_frame_on_page_turn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("optimize-every-frame", cx);
+        let source = cx.read(|cx| view.read(cx).shared().unwrap().read(cx).destination());
+        let copy = dir.join("candidate.pdf");
+        std::fs::copy(&source, &copy).unwrap();
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.inspection.set_ready(
+                    source.clone(),
+                    Some(Inspection {
+                        file_bytes: 2_000_000,
+                        page_count: 3,
+                        ..Inspection::default()
+                    }),
+                );
+                dialog.state = State::Ready(
+                    test_candidate(copy.clone(), Choice::Preset(2), 3),
+                    generation,
+                );
+                viewer.optimize_toggle_preview(true, cx);
+                let img = image_of(image::RgbaImage::from_pixel(
+                    4,
+                    4,
+                    image::Rgba([180, 180, 180, 255]),
+                ));
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.preview.as_mut().unwrap().content.set_ready(
+                    (source.clone(), copy.clone(), 1),
+                    PreviewContent::Ready {
+                        before: img.clone(),
+                        after: img,
+                        width: 4,
+                        height: 4,
+                    },
+                );
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // 1. Stepping to page 2 keeps page 1's before/after images and toolbar painted while
+        // the background render for page 2 is in flight (never blanking on frame 1).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_step_preview_page(1, cx);
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                assert!(dialog.preview.as_ref().unwrap().content.is_waiting());
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("optimize-preview-toolbar").is_some());
+        assert!(cx.debug_bounds("optimize-preview-image-before").is_some());
+        assert!(cx.debug_bounds("optimize-preview-image-after").is_some());
+
+        // 2. Across every executor step of stepping back to page 1 (retiring pending page 2)
+        // and stepping forward through completion, toolbar and stage stay present on every frame.
+        let selectors = [
+            "optimize-preview-toolbar",
+            "optimize-preview-stage",
+            "optimize-preview-image-before",
+            "optimize-preview-image-after",
+        ];
+        let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.optimize_step_preview_page(-1, cx);
+                });
+            });
+        });
+        assert!(
+            frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
+            "expected Optimize preview toolbar and images present on every frame: {frames:?}"
+        );
+        let stage_frames = crate::ui::kept::assert_stable_across_frames(
+            cx,
+            &["optimize-preview-toolbar", "optimize-preview-stage"],
+            |cx| {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.optimize_step_preview_page(1, cx);
+                    });
+                });
+            },
+        );
+        assert!(
+            stage_frames[0].iter().all(|&seen| seen)
+                && stage_frames.last().unwrap().iter().all(|&seen| seen),
+            "expected Optimize preview toolbar and stage present on every frame: {stage_frames:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

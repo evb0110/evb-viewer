@@ -7,7 +7,7 @@
 //! [`Kept::current`] so they can never mutate the previous page's content.
 
 use super::motion::DelayedLoading;
-use gpui::{Context, Task};
+use gpui::{Context, Task, Window};
 use std::future::Future;
 use std::time::Duration;
 
@@ -24,6 +24,15 @@ pub struct Kept<K, T> {
     wanted: Option<K>,
     loading: DelayedLoading,
     task: Option<Task<()>>,
+    cancel: Option<Box<dyn FnOnce()>>,
+}
+
+impl<K, T> Drop for Kept<K, T> {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
+    }
 }
 
 impl<K, T> Default for Kept<K, T> {
@@ -39,6 +48,7 @@ impl<K, T> Kept<K, T> {
             wanted: None,
             loading: DelayedLoading::default(),
             task: None,
+            cancel: None,
         }
     }
 
@@ -102,6 +112,9 @@ impl<K, T> Kept<K, T> {
     /// view must temporarily pause starting new reads (e.g. awaiting a page map)
     /// while keeping previously shown content visible.
     pub fn cancel_pending(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
         self.wanted = None;
         self.task = None;
         self.loading.clear();
@@ -111,6 +124,9 @@ impl<K, T> Kept<K, T> {
     /// as Undo/Redo/Reset that already know the answer for the current key) and
     /// cancels any older in-flight read.
     pub fn set_ready(&mut self, key: K, value: T) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
         self.shown = Some((key, value));
         self.wanted = None;
         self.task = None;
@@ -120,6 +136,9 @@ impl<K, T> Kept<K, T> {
     /// Clears all state: **only** for another document, a closed document, or a
     /// protected document — never for a new page, revision, or setting.
     pub fn forget(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
         self.shown = None;
         self.wanted = None;
         self.task = None;
@@ -186,6 +205,9 @@ impl<K, T> Kept<K, T> {
             }
             return false;
         }
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
         self.wanted = Some(key.clone());
         self.loading.active(true, cx);
         let bg = cx.background_executor().spawn(read());
@@ -203,6 +225,180 @@ impl<K, T> Kept<K, T> {
                     kept.shown = Some((expected, value));
                     kept.wanted = None;
                     kept.task = None;
+                    kept.cancel = None;
+                    kept.loading.clear();
+                    cx.notify();
+                }
+            });
+        }));
+        true
+    }
+
+    /// Window-aware variant of [`Self::load`] for callbacks that update
+    /// window-bound controls when the read lands.
+    pub fn load_in<E, R, Slot, Map>(
+        &mut self,
+        key: K,
+        window: &mut Window,
+        cx: &mut Context<E>,
+        slot: Slot,
+        read: impl FnOnce() -> R + Send + 'static,
+        map: Map,
+    ) -> bool
+    where
+        K: PartialEq + Clone + 'static,
+        T: 'static,
+        E: 'static,
+        R: Send + 'static,
+        Slot: Fn(&mut E) -> Option<&mut Self> + 'static,
+        Map: FnOnce(&mut E, &K, R, &mut Window, &mut Context<E>) -> T + 'static,
+    {
+        if self.wanted.as_ref() == Some(&key) {
+            return false;
+        }
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|(shown_key, _)| shown_key == &key)
+        {
+            if self.wanted.is_some() {
+                self.cancel_pending();
+                cx.notify();
+            }
+            return false;
+        }
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
+        self.wanted = Some(key.clone());
+        self.loading.active(true, cx);
+        let bg = cx.background_executor().spawn(async move { read() });
+        let expected = key;
+        self.task = Some(cx.spawn_in(window, async move |owner, cx| {
+            let raw = bg.await;
+            let _ = owner.update_in(cx, |owner, window, cx| {
+                if slot(owner).is_none_or(|kept| kept.wanted.as_ref() != Some(&expected)) {
+                    return;
+                }
+                let value = map(owner, &expected, raw, window, cx);
+                if let Some(kept) = slot(owner)
+                    && kept.wanted.as_ref() == Some(&expected)
+                {
+                    kept.shown = Some((expected, value));
+                    kept.wanted = None;
+                    kept.task = None;
+                    kept.cancel = None;
+                    kept.loading.clear();
+                    cx.notify();
+                }
+            });
+        }));
+        true
+    }
+
+    /// Debounced / cancellable / staged background read.
+    ///
+    /// After optional `delay`, runs `prepare` on the UI thread:
+    /// - `Ok(input)` spawns `read(input)` on the background executor and maps
+    ///   its output via `map` (`Some(value)` lands into `shown`; `None` clears
+    ///   `wanted` while keeping `shown` untouched, e.g. on cooperative cancel).
+    /// - `Err(immediate)` skips the background read (`Some(value)` lands
+    ///   immediately; `None` clears `wanted` while keeping `shown` untouched).
+    ///
+    /// `cancel`, if given, runs synchronously whenever this read is replaced,
+    /// cancelled, forgotten, or dropped before completion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_staged<E, P, R, Slot, Prepare, Read, Map>(
+        &mut self,
+        key: K,
+        delay: Option<Duration>,
+        cancel: Option<Box<dyn FnOnce()>>,
+        cx: &mut Context<E>,
+        slot: Slot,
+        prepare: Prepare,
+        read: Read,
+        map: Map,
+    ) -> bool
+    where
+        K: PartialEq + Clone + 'static,
+        T: 'static,
+        E: 'static,
+        P: Send + 'static,
+        R: Send + 'static,
+        Slot: Fn(&mut E) -> Option<&mut Self> + 'static,
+        Prepare: FnOnce(&mut E, &K, &mut Context<E>) -> Result<P, Option<T>> + 'static,
+        Read: FnOnce(P) -> R + Send + 'static,
+        Map: FnOnce(&mut E, &K, R, &mut Context<E>) -> Option<T> + 'static,
+    {
+        if self.wanted.as_ref() == Some(&key) {
+            return false;
+        }
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|(shown_key, _)| shown_key == &key)
+        {
+            if self.wanted.is_some() {
+                self.cancel_pending();
+                cx.notify();
+            }
+            return false;
+        }
+        if let Some(prev_cancel) = self.cancel.take() {
+            prev_cancel();
+        }
+        self.wanted = Some(key.clone());
+        self.cancel = cancel;
+        self.loading.active(true, cx);
+        let expected = key;
+        self.task = Some(cx.spawn(async move |owner, cx| {
+            if let Some(delay) = delay {
+                cx.background_executor().timer(delay).await;
+            }
+            let prepared = owner.update(cx, |owner, cx| {
+                if slot(owner).is_none_or(|kept| kept.wanted.as_ref() != Some(&expected)) {
+                    return None;
+                }
+                match prepare(owner, &expected, cx) {
+                    Ok(input) => Some(input),
+                    Err(immediate) => {
+                        if let Some(kept) = slot(owner)
+                            && kept.wanted.as_ref() == Some(&expected)
+                        {
+                            if let Some(value) = immediate {
+                                kept.shown = Some((expected.clone(), value));
+                            }
+                            kept.wanted = None;
+                            kept.task = None;
+                            kept.cancel = None;
+                            kept.loading.clear();
+                            cx.notify();
+                        }
+                        None
+                    }
+                }
+            });
+            let Ok(Some(input)) = prepared else {
+                return;
+            };
+            let raw = cx
+                .background_executor()
+                .spawn(async move { read(input) })
+                .await;
+            let _ = owner.update(cx, |owner, cx| {
+                if slot(owner).is_none_or(|kept| kept.wanted.as_ref() != Some(&expected)) {
+                    return;
+                }
+                let landed = map(owner, &expected, raw, cx);
+                if let Some(kept) = slot(owner)
+                    && kept.wanted.as_ref() == Some(&expected)
+                {
+                    if let Some(value) = landed {
+                        kept.shown = Some((expected, value));
+                    }
+                    kept.wanted = None;
+                    kept.task = None;
+                    kept.cancel = None;
                     kept.loading.clear();
                     cx.notify();
                 }
@@ -233,6 +429,9 @@ impl<K, T> Kept<K, T> {
             }
             return false;
         }
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
         self.wanted = Some(key);
         self.task = None;
         self.loading.active(true, cx);
@@ -251,6 +450,7 @@ impl<K, T> Kept<K, T> {
         self.shown = Some((key, value));
         self.wanted = None;
         self.task = None;
+        self.cancel = None;
         self.loading.clear();
         true
     }
