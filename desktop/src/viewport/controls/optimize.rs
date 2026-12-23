@@ -98,6 +98,7 @@ struct Preview {
     side: PreviewSide,
     zoom: PreviewZoom,
     status: PreviewStatus,
+    loading: bool,
     task: Option<Task<()>>,
 }
 
@@ -110,6 +111,7 @@ impl Preview {
             side: PreviewSide::default(),
             zoom: PreviewZoom::default(),
             status: PreviewStatus::Loading,
+            loading: true,
             task: None,
         }
     }
@@ -1483,7 +1485,11 @@ impl Viewer {
         let Some(&page) = preview.pages.get(preview.at) else {
             return;
         };
-        preview.status = PreviewStatus::Loading;
+        preview.loading = true;
+        // Keep the previous Before/After pair painted until the new page arrives.
+        if !matches!(preview.status, PreviewStatus::Ready { .. }) {
+            preview.status = PreviewStatus::Loading;
+        }
         let candidate = candidate.clone();
         let task = cx
             .background_executor()
@@ -1503,6 +1509,7 @@ impl Viewer {
                 if let Some((_, dialog)) = viewer.optimize_dialog()
                     && let Some(preview) = &mut dialog.preview
                 {
+                    preview.loading = false;
                     preview.status = match rendered {
                         Ok((before, after)) => PreviewStatus::Ready {
                             width: before.width(),

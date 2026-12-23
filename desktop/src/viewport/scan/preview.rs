@@ -1767,7 +1767,14 @@ impl Viewer {
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
         let generation = self.shared().map(|shared| shared.read(cx).generation);
-        let shown = self.scan_current_preview(cx);
+        let current = self.scan_current_preview(cx);
+        let shown = current.or_else(|| {
+            self.scan
+                .shown
+                .as_deref()
+                .filter(|s| Some(s.key.generation) == generation)
+        });
+        let shown_matches_page = current.is_some();
         let options = self.scan_options(cx);
         let own = options.page(page);
         let running = self.shared().is_some_and(|shared| {
@@ -1816,7 +1823,9 @@ impl Viewer {
                         .and_then(|records| records.page(page))
                         .is_some_and(|record| record.blank())
                 });
-            let empty_message = if !showing_original && own.excluded {
+            let empty_message = if !shown_matches_page {
+                None
+            } else if !showing_original && own.excluded {
                 Some(strings.text("scanCleanup.preview.excluded").to_owned())
             } else if !showing_original && is_blank_skipped && shown.outputs.is_empty() {
                 Some(strings.text("scanCleanup.preview.blankSkipped").to_owned())
@@ -1960,7 +1969,8 @@ impl Viewer {
                         });
                     }
                 }
-                let show_original_boxes = rotation_matches
+                let show_original_boxes = shown_matches_page
+                    && rotation_matches
                     && (options.preserve_original_quality
                         || self.scan.drag.is_some()
                         || crop_focus.is_some());
@@ -2139,7 +2149,8 @@ impl Viewer {
                 }
 
                 let cleaned_label = labels.join(" / ");
-                let show_content_boxes = self.scan_rotation_matches(&own, cx)
+                let show_content_boxes = shown_matches_page
+                    && self.scan_rotation_matches(&own, cx)
                     && options.crop
                     && !options.preserve_original_quality
                     && !self.scan.zone_editing;

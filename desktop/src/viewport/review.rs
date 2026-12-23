@@ -122,6 +122,8 @@ pub(super) struct Review {
     /// The page, document generation and bytes the state was read from.
     key: Option<(usize, u64, PathBuf)>,
     state: State,
+    /// True while a replacement page read is in flight (may still display the prior page's `Ready` state).
+    loading: bool,
     focus: Option<FocusHandle>,
     tool: usize,
     active: Option<usize>,
@@ -152,6 +154,7 @@ impl Default for Review {
             laid_out_width: 0.0,
             key: None,
             state: State::Loading,
+            loading: false,
             focus: None,
             tool: 0,
             active: None,
@@ -606,6 +609,7 @@ impl Viewer {
         if self.review_view_stale(cx) {
             self.review.key = None;
             self.review.state = State::Loading;
+            self.review.loading = true;
             self.review.active = None;
             self.review._changes.clear();
             self.review._load = None;
@@ -624,7 +628,12 @@ impl Viewer {
             return;
         }
         self.review.key = Some(key);
-        self.review.state = State::Loading;
+        self.review.loading = true;
+        // Keep previously loaded text visible until the replacement page arrives;
+        // only enter blank Loading when there is no prior Ready content.
+        if !matches!(self.review.state, State::Ready { .. }) {
+            self.review.state = State::Loading;
+        }
         self.review.active = None;
         self.review._changes.clear();
         self.sync_direction_select(cx);
@@ -642,6 +651,7 @@ impl Viewer {
         if self.review_view_stale(cx) {
             return;
         }
+        self.review.loading = false;
         self.review.state = match read {
             Ok(Read::Page(page)) => {
                 if let (Some(applied), Some(shared)) =
@@ -927,6 +937,7 @@ impl Viewer {
 
     fn review_locked(&self, cx: &App) -> bool {
         self.review.applying
+            || self.review.loading
             || self.review_view_stale(cx)
             || self.shared().is_some_and(|s| {
                 let d = s.read(cx);

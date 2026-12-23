@@ -2247,7 +2247,11 @@ impl Viewer {
                 .history
                 .explicit_jump(key, live, self.navigation_rows());
         }
-        self.page = page.clamp(1, count);
+        let target = page.clamp(1, count);
+        if target != self.page {
+            self.hold_picture(false);
+        }
+        self.page = target;
         let anchor = Anchor {
             page: self.geometry_page(self.page),
             page_x_fraction: 0.5,
@@ -4584,13 +4588,13 @@ impl Render for Viewer {
             self.sidebar_bounds.remove("djvu-banner-convert");
             self.sidebar_bounds.remove("djvu-banner-dismiss");
         }
-        let modal = self.overlay(window, cx);
-        let (opening_in_area, opening_on_modal) =
-            if modal.is_some() && self.controls.dialog_kind().is_none() {
-                (None, opening)
-            } else {
-                (opening, None)
-            };
+        let page_surface = self.page_surface(window, cx);
+        let modal = self.dialog_overlay(window, cx);
+        let (opening_in_area, opening_on_modal) = if page_surface.is_some() && modal.is_none() {
+            (None, opening)
+        } else {
+            (opening, None)
+        };
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
@@ -4996,8 +5000,9 @@ impl Render for Viewer {
                     .children(sidebar_overlay),
             })
             .children(hint)
-            .children(modal)
+            .children(page_surface)
             .children(opening_on_modal)
+            .children(modal)
             .children(conversion)
             .children(self.review_menu_layer(cx))
     }
@@ -8282,5 +8287,87 @@ mod tests {
             // Scrollbar at page 1000 stays valid.
             assert!(viewer.scrollbar_at(point(px(1195.0), px(400.0))).is_some());
         });
+    }
+
+    #[gpui::test]
+    fn class1_old_content_stays_across_jumps_history_and_modal_dialogs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::workspace::navigation::Step;
+        cx.executor().allow_parking();
+        // 1. reveal_at and Back/Forward navigate must hold the complete frame in single-page mode.
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.continuous = false;
+            let key_frame = viewer.prepare(bounds, 1.0, false, cx);
+            assert!(key_frame.pages.len() == 1);
+            // Seed a complete frame on page 1 so hold_picture has content to keep.
+            let doc_id = viewer.document.as_ref().unwrap().id;
+            viewer.last_complete_frame = Some(HeldFrame {
+                document_id: doc_id,
+                zoom: 1.0,
+                places: Vec::new(),
+                pages: key_frame.pages.clone(),
+                images: Vec::new(),
+            });
+            viewer.reveal_at(3, 0.25, cx);
+            assert_eq!(viewer.page, 3);
+            assert!(
+                viewer.page_turn_hold.is_some(),
+                "reveal_at to another page must hold the prior picture instead of flashing white"
+            );
+            // Settle page 3 and navigate Back to page 1.
+            viewer.clear_page_turn_hold();
+            viewer.last_complete_frame = Some(HeldFrame {
+                document_id: doc_id,
+                zoom: 1.0,
+                places: Vec::new(),
+                pages: key_frame.pages.clone(),
+                images: Vec::new(),
+            });
+            viewer.navigate(Step::Back, cx);
+            assert_eq!(viewer.page, 1);
+            assert!(
+                viewer.page_turn_hold.is_some(),
+                "Back navigation to another page must hold the prior picture instead of flashing white"
+            );
+        });
+
+        // 2. Opening a modal dialog over Settings keeps Settings painted behind the scrim.
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 800.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-class1-modal".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("settings-page").is_some());
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_updates_dialog(window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-page").is_some(),
+            "Settings page must stay painted behind a modal dialog scrim instead of blanking to grey"
+        );
+        let _ = view;
     }
 }
