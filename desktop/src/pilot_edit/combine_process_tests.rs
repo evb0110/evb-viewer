@@ -290,6 +290,34 @@ fn images_insert_as_pages_in_their_order_and_undo_removes_them() {
     assert_eq!(texts(&current), ["Page 1", "Page 2", "Page 3"]);
 }
 
+/// `pdf` with one more index entry, for an unused number, that points at another object.
+fn with_dead_entry(pdf: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(pdf);
+    let after = |key: &str| text.rsplit(key).next().unwrap().trim_start();
+    let word = |text: &str| -> String { text.chars().take_while(char::is_ascii_digit).collect() };
+    let (previous, root, size) = (
+        word(after("startxref")),
+        word(after("/Root")),
+        word(after("/Size")),
+    );
+    let target = pdf
+        .windows(8)
+        .position(|bytes| bytes == b"\n1 0 obj")
+        .unwrap()
+        + 1;
+    let next = size.parse::<u32>().unwrap() + 1;
+    let mut damaged = pdf.to_vec();
+    damaged.push(b'\n');
+    let start = damaged.len();
+    damaged.extend(
+        format!(
+            "xref\n{size} 1\n{target:010} 00000 n \ntrailer\n<< /Size {next} /Root {root} 0 R /Prev {previous} >>\nstartxref\n{start}\n%%EOF\n"
+        )
+        .bytes(),
+    );
+    damaged
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, qpdf and pdftotext"]
 fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
@@ -361,6 +389,27 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             .all(|entry| !entry.file_name().to_string_lossy().ends_with(".tmp")),
         "no staged file is left"
     );
+
+    // Another program left an index entry that names an object the file no longer has. The document
+    // opens, so Optimize answers from its repaired copy, with the document's own size.
+    let damaged = docs.join("damaged.pdf");
+    fs::write(&damaged, with_dead_entry(&original)).unwrap();
+    let size = fs::metadata(&damaged).unwrap().len();
+    let inspected = optimize::inspect(&damaged).unwrap();
+    assert_eq!((inspected.file_bytes, inspected.page_count), (size, 2));
+    let Ok(Optimized::Ready(candidate)) = optimize::optimize(
+        &supervisor,
+        1,
+        &damaged,
+        &optimize::Choice::Preset(3),
+        false,
+        &stop,
+        &mut |_, _| {},
+    ) else {
+        panic!("a smaller copy of the damaged file");
+    };
+    assert_eq!((candidate.original, candidate.pages), (size, 2));
+    assert!(qpdf_check(&candidate.output.path));
 
     // A small text PDF has nothing to shrink losslessly.
     let text = docs.join("text.pdf");
