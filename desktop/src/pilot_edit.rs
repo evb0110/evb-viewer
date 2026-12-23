@@ -1597,7 +1597,7 @@ impl PilotEdit {
         )
     }
 
-    /// An image placed on `page_index` from its PNG, JPEG, or WebP `bytes`: centred at `at`
+    /// An image placed on `page_index` from the `bytes` of its file: centred at `at`
     /// (or the page centre when `None`), at its natural size (96 pixels to the inch) and at
     /// most half the page across, its bytes kept with it (Electron's draft raster).
     #[cfg(test)]
@@ -1769,10 +1769,12 @@ impl PilotEdit {
     }
 
     /// Only the page that owns an annotation may receive its edit slice.
-    /// The view engine resolves saved objects against this open revision.
+    /// The view engine resolves saved objects against this open revision. A saved annotation the view
+    /// paints itself leaves the page only once `drawn` says the view can: until then the page shows it.
     pub fn displays<'a>(
         &'a self,
         hide: Option<&'a [String]>,
+        drawn: &'a dyn Fn(&Entity) -> bool,
     ) -> impl Iterator<Item = (u32, Value)> + 'a {
         self.removed()
             .map(|(page_index, _)| page_index)
@@ -1786,7 +1788,7 @@ impl PilotEdit {
             .map(|page_index| page_index + 1)
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter_map(move |page| self.display(page, hide).map(|slice| (page, slice)))
+            .filter_map(move |page| self.display(page, hide, drawn).map(|slice| (page, slice)))
     }
 
     /// Every FreeText preview the slices name. A view interns them all, whichever page it renders.
@@ -1855,7 +1857,12 @@ impl PilotEdit {
     /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
     /// A drag hides the original and its preview in this view alone.
-    fn display(&self, page: u32, hide: Option<&[String]>) -> Option<Value> {
+    fn display(
+        &self,
+        page: u32,
+        hide: Option<&[String]>,
+        drawn: &dyn Fn(&Entity) -> bool,
+    ) -> Option<Value> {
         let mut entries: Vec<Value> = self
             .removed()
             .filter(|(page_index, _)| page_index + 1 == page)
@@ -1876,7 +1883,9 @@ impl PilotEdit {
                 .then(|| self.preview(entity))
                 .flatten();
             let Some(pdf) = preview else {
-                if let Some(reference) = saved {
+                if let Some(reference) = saved
+                    && drawn(entity)
+                {
                     entries.push(json!({"action":"delete", "id":reference}));
                 }
                 continue;
@@ -2789,8 +2798,11 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
         .collect())
 }
 
+const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, or BMP image.";
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
+/// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
+const MAX_IMAGE_FILE: usize = 4 * MAX_RASTER;
 
 /// A validated PNG or JPEG prepared off the UI thread: keeps original bytes and starting
 /// rotation (`0`, `90`, `180`, `270`) for upright and plain quarter-turn EXIF tags, and
@@ -2810,28 +2822,35 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
         "byteLength": bytes.len(), "sha256": sha256, "width": width, "height": height})
 }
 
-/// Validates PNG, JPEG, or WebP `bytes` and resolves EXIF orientation. Runs on a worker
-/// thread so WebP conversion and mirrored EXIF baking never block the UI thread.
+/// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
+/// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     use image::{ImageDecoder as _, metadata::Orientation};
 
-    let refuse = || Error::new("image", "Choose a PNG, JPEG, or WebP image.");
-    if bytes.is_empty() || bytes.len() > MAX_RASTER {
-        return Err(refuse());
+    let refuse = || Error::new("image", ACCEPTED_IMAGES);
+    let too_large = || Error::new("image", "This image is too large to place.");
+    if bytes.len() > MAX_IMAGE_FILE {
+        return Err(too_large());
     }
     let format = image::guess_format(bytes).map_err(|_| refuse())?;
     let direct_mime = match format {
         image::ImageFormat::Png => Some("image/png"),
         image::ImageFormat::Jpeg => Some("image/jpeg"),
-        image::ImageFormat::WebP => None,
+        image::ImageFormat::WebP
+        | image::ImageFormat::Tiff
+        | image::ImageFormat::Gif
+        | image::ImageFormat::Bmp => None,
         _ => return Err(refuse()),
     };
+    if direct_mime.is_some() && bytes.len() > MAX_RASTER {
+        return Err(too_large());
+    }
     let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
         .into_decoder()
         .map_err(|_| refuse())?;
     let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || width > 32_768 || height > 32_768 {
-        return Err(refuse());
+        return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     if let Some(mime) = direct_mime {
@@ -2874,7 +2893,7 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|_| refuse())?;
     if png.len() > MAX_RASTER {
-        return Err(refuse());
+        return Err(too_large());
     }
     Ok(PreparedImage {
         raster: raster_record(&png, "image/png", out_w, out_h),
@@ -2893,7 +2912,7 @@ pub(crate) fn read_image(path: &Path) -> Result<PreparedImage, Error> {
     use std::io::Read;
     let mut bytes = Vec::new();
     File::open(path)?
-        .take(MAX_RASTER as u64 + 1)
+        .take(MAX_IMAGE_FILE as u64 + 1)
         .read_to_end(&mut bytes)?;
     prepare_image(&bytes)
 }

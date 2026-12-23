@@ -213,8 +213,6 @@ pub(super) struct Editor {
     placing: Option<Label>,
     /// An image being placed is local to this view until Apply.
     pub(super) image: Option<crate::history::annotations::Entity>,
-    /// Decoded pending images, for the paint.
-    pub(super) rasters: std::cell::RefCell<super::figures::Rasters>,
     draft: Option<Draft>,
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,

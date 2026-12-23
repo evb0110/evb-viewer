@@ -4,11 +4,21 @@
 //! its bytes stay with the annotation until Save writes them, so the source may go away.
 use super::{PilotEdit, Viewer, editor::Tool};
 use crate::{
-    history::annotations::Kind, pilot_edit::geometry::marker_point, shell::commands::Action,
+    djvu::answer,
+    engine::{Error, Reply},
+    history::annotations::{Entity, Kind},
+    pilot_edit::geometry::marker_point,
+    session::{Session, TileRequest},
+    shell::commands::Action,
 };
 use gpui::{Context, Pixels, Point, RenderImage};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 /// The figures the shape tools draw.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,10 +101,37 @@ struct Preview {
     pixels: Arc<RenderImage>,
 }
 
+/// The pixels of the placed pictures a view paints itself. A new picture brings its own bytes; a saved
+/// one is read from its document.
 #[derive(Default)]
 pub(super) struct Rasters {
     turns: HashMap<String, Orientations>,
     previews: HashMap<String, Preview>,
+    /// Saved pictures asked for, those that cannot be read too: each is read once.
+    asked: HashSet<String>,
+    /// Pixels nothing paints any more, still in the renderer.
+    retired: Vec<Arc<RenderImage>>,
+}
+
+/// What tells two pictures apart. The digest of a saved one is that of its colours alone: a picture
+/// with another mask can share it.
+fn raster_key(image: &Value) -> Option<String> {
+    let digest = image.get("sha256").and_then(Value::as_str);
+    match saved_object(image) {
+        Some((number, generation)) => Some(format!(
+            "{number} {generation} {}",
+            digest.unwrap_or_default()
+        )),
+        None => digest.map(str::to_owned),
+    }
+}
+
+/// The object of a saved picture's pixels in its file.
+fn saved_object(image: &Value) -> Option<(u64, u64)> {
+    Some((
+        image.get("objectNumber")?.as_u64()?,
+        image.get("generationNumber")?.as_u64()?,
+    ))
 }
 
 impl Rasters {
@@ -111,7 +148,8 @@ impl Rasters {
     ) -> Option<Arc<RenderImage>> {
         let rotation = rotation.rem_euclid(360.);
         if rotation % 90. == 0. {
-            self.previews.remove(id);
+            let turned = self.previews.remove(id);
+            self.retired.extend(turned.map(|preview| preview.pixels));
             return self.quarter_turn(image, data_base64, rotation as u16);
         }
         let source = self.quarter_turn(image, data_base64, 0)?;
@@ -146,7 +184,7 @@ impl Rasters {
             image::imageops::sample_bilinear(&input, u, v).unwrap_or(image::Rgba([0; 4]))
         });
         let pixels = Arc::new(RenderImage::new([image::Frame::new(rotated)]));
-        self.previews.insert(
+        let replaced = self.previews.insert(
             id.to_owned(),
             Preview {
                 source: source.id,
@@ -155,7 +193,42 @@ impl Rasters {
                 pixels: pixels.clone(),
             },
         );
+        self.retired.extend(replaced.map(|preview| preview.pixels));
         Some(pixels)
+    }
+
+    /// Whether the view can paint `picture`.
+    pub(super) fn holds(&self, picture: &Entity) -> bool {
+        picture.image_data_base64().is_some()
+            || raster_key(&picture.fields["image"]).is_some_and(|key| self.turns.contains_key(&key))
+    }
+
+    /// Keeps only the pixels of `painted`, and returns the others for the renderer to drop.
+    fn retain<'a>(
+        &mut self,
+        painted: impl Iterator<Item = &'a Entity>,
+    ) -> std::vec::Drain<'_, Arc<RenderImage>> {
+        let (mut ids, mut keys) = (HashSet::new(), HashSet::new());
+        for picture in painted {
+            ids.insert(picture.identity.id.as_str());
+            keys.extend(picture.fields.get("image").and_then(raster_key));
+        }
+        let previews = self.previews.extract_if(|id, _| !ids.contains(id.as_str()));
+        self.retired
+            .extend(previews.map(|(_, preview)| preview.pixels));
+        let turns = self.turns.extract_if(|key, _| !keys.contains(key));
+        self.retired
+            .extend(turns.flat_map(|(_, images)| images.into_iter().flatten()));
+        self.asked.retain(|key| keys.contains(key));
+        self.retired.drain(..)
+    }
+
+    pub(super) fn into_images(self) -> impl Iterator<Item = Arc<RenderImage>> {
+        self.previews
+            .into_values()
+            .map(|preview| preview.pixels)
+            .chain(self.turns.into_values().flatten().flatten())
+            .chain(self.retired)
     }
 
     fn quarter_turn(
@@ -164,25 +237,37 @@ impl Rasters {
         data_base64: Option<&str>,
         rotation: u16,
     ) -> Option<Arc<RenderImage>> {
-        let digest = image.get("sha256")?.as_str()?;
+        let key = raster_key(image)?;
         let index = usize::from(rotation / 90);
         if let Some(found) = self
             .turns
-            .get(digest)
+            .get(&key)
             .and_then(|images| images[index].as_ref())
         {
             return Some(found.clone());
         }
-        use base64::Engine as _;
-        let encoded = data_base64.or_else(|| image.get("dataBase64").and_then(Value::as_str))?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .ok()?;
-        let mut pixels = image::load_from_memory(&bytes).ok()?.to_rgba8();
-        // GPUI images are BGRA.
-        for px in pixels.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
-        }
+        let upright = self.turns.get(&key).and_then(|images| images[0].as_ref());
+        let pixels = match upright {
+            Some(upright) => {
+                let size = upright.size(0);
+                image::RgbaImage::from_raw(
+                    size.width.0 as u32,
+                    size.height.0 as u32,
+                    upright.as_bytes(0)?.to_vec(),
+                )?
+            }
+            None => {
+                use base64::Engine as _;
+                let encoded =
+                    data_base64.or_else(|| image.get("dataBase64").and_then(Value::as_str))?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .ok()?;
+                let mut pixels = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                super::rgba_to_bgra(&mut pixels);
+                pixels
+            }
+        };
         let frame = image::Frame::new(match rotation {
             90 => image::imageops::rotate90(&pixels),
             180 => image::imageops::rotate180(&pixels),
@@ -190,8 +275,141 @@ impl Rasters {
             _ => pixels,
         });
         let decoded = Arc::new(RenderImage::new([frame]));
-        self.turns.entry(digest.to_owned()).or_default()[index] = Some(decoded.clone());
+        self.turns.entry(key).or_default()[index] = Some(decoded.clone());
         Some(decoded)
+    }
+}
+
+/// How long the engine may take over one step of reading a saved picture.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// A larger picture is read smaller: it is painted at most as large as the screen.
+const MAX_READ_PIXELS: f64 = 8_000_000.;
+
+/// The pixels of a saved picture, from its file in an engine process of its own; blocks.
+pub(crate) fn read_saved(
+    path: PathBuf,
+    revision: String,
+    page: u32,
+    object: (u64, u64),
+) -> Result<RenderImage, Error> {
+    let mut session = Session::open(path, revision)?;
+    let pixels = saved_pixels(&mut session, page, object);
+    let _ = session.close();
+    pixels
+}
+
+fn saved_pixels(
+    session: &mut Session,
+    page: u32,
+    (number, generation): (u64, u64),
+) -> Result<RenderImage, Error> {
+    let unexpected = || Error::new("protocol", "unexpected reply for a saved picture");
+    let object = json!({"num": number, "gen": generation});
+    let Reply::Opened = answer(session, READ_TIMEOUT)? else {
+        return Err(unexpected());
+    };
+    session.read_viewer_data(
+        0,
+        json!({"kind": "stampSize", "pageNumber": page, "ref": object}),
+    )?;
+    let Reply::Data {
+        data: Some(size), ..
+    } = answer(session, READ_TIMEOUT)?
+    else {
+        return Err(unexpected());
+    };
+    let edge = |key: &str| size[key].as_f64().filter(|edge| *edge >= 1.);
+    let (Some(width), Some(height)) = (edge("width"), edge("height")) else {
+        return Err(Error::new("image", "the engine cannot draw this picture"));
+    };
+    let scale = (MAX_READ_PIXELS / (width * height)).sqrt().min(1.);
+    let fit = |edge: f64| (edge * scale).round().max(1.);
+    let (columns, rows) = (fit(width), fit(height));
+    session.render(TileRequest {
+        generation: 0,
+        page,
+        matrix: [columns / width, 0., 0., -rows / height, 0., rows],
+        width: columns as u32,
+        height: rows as u32,
+        preview: false,
+        view: None,
+        opaque: false,
+        slice: json!({"intent": "none", "stamp": object}),
+    })?;
+    let Reply::Tile(mut tile) = answer(session, READ_TIMEOUT)? else {
+        return Err(unexpected());
+    };
+    super::rgba_to_bgra(&mut tile.pixels);
+    let pixels =
+        image::RgbaImage::from_raw(tile.width, tile.height, tile.pixels).ok_or_else(unexpected)?;
+    Ok(RenderImage::new([image::Frame::new(pixels)]))
+}
+
+impl Viewer {
+    /// Reads the saved pictures the view is about to paint itself, those selected too: a drag then
+    /// starts with the picture. Lets go of the pixels nothing paints any more.
+    pub(super) fn load_pictures(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        let Some(edits) = &doc.edits else {
+            return;
+        };
+        let painted = || {
+            doc.painted_annotations()
+                .chain(self.editor.selected.iter().filter_map(|id| edits.get(id)))
+                .chain(&self.editor.image)
+                .filter(|entity| entity.kind == Kind::PlacedImage)
+        };
+        let mut pictures = doc.pictures.borrow_mut();
+        self.retired_stand_ins.extend(pictures.retain(painted()));
+        if doc.stale() {
+            return;
+        }
+        for picture in painted() {
+            let image = &picture.fields["image"];
+            let (Some(key), Some(object)) = (raster_key(image), saved_object(image)) else {
+                continue;
+            };
+            if pictures.holds(picture) || !pictures.asked.insert(key.clone()) {
+                continue;
+            }
+            let (id, page) = (doc.id, picture.page_index + 1);
+            let (path, revision) = (doc.path.clone(), doc.revision.to_string());
+            cx.spawn(async move |this, cx| {
+                let read = cx
+                    .background_executor()
+                    .spawn(async move { read_saved(path, revision, page, object) })
+                    .await;
+                let _ = this.update(cx, |viewer, cx| viewer.picture_read(id, key, read, cx));
+            })
+            .detach();
+        }
+    }
+
+    fn picture_read(
+        &mut self,
+        id: u64,
+        key: String,
+        read: Result<RenderImage, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let pictures = doc.pictures.get_mut();
+        match read {
+            Ok(image) => {
+                pictures.turns.entry(key).or_default()[0] = Some(Arc::new(image));
+                doc.update_slices();
+            }
+            // A Save replaced the file meanwhile: read it from the new one.
+            Err(_) if doc.id != id => {
+                pictures.asked.remove(&key);
+            }
+            Err(error) => log::warn!("saved picture not read: [{}] {}", error.code, error.message),
+        }
+        cx.notify();
     }
 }
 
@@ -337,9 +555,9 @@ impl Viewer {
             let page = image.page_index + 1;
             let bytes = image.fields["image"]["byteLength"].as_u64();
             match edits.accept_image(image) {
-                Ok(id) => {
+                // Apply is the end of placing: no frame stays around the picture.
+                Ok(_) => {
                     self.commit_edits(edits, cx);
-                    self.editor.select(Some(id));
                     self.record(json!({"event":"image-added","page":page,"bytes":bytes}));
                 }
                 Err(error) => self.editor.feedback(error.message),
@@ -350,7 +568,7 @@ impl Viewer {
         cx.notify();
     }
 
-    /// The image command: a PNG, JPEG, or WebP file from the system picker.
+    /// The image command: a picture file from the system picker.
     pub(super) fn pick_image(&mut self, cx: &mut Context<Self>) {
         self.pick_image_at(None, cx);
     }
@@ -404,7 +622,7 @@ impl Viewer {
         self.paste_image_at(None, cx)
     }
 
-    /// Pastes a PNG, JPEG, or WebP image from the clipboard at the right-clicked page and point
+    /// Pastes an image from the clipboard at the right-clicked page and point
     /// (or centred on the current page when `target` is `None`). Preparing runs off the UI thread.
     pub(super) fn paste_image_at(
         &mut self,
@@ -421,7 +639,12 @@ impl Viewer {
             gpui::ClipboardEntry::Image(image)
                 if matches!(
                     image.format,
-                    gpui::ImageFormat::Png | gpui::ImageFormat::Jpeg | gpui::ImageFormat::Webp
+                    gpui::ImageFormat::Png
+                        | gpui::ImageFormat::Jpeg
+                        | gpui::ImageFormat::Webp
+                        | gpui::ImageFormat::Tiff
+                        | gpui::ImageFormat::Gif
+                        | gpui::ImageFormat::Bmp
                 ) =>
             {
                 Some(image.bytes.clone())
@@ -458,6 +681,62 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::viewport::tab::tests::editable_tab;
+
+    /// A saved picture that is moved stays on its page until the view can paint it, and never vanishes
+    /// when its pixels cannot be read.
+    #[gpui::test]
+    fn a_saved_picture_leaves_the_page_only_once_the_view_paints_it(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("saved-picture", cx);
+        let picture = json!({
+            "kind": "placed-image", "identity": {"id": "picture", "pdfRef": "15 0 R"}, "pageIndex": 0,
+            "revision": 1, "persistedRevision": 1, "deleted": false, "rotation": 0,
+            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2},
+            "image": {"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "ab"}
+        });
+        let picture: Entity = serde_json::from_value(picture).unwrap();
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.import(vec![picture.clone()], "rev-1").unwrap();
+            assert!(edits.move_by("picture", 0.3, 0.).unwrap());
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            let doc = viewer.document.as_ref().unwrap();
+            assert_eq!(doc.painted_annotations().count(), 1);
+            assert!(doc.changed_pages.is_empty(), "the page still shows it");
+
+            let id = doc.id;
+            let key = raster_key(&picture.fields["image"]).unwrap();
+            let pixels = || RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 2))]);
+            viewer.picture_read(id, key, Ok(pixels()), cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert_eq!(
+                doc.changed_pages[&1].0["edits"]["entries"],
+                json!([{"action": "delete", "id": "15R"}])
+            );
+            let mut pictures = doc.pictures.borrow_mut();
+            let turned = pictures
+                .get("picture", &picture.fields["image"], None, 90., [4, 2])
+                .unwrap();
+            assert_eq!((turned.size(0).width.0, turned.size(0).height.0), (2, 4));
+        });
+        // Nothing paints it after the Undo: the renderer gets both turns back.
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            assert!(edits.undo());
+            viewer.commit_edits(edits, cx);
+            viewer.retired_stand_ins.clear();
+            viewer.load_pictures(cx);
+            assert_eq!(viewer.retired_stand_ins.len(), 2);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.changed_pages.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_free_turn_rotates_the_preview_without_reusing_the_quarter_turn_slot() {

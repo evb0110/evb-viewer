@@ -186,6 +186,59 @@ fn annotation_time_keeps_utc_when_the_note_is_saved() {
     }
 }
 
+/// A saved picture reads back with its colours and its clear parts, and is still whole after a move.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_saved_picture_reads_back_before_and_after_a_move() {
+    let mut doc = check("saved-picture", 1);
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(80, 40, |x, y| match (x < 40, y < 20) {
+        (true, true) => image::Rgba([255, 0, 0, 255]),
+        (true, false) => image::Rgba([0, 0, 255, 255]),
+        (false, _) => image::Rgba([0, 0, 0, 0]),
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    let pages = boxes(&doc);
+    let prepared = super::prepare_image(&png).unwrap();
+    let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
+    doc.edits.accept_image(draft).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let mut left = Vec::new();
+    let stores = PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap());
+    for name in ["saved-picture-1", "saved-picture-2"] {
+        let revision = engine::file_revision(&doc.source).unwrap();
+        let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+        assert_eq!(saved.len(), 1);
+        left.push(saved[0].fields["rect"]["left"].as_f64().unwrap());
+        let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
+        let pixels = crate::viewport::read_saved_picture(
+            doc.source.clone(),
+            revision.clone(),
+            1,
+            (object("objectNumber"), object("generationNumber")),
+        )
+        .unwrap();
+        assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (80, 40));
+        let bytes = pixels.as_bytes(0).unwrap();
+        let at = |x: usize, y: usize| &bytes[4 * (y * 80 + x)..][..4];
+        // BGRA.
+        assert_eq!(at(10, 5), [0, 0, 255, 255]);
+        assert_eq!(at(10, 35), [255, 0, 0, 255]);
+        assert_eq!(at(70, 20)[3], 0);
+
+        let mut edits = PilotEdit::new(
+            doc.source.clone(),
+            Some(Store::open(&stores.join(name)).unwrap()),
+        );
+        let id = saved[0].identity.id.clone();
+        edits.import(saved, &revision).unwrap();
+        assert!(edits.move_by(&id, 0.1, 0.).unwrap());
+        edits.save(None, &revision, &pages).unwrap();
+    }
+    assert!((left[1] - left[0] - 0.1).abs() < 1e-3, "{left:?}");
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn heavy_ink_saves_and_reopens_every_stroke_across_the_mutation_limit() {

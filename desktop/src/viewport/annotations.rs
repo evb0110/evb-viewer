@@ -29,6 +29,9 @@ mod settling;
 pub(super) use eraser::Eraser;
 pub(super) use settling::Settling;
 
+/// A press that moves less is a click.
+pub(super) const DRAG_START: f32 = 6.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Grip {
     Move,
@@ -580,7 +583,7 @@ impl Viewer {
         };
         if let Some(press) = carry.press {
             let delta = position - press;
-            if f32::from(delta.x).hypot(f32::from(delta.y)) < 6. {
+            if f32::from(delta.x).hypot(f32::from(delta.y)) < DRAG_START {
                 return true;
             }
             carry.press = None;
@@ -911,14 +914,8 @@ impl Viewer {
             {
                 continue;
             }
-            if paint_raster(
-                window,
-                doc,
-                entity,
-                Some(places),
-                self.rotation,
-                &self.editor.rasters,
-            ) || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
+            if paint_raster(window, doc, entity, Some(places), self.rotation)
+                || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
             }
@@ -954,14 +951,8 @@ impl Viewer {
             {
                 continue;
             }
-            if paint_raster(
-                window,
-                doc,
-                entity,
-                None,
-                self.rotation,
-                &self.editor.rasters,
-            ) || paint_entity(window, doc, entity, None, 1.0, dark, cx)
+            if paint_raster(window, doc, entity, None, self.rotation)
+                || paint_entity(window, doc, entity, None, 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
             }
@@ -988,14 +979,7 @@ impl Viewer {
             });
             let Some(carry) = carry else {
                 if self.editor.image.is_some() {
-                    paint_raster(
-                        window,
-                        doc,
-                        entity,
-                        None,
-                        self.rotation,
-                        &self.editor.rasters,
-                    );
+                    paint_raster(window, doc, entity, None, self.rotation);
                 }
                 outline(window, doc, entity, handles, None);
                 continue;
@@ -1004,14 +988,7 @@ impl Viewer {
             if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
-            if !paint_raster(
-                window,
-                doc,
-                &moved,
-                None,
-                self.rotation,
-                &self.editor.rasters,
-            ) {
+            if !paint_raster(window, doc, &moved, None, self.rotation) {
                 paint_entity(window, doc, &moved, None, 0.7, dark, cx);
             }
             outline(window, doc, &moved, handles, active_handle);
@@ -1436,7 +1413,7 @@ fn paint_entity(
             );
         }
         Kind::TextBox | Kind::PlacedImage => {
-            // A FreeText note without its preview yet, or an image the engine will draw once saved.
+            // A FreeText note without its preview yet, or a picture without its pixels.
             if let Some(frame) = Frame::of(entity, placed.page) {
                 let edge =
                     color(entity.fields.get("color"), alpha).unwrap_or(hsla(0., 0., 0.3, alpha));
@@ -1475,16 +1452,15 @@ fn paint_entity(
     true
 }
 
-/// A pending image from its own bytes, in its rectangle; false when it is not a raster the view decodes.
+/// A placed picture in its rectangle; false while the view has no pixels of it.
 fn paint_raster(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
     held: Option<&[Placement]>,
     view_rotation: u16,
-    rasters: &std::cell::RefCell<super::figures::Rasters>,
 ) -> bool {
-    if entity.kind != Kind::PlacedImage || entity.fields["image"]["kind"] != "raster" {
+    if entity.kind != Kind::PlacedImage {
         return false;
     }
     let Some(placed) = Placed::on(doc, entity, held) else {
@@ -1496,7 +1472,7 @@ fn paint_raster(
     let corners = frame_corners(&placed, frame);
     let extent =
         [1, 3].map(|i| (distance(corners[0], corners[i]) * window.scale_factor()).round() as u32);
-    let Some(image) = rasters.borrow_mut().get(
+    let Some(image) = doc.pictures.borrow_mut().get(
         &entity.identity.id,
         &entity.fields["image"],
         entity.image_data_base64(),

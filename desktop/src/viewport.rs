@@ -23,6 +23,8 @@ mod controls;
 mod editor;
 mod export;
 mod figures;
+#[cfg(test)]
+pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
@@ -75,7 +77,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs,
     path::PathBuf,
     rc::Rc,
@@ -177,8 +179,9 @@ pub(crate) struct TaskManagerDocInfo {
 enum Drag {
     /// Pointer offset from the start of the scrollbar thumb.
     Thumb(scrollbar::Axis, f64),
-    /// The hand tool or middle mouse button moves the pages with the pointer (A04).
-    Pan(gpui::Point<Pixels>, MouseButton),
+    /// The hand tool or middle mouse button moves the pages with the pointer (A04). Last, where the
+    /// press was.
+    Pan(gpui::Point<Pixels>, MouseButton, gpui::Point<Pixels>),
     /// Zoom to the dragged area (#2510), from where it started.
     Area(gpui::Point<Pixels>, gpui::Point<Pixels>),
     /// Annotation press consumed while a previous page was still visible.
@@ -227,6 +230,10 @@ struct Document {
     changed_pages: std::collections::BTreeMap<u32, (Value, u64)>,
     /// The FreeText previews `changed_pages` names.
     previews: Vec<Arc<crate::pilot_edit::Appearance>>,
+    /// The annotations a gesture holds, which this view paints alone.
+    hidden: Vec<String>,
+    /// The placed pictures this view paints: a saved one leaves its page once its pixels are here.
+    pictures: RefCell<figures::Rasters>,
     settling: annotations::Settling,
     _pump: Task<()>,
     /// Bounded on-disk profile preview cache keyed by file content hash (D44).
@@ -304,9 +311,18 @@ impl Document {
     }
 
     fn refresh_slices(&mut self, hide: Option<&[String]>) {
+        self.hidden = hide.unwrap_or_default().to_vec();
+        self.update_slices();
+    }
+
+    fn update_slices(&mut self) {
         if self.stale() {
             return;
         }
+        let pictures = self.pictures.borrow();
+        let drawn = |entity: &crate::history::annotations::Entity| {
+            entity.kind != crate::history::annotations::Kind::PlacedImage || pictures.holds(entity)
+        };
         self.previews = self
             .edits
             .as_ref()
@@ -315,7 +331,7 @@ impl Document {
         self.changed_pages = self
             .edits
             .iter()
-            .flat_map(|edits| edits.displays(hide))
+            .flat_map(|edits| edits.displays(Some(&self.hidden), &drawn))
             .map(|(page, slice)| {
                 let digest = tiles::digest(slice.to_string().as_bytes());
                 (page, (slice, digest))
@@ -666,7 +682,8 @@ pub struct Viewer {
     document: Option<Document>,
     /// Tiles of closed documents still draining out of the renderer.
     closing: Vec<Tiles<Arc<RenderImage>>>,
-    /// Rotated stand-in images from closed/reopened sessions awaiting `window.drop_image`.
+    /// Rotated stand-ins of closed sessions and placed pictures no longer painted, awaiting
+    /// `window.drop_image`.
     retired_stand_ins: Vec<Arc<RenderImage>>,
     status: Status,
     continuous: bool,
@@ -1374,6 +1391,8 @@ impl Viewer {
             edits,
             changed_pages: Default::default(),
             previews: Vec::new(),
+            hidden: Vec::new(),
+            pictures: Default::default(),
             settling: Default::default(),
             _pump: pump,
             preview_cache: None,
@@ -1791,6 +1810,8 @@ impl Viewer {
             .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
         self.retired_stand_ins
             .append(&mut document.dropped_stand_ins);
+        self.retired_stand_ins
+            .extend(document.pictures.take().into_images());
         document.tiles.close(&mut self.ledger);
         let Document {
             tiles, name, id, ..
@@ -2543,10 +2564,17 @@ impl Viewer {
             cx.notify();
             return;
         }
-        if let Some(Drag::Pan(_, button)) = self.drag
+        if let Some(Drag::Pan(_, button, start)) = self.drag
             && event.button == button
         {
             self.drag = None;
+            // A click that moved no page picks nothing, as on empty paper without the hand.
+            let moved = event.position - start;
+            if button == MouseButton::Left
+                && f32::from(moved.x).hypot(f32::from(moved.y)) < annotations::DRAG_START
+            {
+                self.editor.select(None);
+            }
             cx.notify();
             return;
         }
@@ -3520,6 +3548,7 @@ impl Viewer {
                     height: key.rect[3],
                     preview: document.tiles.is_thumbnail(&key),
                     view: document.tiles.unfinished_area(&key),
+                    opaque: true,
                     slice: document
                         .changed_pages
                         .get(&key.page)
@@ -3796,6 +3825,7 @@ impl Viewer {
             height,
             preview: true,
             view: None,
+            opaque: true,
             slice: slice.clone(),
         };
         if document
@@ -4588,6 +4618,7 @@ impl Render for Viewer {
             self.dismiss_start_after_open();
         }
         self.sync_loading_delays(cx);
+        self.load_pictures(cx);
         if self.controls.take_menu_stale() {
             self.close_menu(window, cx);
             self.close_page_editor(controls::FocusReturn::None, window, cx);

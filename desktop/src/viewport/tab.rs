@@ -1410,10 +1410,14 @@ impl Viewer {
                         .document
                         .as_mut()
                         .map(|doc| std::mem::take(&mut doc.settling));
+                    let pictures = viewer.document.as_ref().map(|doc| doc.pictures.take());
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
                     viewer.opened(viewer.next_document, Ok(opened), cx);
+                    if let (Some(pictures), Some(doc)) = (pictures, viewer.document.as_mut()) {
+                        doc.pictures = pictures.into();
+                    }
                     if let (Ok(None), Some(settling), Some(doc)) =
                         (&moved, settling, viewer.document.as_mut())
                     {
@@ -2420,6 +2424,8 @@ pub(super) mod tests {
             edits,
             changed_pages: Default::default(),
             previews: Vec::new(),
+            hidden: Vec::new(),
+            pictures: Default::default(),
             settling: Default::default(),
             _pump: Task::ready(()),
             preview_cache: None,
@@ -3192,6 +3198,8 @@ pub(super) mod tests {
                     edits: None,
                     changed_pages: Default::default(),
                     previews: Vec::new(),
+                    hidden: Vec::new(),
+                    pictures: Default::default(),
                     settling: Default::default(),
                     _pump: Task::ready(()),
                     preview_cache: None,
