@@ -358,7 +358,9 @@ fn recognize(
     // Early-print models are best effort: a run continues without one that cannot be had.
     let mut ready = Vec::new();
     for code in optional {
-        match models.ensure(&[code], &handle.cancel, &mut |_| {}) {
+        match models.ensure(&[code], &handle.cancel, &mut |progress| {
+            events(Event::Phase(Phase::Models(Some(progress.clone()))))
+        }) {
             Ok(()) => ready.push(code),
             Err(_) if handle.cancelled() => return Finish::Cancelled,
             Err(_) => {}

@@ -526,6 +526,80 @@ fn ocr_p10_unreadable_cache_is_not_offered_as_a_download() {
     assert_eq!(server.gets.load(Ordering::SeqCst), 0);
 }
 
+#[cfg(unix)]
+fn sample_run_phases() -> Vec<crate::ocr::run::Phase> {
+    use crate::{
+        jobs,
+        ocr::{
+            chooser::{Pages, Settings},
+            run::{Event, Finish, Request},
+        },
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("input.pdf");
+    fs::write(&input, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let engine = root.path().join("fake-engine");
+    fs::write(
+        &engine,
+        r#"#!/usr/bin/env python3
+import json, sys
+r=json.load(sys.stdin)
+opts=r["job"]["options"]
+if opts.get("selectOnly"):
+    report={"outcome":"selected","requestedPages":2,"optionalModels":["fra"]}
+else:
+    for value in [0,0,1,1,2,2]:
+        print(json.dumps({"type":"progress","completed":value,"total":2}),flush=True)
+    report={"outcome":"no-pages-to-process"}
+print(json.dumps({"type":"result","result":{"kind":"ocr","report":report}}))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let body = traineddata(5);
+    let server = serve(200, vec![Reply::Slow(body.clone())]);
+    let store = models(&root.path().join("models"), &server.url, &body);
+    let supervisor = jobs::Supervisor::new(jobs::Config {
+        engine,
+        root: root.path().join("jobs"),
+        max_running: 1,
+        inactivity_timeout: Duration::from_secs(10),
+    });
+    let request = Request {
+        input,
+        pages: Pages::All { count: 2 },
+        settings: Settings::default(),
+        owner: 7,
+    };
+    let (tx, rx) = mpsc::channel();
+    let _handle = crate::ocr::run::start(request, store.clone(), supervisor, move |ev| {
+        tx.send(ev).unwrap();
+    });
+    let mut phases = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+            Event::Phase(phase) => phases.push(phase),
+            Event::Finished(Finish::NothingToDo(_)) => break,
+            Event::Finished(_) => panic!("unexpected simulated engine outcome"),
+        }
+    }
+    assert_eq!(store.state("fra"), State::Installed);
+    phases
+}
+
+#[cfg(unix)]
+#[test]
+fn ocr_p10_optional_download_reports_bytes_before_processing() {
+    use crate::ocr::run::Phase;
+    let phases = sample_run_phases();
+    let start = phases
+        .iter()
+        .position(|p| matches!(p, Phase::Processing { .. }))
+        .unwrap();
+    assert!(phases[..start].iter().any(|p|matches!(p,Phase::Models(Some(progress)) if progress.model=="fra" && progress.received>0)), "a completed optional download must notify the reader about received bytes");
+}
+
 #[test]
 fn ocr_p10_review_directory_at_model_path_is_not_a_download() {
     let dir = tempfile::tempdir().unwrap();
