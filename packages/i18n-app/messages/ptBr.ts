@@ -1502,6 +1502,7 @@ export default {
         about: 'Sobre o EVB Viewer',
         acknowledgements: 'Agradecimentos',
         taskManager: 'Gerenciador de tarefas',
+        showLog: 'Mostrar registro',
         export: 'Exportar',
     },
     dialogs: {

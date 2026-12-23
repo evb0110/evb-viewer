@@ -221,6 +221,8 @@ pub(super) struct Editor {
     message: String,
     /// A notice from the locale catalogue, shown in place of `message`.
     notice: Option<&'static str>,
+    /// Technical reason for the current error notice, shown in toast Details.
+    detail: Option<String>,
     /// In selection order. The last member is focused for Enter and the sidebar.
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
@@ -305,11 +307,16 @@ impl Editor {
 
     pub(super) fn feedback(&mut self, message: impl Into<String>) {
         self.notice = None;
+        self.detail = None;
         self.message = message.into();
     }
 
     pub(super) fn feedback_state(&self) -> (Option<&'static str>, &str) {
         (self.notice, self.message.as_str())
+    }
+
+    pub(super) fn feedback_detail(&self) -> Option<&str> {
+        self.detail.as_deref()
     }
 
     /// The notice shown, for the diagnostic log: its catalogue key, or that a runtime message shows.
@@ -324,7 +331,15 @@ impl Editor {
     /// A notice by its catalogue key, read in the user's language; `""` clears the notice.
     pub(super) fn feedback_key(&mut self, key: &'static str) {
         self.message.clear();
+        self.detail = None;
         self.notice = (!key.is_empty()).then_some(key);
+    }
+
+    /// A localized error notice paired with its underlying technical reason for Details + Copy.
+    pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
+        self.message.clear();
+        self.notice = (!key.is_empty()).then_some(key);
+        self.detail = (!detail.trim().is_empty()).then_some(detail);
     }
 
     /// A tool is dragging out a stroke, a figure or a text box.
@@ -1269,6 +1284,8 @@ impl Viewer {
                 cx.notify();
             });
         }
+        let detail = format!("[{}] {}", error.code, error.message);
+        crate::app_log::error(&format!("save refused: {detail}"));
         let key = match error.code.as_str() {
             "file-read-only" => "errors.save.fileReadOnly",
             "permission-denied" => "errors.save.permissionDenied",
@@ -1286,7 +1303,7 @@ impl Viewer {
                 return;
             }
         };
-        self.editor.feedback_key(key);
+        self.editor.feedback_key_with_detail(key, detail);
     }
 
     /// The `save-as` command: a destination from the picker, which proposes the current name.

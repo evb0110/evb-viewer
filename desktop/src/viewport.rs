@@ -1258,6 +1258,10 @@ impl Viewer {
                 if self.prepare_open(&error, cx) {
                     return;
                 }
+                crate::app_log::error(&format!(
+                    "document open failed: [{}] {}",
+                    error.code, error.message
+                ));
                 if self.retained_output() {
                     // G08: the original failure surface owns Save As and the held document.
                     self.record(json!({"event": "open-failed", "error": error.to_string()}));
@@ -1744,6 +1748,7 @@ impl Viewer {
         {
             // A new process cannot establish that every component still
             // belongs to the same revision. Never mix epochs in one cache.
+            crate::app_log::error(&format!("DjVu reader session failed: {why}"));
             self.close(cx);
             self.status = Status::Failed(why.into());
             self.record(json!({"event": "session-failed", "error": why}));

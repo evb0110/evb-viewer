@@ -42,6 +42,9 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Acknowledgements, cx| {
         session::show_about(cx);
     });
+    cx.on_action(|_: &commands::ShowLog, cx| {
+        crate::app_log::reveal(cx);
+    });
     // Windowless app-level actions (W21 on macOS when all windows are closed):
     // open workspace windows consume these first; these global fallbacks run
     // only when no workspace window is active.
@@ -72,6 +75,7 @@ pub fn install(cx: &mut App) {
         let drained = Settings::drain(cx);
         async move {
             let _ = drained.await;
+            crate::app_log::flush();
         }
     })
     .detach();

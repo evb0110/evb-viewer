@@ -871,9 +871,18 @@ pub(crate) fn open_image_in(
                 open_shared_in(document, &path, target, cx);
             }
             Err(error) => {
+                crate::app_log::error(&format!(
+                    "cannot open image {}: [{}] {}",
+                    path.display(),
+                    error.code,
+                    error.message
+                ));
                 log(json!({"event": "open-failed", "error": error.code}), cx);
                 let key = crate::application::open_error_key(&error.code, Some(&path));
-                with_front_window(cx, move |cx| show_error_in(key, Some(path), target, cx));
+                let reason = format!("[{}] {}", error.code, error.message);
+                with_front_window(cx, move |cx| {
+                    show_error_with_reason(key, Some(path), Some(reason), target, cx)
+                });
             }
         });
     })
@@ -917,22 +926,37 @@ pub(crate) fn show_error_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    show_error_with_reason(key, path, None, target, cx);
+}
+
+pub(crate) fn show_error_with_reason(
+    key: &'static str,
+    path: Option<PathBuf>,
+    reason: Option<String>,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     if let Some(handle) = handle {
         let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.open_error(key, path, target_pane.as_deref(), cx)
+            workspace.open_error_with_reason(key, path, reason, target_pane.as_deref(), cx)
         });
     }
 }
 
 /// Adds a user-visible notice to the front workspace window, if one is open.
 pub fn add_notice(notice: String, cx: &mut App) {
+    add_error_notice(notice, None, cx);
+}
+
+/// Adds a user-visible error notice with optional technical details to the front workspace window.
+pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
         let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_notices(vec![notice], cx)
+            workspace.add_error_notice(notice, detail, cx)
         });
     }
 }
@@ -1067,12 +1091,12 @@ pub(crate) fn quit_held(cx: &mut App) {
             window.activate_window();
             workspace.toasts().update(cx, |host, cx| {
                 host.push(
-                    crate::ui::ToastItem::new(
+                    crate::ui::ToastItem::error(
                         "quit-preservation-held",
-                        crate::ui::ToastTone::Error,
                         title,
+                        Some(description),
+                        Option::<String>::None,
                     )
-                    .description(description)
                     .lifetime(crate::ui::ToastLifetime::Persistent)
                     .action(crate::ui::ToastAction::new(
                         "quit-anyway",
@@ -1579,14 +1603,19 @@ pub async fn start(
                     .strings
                     .text("errors.settings.load")
                     .to_owned();
+                let detail = settings.error_detail.clone();
                 if let Some(toasts) = front(cx)
                     .and_then(|handle| handle.read(cx).ok().map(|workspace| workspace.toasts()))
                 {
                     toasts.update(cx, |host, cx| {
                         host.push(
-                            ui::ToastItem::new("settings-load-error", ui::ToastTone::Error, title)
-                                .description(notice)
-                                .lifetime(ui::ToastLifetime::Persistent),
+                            ui::ToastItem::error(
+                                "settings-load-error",
+                                title,
+                                Some(notice),
+                                detail,
+                            )
+                            .lifetime(ui::ToastLifetime::Persistent),
                             cx,
                         );
                     });

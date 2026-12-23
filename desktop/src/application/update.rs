@@ -120,6 +120,7 @@ pub(crate) struct StatusPresentation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PanelStatus {
     pub(crate) text: String,
+    pub(crate) detail: Option<String>,
     pub(crate) error: bool,
     pub(crate) percent: Option<u8>,
 }
@@ -151,6 +152,7 @@ pub(crate) struct DialogActionItem {
 pub(crate) struct DialogPresentation {
     pub(crate) title: String,
     pub(crate) description: String,
+    pub(crate) detail: Option<String>,
     pub(crate) error: bool,
     /// `None`: no bar; `Some(None)`: indeterminate; `Some(Some(0..=100))`: determinate.
     pub(crate) progress: Option<Option<u8>>,
@@ -190,6 +192,73 @@ impl UpToDateStatus {
     }
 }
 
+/// Which phase of the update lifecycle failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateStep {
+    Check,
+    Download,
+    Verify,
+    Install,
+}
+
+impl UpdateStep {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Download => "download",
+            Self::Verify => "verify",
+            Self::Install => "install",
+        }
+    }
+}
+
+pub(crate) fn local_time_now() -> String {
+    let dt = jiff::Zoned::now().datetime();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second()
+    )
+}
+
+pub(crate) fn format_error_details(
+    reason: &str,
+    offered_version: Option<&str>,
+    step: UpdateStep,
+    occurred_at: &str,
+) -> String {
+    let mut lines = Vec::new();
+    let safe_reason = crate::app_log::redact(reason.trim());
+    if !safe_reason.is_empty() {
+        lines.push(format!("Reason: {safe_reason}"));
+    }
+    lines.push(format!("Step: {}", step.as_str()));
+    match offered_version.filter(|v| !v.trim().is_empty()) {
+        Some(offered) => lines.push(format!("Version: {APP_VERSION} -> {offered}")),
+        None => lines.push(format!("Version: {APP_VERSION}")),
+    }
+    if !occurred_at.trim().is_empty() {
+        lines.push(format!("Time: {}", occurred_at.trim()));
+    }
+    lines.join("\n")
+}
+
+fn refusal_step(refusal: &Refusal, was_download: bool, was_installing: bool) -> UpdateStep {
+    if matches!(refusal, Refusal::Integrity(_) | Refusal::Publisher(_)) {
+        UpdateStep::Verify
+    } else if was_installing {
+        UpdateStep::Install
+    } else if was_download {
+        UpdateStep::Download
+    } else {
+        UpdateStep::Check
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateToastKind {
     /// Automatic offer when `Panel::Updates` is not open.
@@ -206,6 +275,9 @@ pub(crate) enum UpdateToastKind {
     Error {
         key: &'static str,
         version: Option<String>,
+        reason: String,
+        step: UpdateStep,
+        occurred_at: String,
         retry_download: bool,
     },
 }
@@ -255,6 +327,7 @@ struct Owner {
     download_failed: bool,
     download_progress_seen: bool,
     last_up_to_date: Option<UpToDateStatus>,
+    last_error_reason: Option<String>,
     toast: Option<UpdateToast>,
     next_toast_seq: u64,
     changing: bool,
@@ -286,6 +359,13 @@ impl Owner {
     }
 
     fn set_toast(&mut self, kind: UpdateToastKind) {
+        self.last_error_reason = match &kind {
+            UpdateToastKind::Error { reason, .. } => {
+                let redacted = crate::app_log::redact(reason.trim());
+                (!redacted.is_empty()).then_some(redacted)
+            }
+            _ => None,
+        };
         self.next_toast_seq = self.next_toast_seq.wrapping_add(1);
         self.toast = Some(UpdateToast {
             seq: self.next_toast_seq,
@@ -320,45 +400,105 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
 }
 
 fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
-    if matches!(
-        updates.state(),
-        State::Disabled(Disabled::Health(_) | Disabled::Handoff(_))
-    ) {
-        return Some(UpdateToastKind::Error {
-            key: "updates.installPreparationFailed",
-            version: None,
-            retry_download: false,
-        });
+    match updates.state() {
+        State::Disabled(Disabled::Health(msg)) => {
+            let reason = format!("update health store failed: {msg}");
+            crate::app_log::error(&format!("update startup install failed: {reason}"));
+            return Some(UpdateToastKind::Error {
+                key: "updates.installPreparationFailed",
+                version: None,
+                reason,
+                step: UpdateStep::Install,
+                occurred_at: local_time_now(),
+                retry_download: false,
+            });
+        }
+        State::Disabled(Disabled::Handoff(msg)) => {
+            let reason = format!("update handoff unavailable: {msg}");
+            crate::app_log::error(&format!("update startup install failed: {reason}"));
+            return Some(UpdateToastKind::Error {
+                key: "updates.installPreparationFailed",
+                version: None,
+                reason,
+                step: UpdateStep::Install,
+                occurred_at: local_time_now(),
+                retry_download: false,
+            });
+        }
+        _ => {}
     }
     let report = updates.startup_report()?;
-    let failed = match &report.previous_handoff {
+    let handoff_failure = match &report.previous_handoff {
         Some(PreviousHandoff::Windows {
             outcome,
             relaunched,
-        }) => outcome != "installed" || *relaunched == Some(false),
+        }) if outcome != "installed" || *relaunched == Some(false) => Some(format!(
+            "previous Windows installer handoff failed (outcome={outcome}, relaunched={relaunched:?})"
+        )),
         #[cfg(target_os = "macos")]
-        Some(PreviousHandoff::Mac(outcome)) => {
-            !matches!(outcome, evb_updater::macos::Outcome::Installed { .. })
+        Some(PreviousHandoff::Mac(outcome))
+            if !matches!(outcome, evb_updater::macos::Outcome::Installed { .. }) =>
+        {
+            Some(format!(
+                "previous macOS installer handoff failed: {outcome:?}"
+            ))
         }
-        None | Some(PreviousHandoff::Finalizing) => false,
+        _ => None,
     };
-    if failed
-        || report
-            .legacy
-            .as_ref()
-            .is_some_and(|legacy| !legacy.installation_applied)
-    {
+    let legacy_failure = report
+        .legacy
+        .as_ref()
+        .filter(|legacy| !legacy.installation_applied)
+        .map(|legacy| {
+            (
+                Some(legacy.marker.pending_version.clone()),
+                format!(
+                    "update to {} was not applied (startup attempt {})",
+                    legacy.marker.pending_version, legacy.marker.startup_attempts as u64
+                ),
+            )
+        });
+    if handoff_failure.is_some() || legacy_failure.is_some() {
+        let (version, reason) = match (handoff_failure, legacy_failure) {
+            (Some(handoff), Some((version, legacy))) => (version, format!("{handoff}; {legacy}")),
+            (Some(handoff), None) => (None, handoff),
+            (None, Some((version, legacy))) => (version, legacy),
+            (None, None) => unreachable!(),
+        };
+        crate::app_log::error(&format!("update startup install failed: {reason}"));
         return Some(UpdateToastKind::Error {
             key: "updates.installFailed",
-            version: None,
+            version,
+            reason,
+            step: UpdateStep::Install,
+            occurred_at: local_time_now(),
             retry_download: false,
         });
     }
     match report.candidate {
-        CandidateStatus::Unreadable | CandidateStatus::Tracked(CandidateHealth::Failing { .. }) => {
+        CandidateStatus::Unreadable => {
+            let reason = "update candidate health record is unreadable".to_owned();
+            crate::app_log::error(&format!("update startup install failed: {reason}"));
             Some(UpdateToastKind::Error {
                 key: "updates.installPreparationFailed",
                 version: None,
+                reason,
+                step: UpdateStep::Install,
+                occurred_at: local_time_now(),
+                retry_download: false,
+            })
+        }
+        CandidateStatus::Tracked(CandidateHealth::Failing { failed_starts }) => {
+            let reason = format!(
+                "installed update failed startup health checks ({failed_starts} failed starts)"
+            );
+            crate::app_log::error(&format!("update startup install failed: {reason}"));
+            Some(UpdateToastKind::Error {
+                key: "updates.installPreparationFailed",
+                version: None,
+                reason,
+                step: UpdateStep::Install,
+                occurred_at: local_time_now(),
                 retry_download: false,
             })
         }
@@ -380,6 +520,7 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         download_failed: false,
         download_progress_seen: false,
         last_up_to_date: None,
+        last_error_reason: None,
         toast: None,
         next_toast_seq: 0,
         changing: false,
@@ -455,6 +596,9 @@ pub(super) fn observe_session(cx: &mut App) {
                 owner.set_toast(UpdateToastKind::Error {
                     key: "updates.installPreparationFailed",
                     version: None,
+                    reason: format!("update session inspection failed: {error}"),
+                    step: UpdateStep::Install,
+                    occurred_at: local_time_now(),
                     retry_download: false,
                 });
                 cx.refresh_windows();
@@ -490,11 +634,17 @@ pub(crate) fn page_ready(cx: &mut App) {
         let owner = cx.global_mut::<Owner>();
         let result = owner.source.live().and_then(Updates::record_launch);
         match result {
-            Some(Err(_)) => owner.set_toast(UpdateToastKind::Error {
-                key: "updates.installPreparationFailed",
-                version: None,
-                retry_download: false,
-            }),
+            Some(Err(error)) => {
+                stderr_line!("Cannot record update launch: {error}");
+                owner.set_toast(UpdateToastKind::Error {
+                    key: "updates.installPreparationFailed",
+                    version: None,
+                    reason: format!("update launch health recording failed: {error}"),
+                    step: UpdateStep::Install,
+                    occurred_at: local_time_now(),
+                    retry_download: false,
+                });
+            }
             Some(Ok(report)) if report.legacy_cleared && owner.toast.is_none() => {
                 owner.set_toast(UpdateToastKind::Applied {
                     version: APP_VERSION.to_owned(),
@@ -553,6 +703,7 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
         owner.download_failed,
         owner.download_progress_seen,
         owner.last_up_to_date.as_ref(),
+        owner.last_error_reason.as_deref(),
         owner.toast.as_ref(),
         strings,
     )
@@ -568,6 +719,7 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
             false,
             None,
             None,
+            None,
             strings,
         );
     };
@@ -577,6 +729,7 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
         owner.download_failed,
         owner.download_progress_seen,
         owner.last_up_to_date.as_ref(),
+        owner.last_error_reason.as_deref(),
         owner.toast.as_ref(),
         strings,
     )
@@ -762,17 +915,38 @@ fn project_status(
     }
 }
 
+fn toast_error_reason(toast: Option<&UpdateToast>) -> Option<&str> {
+    match toast {
+        Some(UpdateToast {
+            kind: UpdateToastKind::Error { reason, .. },
+            ..
+        }) => {
+            let trimmed = reason.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        _ => None,
+    }
+}
+
 fn project_panel_status(
     state: &StateSummary,
     download_failed: bool,
     download_progress_seen: bool,
     last_up_to_date: Option<&UpToDateStatus>,
+    last_error_reason: Option<&str>,
     toast: Option<&UpdateToast>,
     strings: &Strings,
 ) -> Option<PanelStatus> {
+    let error_detail = || {
+        toast_error_reason(toast)
+            .or(last_error_reason)
+            .map(crate::app_log::redact)
+            .filter(|s| !s.is_empty())
+    };
     match state {
         StateSummary::Checking => Some(PanelStatus {
             text: strings.text("updates.checkingStatus").to_owned(),
+            detail: None,
             error: false,
             percent: None,
         }),
@@ -780,6 +954,7 @@ fn project_panel_status(
             if !download_progress_seen && *percent == 0 {
                 Some(PanelStatus {
                     text: strings.text("updates.preparingStatus").to_owned(),
+                    detail: None,
                     error: false,
                     percent: None,
                 })
@@ -790,6 +965,7 @@ fn project_panel_status(
                         .text("updates.downloadingDescription")
                         .replace("{version}", version)
                         .replace("{percent}", &clamped.to_string()),
+                    detail: None,
                     error: false,
                     percent: Some(clamped),
                 })
@@ -799,11 +975,13 @@ fn project_panel_status(
         | StateSummary::Rechecking { .. }
         | StateSummary::Exiting { .. } => Some(PanelStatus {
             text: strings.text("updates.restartingStatus").to_owned(),
+            detail: None,
             error: false,
             percent: None,
         }),
         StateSummary::Held { .. } => Some(PanelStatus {
             text: strings.text("updates.restartHeldDescription").to_owned(),
+            detail: None,
             error: true,
             percent: None,
         }),
@@ -811,6 +989,7 @@ fn project_panel_status(
             text: strings
                 .text("updates.readyDescription")
                 .replace("{version}", version),
+            detail: None,
             error: false,
             percent: None,
         }),
@@ -818,6 +997,7 @@ fn project_panel_status(
             if download_failed {
                 Some(PanelStatus {
                     text: strings.text("updates.downloadFailed").to_owned(),
+                    detail: error_detail(),
                     error: true,
                     percent: None,
                 })
@@ -826,6 +1006,7 @@ fn project_panel_status(
                     text: strings
                         .text("updates.offerDescription")
                         .replace("{version}", version),
+                    detail: None,
                     error: false,
                     percent: None,
                 })
@@ -835,6 +1016,7 @@ fn project_panel_status(
             if let Some(status) = last_up_to_date {
                 Some(PanelStatus {
                     text: format_up_to_date_description(status, strings),
+                    detail: None,
                     error: false,
                     percent: None,
                 })
@@ -845,6 +1027,7 @@ fn project_panel_status(
             {
                 Some(PanelStatus {
                     text: format_error_text(key, version.as_deref(), strings),
+                    detail: error_detail(),
                     error: true,
                     percent: None,
                 })
@@ -858,6 +1041,7 @@ fn project_panel_status(
                 ..
             }) => Some(PanelStatus {
                 text: format_error_text(key, version.as_deref(), strings),
+                detail: error_detail(),
                 error: true,
                 percent: None,
             }),
@@ -866,15 +1050,23 @@ fn project_panel_status(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_dialog(
     state: &StateSummary,
     changing: bool,
     download_failed: bool,
     download_progress_seen: bool,
     last_up_to_date: Option<&UpToDateStatus>,
+    last_error_reason: Option<&str>,
     toast: Option<&UpdateToast>,
     strings: &Strings,
 ) -> DialogPresentation {
+    let error_detail = || {
+        toast_error_reason(toast)
+            .or(last_error_reason)
+            .map(crate::app_log::redact)
+            .filter(|s| !s.is_empty())
+    };
     let enabled = |cmd: Command| !changing && cmd.admitted_summary(state);
     let cmd_item =
         |cmd: Command, role: DialogButtonRole, label_key: &'static str| DialogActionItem {
@@ -894,6 +1086,7 @@ fn project_dialog(
         StateSummary::Checking => DialogPresentation {
             title: strings.text("updates.checkingTitle").to_owned(),
             description: strings.text("updates.checkingDescription").to_owned(),
+            detail: None,
             error: false,
             progress: Some(None),
             actions: vec![
@@ -902,10 +1095,11 @@ fn project_dialog(
             ],
         },
         StateSummary::Available { version } => {
-            let (title, description, error, download_label) = if download_failed {
+            let (title, description, detail, error, download_label) = if download_failed {
                 (
                     strings.text("updates.errorTitle").to_owned(),
                     strings.text("updates.downloadFailed").to_owned(),
+                    error_detail(),
                     true,
                     "updates.retryStatus",
                 )
@@ -915,6 +1109,7 @@ fn project_dialog(
                     strings
                         .text("updates.availableDescription")
                         .replace("{version}", version),
+                    None,
                     false,
                     "updates.downloadAction",
                 )
@@ -922,6 +1117,7 @@ fn project_dialog(
             DialogPresentation {
                 title,
                 description,
+                detail,
                 error,
                 progress: None,
                 actions: vec![
@@ -954,6 +1150,7 @@ fn project_dialog(
             DialogPresentation {
                 title: strings.text("updates.downloadingTitle").to_owned(),
                 description,
+                detail: None,
                 error: false,
                 progress,
                 actions: vec![
@@ -967,6 +1164,7 @@ fn project_dialog(
             description: strings
                 .text("updates.readyDescription")
                 .replace("{version}", version),
+            detail: None,
             error: false,
             progress: None,
             actions: vec![
@@ -986,6 +1184,7 @@ fn project_dialog(
         StateSummary::Preserving { .. } | StateSummary::Rechecking { .. } => DialogPresentation {
             title: strings.text("settings.updates").to_owned(),
             description: strings.text("updates.restartingStatus").to_owned(),
+            detail: None,
             error: false,
             progress: Some(None),
             actions: vec![
@@ -996,6 +1195,7 @@ fn project_dialog(
         StateSummary::Held { .. } => DialogPresentation {
             title: strings.text("updates.restartHeldTitle").to_owned(),
             description: strings.text("updates.restartHeldDescription").to_owned(),
+            detail: None,
             error: true,
             progress: None,
             actions: vec![cmd_item(
@@ -1007,15 +1207,17 @@ fn project_dialog(
         StateSummary::Exiting { .. } => DialogPresentation {
             title: strings.text("settings.updates").to_owned(),
             description: strings.text("updates.restartingStatus").to_owned(),
+            detail: None,
             error: false,
             progress: None,
             actions: vec![close_item()],
         },
         StateSummary::Idle | StateSummary::Suppressed => {
-            let (title, description, error) = if let Some(status) = last_up_to_date {
+            let (title, description, detail, error) = if let Some(status) = last_up_to_date {
                 (
                     format_up_to_date_title(status, strings),
                     format_up_to_date_description(status, strings),
+                    None,
                     false,
                 )
             } else if let Some(UpdateToast {
@@ -1026,6 +1228,7 @@ fn project_dialog(
                 (
                     strings.text("updates.errorTitle").to_owned(),
                     format_error_text(key, version.as_deref(), strings),
+                    error_detail(),
                     true,
                 )
             } else {
@@ -1034,6 +1237,7 @@ fn project_dialog(
                     strings
                         .text("about.version")
                         .replace("{version}", APP_VERSION),
+                    None,
                     false,
                 )
             };
@@ -1048,13 +1252,14 @@ fn project_dialog(
             DialogPresentation {
                 title,
                 description,
+                detail,
                 error,
                 progress: None,
                 actions,
             }
         }
         StateSummary::Disabled => {
-            let (title, description, error) = if let Some(UpdateToast {
+            let (title, description, detail, error) = if let Some(UpdateToast {
                 kind: UpdateToastKind::Error { key, version, .. },
                 ..
             }) = toast
@@ -1062,18 +1267,21 @@ fn project_dialog(
                 (
                     strings.text("updates.errorTitle").to_owned(),
                     format_error_text(key, version.as_deref(), strings),
+                    error_detail(),
                     true,
                 )
             } else {
                 (
                     strings.text("updates.unsupportedTitle").to_owned(),
                     strings.text("updates.unsupportedDescription").to_owned(),
+                    None,
                     false,
                 )
             };
             DialogPresentation {
                 title,
                 description,
+                detail,
                 error,
                 progress: None,
                 actions: vec![close_item()],
@@ -1095,6 +1303,52 @@ enum EventResolution {
     },
 }
 
+fn event_failure_info(
+    event: &Event,
+    state: &StateSummary,
+    was_download: bool,
+    was_installing: bool,
+    offered_version: Option<&str>,
+) -> Option<(UpdateStep, Option<String>, String)> {
+    let offered = || {
+        offered_version.map(str::to_owned).or_else(|| match state {
+            StateSummary::Available { version }
+            | StateSummary::Downloading { version, .. }
+            | StateSummary::Ready { version }
+            | StateSummary::Preserving { version }
+            | StateSummary::Held { version }
+            | StateSummary::Rechecking { version }
+            | StateSummary::Exiting { version } => Some(version.clone()),
+            _ => None,
+        })
+    };
+    match event {
+        Event::NoFeed(tag) => Some((
+            UpdateStep::Check,
+            Some(tag.version().to_owned()),
+            format!("no update feed published for release {}", tag.version()),
+        )),
+        Event::Suppressed => {
+            let version = offered();
+            let reason = match &version {
+                Some(v) => {
+                    format!("release {v} is suppressed after previous failed update attempts")
+                }
+                None => "release is suppressed after previous failed update attempts".to_owned(),
+            };
+            Some((UpdateStep::Install, version, reason))
+        }
+        Event::InstallFailed(reason) => Some((UpdateStep::Install, offered(), reason.clone())),
+        Event::Refused(refusal) => Some((
+            refusal_step(refusal, was_download, was_installing),
+            offered(),
+            refusal.to_string(),
+        )),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_event(
     event: &Event,
     state: &StateSummary,
@@ -1102,6 +1356,8 @@ fn resolve_event(
     was_download: bool,
     was_installing: bool,
     skipped: bool,
+    offered_version: Option<&str>,
+    occurred_at: String,
 ) -> EventResolution {
     match event {
         Event::Available => {
@@ -1153,33 +1409,64 @@ fn resolve_event(
             toast: UpdateToastKind::Error {
                 key: "updates.feedUnavailable",
                 version: Some(tag.version().to_owned()),
+                reason: format!("no update feed published for release {}", tag.version()),
+                step: UpdateStep::Check,
+                occurred_at,
                 retry_download: false,
             },
             close_modal: true,
             mark_download_failed: false,
             mark_up_to_date: None,
         },
-        Event::Suppressed | Event::InstallFailed(_) => EventResolution::ShowToast {
+        Event::Suppressed => {
+            let version = offered_version.map(str::to_owned);
+            let reason = match &version {
+                Some(v) => {
+                    format!("release {v} is suppressed after previous failed update attempts")
+                }
+                None => "release is suppressed after previous failed update attempts".to_owned(),
+            };
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.installFailed",
+                    version,
+                    reason,
+                    step: UpdateStep::Install,
+                    occurred_at,
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: None,
+            }
+        }
+        Event::InstallFailed(reason) => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
                 key: "updates.installFailed",
-                version: None,
+                version: offered_version.map(str::to_owned),
+                reason: reason.clone(),
+                step: UpdateStep::Install,
+                occurred_at,
                 retry_download: false,
             },
             close_modal: true,
             mark_download_failed: false,
             mark_up_to_date: None,
         },
-        Event::Refused(_) if was_installing => EventResolution::ShowToast {
+        Event::Refused(refusal) if was_installing => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
                 key: "updates.installPreparationFailed",
-                version: None,
+                version: offered_version.map(str::to_owned),
+                reason: refusal.to_string(),
+                step: refusal_step(refusal, false, true),
+                occurred_at,
                 retry_download: false,
             },
             close_modal: true,
             mark_download_failed: false,
             mark_up_to_date: None,
         },
-        Event::Refused(_) if was_download => {
+        Event::Refused(refusal) if was_download => {
             let retry_version = match state {
                 StateSummary::Available { version } => Some(version.clone()),
                 _ => None,
@@ -1188,7 +1475,10 @@ fn resolve_event(
             EventResolution::ShowToast {
                 toast: UpdateToastKind::Error {
                     key: "updates.downloadFailed",
-                    version: retry_version,
+                    version: retry_version.or_else(|| offered_version.map(str::to_owned)),
+                    reason: refusal.to_string(),
+                    step: refusal_step(refusal, true, false),
+                    occurred_at,
                     retry_download,
                 },
                 close_modal: true,
@@ -1196,20 +1486,26 @@ fn resolve_event(
                 mark_up_to_date: None,
             }
         }
-        Event::Refused(Refusal::Unavailable(_)) => EventResolution::ShowToast {
+        Event::Refused(refusal @ Refusal::Unavailable(_)) => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
                 key: "updates.networkUnavailable",
-                version: None,
+                version: offered_version.map(str::to_owned),
+                reason: refusal.to_string(),
+                step: UpdateStep::Check,
+                occurred_at,
                 retry_download: false,
             },
             close_modal: true,
             mark_download_failed: false,
             mark_up_to_date: None,
         },
-        Event::Refused(_) => EventResolution::ShowToast {
+        Event::Refused(refusal) => EventResolution::ShowToast {
             toast: UpdateToastKind::Error {
                 key: "updates.checkFailed",
-                version: None,
+                version: offered_version.map(str::to_owned),
+                reason: refusal.to_string(),
+                step: refusal_step(refusal, false, false),
+                occurred_at,
                 retry_download: false,
             },
             close_modal: true,
@@ -1350,6 +1646,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.check_origin = Origin::Manual;
                 owner.download_failed = false;
                 owner.last_up_to_date = None;
+                owner.last_error_reason = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
                     mock.state = StateSummary::Checking;
@@ -1359,6 +1656,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.download_failed = false;
                 owner.download_progress_seen = false;
                 owner.last_up_to_date = None;
+                owner.last_error_reason = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source
                     && let StateSummary::Available { version } = &mock.state
@@ -1372,6 +1670,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             }
             Command::Defer | Command::Skip => {
                 owner.download_failed = false;
+                owner.last_error_reason = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
                     mock.state = StateSummary::Idle;
@@ -1379,6 +1678,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 session::close_updates_dialog(cx);
             }
             Command::Install => {
+                owner.last_error_reason = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source
                     && let StateSummary::Ready { version } = &mock.state
@@ -1391,6 +1691,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             }
             Command::Cancel => {
                 owner.download_failed = false;
+                owner.last_error_reason = None;
                 owner.clear_toast();
                 if let Source::Mock(mock) = &mut owner.source {
                     mock.state = match &mock.state {
@@ -1415,6 +1716,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 updates.dismiss_offer();
             }
             owner.download_failed = false;
+            owner.last_error_reason = None;
             owner.clear_toast();
             session::close_updates_dialog(cx);
         }
@@ -1450,6 +1752,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.download_failed = false;
                 owner.download_progress_seen = false;
                 owner.last_up_to_date = None;
+                owner.last_error_reason = None;
                 owner.clear_toast();
                 session::close_updates_dialog(cx);
                 cx.spawn(async move |cx| {
@@ -1478,6 +1781,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 && (updates.cancel_check() || updates.cancel_install())
             {
                 owner.download_failed = false;
+                owner.last_error_reason = None;
                 owner.clear_toast();
             }
             session::clear_update_restart(cx);
@@ -1500,6 +1804,7 @@ fn check(origin: Origin, cx: &mut App) {
         owner.download_failed = false;
         owner.last_up_to_date = None;
         if origin == Origin::Manual {
+            owner.last_error_reason = None;
             // Manual checking is shown exclusively in the status bar / Settings;
             // never emit a "Checking for updates..." toast, and clear any prior
             // check result toast so stale messages don't linger.
@@ -1517,6 +1822,7 @@ fn check(origin: Origin, cx: &mut App) {
 
 fn skip(tag: ReleaseTag, cx: &mut App) {
     cx.global_mut::<Owner>().changing = true;
+    let version = tag.version().to_owned();
     let saved = Settings::save_update(UpdateEdit(tag), cx);
     cx.spawn(async move |cx| {
         let committed = if let Some(done) = saved {
@@ -1529,15 +1835,21 @@ fn skip(tag: ReleaseTag, cx: &mut App) {
             owner.changing = false;
             if committed {
                 owner.download_failed = false;
+                owner.last_error_reason = None;
                 owner.clear_toast();
                 if let Some(updates) = owner.source.live_mut() {
                     updates.dismiss_offer();
                 }
                 session::close_updates_dialog(cx);
             } else {
+                let reason = format!("could not save skipped update version {version} to settings");
+                crate::app_log::error(&format!("update skip failed: {reason}"));
                 owner.set_toast(UpdateToastKind::Error {
                     key: "errors.settings.save",
-                    version: None,
+                    version: Some(version),
+                    reason,
+                    step: UpdateStep::Check,
+                    occurred_at: local_time_now(),
                     retry_download: false,
                 });
             }
@@ -1649,6 +1961,7 @@ fn apply_resolution(resolution: EventResolution, cx: &mut App) {
             let owner = cx.global_mut::<Owner>();
             owner.download_failed = false;
             owner.last_up_to_date = None;
+            owner.last_error_reason = None;
             owner.clear_toast();
             if !session::open_updates_dialog(cx) {
                 cx.global_mut::<Owner>().set_toast(toast);
@@ -1677,13 +1990,20 @@ fn run(job: Job, origin: Origin, cx: &mut App) {
     cx.spawn(async move |cx| {
         let completion = work.await;
         cx.update(|cx| {
-            let (event, download, installing, cohort, state_summary, offer_tag) = {
+            let (event, download, installing, cohort, state_summary, offer_tag, offered_version) = {
                 let owner = cx.global_mut::<Owner>();
                 let Some(updates) = owner.source.live_mut() else {
                     return;
                 };
                 let download = matches!(updates.state(), State::Downloading { .. });
                 let installing = matches!(updates.state(), State::Rechecking(_));
+                let prior_version = match updates.state() {
+                    State::Downloading { tag, .. }
+                    | State::Rechecking(tag)
+                    | State::Ready(tag) => Some(tag.version().to_owned()),
+                    State::Available(offer) => Some(offer.tag.version().to_owned()),
+                    _ => None,
+                };
                 let event = updates.finish(completion);
                 let cohort = updates.cohort().map(str::to_owned);
                 let summary = StateSummary::from(updates.state());
@@ -1691,7 +2011,20 @@ fn run(job: Job, origin: Origin, cx: &mut App) {
                     State::Available(offer) => Some(offer.tag.clone()),
                     _ => None,
                 };
-                (event, download, installing, cohort, summary, offer_tag)
+                let offered_version = match updates.state() {
+                    State::Available(offer) => Some(offer.tag.version().to_owned()),
+                    State::Suppressed(version) => Some(version.clone()),
+                    _ => prior_version,
+                };
+                (
+                    event,
+                    download,
+                    installing,
+                    cohort,
+                    summary,
+                    offer_tag,
+                    offered_version,
+                )
             };
             let skipped = offer_tag
                 .as_ref()
@@ -1710,6 +2043,28 @@ fn run(job: Job, origin: Origin, cx: &mut App) {
             if let Some(cohort) = cohort {
                 Settings::remember_cohort(&cohort, cx);
             }
+            if let Some((step, version, reason)) = event_failure_info(
+                &event,
+                &state_summary,
+                download,
+                installing,
+                offered_version.as_deref(),
+            ) {
+                let origin_label = match origin {
+                    Origin::Auto => "auto",
+                    Origin::Manual => "manual",
+                };
+                let offered_label = version.as_deref().unwrap_or("none");
+                let line = format!(
+                    "update {origin_label} {} failed (running={APP_VERSION}, offered={offered_label}): {reason}",
+                    step.as_str()
+                );
+                if origin == Origin::Auto {
+                    crate::app_log::warn(&line);
+                } else {
+                    crate::app_log::error(&line);
+                }
+            }
             let resolution = resolve_event(
                 &event,
                 &state_summary,
@@ -1717,6 +2072,8 @@ fn run(job: Job, origin: Origin, cx: &mut App) {
                 download,
                 installing,
                 skipped,
+                offered_version.as_deref(),
+                local_time_now(),
             );
             apply_resolution(resolution, cx);
         });
@@ -1738,6 +2095,7 @@ pub(crate) mod test_support {
             download_failed: false,
             download_progress_seen: false,
             last_up_to_date: None,
+            last_error_reason: None,
             toast: None,
             next_toast_seq: 0,
             changing: false,
@@ -1787,6 +2145,16 @@ pub(crate) mod test_support {
         skipped: bool,
         cx: &mut App,
     ) {
+        let prior_version = match &cx.global::<Owner>().source {
+            Source::Mock(mock) => match &mock.state {
+                StateSummary::Available { version }
+                | StateSummary::Downloading { version, .. }
+                | StateSummary::Ready { version }
+                | StateSummary::Rechecking { version } => Some(version.clone()),
+                _ => None,
+            },
+            Source::Live(_) => None,
+        };
         if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
             mock.state = next_state.clone();
         }
@@ -1797,6 +2165,8 @@ pub(crate) mod test_support {
             was_download,
             was_installing,
             skipped,
+            prior_version.as_deref(),
+            local_time_now(),
         );
         apply_resolution(resolution, cx);
     }
@@ -2115,14 +2485,34 @@ mod tests {
             version: "0.1.638".into(),
         };
 
+        let ts = || "2026-12-23 11:00:00".to_owned();
+
         // Auto skipped offer is dismissed silently.
         assert_eq!(
-            resolve_event(&Event::Available, &avail, Origin::Auto, false, false, true),
+            resolve_event(
+                &Event::Available,
+                &avail,
+                Origin::Auto,
+                false,
+                false,
+                true,
+                None,
+                ts()
+            ),
             EventResolution::DismissSkippedOffer
         );
         // Auto non-skipped offer shows OfferAvailable toast without opening modal.
         assert_eq!(
-            resolve_event(&Event::Available, &avail, Origin::Auto, false, false, false),
+            resolve_event(
+                &Event::Available,
+                &avail,
+                Origin::Auto,
+                false,
+                false,
+                false,
+                None,
+                ts()
+            ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::OfferAvailable {
                     version: "0.1.638".into(),
@@ -2140,7 +2530,9 @@ mod tests {
                 Origin::Manual,
                 false,
                 false,
-                true
+                true,
+                None,
+                ts()
             ),
             EventResolution::OpenModalOrToast(UpdateToastKind::OfferAvailable {
                 version: "0.1.638".into(),
@@ -2149,7 +2541,16 @@ mod tests {
         // Both Auto and Manual Ready show ReadyToInstall toast without popping open the modal over the document.
         for origin in [Origin::Auto, Origin::Manual] {
             assert_eq!(
-                resolve_event(&Event::Ready, &ready, origin, true, false, false),
+                resolve_event(
+                    &Event::Ready,
+                    &ready,
+                    origin,
+                    true,
+                    false,
+                    false,
+                    None,
+                    ts()
+                ),
                 EventResolution::ShowToast {
                     toast: UpdateToastKind::ReadyToInstall {
                         version: "0.1.638".into(),
@@ -2168,7 +2569,9 @@ mod tests {
                 Origin::Auto,
                 false,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::Ignore
         );
@@ -2179,7 +2582,9 @@ mod tests {
                 Origin::Auto,
                 false,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::Ignore
         );
@@ -2192,7 +2597,9 @@ mod tests {
                 Origin::Manual,
                 false,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::UpToDate(UpToDateStatus::Current {
@@ -2213,7 +2620,9 @@ mod tests {
                 Origin::Manual,
                 false,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::UpToDate(UpToDateStatus::OlderPublished {
@@ -2233,7 +2642,9 @@ mod tests {
                 Origin::Manual,
                 false,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::UpToDate(UpToDateStatus::NoPublished),
@@ -2250,12 +2661,17 @@ mod tests {
                 Origin::Manual,
                 true,
                 false,
-                false
+                false,
+                Some("0.1.638"),
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::Error {
                     key: "updates.downloadFailed",
                     version: Some("0.1.638".into()),
+                    reason: "update service unavailable: drop".into(),
+                    step: UpdateStep::Download,
+                    occurred_at: ts(),
                     retry_download: true,
                 },
                 close_modal: true,
@@ -2271,12 +2687,17 @@ mod tests {
                 Origin::Manual,
                 true,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::Error {
                     key: "updates.downloadFailed",
                     version: None,
+                    reason: "staging failed: disk".into(),
+                    step: UpdateStep::Download,
+                    occurred_at: ts(),
                     retry_download: false,
                 },
                 close_modal: true,
@@ -2284,7 +2705,33 @@ mod tests {
                 mark_up_to_date: None,
             }
         );
-        // Check failure (network vs generic), NoFeed, InstallFailed, InstallPrep failure.
+        // Verification refusal during download carries Verify step and exact reason.
+        assert_eq!(
+            resolve_event(
+                &Event::Refused(Refusal::Publisher("team mismatch".into())),
+                &StateSummary::Idle,
+                Origin::Manual,
+                true,
+                false,
+                false,
+                Some("0.1.638"),
+                ts()
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.downloadFailed",
+                    version: Some("0.1.638".into()),
+                    reason: "publisher refused: team mismatch".into(),
+                    step: UpdateStep::Verify,
+                    occurred_at: ts(),
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: None,
+            }
+        );
+        // Check failure (network vs generic), NoFeed, Suppressed, InstallFailed, InstallPrep failure.
         assert_eq!(
             resolve_event(
                 &Event::Refused(Refusal::Unavailable("offline".into())),
@@ -2292,12 +2739,17 @@ mod tests {
                 Origin::Manual,
                 false,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::Error {
                     key: "updates.networkUnavailable",
                     version: None,
+                    reason: "update service unavailable: offline".into(),
+                    step: UpdateStep::Check,
+                    occurred_at: ts(),
                     retry_download: false,
                 },
                 close_modal: true,
@@ -2312,12 +2764,68 @@ mod tests {
                 Origin::Manual,
                 false,
                 false,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::Error {
                     key: "updates.feedUnavailable",
                     version: Some("0.1.638".into()),
+                    reason: "no update feed published for release 0.1.638".into(),
+                    step: UpdateStep::Check,
+                    occurred_at: ts(),
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: None,
+            }
+        );
+        assert_eq!(
+            resolve_event(
+                &Event::Suppressed,
+                &StateSummary::Suppressed,
+                Origin::Manual,
+                false,
+                false,
+                false,
+                Some("0.1.638"),
+                ts()
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.installFailed",
+                    version: Some("0.1.638".into()),
+                    reason: "release 0.1.638 is suppressed after previous failed update attempts"
+                        .into(),
+                    step: UpdateStep::Install,
+                    occurred_at: ts(),
+                    retry_download: false,
+                },
+                close_modal: true,
+                mark_download_failed: false,
+                mark_up_to_date: None,
+            }
+        );
+        assert_eq!(
+            resolve_event(
+                &Event::InstallFailed("helper exited with code 9".into()),
+                &StateSummary::Idle,
+                Origin::Manual,
+                false,
+                true,
+                false,
+                Some("0.1.638"),
+                ts()
+            ),
+            EventResolution::ShowToast {
+                toast: UpdateToastKind::Error {
+                    key: "updates.installFailed",
+                    version: Some("0.1.638".into()),
+                    reason: "helper exited with code 9".into(),
+                    step: UpdateStep::Install,
+                    occurred_at: ts(),
                     retry_download: false,
                 },
                 close_modal: true,
@@ -2332,12 +2840,17 @@ mod tests {
                 Origin::Manual,
                 false,
                 true,
-                false
+                false,
+                None,
+                ts()
             ),
             EventResolution::ShowToast {
                 toast: UpdateToastKind::Error {
                     key: "updates.installPreparationFailed",
                     version: None,
+                    reason: "another update is using the staging directory".into(),
+                    step: UpdateStep::Install,
+                    occurred_at: ts(),
                     retry_download: false,
                 },
                 close_modal: true,
@@ -2359,6 +2872,7 @@ mod tests {
             false,
             Some(&withdrawn_fallback),
             None,
+            None,
             &strings,
         )
         .expect("panel status present");
@@ -2379,6 +2893,7 @@ mod tests {
             false,
             false,
             Some(&none),
+            None,
             None,
             &strings,
         )
@@ -2481,6 +2996,7 @@ mod tests {
             false,
             None,
             None,
+            None,
             &strings,
         );
         assert_eq!(checking.title, strings.text("updates.checkingTitle"));
@@ -2508,6 +3024,7 @@ mod tests {
             false,
             false,
             false,
+            None,
             None,
             None,
             &strings,
@@ -2540,7 +3057,7 @@ mod tests {
             strings.text("updates.downloadAction")
         );
 
-        // Available after download failure: retry label and error tone.
+        // Available after download failure: retry label, error tone, and failure reason.
         let retry = project_dialog(
             &StateSummary::Available {
                 version: "0.1.638".into(),
@@ -2549,11 +3066,35 @@ mod tests {
             true,
             false,
             None,
+            Some("update service unavailable: connection reset"),
             None,
             &strings,
         );
         assert!(retry.error);
+        assert_eq!(
+            retry.detail.as_deref(),
+            Some("update service unavailable: connection reset")
+        );
         assert_eq!(retry.actions[2].label, strings.text("updates.retryStatus"));
+
+        // Settings panel status also shows the same failure reason.
+        let retry_panel = project_panel_status(
+            &StateSummary::Available {
+                version: "0.1.638".into(),
+            },
+            true,
+            false,
+            None,
+            Some("update service unavailable: connection reset"),
+            None,
+            &strings,
+        )
+        .expect("panel status");
+        assert!(retry_panel.error);
+        assert_eq!(
+            retry_panel.detail.as_deref(),
+            Some("update service unavailable: connection reset")
+        );
 
         // Downloading: indeterminate before first byte, determinate once progress seen.
         let dl_prep = project_dialog(
@@ -2564,6 +3105,7 @@ mod tests {
             false,
             false,
             false,
+            None,
             None,
             None,
             &strings,
@@ -2577,6 +3119,7 @@ mod tests {
             false,
             false,
             true,
+            None,
             None,
             None,
             &strings,
@@ -2596,6 +3139,7 @@ mod tests {
             false,
             false,
             false,
+            None,
             None,
             None,
             &strings,
@@ -2634,6 +3178,7 @@ mod tests {
             false,
             None,
             None,
+            None,
             &strings,
         );
         assert!(held.error);
@@ -2648,6 +3193,7 @@ mod tests {
             false,
             false,
             false,
+            None,
             None,
             None,
             &strings,
@@ -2672,6 +3218,7 @@ mod tests {
             false,
             false,
             false,
+            None,
             None,
             None,
             &strings,

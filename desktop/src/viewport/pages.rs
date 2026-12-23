@@ -345,7 +345,14 @@ impl Viewer {
                 _ => "errors.pageOps.extract",
             }),
         };
+        let detail = format!("[{}] {}", error.code, error.message);
+        if !matches!(error.code.as_str(), "busy" | "stale") {
+            crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
+        }
         match key {
+            Some(key) if !matches!(error.code.as_str(), "busy" | "stale") => {
+                self.editor.feedback_key_with_detail(key, detail)
+            }
             Some(key) => self.editor.feedback_key(key),
             None => self.editor.feedback(error.message.clone()),
         }

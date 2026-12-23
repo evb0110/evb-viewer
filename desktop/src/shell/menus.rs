@@ -429,6 +429,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::action(label("menu.acknowledgements"), commands::Acknowledgements),
         MenuItem::separator(),
         MenuItem::action(label("menu.taskManager"), commands::TaskManager),
+        MenuItem::action(label("menu.showLog"), commands::ShowLog),
     ]);
     menus.push(Menu::new(label("menu.help")).items(help_items));
 
@@ -941,5 +942,41 @@ mod tests {
             ..pdf_context(false)
         };
         assert_eq!(edit_disabled(field_readonly), (true, false, true));
+    }
+
+    #[test]
+    fn help_menu_places_show_log_next_to_task_manager_on_all_platforms_and_locales() {
+        for (index, (code, _)) in super::super::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            assert_ne!(
+                strings.text("menu.showLog"),
+                "menu.showLog",
+                "missing menu.showLog in {code}"
+            );
+            for is_mac in [false, true] {
+                let menus = build(pdf_context(is_mac), &strings);
+                let help = menus
+                    .iter()
+                    .find(|m| m.name.as_ref() == strings.text("menu.help"))
+                    .expect("Help menu present");
+                let action_names: Vec<&str> = help
+                    .items
+                    .iter()
+                    .filter_map(|item| match item {
+                        MenuItem::Action { name, .. } => Some(name.as_ref()),
+                        _ => None,
+                    })
+                    .collect();
+                let tm = action_names
+                    .iter()
+                    .position(|name| *name == strings.text("menu.taskManager"))
+                    .expect("Task Manager in Help menu");
+                assert_eq!(
+                    action_names.get(tm + 1).copied(),
+                    Some(strings.text("menu.showLog")),
+                    "Show Log must follow Task Manager ({code}, is_mac={is_mac})"
+                );
+            }
+        }
     }
 }

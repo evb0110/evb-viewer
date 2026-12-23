@@ -73,7 +73,12 @@ impl SharedDocument {
         }
         let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
         let output_edits = edits.output_edits(page_boxes);
-        let supervisor = jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
+        let supervisor = jobs::app().map_err(|error| {
+            crate::app_log::error(&format!(
+                "cannot start scan cleanup (job supervisor): {error}"
+            ));
+            "scanCleanup.errors.toolsUnavailable"
+        })?;
         let options = self.scan.options.clone();
         let Some(records) = self.scan.records_for(self.generation, &options).cloned() else {
             self.scan.retry();
@@ -174,9 +179,20 @@ impl SharedDocument {
                     Ok(cleaned) if !stop.stopped() => edits
                         .generated(name.clone(), &cleaned.output.path)
                         .map(|made| (made, cleaned.summary, name))
-                        .map_err(|_| RunEnd::Failed("scanCleanup.errors.io")),
+                        .map_err(|error| {
+                            crate::app_log::error(&format!(
+                                "cannot store scan cleanup output: {error}"
+                            ));
+                            RunEnd::Failed("scanCleanup.errors.io")
+                        }),
                     Ok(_) | Err(None) => Err(RunEnd::Stopped),
-                    Err(Some(error)) => Err(RunEnd::Failed(failure(&error, &options))),
+                    Err(Some(error)) => {
+                        crate::app_log::error(&format!(
+                            "scan cleanup failed: [{}] {}",
+                            error.code, error.message
+                        ));
+                        Err(RunEnd::Failed(failure(&error, &options)))
+                    }
                 };
                 // A stop that came while the output was being kept still wins: nothing opens.
                 let result = match result {
@@ -395,8 +411,12 @@ impl SharedDocument {
                             {
                                 return Err("scanCleanup.documentChangedBeforeRun");
                             }
-                            let supervisor =
-                                jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
+                            let supervisor = jobs::app().map_err(|error| {
+                                crate::app_log::error(&format!(
+                                    "cannot start queued scan cleanup (job supervisor): {error}"
+                                ));
+                                "scanCleanup.errors.toolsUnavailable"
+                            })?;
                             let records = self
                                 .scan
                                 .records_for(queued.basis.generation, &queued.options)

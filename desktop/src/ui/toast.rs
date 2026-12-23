@@ -206,11 +206,42 @@ impl ToastItem {
         }
     }
 
+    /// Builds an error toast from user-facing `title`, optional `description`, and
+    /// optional technical `reason`. When `reason` adds no information beyond `title`
+    /// or `description`, both `details` and `copy_text` are omitted so no redundant
+    /// Details toggle appears.
+    pub fn error(
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        description: Option<impl Into<SharedString>>,
+        reason: Option<impl Into<SharedString>>,
+    ) -> Self {
+        let mut item = Self::new(id, ToastTone::Error, title);
+        if let Some(description) = description {
+            item = item.description(description);
+        }
+        if let Some(reason) = reason {
+            item = item.details(reason);
+        }
+        if let Some(details) = item.details.clone() {
+            let mut copy = item.title.to_string();
+            if let Some(description) = &item.description {
+                copy.push('\n');
+                copy.push_str(description);
+            }
+            copy.push('\n');
+            copy.push_str(&details);
+            item.copy_text = Some(copy.into());
+        }
+        item
+    }
+
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         let description = description.into();
         if !description.is_empty() {
             self.description = Some(description);
         }
+        self.normalize_details();
         self
     }
 
@@ -219,9 +250,26 @@ impl ToastItem {
         if !details.is_empty() {
             self.details = Some(details);
         }
+        self.normalize_details();
         self
     }
 
+    fn normalize_details(&mut self) {
+        let redundant = self.details.as_deref().is_some_and(|details| {
+            let trimmed = details.trim();
+            trimmed.is_empty()
+                || trimmed == self.title.trim()
+                || self
+                    .description
+                    .as_deref()
+                    .is_some_and(|description| trimmed == description.trim())
+        });
+        if redundant {
+            self.details = None;
+        }
+    }
+
+    #[cfg(test)]
     pub fn copy_text(mut self, text: impl Into<SharedString>) -> Self {
         let text = text.into();
         if !text.is_empty() {
@@ -950,6 +998,50 @@ impl Render for ToastHost {
                     );
                 }
 
+                if expanded
+                    && item.tone == ToastTone::Error
+                    && details_text.is_some()
+                    && crate::app_log::file_path().is_some()
+                {
+                    let log_label: SharedString = cx
+                        .try_global::<Settings>()
+                        .map(|settings| settings.active.strings.text("menu.showLog").to_owned())
+                        .unwrap_or_else(|| "Show Log".to_owned())
+                        .into();
+                    action_buttons.push(
+                        div()
+                            .id(SharedString::from(format!("toast-show-log-{id}")))
+                            .role(Role::Button)
+                            .keyboard_control(theme)
+                            .aria_label(log_label.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_SM))
+                            .px(px(tokens::SPACE_3XL))
+                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .rounded(px(tokens::RADIUS_SM))
+                            .border_1()
+                            .border_color(border_default)
+                            .bg(popover_bg)
+                            .text_xs()
+                            .text_color(popover_fg)
+                            .hover(move |s| s.bg(theme.hover))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(|_: &ClickEvent, _, cx| {
+                                crate::app_log::reveal(cx);
+                            })
+                            .child(
+                                Icon::empty()
+                                    .with_size(Size::Size(px(tokens::CONTROL_ICON_XS)))
+                                    .path("ph:folder-open"),
+                            )
+                            .child(log_label)
+                            .into_any_element(),
+                    );
+                }
+
                 let details_toggle = details_text.as_ref().map(|_| {
                     let toggle_id = id.clone();
                     let toggle_label = labels.details.clone();
@@ -1607,5 +1699,48 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert!(!retried.get());
+    }
+
+    #[test]
+    fn error_toast_drops_details_equal_to_title_or_description() {
+        let same_as_title = ToastItem::error(
+            "same-title",
+            "Update failed",
+            Option::<&str>::None,
+            Some("Update failed"),
+        );
+        assert!(same_as_title.details.is_none());
+        assert!(same_as_title.copy_text.is_none());
+
+        let same_as_desc = ToastItem::error(
+            "same-desc",
+            "Update failed",
+            Some("Could not check for updates"),
+            Some("  Could not check for updates  "),
+        );
+        assert!(same_as_desc.details.is_none());
+        assert!(same_as_desc.copy_text.is_none());
+
+        let via_builder = ToastItem::new("builder", ToastTone::Error, "Open failed")
+            .description("Permission denied")
+            .details("Permission denied");
+        assert!(via_builder.details.is_none());
+
+        let with_reason = ToastItem::error(
+            "real-reason",
+            "Update failed",
+            Some("Could not check for updates"),
+            Some("update service unavailable: TLS handshake failed"),
+        );
+        assert_eq!(
+            with_reason.details.as_deref(),
+            Some("update service unavailable: TLS handshake failed")
+        );
+        assert_eq!(
+            with_reason.copy_text.as_deref(),
+            Some(
+                "Update failed\nCould not check for updates\nupdate service unavailable: TLS handshake failed"
+            )
+        );
     }
 }

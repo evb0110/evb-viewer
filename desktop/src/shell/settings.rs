@@ -765,6 +765,7 @@ pub enum StartupNotice {
 pub struct Settings {
     pub active: Preferences,
     pub error: Option<&'static str>,
+    pub error_detail: Option<String>,
     startup_notice: Option<StartupNotice>,
     profile: Option<PathBuf>,
     path: Option<PathBuf>,
@@ -841,12 +842,16 @@ impl Settings {
         let profile = profile.map(Path::to_path_buf);
         let path = profile.as_deref().map(|dir| dir.join("settings.json"));
         let Some(file) = path.as_deref() else {
-            return Self::from_state(profile, None, json!({}), None, None, None, true);
+            return Self::from_state(profile, None, json!({}), None, None, None, None, true);
         };
         let bytes = match read(file) {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => return Self::from_state(profile, path, json!({}), None, None, None, true),
-            Err(_) => {
+            Ok(None) => {
+                return Self::from_state(profile, path, json!({}), None, None, None, None, true);
+            }
+            Err(error) => {
+                let detail = format!("{}: {error}", file.display());
+                crate::app_log::error(&format!("cannot read settings: {detail}"));
                 // Leave the file untouched on transient I/O or permission errors (W24).
                 return Self::from_state(
                     profile,
@@ -854,6 +859,7 @@ impl Settings {
                     json!({}),
                     None,
                     Some("errors.settings.storageUnavailable"),
+                    Some(detail),
                     Some(StartupNotice::StorageUnavailable),
                     false,
                 );
@@ -863,7 +869,7 @@ impl Settings {
             .ok()
             .filter(Self::is_supported_schema);
         if let Some(data) = parsed {
-            return Self::from_state(profile, path, data, Some(bytes), None, None, true);
+            return Self::from_state(profile, path, data, Some(bytes), None, None, None, true);
         }
         // Corrupt or newer-version file: quarantine it aside, write writable defaults, and tell
         // the user at startup (W24; D29 keeps Next's profile separate from Electron's).
@@ -871,9 +877,13 @@ impl Settings {
             Ok(quarantined) => {
                 let data = json!({ "version": VERSION });
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
-                let (saved, error) = match fsio::write_atomic(file, &default_bytes) {
-                    Ok(()) => (Some(default_bytes), None),
-                    Err(_) => (None, Some("errors.settings.save")),
+                let (saved, error, error_detail) = match fsio::write_atomic(file, &default_bytes) {
+                    Ok(()) => (Some(default_bytes), None, None),
+                    Err(error) => {
+                        let detail = format!("{}: {error}", file.display());
+                        crate::app_log::error(&format!("cannot write default settings: {detail}"));
+                        (None, Some("errors.settings.save"), Some(detail))
+                    }
                 };
                 Self::from_state(
                     profile,
@@ -881,19 +891,25 @@ impl Settings {
                     data,
                     saved,
                     error,
+                    error_detail,
                     Some(StartupNotice::Recovered(Some(quarantined))),
                     true,
                 )
             }
-            Err(_) => Self::from_state(
-                profile,
-                path,
-                json!({}),
-                Some(bytes),
-                Some("errors.settings.load"),
-                Some(StartupNotice::Recovered(None)),
-                false,
-            ),
+            Err(error) => {
+                let detail = format!("{}: {error}", file.display());
+                crate::app_log::error(&format!("cannot quarantine corrupt settings: {detail}"));
+                Self::from_state(
+                    profile,
+                    path,
+                    json!({}),
+                    Some(bytes),
+                    Some("errors.settings.load"),
+                    Some(detail),
+                    Some(StartupNotice::Recovered(None)),
+                    false,
+                )
+            }
         }
     }
 
@@ -924,12 +940,14 @@ impl Settings {
         cx.refresh_windows();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_state(
         profile: Option<PathBuf>,
         path: Option<PathBuf>,
         data: Value,
         saved: Option<Vec<u8>>,
         error: Option<&'static str>,
+        error_detail: Option<String>,
         startup_notice: Option<StartupNotice>,
         writable: bool,
     ) -> Self {
@@ -939,6 +957,7 @@ impl Settings {
             path,
             data,
             error,
+            error_detail,
             startup_notice,
             saved,
             writable,
@@ -1280,7 +1299,9 @@ impl Settings {
                             }
                         }
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        let detail = error.to_string();
+                        crate::app_log::error(&format!("cannot save settings: {detail}"));
                         store.pending |= edited;
                         // A failed preference must not leak into a later
                         // unrelated write. Also release any queued waiter.
@@ -1288,12 +1309,13 @@ impl Settings {
                             let _ = proposal.done.send(false);
                         }
                         store.error = Some("errors.settings.save");
+                        store.error_detail = Some(detail.clone());
                         let notice = store.active.strings.text("errors.settings.save").to_owned();
                         for waiter in store.waiters.drain(..) {
                             let _ = waiter.send(false);
                         }
                         // W24: keep save failures visible in the window even after Settings closes.
-                        crate::workspace::session::add_notice(notice, cx);
+                        crate::workspace::session::add_error_notice(notice, Some(detail), cx);
                     }
                 }
                 cx.refresh_windows();

@@ -1520,6 +1520,7 @@ export default {
         about: 'О программе EVB Viewer',
         acknowledgements: 'Благодарности',
         taskManager: 'Диспетчер задач',
+        showLog: 'Показать журнал',
         export: 'Экспорт',
     },
     dialogs: {

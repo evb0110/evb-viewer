@@ -1561,7 +1561,7 @@ impl Viewer {
         .detach();
     }
 
-    fn finish_optimize_save_pick<E>(
+    fn finish_optimize_save_pick<E: std::fmt::Display>(
         &mut self,
         chosen: Result<Result<Option<PathBuf>, E>, futures::channel::oneshot::Canceled>,
         source: PathBuf,
@@ -1576,7 +1576,16 @@ impl Viewer {
                 }
                 self.record(json!({"event": "optimize-save-cancelled"}));
             }
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(error)) => {
+                crate::app_log::error(&format!("optimize save dialog failed: {error}"));
+                let err = text(cx, "errors.export.writeFailed");
+                if let Some((_, dialog)) = self.optimize_dialog() {
+                    dialog.is_saving = false;
+                    dialog.save_error = Some(err);
+                }
+                self.record(json!({"event": "optimize-save-failed", "code": "dialog"}));
+            }
+            Err(_) => {
                 let err = text(cx, "errors.export.writeFailed");
                 if let Some((_, dialog)) = self.optimize_dialog() {
                     dialog.is_saving = false;

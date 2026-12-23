@@ -718,7 +718,12 @@ impl Shared {
                 }
                 // A model is a cache, not a document: no durability barrier.
                 replace::atomic_replace(&temp, &target, replace::Target::Any, &mut || Ok(()))
-                    .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+                    .map_err(|error| {
+                        crate::app_log::error(&format!(
+                            "OCR model {code} install replace failed: {error}"
+                        ));
+                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                    })?;
                 self.lock().verified.remove(&target);
                 if self.verify(code, &Cancel::default())? {
                     Ok(())
@@ -739,12 +744,15 @@ impl Shared {
         received: &mut dyn FnMut(u64),
         temp: &Path,
     ) -> Result<(), ModelError> {
-        let network = |error: ureq::Error| match error {
-            ureq::Error::Timeout(_) => ModelError::new(code, "DOWNLOAD_TIMEOUT", true),
-            ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
-                ModelError::new(code, "NETWORK_UNREACHABLE", true)
+        let network = |error: ureq::Error| {
+            crate::app_log::error(&format!("OCR model {code} download failed: {error}"));
+            match error {
+                ureq::Error::Timeout(_) => ModelError::new(code, "DOWNLOAD_TIMEOUT", true),
+                ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::Io(_) => {
+                    ModelError::new(code, "NETWORK_UNREACHABLE", true)
+                }
+                _ => ModelError::new(code, "DOWNLOAD_FAILED", true),
             }
-            _ => ModelError::new(code, "DOWNLOAD_FAILED", true),
         };
         let (tx, rx) = mpsc::sync_channel::<Chunk>(4);
         let (head_tx, head_rx) = mpsc::channel();
@@ -807,12 +815,24 @@ impl Shared {
                 !NON_RETRYABLE.contains(&status),
             ));
         }
-        fsio::ensure_dir(&self.dir).map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+        fsio::ensure_dir(&self.dir).map_err(|error| {
+            crate::app_log::error(&format!(
+                "OCR model {code} directory {} unavailable: {error}",
+                self.dir.display()
+            ));
+            ModelError::new(code, "DOWNLOAD_FAILED", true)
+        })?;
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(temp)
-            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+            .map_err(|error| {
+                crate::app_log::error(&format!(
+                    "OCR model {code} temp file {} create failed: {error}",
+                    temp.display()
+                ));
+                ModelError::new(code, "DOWNLOAD_FAILED", true)
+            })?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
         waited = Instant::now();
@@ -824,8 +844,10 @@ impl Shared {
                 Ok(Chunk::Bytes(bytes)) => {
                     waited = Instant::now();
                     // A disk that is full fails the attempt; the installed model, if any, stays.
-                    file.write_all(&bytes)
-                        .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+                    file.write_all(&bytes).map_err(|error| {
+                        crate::app_log::error(&format!("OCR model {code} write failed: {error}"));
+                        ModelError::new(code, "DOWNLOAD_FAILED", true)
+                    })?;
                     hasher.update(&bytes);
                     total += bytes.len() as u64;
                     received(total);
@@ -848,8 +870,10 @@ impl Shared {
                 }
             }
         }
-        file.flush()
-            .map_err(|_| ModelError::new(code, "DOWNLOAD_FAILED", true))?;
+        file.flush().map_err(|error| {
+            crate::app_log::error(&format!("OCR model {code} flush failed: {error}"));
+            ModelError::new(code, "DOWNLOAD_FAILED", true)
+        })?;
         drop(file);
         if crate::store::witness::hex(&hasher.finalize()) != pin.sha256 {
             return Err(ModelError::new(code, "CHECKSUM_MISMATCH", false));

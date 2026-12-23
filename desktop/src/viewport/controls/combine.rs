@@ -60,6 +60,7 @@ impl PendingCombine {
 struct CombineNotice {
     seq: u64,
     message: String,
+    detail: Option<String>,
     error_id: Option<String>,
 }
 
@@ -156,10 +157,20 @@ impl CombinePage {
     }
 
     fn set_notice(&mut self, message: String, is_failure: bool) {
+        self.set_notice_with_detail(message, None, is_failure);
+    }
+
+    fn set_notice_with_detail(
+        &mut self,
+        message: String,
+        detail: Option<String>,
+        is_failure: bool,
+    ) {
         self.next_notice_seq = self.next_notice_seq.wrapping_add(1);
         self.notice = Some(CombineNotice {
             seq: self.next_notice_seq,
             message,
+            detail: detail.filter(|d| !d.trim().is_empty()),
             error_id: is_failure.then(|| crate::store::fsio::random_hex(8)),
         });
     }
@@ -323,16 +334,21 @@ impl Viewer {
         let seq = notice.seq;
         let title = text(cx, "combinePdf.title");
         let weak = viewer.downgrade();
-        let item = ToastItem::new(
-            format!("viewer-combine-{tab_id}-{seq}"),
-            if notice.error_id.is_some() {
-                ToastTone::Error
-            } else {
-                ToastTone::Warning
-            },
-            title.clone(),
-        )
-        .on_dismiss(move |_, cx| {
+        let id = format!("viewer-combine-{tab_id}-{seq}");
+        let mut item = if let Some(error_id) = &notice.error_id {
+            let id_line = format!("{}: {error_id}", text(cx, "errors.runtime.errorId"));
+            let description = format!("{}\n{id_line}", notice.message);
+            let mut item =
+                ToastItem::error(id, title.clone(), Some(description), notice.detail.clone());
+            if notice.detail.is_none() {
+                // Keep path-free receipt when only the error ID applies.
+                item.copy_text = Some(format!("{title}\n{id_line}").into());
+            }
+            item
+        } else {
+            ToastItem::new(id, ToastTone::Warning, title).description(notice.message.clone())
+        };
+        item = item.on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |viewer, cx| {
                 if let Some(page) = viewer.controls.combine_page.as_mut()
                     && page.notice.as_ref().is_some_and(|n| n.seq == seq)
@@ -342,13 +358,7 @@ impl Viewer {
                 }
             });
         });
-        Some(if let Some(error_id) = &notice.error_id {
-            let id_line = format!("{}: {error_id}", text(cx, "errors.runtime.errorId"));
-            item.description(format!("{}\n{id_line}", notice.message))
-                .copy_text(format!("{title}\n{id_line}"))
-        } else {
-            item.description(notice.message.clone())
-        })
+        Some(item)
     }
 
     pub(super) fn combine_key(
@@ -435,7 +445,7 @@ impl Viewer {
         .detach();
     }
 
-    fn finish_combine_pick<E>(
+    fn finish_combine_pick<E: std::fmt::Display>(
         &mut self,
         outcome: Result<Result<Option<Vec<PathBuf>>, E>, futures::channel::oneshot::Canceled>,
         cx: &mut Context<Self>,
@@ -444,7 +454,16 @@ impl Viewer {
         match outcome {
             Ok(Ok(Some(paths))) => self.combine_add_paths(paths, cx),
             Ok(Ok(None)) => cx.notify(),
-            Ok(Err(_)) | Err(_) => {
+            Ok(Err(error)) => {
+                let detail = error.to_string();
+                crate::app_log::error(&format!("combine file picker failed: {detail}"));
+                let err = text(cx, "errors.file.open");
+                if let Some(page) = self.controls.combine_page.as_mut() {
+                    page.set_notice_with_detail(err, Some(detail), true);
+                }
+                cx.notify();
+            }
+            Err(_) => {
                 let err = text(cx, "errors.file.open");
                 if let Some(page) = self.controls.combine_page.as_mut() {
                     page.set_notice(err, true);
@@ -607,15 +626,25 @@ impl Viewer {
                                 page.discard_pending();
                             }
                         }
-                        Err(_) => {
+                        Err(error) => {
+                            let detail = format!("{}: {error}", dest.display());
+                            crate::app_log::error(&format!("cannot save combined PDF: {detail}"));
                             let err = text(cx, "errors.file.save");
                             if let Some(page) = viewer.controls.combine_page.as_mut() {
-                                page.set_notice(err, true);
+                                page.set_notice_with_detail(err, Some(detail), true);
                             }
                         }
                     },
                     Ok(Ok(None)) => {}
-                    Ok(Err(_)) | Err(_) => {
+                    Ok(Err(error)) => {
+                        let detail = error.to_string();
+                        crate::app_log::error(&format!("combine save dialog failed: {detail}"));
+                        let err = text(cx, "errors.file.save");
+                        if let Some(page) = viewer.controls.combine_page.as_mut() {
+                            page.set_notice_with_detail(err, Some(detail), true);
+                        }
+                    }
+                    Err(_) => {
                         let err = text(cx, "errors.file.save");
                         if let Some(page) = viewer.controls.combine_page.as_mut() {
                             page.set_notice(err, true);
@@ -648,13 +677,16 @@ impl Viewer {
                     Ok(pending) => self.open_combined_result(pending, cx),
                     Err(None) => self.record(json!({"event": "combine-cancelled"})),
                     Err(Some(error)) => {
+                        let detail = format!("[{}] {}", error.code, error.message);
+                        crate::app_log::error(&format!("combine failed: {detail}"));
                         let file = (error.code == "input").then(|| error.message.clone());
+                        let toast_detail = file.is_none().then_some(detail);
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
                             let line = match &file {
                                 Some(file) => format!("{failed} {file}"),
                                 None => failed,
                             };
-                            page.set_notice(line, true);
+                            page.set_notice_with_detail(line, toast_detail, true);
                             page.notice.as_ref()?.error_id.clone()
                         });
                         self.record(json!({

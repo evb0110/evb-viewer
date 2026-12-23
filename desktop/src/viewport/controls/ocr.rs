@@ -2052,21 +2052,33 @@ impl Viewer {
             }
             Status::Finished(outcome) if session.unseen && *outcome != Outcome::Cancelled => {
                 let (title, warn, lines) = session::outcome(outcome, strings);
-                let tone = match outcome {
-                    Outcome::Failed { .. } => ToastTone::Error,
-                    _ if warn => ToastTone::Warning,
-                    _ => ToastTone::Success,
-                };
-                let mut toast = ToastItem::new(id, tone, title);
-                if warn {
-                    if let Some(first) = lines
-                        .iter()
-                        .flat_map(|line| line.lines())
-                        .map(str::trim)
-                        .find(|line| !line.is_empty())
-                    {
-                        toast = toast.description(first.to_owned());
+                let first_line = lines
+                    .iter()
+                    .flat_map(|line| line.lines())
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(str::to_owned);
+                let mut toast = match outcome {
+                    Outcome::Failed { code, outline } => {
+                        let mut parts = vec![format!("code: {code}")];
+                        parts.extend(outline.errors.iter().cloned());
+                        let reason = parts.join("\n");
+                        ToastItem::error(id, title, first_line, Some(reason))
                     }
+                    _ => {
+                        let tone = if warn {
+                            ToastTone::Warning
+                        } else {
+                            ToastTone::Success
+                        };
+                        let mut item = ToastItem::new(id, tone, title);
+                        if warn && let Some(first) = first_line {
+                            item = item.description(first);
+                        }
+                        item
+                    }
+                };
+                if warn {
                     toast = toast.action(details);
                 }
                 Some(toast)

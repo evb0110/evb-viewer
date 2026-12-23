@@ -517,12 +517,21 @@ fn pump(cx: &mut App) {
                     session::open_prepared_in(path, new_tab, target, cx)
                 }
                 Err(error) if error.code == "image" => session::open_image_in(path, target, cx),
-                Err(error) => session::show_error_in(
-                    open_error_key(&error.code, Some(&path)),
-                    Some(path),
-                    target,
-                    cx,
-                ),
+                Err(error) => {
+                    crate::app_log::error(&format!(
+                        "cannot open {}: [{}] {}",
+                        path.display(),
+                        error.code,
+                        error.message
+                    ));
+                    session::show_error_with_reason(
+                        open_error_key(&error.code, Some(&path)),
+                        Some(path),
+                        Some(format!("[{}] {}", error.code, error.message)),
+                        target,
+                        cx,
+                    )
+                }
             });
             cx.update(|cx| {
                 cx.global_mut::<Workspace>().presenting = false;
@@ -580,6 +589,7 @@ pub fn run(
             return Ok(());
         };
         let _ = PANIC_MARKER.set(dir.join(PANIC_FILE));
+        crate::app_log::init_default();
         profile = Some(dir);
         owner = Some(instance);
     }
