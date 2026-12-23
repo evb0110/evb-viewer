@@ -242,9 +242,9 @@ mod tests {
     fn parses_quoted_and_unquoted_windows_open_commands() {
         assert_eq!(
             parse_command_executable(
-                r#""C:\Users\evb\AppData\Local\Programs\EVB Viewer Next\evb-viewer-next.exe" "%1""#
+                r#""C:\Users\example\AppData\Local\Programs\EVB Viewer Next\evb-viewer-next.exe" "%1""#
             ),
-            Some(r"C:\Users\evb\AppData\Local\Programs\EVB Viewer Next\evb-viewer-next.exe")
+            Some(r"C:\Users\example\AppData\Local\Programs\EVB Viewer Next\evb-viewer-next.exe")
         );
         assert_eq!(
             parse_command_executable(r"C:\work\evb-viewer-next.exe %1"),
