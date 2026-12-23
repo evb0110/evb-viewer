@@ -3276,7 +3276,9 @@ mod tests {
         let zoom_out = cx.debug_bounds("scan-zoomout").unwrap();
         let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
 
-        for expected in [0.75_f32, 0.5, 0.25, 0.25] {
+        let mut expected = PREVIEW_ZOOM_FIT;
+        for _ in 0..12 {
+            expected = step_preview_zoom(expected, -1);
             cx.simulate_click(zoom_out.center(), Modifiers::none());
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -3286,6 +3288,7 @@ mod tests {
                 view.read_with(cx, |v, _| v.scan.zoom)
             );
         }
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_MIN).abs() < 0.001);
         cx.simulate_click(zoom_reset.center(), Modifiers::none());
         cx.run_until_parked();
         assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
