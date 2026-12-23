@@ -274,7 +274,15 @@ impl Sheet {
         }
     }
     pub fn page(&self, index: usize, settings: &V, record: &V, detect: bool) -> Result<Page> {
-        let p = override_for(settings, index + 1);
+        let mut p = override_for(settings, index + 1);
+        if detect {
+            // Measure every sheet automatically during detection so clearing a
+            // manual crop or re-including an excluded page never replays manual
+            // or excluded evidence; both overrides apply afterwards in
+            // calibration, preview, and conversion.
+            p["excluded"] = json!(false);
+            p["manualContentBoxes"] = json!({});
+        }
         let evidence = &record["pagePlanEvidence"];
         let replay = evidence["rotationDegrees"] == p["rotationDegrees"]
             && evidence["pageNumber"] == index + 1

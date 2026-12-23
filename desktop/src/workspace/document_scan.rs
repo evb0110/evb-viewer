@@ -1400,4 +1400,375 @@ mod tests {
             });
         });
     }
+
+    fn synthetic_gray_pdf(pages: &[(u32, u32, f64, f64, &[u8])]) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let push_obj = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, id: usize, body: &[u8]| {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        };
+        let kids: Vec<String> = (0..pages.len())
+            .map(|i| format!("{} 0 R", 3 + i * 3))
+            .collect();
+        push_obj(
+            &mut out,
+            &mut offsets,
+            1,
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+        );
+        push_obj(
+            &mut out,
+            &mut offsets,
+            2,
+            format!(
+                "<< /Type /Pages /Count {} /Kids [{}] >>",
+                pages.len(),
+                kids.join(" ")
+            )
+            .as_bytes(),
+        );
+        for (i, &(w_px, h_px, w_pt, h_pt, gray)) in pages.iter().enumerate() {
+            let page_id = 3 + i * 3;
+            let content_id = page_id + 1;
+            let img_id = page_id + 2;
+            push_obj(
+                &mut out,
+                &mut offsets,
+                page_id,
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w_pt} {h_pt}] \
+                     /Resources << /XObject << /Im0 {img_id} 0 R >> >> /Contents {content_id} 0 R >>"
+                )
+                .as_bytes(),
+            );
+            let stream = format!("q {w_pt} 0 0 {h_pt} 0 0 cm /Im0 Do Q");
+            push_obj(
+                &mut out,
+                &mut offsets,
+                content_id,
+                format!(
+                    "<< /Length {} >>\nstream\n{stream}\nendstream",
+                    stream.len()
+                )
+                .as_bytes(),
+            );
+            let mut img_obj = format!(
+                "<< /Type /XObject /Subtype /Image /Width {w_px} /Height {h_px} \
+                 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+                gray.len()
+            )
+            .into_bytes();
+            img_obj.extend_from_slice(gray);
+            img_obj.extend_from_slice(b"\nendstream");
+            push_obj(&mut out, &mut offsets, img_id, &img_obj);
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
+        for &off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn hand_edits_during_or_after_detection_keep_same_cleaned_pdf_without_redetecting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            layout::PageBox,
+            scan::settings::{OutputMode, Rect},
+        };
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let make_single = |w: usize, h: usize| -> Vec<u8> {
+            let mut pixels = vec![250u8; w * h];
+            let mut y = 44;
+            while y + 6 < h - 44 {
+                for dy in 0..4 {
+                    for x in 34..(w - 34) {
+                        if (x / 7) % 5 != 0 {
+                            pixels[(y + dy) * w + x] = 18;
+                        }
+                    }
+                }
+                y += 14;
+            }
+            pixels
+        };
+        let make_spread = |w: usize, h: usize| -> Vec<u8> {
+            let mut pixels = vec![250u8; w * h];
+            let half = w / 2;
+            for y in 0..h {
+                for dx in 0..6 {
+                    let x = half.saturating_sub(3) + dx;
+                    if x < w {
+                        pixels[y * w + x] = 205;
+                    }
+                }
+            }
+            for side in 0..2 {
+                let x0 = side * half + 30;
+                let x1 = (side + 1) * half - 30;
+                let mut y = 40;
+                while y + 6 < h - 40 {
+                    for dy in 0..4 {
+                        for x in x0..x1 {
+                            if (x / 6) % 5 != 0 {
+                                pixels[(y + dy) * w + x] = 18;
+                            }
+                        }
+                    }
+                    y += 14;
+                }
+            }
+            pixels
+        };
+        let single = make_single(300, 400);
+        let spread = make_spread(600, 400);
+        let pdf_bytes = synthetic_gray_pdf(&[
+            (300, 400, 144.0, 192.0, &single),
+            (600, 400, 288.0, 192.0, &spread),
+        ]);
+        let pdf = dir.path().join("synthetic.pdf");
+        fs::write(&pdf, &pdf_bytes).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page_boxes: std::sync::Arc<[PageBox]> = [
+            PageBox {
+                view_box: [0.0, 0.0, 144.0, 192.0],
+                rotation: 0,
+                user_unit: 1.0,
+            },
+            PageBox {
+                view_box: [0.0, 0.0, 288.0, 192.0],
+                rotation: 0,
+                user_unit: 1.0,
+            },
+        ]
+        .into();
+
+        let manual_crop = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.12,
+            y_normalized: 0.12,
+            width_normalized: 0.35,
+            height_normalized: 0.35,
+        };
+
+        type RenderedPage = ((f64, f64), Vec<u8>);
+
+        let render_output = |output_path: &std::path::Path| -> Vec<RenderedPage> {
+            let sizes = crate::engine::read_page_sizes(output_path).unwrap();
+            let basis = Basis {
+                input: output_path.to_path_buf(),
+                file_revision: None,
+                generation: 0,
+            };
+            let supervisor = jobs::app().unwrap();
+            let raw_opts = Options::default();
+            sizes
+                .pages
+                .iter()
+                .enumerate()
+                .map(|(idx, page)| {
+                    let img = job::preview_raw(
+                        &supervisor,
+                        1,
+                        &job::PreviewRequest {
+                            basis: &basis,
+                            options: &raw_opts,
+                            records: None,
+                            page: idx as u32 + 1,
+                            detail: None,
+                        },
+                        &jobs::Stop::default(),
+                    )
+                    .unwrap();
+                    ((page.width_points, page.height_points), img.into_raw())
+                })
+                .collect()
+        };
+
+        let assert_same_pdf = |label: &str, actual: &[RenderedPage], expected: &[RenderedPage]| {
+            assert_eq!(actual.len(), expected.len(), "{label}: page count");
+            for (idx, ((aw, ah), a_px)) in actual.iter().enumerate() {
+                let ((ew, eh), e_px) = &expected[idx];
+                assert!(
+                    (aw - ew).abs() < 0.01 && (ah - eh).abs() < 0.01,
+                    "{label} page {}: size ({aw:.2}, {ah:.2}) != ({ew:.2}, {eh:.2})",
+                    idx + 1
+                );
+                let diffs = a_px.iter().zip(e_px.iter()).filter(|(a, b)| a != b).count();
+                assert_eq!(
+                    (a_px.len(), diffs),
+                    (e_px.len(), 0),
+                    "{label} page {}: {diffs} channel diffs",
+                    idx + 1
+                );
+            }
+        };
+
+        let run_scenario = |label: &str,
+                            before_detect: &dyn Fn(&mut Options),
+                            during_detect: Option<&dyn Fn(&mut Options)>,
+                            after_detect: Option<&dyn Fn(&mut Options)>|
+         -> (job::Summary, Vec<RenderedPage>) {
+            let store_dir = dir.path().join(format!("store-{label}"));
+            let profile_dir = dir.path().join(format!("profile-{label}"));
+            fs::create_dir_all(&profile_dir).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile_dir.clone(), cx);
+                let store = crate::store::Store::open(&store_dir).unwrap();
+                let edits = PilotEdit::new(pdf.clone(), Some(store));
+                cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+            });
+            let detect_serial = cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.scan.load_state = LoadState::Loaded;
+                    doc.scan.options = Options {
+                        output_mode: OutputMode::Bw,
+                        ..Default::default()
+                    };
+                    before_detect(&mut doc.scan.options);
+                    doc.ensure_scan_detection(2, cx);
+                    let serial = doc
+                        .scan
+                        .detecting
+                        .as_ref()
+                        .expect("detection started")
+                        .serial;
+                    if let Some(edit) = during_detect {
+                        doc.edit_scan(2, |o| edit(o), cx);
+                        let active = doc
+                            .scan
+                            .detecting
+                            .as_ref()
+                            .expect("detection stays active across hand edit");
+                        assert_eq!(
+                            active.serial, serial,
+                            "{label}: in-flight hand edit must detect 0 pages again"
+                        );
+                        assert!(!active.stop.stopped());
+                    }
+                    serial
+                })
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                cx.run_until_parked();
+                let done = cx.read(|cx| document.read(cx).scan.detecting.is_none());
+                if done {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{label}: timed out waiting for detection"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    assert!(
+                        doc.scan.current(doc.generation).is_some(),
+                        "{label}: detection settled (serial {detect_serial})"
+                    );
+                    if let Some(edit) = after_detect {
+                        doc.edit_scan(2, |o| edit(o), cx);
+                        assert!(
+                            doc.scan.detecting.is_none(),
+                            "{label}: settled hand edit must detect 0 pages again"
+                        );
+                        assert!(doc.scan.current(doc.generation).is_some());
+                    }
+                    doc.start_scan_run(
+                        None,
+                        page_boxes.clone(),
+                        gpui::WeakEntity::new_invalid(),
+                        Some(&revision),
+                        cx,
+                    )
+                    .unwrap();
+                });
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                cx.run_until_parked();
+                let finished = cx.read(|cx| {
+                    let doc = document.read(cx);
+                    doc.scan.run.is_none() && !doc.scan.has_queued_run()
+                });
+                if finished {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{label}: timed out waiting for cleanup"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let (summary, output_path) = cx.read(|cx| {
+                let doc = document.read(cx);
+                let summary = match &doc.scan.ran {
+                    Some(RunEnd::Opened(summary)) => summary.clone(),
+                    other => panic!("{label}: expected Opened, got {other:?}"),
+                };
+                let out_doc = doc.scan.output.as_ref().expect("pending output");
+                let path = out_doc.document.read(cx).view_path();
+                (summary, path)
+            });
+            (summary, render_output(&output_path))
+        };
+
+        let noop = |_: &mut Options| {};
+        let set_crop = |o: &mut Options| {
+            o.edit_page(1, |p| p.manual_content_boxes.full = Some(manual_crop));
+        };
+        let clear_crop = |o: &mut Options| {
+            o.edit_page(1, |p| p.manual_content_boxes.full = None);
+        };
+        let set_excl = |o: &mut Options| {
+            o.edit_page(2, |p| p.excluded = true);
+        };
+        let clear_excl = |o: &mut Options| {
+            o.edit_page(2, |p| p.excluded = false);
+        };
+
+        let (plain_sum, plain_pdf) = run_scenario("plain", &noop, None, None);
+        assert_eq!(plain_sum.output_pages, 3);
+
+        // Settled edits: crop -> detect -> clear, and exclude -> detect -> include.
+        let (_, crop_settled) = run_scenario("crop-settled", &set_crop, None, Some(&clear_crop));
+        assert_same_pdf("crop-settled", &crop_settled, &plain_pdf);
+        let (_, excl_settled) = run_scenario("excl-settled", &set_excl, None, Some(&clear_excl));
+        assert_same_pdf("excl-settled", &excl_settled, &plain_pdf);
+
+        // In-flight edits while detection runs.
+        let (_, crop_inflight) = run_scenario("crop-inflight", &set_crop, Some(&clear_crop), None);
+        assert_same_pdf("crop-inflight", &crop_inflight, &plain_pdf);
+        let (_, excl_inflight) = run_scenario("excl-inflight", &set_excl, Some(&clear_excl), None);
+        assert_same_pdf("excl-inflight", &excl_inflight, &plain_pdf);
+
+        // Controls where manual crop and exclusion stay.
+        let (crop_stays_sum, crop_stays_pdf) = run_scenario("crop-stays", &set_crop, None, None);
+        assert_eq!(crop_stays_sum.output_pages, 3);
+        assert_ne!(crop_stays_pdf[0].1, plain_pdf[0].1);
+
+        let (excl_stays_sum, excl_stays_pdf) = run_scenario("excl-stays", &set_excl, None, None);
+        assert_eq!(excl_stays_sum.output_pages, 1);
+        assert_eq!(excl_stays_sum.excluded_pages, 1);
+        assert_eq!(excl_stays_pdf.len(), 1);
+    }
 }
