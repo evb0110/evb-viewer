@@ -25,7 +25,8 @@ different 150-word synthetic samples per Latin language using the checked-in Not
 Words are permuted inside each held-out window, not original prose.
 Both probes run with dictionaries off and automatic page segmentation, each
 at 200 and 300 DPI on the same material. Unreadable or incomplete synthetic pages fail the comparison, as do pooled
-scores under 98%. Each model and resolution reports per-language scores.
+scores under 98%. Each sample permits at most one word edit per ten rendered words after accent folding.
+The check counts missing, extra and substituted words separately from language identification. Each model and resolution reports per-language scores.
 If both models tie across all
 languages, prefer the model already installed; do not enlarge the desktop
 installer just to seed a second probe. The smaller French model makes sense

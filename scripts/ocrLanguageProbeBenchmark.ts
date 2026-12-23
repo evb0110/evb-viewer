@@ -11,6 +11,7 @@ import {
     type IOcrRecognizedWord,
 } from '@scripts/lib/ocrLanguageBenchmarkEngine';
 import { foldOcrLanguageText, ocrLanguageWords } from '@scripts/lib/ocrLanguageFeatures';
+import { editDistance, tokenizeFaithfulOcrWords } from '@scripts/ocrQualityMetrics.mjs';
 
 export interface IProbeBenchmarkOptions {
     readonly binaryPath?: string;
@@ -67,8 +68,15 @@ export async function* readLatinProbePages(
     readonly dpi: 200 | 300;
     readonly model: 'fra' | 'eng';
     readonly words: readonly IOcrRecognizedWord[];
+    readonly expectedText: string;
 }> {
-    const samples: Array<{ readonly code: TOcrLanguageCode; readonly index: number; readonly png: Uint8Array; readonly dpi: number }> = [];
+    const samples: Array<{
+        readonly code: TOcrLanguageCode;
+        readonly index: number;
+        readonly png: Uint8Array;
+        readonly expectedText: string;
+        readonly dpi: number;
+    }> = [];
     for (const { code, script, heldOut } of await readOcrLanguageCorpus()) {
         if (script !== 'latin') {
             continue;
@@ -79,6 +87,7 @@ export async function* readLatinProbePages(
             samples.push({
                 code,
                 index,
+                expectedText: input.join(' '),
                 png: renderProbeParagraph(input, dpi, index === 1 ? 'Sans' : 'Serif'),
                 dpi,
             });
@@ -105,6 +114,7 @@ export async function* readLatinProbePages(
                 dpi,
                 model,
                 words: page?.words ?? [],
+                expectedText: sample.expectedText,
             };
         }
     } finally {
@@ -151,17 +161,33 @@ const PAIRS = [
 
 const LATIN_CODES = AVAILABLE_OCR_LANGUAGES.filter((language) => language.script === 'latin').map((language) => language.code);
 
-export function scoreLatinProbes(rows: readonly ITrial[]) {
+type TProbeTrial = ITrial & { readonly expectedText: string; readonly recognizedText: string };
+
+export function scoreLatinProbes(rows: readonly TProbeTrial[]) {
     const scores = new Map<TOcrLanguageCode, number>();
+    const failures: string[] = [];
     for (const code of LATIN_CODES) {
         const samples = rows.filter((row) => row.code === code);
-        if (samples.length !== 3 || samples.some((row) => !row.confident)) {
-            throw new Error('Missing or unreadable synthetic OCR control for ' + code);
+        if (samples.length !== 3 || samples.some((row) => !row.confident || ocrLanguageWords(row.recognizedText).length < 50)) {
+            failures.push('Missing or unreadable synthetic OCR control for ' + code);
+        }
+        for (const [index, sample] of samples.entries()) {
+            const reference = tokenizeFaithfulOcrWords(foldOcrLanguageText(sample.expectedText));
+            const reading = tokenizeFaithfulOcrWords(foldOcrLanguageText(sample.recognizedText));
+            const errors = editDistance(reference, reading);
+            if (errors > 0.1 * reference.length) {
+                failures.push(
+                    `Incomplete or unexpected synthetic OCR text for ${code}, sample ${index + 1}: ${errors} word edits for ${reference.length} words`,
+                );
+            }
         }
         scores.set(code, samples.filter((row) => row.predicted === code).length / 3);
     }
     if (rows.length !== LATIN_CODES.length * 3 || rows.filter((row) => row.code === row.predicted).length / rows.length < 0.98) {
-        throw new Error('Insufficient clean Latin OCR accuracy');
+        failures.push('Insufficient clean Latin OCR accuracy');
+    }
+    if (failures.length) {
+        throw new Error(failures.join('\n'));
     }
     return scores;
 }
@@ -197,28 +223,35 @@ export async function runLanguageBenchmark(modelDir?: string, options: IProbeBen
     if (!modelDir) {
         return;
     }
+    const probeFailures: string[] = [];
     const results = new Map<string, ReturnType<typeof scoreLatinProbes>>();
     for (const model of ['fra', 'eng'] as const) {
         for (const dpi of [200, 300] as const) {
-            const trials: ITrial[] = [];
-            for await (const { code, words } of readLatinProbePages(model, dpi, modelDir, options)) {
+            const trials: TProbeTrial[] = [];
+            for await (const { code, words, expectedText } of readLatinProbePages(model, dpi, modelDir, options)) {
                 const text = words
                     .filter((word) => word.confidence >= 30)
                     .map((word) => word.text)
                     .join(' ');
-                if (ocrLanguageWords(text).length < 50) {
-                    throw new Error('Unreadable probe page: ' + code + ' ' + model + ' ' + dpi);
-                }
-                trials.push(trial(code, 'latin', text, model === 'fra'));
+                trials.push({ ...trial(code, 'latin', text, model === 'fra'), expectedText, recognizedText: text });
             }
             const name = model + dpi;
             summarize(trials, name);
-            const scores = scoreLatinProbes(trials);
+            let scores;
+            try {
+                scores = scoreLatinProbes(trials);
+            } catch (error) {
+                probeFailures.push(name + ': ' + (error instanceof Error ? error.message : String(error)));
+                continue;
+            }
             console.info(
                 name + ' per language: ' + [...scores].map(([code, accuracy]) => code + ':' + Math.round(accuracy * 3) + '/3').join(' '),
             );
             results.set(name, scores);
         }
+    }
+    if (probeFailures.length) {
+        throw new Error(probeFailures.join('\n'));
     }
     let tie = true;
     for (const code of LATIN_CODES) {

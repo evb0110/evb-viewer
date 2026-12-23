@@ -8,11 +8,27 @@ import { cropPgmToPng, extractCheckpointParagraphs, parsePnmHeader, stagePinnedO
 import { foldOcrLanguageText } from '@scripts/lib/ocrLanguageFeatures';
 import { scoreLatinProbes } from '@scripts/ocrLanguageProbeBenchmark';
 
+const reference = Array.from({ length: 150 }, (_, i) => ['winter', 'café', 'early', 'morning', 'evening'][i % 5]).join(' ');
 const trials = AVAILABLE_OCR_LANGUAGES.filter(({ script }) => script === 'latin').flatMap(({ code }) =>
-    Array.from({ length: 3 }, () => ({ code, predicted: code, confident: true, margin: 1 })),
+    Array.from({ length: 3 }, () => ({
+        code,
+        predicted: code,
+        confident: true,
+        margin: 1,
+        expectedText: reference,
+        recognizedText: reference,
+    })),
 );
 
 describe('Latin probe controls', () => {
+    it('rejects confident identifications from truncated or unrelated readings', () => {
+        const recovered = (recognizedText: string) => scoreLatinProbes(trials.map((row) => ({ ...row, recognizedText })));
+        expect(recovered(foldOcrLanguageText(reference)).size).toBe(26);
+        expect(() => recovered(reference.split(' ').slice(0, 50).join(' '))).toThrow('Incomplete');
+        expect(() => recovered(Array(150).fill('evening').join(' '))).toThrow('Incomplete');
+        expect(() => recovered(reference + ' ' + reference)).toThrow('unexpected');
+    });
+
     it('requires readable coverage per language, not a tie on empty recognitions', () => {
         expect(scoreLatinProbes(trials).size).toBe(26);
         expect(() => scoreLatinProbes(trials.slice(1))).toThrow('Missing');

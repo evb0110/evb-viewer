@@ -33,6 +33,7 @@ export function tokenizeFaithfulOcrWords(value) {
     return ocrWordTokens(normalizeFaithfulOcrText(value));
 }
 
+/** @returns {number} */
 export function editDistance(expected, actual) {
     let start = 0;
     while (start < expected.length && start < actual.length && expected[start] === actual[start]) {
