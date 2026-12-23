@@ -7556,3 +7556,107 @@ fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_recovery(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("quit-held-checkpoint");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    // Establish an earlier on-disk checkpoint before disk writes start failing.
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    assert_eq!(checkpoints.read_all().unwrap().len(), 1);
+
+    // 1. Ordinary quit when checkpoint write fails: stays open and shows the held toast.
+    cx.update(quit);
+    for _ in 0..8 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            match job {
+                Job::Write { written, .. } => {
+                    if let Some(done) = written {
+                        let _ = done.send(false);
+                    }
+                }
+                Job::Remove { .. } => {}
+                Job::Barrier(done) => {
+                    let _ = done.send(false);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        cx.read(workspaces).len(),
+        1,
+        "failed preservation must keep the window open"
+    );
+    assert!(!cx.read(is_quitting), "held quit must clear quitting state");
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let has_held_toast = cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts();
+        toasts
+            .read(cx)
+            .item_for_test("quit-preservation-held")
+            .is_some_and(|item| item.actions.iter().any(|action| action.id == "quit-anyway"))
+    });
+    assert!(
+        has_held_toast,
+        "held quit must show a persistent notice with a quit action"
+    );
+    assert_eq!(
+        checkpoints.read_all().unwrap().len(),
+        1,
+        "held quit must keep the earlier checkpoint intact"
+    );
+
+    // 2. Explicit choice (`quit_anyway`) when writes still fail: closes window and keeps recovery.
+    cx.update(quit_anyway);
+    for _ in 0..8 {
+        cx.run_until_parked();
+        for job in writes.try_iter() {
+            match job {
+                Job::Write { written, .. } => {
+                    if let Some(done) = written {
+                        let _ = done.send(false);
+                    }
+                }
+                Job::Remove { .. } => {}
+                Job::Barrier(done) => {
+                    let _ = done.send(false);
+                }
+            }
+        }
+    }
+    assert!(
+        cx.read(workspaces).is_empty(),
+        "explicit quit choice must not stay stuck when disk writes fail"
+    );
+    assert_eq!(
+        checkpoints.read_all().unwrap().len(),
+        1,
+        "forced quit after failed write must retain earlier recovery checkpoint"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
