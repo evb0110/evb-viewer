@@ -77,7 +77,7 @@ impl Strings {
             .or_else(|| forms["other"].as_str())
             .or_else(|| leaf.as_str())
             .unwrap_or(key)
-            .replace("{count}", &count.to_string())
+            .replace("{count}", &self.format_uint(count as u64))
     }
 
     fn number_format(&self) -> NumberFormat {
@@ -454,6 +454,25 @@ mod tests {
         };
         assert_eq!(files(1), files(21));
         assert_ne!(files(2), files(12));
+    }
+
+    #[test]
+    fn counts_follow_locale_without_changing_other_digits() {
+        let en = Strings::new(language("en"));
+        assert_eq!(en.count("optimizePdf.summary.pages", 1234), "1,234 pages");
+        assert_eq!(en.count("equalizeSizes.pageCountMany", 1234), "1,234 pages");
+        assert_eq!(
+            en.count("print.summary", 1234),
+            "Printing 1,234 pages with {layout} and {orientation} orientation."
+        );
+        let mut ru = Strings::new(language("ru"));
+        Arc::make_mut(&mut ru.entries).insert(
+            "test".into(),
+            serde_json::json!({
+                "forms": { "one": "one {count} #1001", "other": "other {count} #1001" }
+            }),
+        );
+        assert_eq!(ru.count("test", 1001), "one 1\u{a0}001 #1001");
     }
 
     #[test]
