@@ -53,6 +53,7 @@ struct Context<'a> {
     control: &'a Control,
     notify: &'a dyn Fn(u32, u32, Option<&'static str>, Option<u32>),
     workers: usize,
+    memory_mb: Option<usize>,
 }
 
 impl Host for Context<'_> {
@@ -111,6 +112,10 @@ impl Host for Context<'_> {
             0 => self.workers,
             limit => self.workers.min(limit),
         }
+    }
+
+    fn memory_mb(&self) -> Option<usize> {
+        self.memory_mb
     }
 }
 
@@ -174,6 +179,7 @@ fn execute(
         control,
         notify,
         workers: worker_count(request),
+        memory_mb: request.memory_mb,
     };
     // A range read has no resumable outputs. Hashing the entire document
     // here would turn a one-page query into a full scan.
@@ -192,9 +198,13 @@ fn execute(
         Job::Search(_) => String::from("search"),
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         Job::DjvuRead(_) => String::from("djvu-read"),
-        Job::Fingerprint | Job::PdfOperation(_) | Job::PdfStructure(_) | Job::Optimize(_) => {
-            "result".to_string()
-        }
+        Job::Fingerprint
+        | Job::PdfOperation(_)
+        | Job::PdfStructure(_)
+        | Job::Optimize(_)
+        | Job::ImagesToPdf(_) => "result".to_string(),
+        Job::DjvuToPdf(options) if options.resumable == Some(false) => "result".to_string(),
+        Job::ImageExport(options) if options.is_print() => "result".to_string(),
         Job::Ocr(options) if options.select_only == Some(true) => "result".to_string(),
         Job::ScanConvert(options)
             if options.preview.is_some() || options.calibrate == Some(true) =>
@@ -205,7 +215,6 @@ fn execute(
         | Job::ScanDetect(_)
         | Job::ScanConvert(_)
         | Job::DjvuToPdf(_)
-        | Job::ImagesToPdf(_)
         | Job::ImageExport(_) => identity(&host, request, control)?,
     };
     host.files.prepare(&id)?;
@@ -333,4 +342,59 @@ pub fn run_with_progress(
             }
         }
     }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn non_resumable_jobs_skip_input_hash_and_use_result_scratch() {
+    use serde_json::json;
+    use std::{fs, path::Path};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let policy_pdf = root.join("tests/fixtures/pdf-raster/policy.pdf");
+    let scratch = std::env::temp_dir().join(format!("evb-no-hash-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+
+    // Print ImageExport is never resumed across invocations, so it must skip
+    // full-file SHA-256 identity hashing and write directly under `result/output`.
+    let print_req = json!({
+        "inputs": [&policy_pdf],
+        "scratch": &scratch,
+        "job": { "kind": "image-export", "options": { "source": "pdf", "format": "png", "desktop": true, "print": true } }
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&print_req).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    assert_eq!(event["type"], "result", "{event}");
+    assert_eq!(
+        event["result"]["output"].as_str(),
+        Some("result/output"),
+        "non-resumable print job must not hash input into a content-addressed scratch dir"
+    );
+
+    // ImagesToPdf is also non-resumable (no checkpoints).
+    let png_bytes = fs::read(scratch.join("result/output")).unwrap();
+    let img_path = scratch.join("sample.png");
+    fs::write(&img_path, &png_bytes).unwrap();
+    let combine_req = json!({
+        "inputs": [&img_path],
+        "scratch": &scratch,
+        "job": { "kind": "images-to-pdf", "options": { "names": ["sample.png"] } }
+    });
+    let event = serde_json::to_value(run(
+        &serde_json::to_vec(&combine_req).unwrap(),
+        &Control::default(),
+        &|_, _| {},
+    ))
+    .unwrap();
+    let _ = fs::remove_dir_all(&scratch);
+    assert_eq!(event["type"], "result", "{event}");
+    assert_eq!(
+        event["result"]["output"].as_str(),
+        Some("result/output"),
+        "images-to-pdf must not hash inputs into a content-addressed scratch dir"
+    );
 }

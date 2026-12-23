@@ -36,6 +36,11 @@ pub trait Host {
     }
     fn workers(&self) -> usize;
 
+    /// Effective memory allowance in MiB supplied by the host, when known.
+    fn memory_mb(&self) -> Option<usize> {
+        None
+    }
+
     fn input(&self, index: usize) -> io::Result<Vec<u8>> {
         let size = usize::try_from(self.input_len(index)?)
             .map_err(|_| io::Error::other("Input exceeds address space"))?;
