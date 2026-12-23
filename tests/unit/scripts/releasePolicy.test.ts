@@ -588,7 +588,7 @@ describe('release policy', () => {
                 package: IJob;
                 package_native: IJob;
                 reserve_next_tag: IJob;
-                finalize_next: IJob;
+                draft_next: IJob;
                 package_android: IJob;
                 prepare_shared: IJob;
                 desktop_packages: IJob;
@@ -603,8 +603,9 @@ describe('release policy', () => {
             package: shipping,
             finalize,
             reserve_next_tag: reserveNextTag,
-            finalize_next: next,
+            draft_next: next,
         } = workflow.jobs;
+        expect(workflow.jobs).not.toHaveProperty('finalize_next');
         expect(native.permissions).toEqual({ contents: 'read' });
         expect(native.environment).toEqual('nightly');
         expect(workflow.jobs).not.toHaveProperty('prepare_predecessor');
@@ -653,7 +654,14 @@ describe('release policy', () => {
             'merge-multiple': false,
             'digest-mismatch': 'error',
         });
-        expect(next.steps.at(-1)?.run).toBe('node scripts/release/publish-next.mjs');
+        expect(next.steps.at(-2)?.run).toBe('node scripts/release/publish-next.mjs');
+        expect(next.steps.at(-1)?.uses).toMatch(/^actions\/upload-artifact@/u);
+        expect(next.steps.at(-1)?.with).toMatchObject({
+            name: 'next-release-${{ needs.gate.outputs.version }}',
+            path: '${{ runner.temp }}/next-release/next-release-${{ needs.gate.outputs.version }}.json',
+            'retention-days': 30,
+            'if-no-files-found': 'error',
+        });
         expect(JSON.stringify(next)).not.toMatch(/MIRROR_|secrets\.|package_android|shared-build|npm install/u);
         expect(native.steps.some((step) => step.run?.includes('xvfb-run'))).toBe(true);
         expect(native.strategy?.matrix).toEqual(shipping.strategy?.matrix);

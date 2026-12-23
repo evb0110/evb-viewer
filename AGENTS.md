@@ -19,6 +19,6 @@
 - Prioritize OCR quality and robustness.
 - Native desktop code lives in `desktop/` and follows `docs/gpui-migration.md`.
   Before adding state, a control or an operation there, find its owner in `desktop/ARCHITECTURE.md` and use it.
-- Run release tooling from an up-to-date `origin/main` checkout, and follow the two-phase release freeze (`APP MERGES OK` / `FREEZE OVER` + `--assert-no-live-release-in-flight`; hold `.github/` merges until publish finishes) (`docs/release-channels.md`; `scripts/release/cut-next.mjs`, `tests/unit/scripts/releasePolicy.test.ts`).
+- Run release tooling from an up-to-date `origin/main` checkout, and follow the two-phase release freeze (`APP MERGES OK` / `FREEZE OVER` + `--assert-no-live-release-in-flight`; hold `.github/` merges while a live `release.yml` run is active, ending when the Next draft is ready) (`docs/release-channels.md`; `scripts/release/cut-next.mjs`, `tests/unit/scripts/releasePolicy.test.ts`).
 - Per-push CI runs the fastest platform lanes and defers slower platforms to breakpoints, nightlies, and releases (`scripts/ci/lanes.ts`, `tests/unit/scripts/changedAreaClassifier.test.ts`, `tests/unit/scripts/waitForExactShaCi.test.ts`; details in `docs/release-channels.md`).
 - Any script run from a sparse checkout or helper archive must ship every relative module it imports (`tests/unit/scripts/workflowSubsetClosure.test.ts`, `tests/unit/scripts/releasePolicy.test.ts`; details in `docs/release-channels.md`).

@@ -6,14 +6,16 @@ import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import {
     assertNoLiveReleaseInFlight,
+    buildNext,
+    expectedNextAssetNames,
     findOpenGithubAutoMergePrs,
     nextVersion,
     planNext,
-    waitAndDispatchNext,
+    publishNextRelease,
 } from '@scripts/release/cut-next.mjs';
 import { nativeInstallerNames, nativeMatrix, stageNativeLeg } from '@scripts/release/nativeArtifacts';
 import { verifyNativeFeed } from '@scripts/release/nativeFeed';
-import { publishNext } from '@scripts/release/publish-next.mjs';
+import { draftNext } from '@scripts/release/publish-next.mjs';
 
 const sha = 'a'.repeat(40);
 const date = new Date('2026-12-21T00:01:00Z');
@@ -97,7 +99,8 @@ function github(fault = '', options: { initialTagSha?: string | null } = {}) {
     let tagSha: string | null = options.initialTagSha ?? null;
     let tagCreates = 0;
     let created = false;
-    let draft = true;
+    const draft = true;
+    let patched = false;
     let reads = 0;
     const execute = (command: string, args: string[]) => {
         expect(command).toBe('gh');
@@ -120,7 +123,7 @@ function github(fault = '', options: { initialTagSha?: string | null } = {}) {
                 ]),
             );
             created = true;
-            return '101';
+            return JSON.stringify({ id: 101 });
         }
         if (args[0] === 'release') {
             expect(created && draft).toBe(true);
@@ -137,22 +140,17 @@ function github(fault = '', options: { initialTagSha?: string | null } = {}) {
             return '';
         }
         if (args.includes('PATCH')) {
-            expect(reads).toBe(1);
-            expect(args).toEqual(
-                expect.arrayContaining(['draft=false', 'prerelease=true', 'make_latest=false', 'repos/{owner}/{repo}/releases/101']),
-            );
-            draft = false;
-            return '';
+            patched = true;
+            throw new Error('draftNext must not PATCH the draft release to public');
         }
         if (args.includes('repos/{owner}/{repo}/git/ref/tags/' + tag)) {
             if (created && fault === 'ref') {
-                return '0'.repeat(40);
+                return JSON.stringify({ ref: 'refs/tags/' + tag, object: { type: 'commit', sha: '0'.repeat(40) } });
             }
             if (tagSha === null) {
-                const err = new Error('gh: Not Found (HTTP 404)');
-                throw err;
+                throw new Error('gh: Not Found (HTTP 404)');
             }
-            return tagSha;
+            return JSON.stringify({ ref: 'refs/tags/' + tag, object: { type: 'commit', sha: tagSha } });
         }
         expect(args).toContain('repos/{owner}/{repo}/releases/101');
         reads++;
@@ -160,9 +158,209 @@ function github(fault = '', options: { initialTagSha?: string | null } = {}) {
         if (fault === 'missing') {
             assets.pop();
         }
-        return JSON.stringify({ draft, prerelease: fault !== 'visibility', tag_name: tag, assets });
+        return JSON.stringify({ id: 101, draft, prerelease: fault !== 'visibility', tag_name: tag, assets });
     };
-    return { execute, state: () => ({ created, draft, reads, tagCreates }) };
+    return { execute, state: () => ({ created, draft, patched, reads, tagCreates }) };
+}
+
+function makeManifestFiles(targetVersion: string) {
+    return expectedNextAssetNames(targetVersion).map((name, index) => ({
+        name,
+        size: 1_000 + index,
+        digest: 'sha256:' + createHash('sha256').update(name).digest('hex'),
+    }));
+}
+
+interface IPublishFixtureOptions {
+    targetVersion?: string;
+    targetSha?: string;
+    releaseId?: number;
+    withdrawnVar?: string | null;
+    tagRef?: { ref?: string; object: { type: string; sha: string } } | 'missing';
+    releases?: Array<{ id: number; tag_name: string; draft: boolean; prerelease: boolean }>;
+    buildRuns?: Array<{
+        id: number;
+        path: string;
+        event: string;
+        head_branch: string;
+        head_sha: string;
+        display_title: string;
+        status: string;
+        conclusion: string | null;
+    }>;
+    artifacts?: Array<{ id: number; name: string; expired: boolean }>;
+    manifestOverride?: unknown;
+    manifestRawOverride?: string;
+    extraArtifactFile?: string;
+    activeLiveRuns?: Array<{
+        databaseId: number;
+        displayTitle: string;
+        event: string;
+        headBranch: string;
+        status: string;
+        conclusion: string | null;
+        url: string;
+    }>;
+    ciRuns?: Array<{ id: number; head_branch: string; head_sha: string; event: string; status: string; conclusion: string | null }>;
+    ciGatesOk?: string;
+    breakpointRuns?: Array<{
+        id: number;
+        head_branch: string;
+        head_sha: string;
+        status: string;
+        conclusion: string | null;
+        html_url: string;
+    }>;
+    breakpointJobs?: Array<{ name: string; status: string; conclusion: string | null }>;
+    remoteReleaseFault?: 'size' | 'digest' | 'missing' | 'state' | 'draft-after-patch' | 'prerelease-after-patch' | 'tag-moved';
+}
+
+function createPublishFixture(options: IPublishFixtureOptions = {}) {
+    const targetVersion = options.targetVersion ?? '0.1.638-nightly.20261223.2';
+    const targetTag = 'next-v' + targetVersion;
+    const targetSha = options.targetSha ?? sha;
+    const releaseId = options.releaseId ?? 494000001;
+    const files = makeManifestFiles(targetVersion);
+    const defaultManifest = { tag: targetTag, sha: targetSha, version: targetVersion, releaseId, files };
+
+    const releases = options.releases ?? [
+        { id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.1', draft: false, prerelease: true },
+        { id: releaseId, tag_name: targetTag, draft: true, prerelease: true },
+    ];
+    const currentRelease = releases.find((item) => item.id === releaseId) ?? releases.find((item) => item.tag_name === targetTag);
+    let draftState = currentRelease ? currentRelease.draft : true;
+    let prereleaseState = currentRelease ? currentRelease.prerelease : true;
+    let patchCalls = 0;
+    let tagReads = 0;
+
+    const execute = (command: string, args: string[]) => {
+        expect(command).toBe('gh');
+        const line = args.join(' ');
+        if (line.includes('actions/variables/NUXT_RELEASE_WITHDRAWN_TAGS')) {
+            if (options.withdrawnVar == null) {
+                throw new Error('gh: Not Found (HTTP 404)');
+            }
+            return JSON.stringify({ name: 'NUXT_RELEASE_WITHDRAWN_TAGS', value: options.withdrawnVar });
+        }
+        if (line.includes('git/ref/tags/' + targetTag)) {
+            tagReads++;
+            if (options.tagRef === 'missing') {
+                throw new Error('gh: Not Found (HTTP 404)');
+            }
+            if (options.remoteReleaseFault === 'tag-moved' && tagReads >= 2) {
+                return JSON.stringify({ ref: 'refs/tags/' + targetTag, object: { type: 'commit', sha: 'b'.repeat(40) } });
+            }
+            return JSON.stringify(options.tagRef ?? { ref: 'refs/tags/' + targetTag, object: { type: 'commit', sha: targetSha } });
+        }
+        if (line.includes('releases?per_page=100')) {
+            return releases
+                .map((item) => JSON.stringify(item.id === releaseId ? { ...item, draft: draftState, prerelease: prereleaseState } : item))
+                .join('\n');
+        }
+        if (line.includes('actions/workflows/release.yml/runs?head_sha=')) {
+            return JSON.stringify({
+                workflow_runs: options.buildRuns ?? [
+                    {
+                        id: 51257974696,
+                        path: '.github/workflows/release.yml',
+                        event: 'workflow_dispatch',
+                        head_branch: 'main',
+                        head_sha: targetSha,
+                        display_title: 'Next v' + targetVersion,
+                        status: 'completed',
+                        conclusion: 'success',
+                    },
+                ],
+            });
+        }
+        if (line.includes('/artifacts?per_page=100')) {
+            return JSON.stringify({
+                artifacts: options.artifacts ?? [{ id: 9001, name: 'next-release-' + targetVersion, expired: false }],
+            });
+        }
+        if (args[0] === 'run' && args[1] === 'download') {
+            const dirIndex = args.indexOf('--dir');
+            const dir = args[dirIndex + 1];
+            if (!dir) {
+                throw new Error('Missing --dir in gh run download');
+            }
+            const manifestText = options.manifestRawOverride ?? JSON.stringify(options.manifestOverride ?? defaultManifest, null, 2) + '\n';
+            writeFileSync(join(dir, 'next-release-' + targetVersion + '.json'), manifestText);
+            if (options.extraArtifactFile) {
+                writeFileSync(join(dir, options.extraArtifactFile), 'extra');
+            }
+            return '';
+        }
+        if (args[0] === 'run' && args[1] === 'list') {
+            return JSON.stringify(options.activeLiveRuns ?? []);
+        }
+        if (line.includes('workflows/ci.yml/runs?head_sha=')) {
+            return JSON.stringify({
+                workflow_runs: options.ciRuns ?? [
+                    { id: 85, head_branch: 'main', head_sha: targetSha, event: 'push', status: 'completed', conclusion: 'success' },
+                ],
+            });
+        }
+        if (line.includes('/actions/runs/85/jobs?')) {
+            return options.ciGatesOk ?? 'success';
+        }
+        if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=')) {
+            return JSON.stringify({
+                workflow_runs: options.breakpointRuns ?? [
+                    {
+                        id: 505,
+                        head_branch: 'main',
+                        head_sha: targetSha,
+                        status: 'completed',
+                        conclusion: 'success',
+                        html_url: 'https://example/bp-505',
+                    },
+                ],
+            });
+        }
+        if (line.includes('/actions/runs/505/jobs?')) {
+            return JSON.stringify({
+                jobs: options.breakpointJobs ?? [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
+            });
+        }
+        if (args.includes('PATCH') && args.includes('repos/{owner}/{repo}/releases/' + releaseId)) {
+            expect(args).toEqual(expect.arrayContaining(['draft=false', 'prerelease=true', 'make_latest=false']));
+            patchCalls++;
+            draftState = options.remoteReleaseFault === 'draft-after-patch';
+            prereleaseState = options.remoteReleaseFault !== 'prerelease-after-patch';
+            return '';
+        }
+        if (args.includes('repos/{owner}/{repo}/releases/' + releaseId)) {
+            const assets = files.map((file, index) => ({
+                ...file,
+                size: options.remoteReleaseFault === 'size' && index === 0 ? file.size + 1 : file.size,
+                digest: options.remoteReleaseFault === 'digest' && index === 0 ? 'sha256:' + '0'.repeat(64) : file.digest,
+                state: options.remoteReleaseFault === 'state' && index === 0 ? 'open' : 'uploaded',
+            }));
+            if (options.remoteReleaseFault === 'missing') {
+                assets.pop();
+            }
+            return JSON.stringify({
+                id: releaseId,
+                tag_name: targetTag,
+                draft: draftState,
+                prerelease: prereleaseState,
+                assets,
+            });
+        }
+        throw new Error('Unexpected gh command: ' + line);
+    };
+
+    return {
+        targetVersion,
+        targetTag,
+        targetSha,
+        releaseId,
+        files,
+        defaultManifest,
+        execute,
+        state: () => ({ patchCalls, draftState, prereleaseState }),
+    };
 }
 
 describe('EVB Viewer Next delivery', () => {
@@ -178,14 +376,12 @@ describe('EVB Viewer Next delivery', () => {
         expect(() => planNext({ date, candidate: { ...candidate, version: '0.1.636-nightly.20261222.1' }, execute: repository() })).toThrow(
             /date/u,
         );
-        // A tag left behind by a failed packaging run reserves its slot for planning and gate validation.
         expect(nextVersion('0.1.636', '20261220', ['next-v0.1.636-nightly.20261220.1', 'next-v0.1.636-nightly.20261220.2'])).toBe(
             '0.1.636-nightly.20261220.3',
         );
         expect(() => planNext({ date, candidate, execute: repository('success', { nextTags: [tag], tagShas: { [tag]: sha } }) })).toThrow(
             /reserved/u,
         );
-        // publish-next.mjs allows its own reserved tag only when it points at exact candidate.sha with no existing release.
         expect(
             planNext({
                 date,
@@ -228,30 +424,41 @@ describe('EVB Viewer Next delivery', () => {
         writeFileSync(join(mac, 'EVB-Viewer-Next-' + version + '-arm64.zip'), 'different');
         await expect(verifyNativeFeed(nativeMatrix['mac-arm64'], version, mac)).rejects.toThrow();
         const service = github();
-        await expect(publishNext({ tag, sha, version }, root, service.execute)).rejects.toThrow(/Mismatched/u);
+        await expect(draftNext({ tag, sha, version }, root, service.execute)).rejects.toThrow(/Mismatched/u);
         expect(service.state().created).toBe(false);
     });
 
     it.for(['digest', 'missing', 'ref', 'visibility', ''])(
-        'verifies the draft and public digests and tag, fault "%s"',
+        'stops at a verified draft release and writes the manifest artifact without PATCHing, fault "%s"',
         async (fault, { onTestFinished }) => {
             const root = mkdtempSync(join(tmpdir(), 'next-draft-'));
             onTestFinished(() => rmSync(root, { force: true, recursive: true }));
             await stage(root);
             const service = github(fault);
-            const publication = publishNext({ tag, sha, version }, root, service.execute);
+            const staged = draftNext({ tag, sha, version }, root, service.execute);
             if (fault) {
-                await expect(publication).rejects.toThrow(/Next (?:release|tag)/u);
-                expect(service.state()).toEqual({ created: true, draft: true, reads: 1, tagCreates: 1 });
+                await expect(staged).rejects.toThrow(/Next (?:release|tag)/u);
+                expect(service.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 1 });
             } else {
-                const result = await publication;
+                const result = await staged;
                 expect(result.files).toHaveLength(9);
-                expect(service.state()).toEqual({ created: true, draft: false, reads: 2, tagCreates: 1 });
+                expect(result.releaseId).toBe(101);
+                expect(result.version).toBe(version);
+                expect(service.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 1 });
+                const written = JSON.parse(readFileSync(join(root, `next-release-${version}.json`), 'utf8'));
+                expect(written).toEqual({
+                    tag,
+                    sha,
+                    version,
+                    releaseId: 101,
+                    files: result.files,
+                });
+                expect(Object.keys(written.files[0]).sort()).toEqual(['digest', 'name', 'size']);
             }
         },
     );
 
-    it('handles absent, same-SHA reserved, and mismatched-SHA existing tags in publishNext', async ({ onTestFinished }) => {
+    it('handles absent, same-SHA reserved, and mismatched-SHA existing tags in draftNext', async ({ onTestFinished }) => {
         const rootAbsent = mkdtempSync(join(tmpdir(), 'next-tag-absent-'));
         const rootSame = mkdtempSync(join(tmpdir(), 'next-tag-same-'));
         const rootWrong = mkdtempSync(join(tmpdir(), 'next-tag-wrong-'));
@@ -262,29 +469,26 @@ describe('EVB Viewer Next delivery', () => {
         });
         await Promise.all([stage(rootAbsent), stage(rootSame), stage(rootWrong)]);
 
-        // 1. Tag absent -> creates tag via POST git/refs and publishes.
         const absentService = github('', { initialTagSha: null });
-        const absentResult = await publishNext({ tag, sha, version }, rootAbsent, absentService.execute);
+        const absentResult = await draftNext({ tag, sha, version }, rootAbsent, absentService.execute);
         expect(absentResult.files).toHaveLength(9);
-        expect(absentService.state()).toEqual({ created: true, draft: false, reads: 2, tagCreates: 1 });
+        expect(absentService.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 1 });
 
-        // 2. Tag already reserved at exact same SHA -> skips POST git/refs and publishes.
         const sameService = github('', { initialTagSha: sha });
-        const sameResult = await publishNext({ tag, sha, version }, rootSame, sameService.execute);
+        const sameResult = await draftNext({ tag, sha, version }, rootSame, sameService.execute);
         expect(sameResult.files).toHaveLength(9);
-        expect(sameService.state()).toEqual({ created: true, draft: false, reads: 2, tagCreates: 0 });
+        expect(sameService.state()).toEqual({ created: true, draft: true, patched: false, reads: 1, tagCreates: 0 });
 
-        // 3. Tag already present at a different SHA -> fails before POST git/refs and before creating any release.
         const wrongService = github('', { initialTagSha: 'f'.repeat(40) });
-        await expect(publishNext({ tag, sha, version }, rootWrong, wrongService.execute)).rejects.toThrow(/different commit/u);
-        expect(wrongService.state()).toEqual({ created: false, draft: true, reads: 0, tagCreates: 0 });
+        await expect(draftNext({ tag, sha, version }, rootWrong, wrongService.execute)).rejects.toThrow(/different commit/u);
+        expect(wrongService.state()).toEqual({ created: false, draft: true, patched: false, reads: 0, tagCreates: 0 });
     });
 
-    it('enforces a two-phase freeze: prints APP MERGES OK after tag reservation, waits for finalize_next, and prints FREEZE OVER only on publish', async () => {
+    it('starts platform-breakpoint in parallel without waiting, enforces the two-phase freeze, and ends FREEZE OVER when the draft is ready', async () => {
         const expectedVersion = '0.1.636-nightly.20261221.1';
         let ciPolls = 0;
-        let breakpointPolls = 0;
         let breakpointDispatched = false;
+        let breakpointRunPolls = 0;
         let gatePolls = 0;
         let dispatchedArgs: string[] | null = null;
         const execute = (command: string, args: string[]) => {
@@ -336,30 +540,12 @@ describe('EVB Viewer Next delivery', () => {
                 ]);
             }
             if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
-                breakpointPolls++;
-                return JSON.stringify({
-                    workflow_runs: breakpointDispatched
-                        ? [
-                              {
-                                  id: 505,
-                                  head_branch: 'main',
-                                  head_sha: sha,
-                                  status: breakpointPolls >= 3 ? 'completed' : 'in_progress',
-                                  conclusion: breakpointPolls >= 3 ? 'success' : null,
-                                  html_url: 'https://example/bp-505',
-                              },
-                          ]
-                        : [],
-                });
+                breakpointRunPolls++;
+                return JSON.stringify({ workflow_runs: [] });
             }
             if (line.startsWith('gh workflow run platform-breakpoint.yml --ref main')) {
                 breakpointDispatched = true;
                 return '';
-            }
-            if (line.includes('/505/jobs?')) {
-                return JSON.stringify({
-                    jobs: [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
-                });
             }
             if (line.includes('workflows/release.yml/runs?event=workflow_dispatch')) {
                 return JSON.stringify({
@@ -426,7 +612,7 @@ describe('EVB Viewer Next delivery', () => {
                         ...(gatePolls >= 4
                             ? [
                                   {
-                                      name: 'Verify and publish EVB Viewer Next',
+                                      name: 'Verify and draft EVB Viewer Next',
                                       status: gatePolls >= 5 ? 'completed' : 'in_progress',
                                       conclusion: gatePolls >= 5 ? 'success' : null,
                                   },
@@ -439,7 +625,7 @@ describe('EVB Viewer Next delivery', () => {
         };
         const stderrLines: string[] = [];
         let now = 0;
-        const result = await waitAndDispatchNext({
+        const result = await buildNext({
             execute,
             date,
             pollIntervalMs: 5_000,
@@ -450,6 +636,8 @@ describe('EVB Viewer Next delivery', () => {
             stderr: { write: (chunk) => stderrLines.push(chunk) },
         });
         expect(breakpointDispatched).toBe(true);
+        // Queried once before dispatch; never polled or waited for completion.
+        expect(breakpointRunPolls).toBe(1);
         expect(dispatchedArgs).toEqual([
             'workflow',
             'run',
@@ -471,9 +659,7 @@ describe('EVB Viewer Next delivery', () => {
             version: expectedVersion,
             tag: 'next-v' + expectedVersion,
             ci: 85,
-            breakpointRunId: 505,
-            breakpointUrl: 'https://example/bp-505',
-            reusedBreakpoint: false,
+            breakpointStatus: 'dispatched',
             dispatched: true,
             appMergesOk: true,
             freezeOver: true,
@@ -481,8 +667,8 @@ describe('EVB Viewer Next delivery', () => {
             releaseUrl: 'https://example/777',
             gateConclusion: 'success',
             tagReserved: true,
-            publishConclusion: 'success',
-            published: true,
+            draftConclusion: 'success',
+            draftReady: true,
         });
         const joinedStderr = stderrLines.join('');
         const appMergesIdx = joinedStderr.indexOf(
@@ -490,20 +676,19 @@ describe('EVB Viewer Next delivery', () => {
                 expectedVersion +
                 ' validated and reserved on ' +
                 sha +
-                ' (release run 777); .github/ changes stay frozen until publish.',
+                ' (release run 777); .github/ changes stay frozen until the draft is ready.',
         );
         const freezeOverIdx = joinedStderr.indexOf(
-            'FREEZE OVER: next-v' + expectedVersion + ' published on ' + sha + ' (release run 777).',
+            'FREEZE OVER: next-v' + expectedVersion + ' draft ready on ' + sha + ' (release run 777).',
         );
         expect(appMergesIdx).toBeGreaterThanOrEqual(0);
         expect(freezeOverIdx).toBeGreaterThan(appMergesIdx);
         expect(joinedStderr).toContain(
-            'WARNING: Open PR(s) touching .github/ have auto-merge enabled (pause auto-merge so they cannot merge before publish): #2810 (https://github.com/evb0110/evb-viewer/pull/2810)',
+            'WARNING: Open PR(s) touching .github/ have auto-merge enabled (pause auto-merge so they cannot merge before the draft is ready): #2810 (https://github.com/evb0110/evb-viewer/pull/2810)',
         );
         expect(joinedStderr).not.toContain('#2812');
         expect(joinedStderr).not.toContain('#2813');
 
-        // Verify findOpenGithubAutoMergePrs filters strictly to open .github/ PRs with auto-merge enabled.
         expect(
             findOpenGithubAutoMergePrs({
                 runCommand: () =>
@@ -520,7 +705,94 @@ describe('EVB Viewer Next delivery', () => {
             }),
         ).toEqual([{ number: 1, url: 'https://example/1' }]);
 
-        // Also verify waitAndDispatchNext throws and never prints APP MERGES OK or FREEZE OVER if Reserve EVB Viewer Next tag fails.
+        // Does not dispatch another platform-breakpoint when one is already running on sha.
+        let runningBpDispatched = false;
+        const runningBpExecute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
+                return JSON.stringify({
+                    workflow_runs: [
+                        {
+                            id: 509,
+                            head_branch: 'main',
+                            head_sha: sha,
+                            status: 'in_progress',
+                            conclusion: null,
+                            html_url: 'https://example/bp-509',
+                        },
+                    ],
+                });
+            }
+            if (line.startsWith('gh workflow run platform-breakpoint.yml')) {
+                runningBpDispatched = true;
+                return '';
+            }
+            return execute(command, args);
+        };
+        dispatchedArgs = null;
+        ciPolls = 0;
+        gatePolls = 0;
+        const runningBpResult = await buildNext({
+            execute: runningBpExecute,
+            date,
+            pollIntervalMs: 5_000,
+            nowFn: () => now,
+            sleepFn: async (ms) => {
+                now += ms;
+            },
+            stderr: { write: () => {} },
+        });
+        expect(runningBpDispatched).toBe(false);
+        expect(runningBpResult.breakpointStatus).toBe('running');
+        expect(runningBpResult.breakpointRunId).toBe(509);
+
+        // Does not dispatch another platform-breakpoint when a green run already exists on sha.
+        let greenBpDispatched = false;
+        const greenBpExecute = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
+                return JSON.stringify({
+                    workflow_runs: [
+                        {
+                            id: 510,
+                            head_branch: 'main',
+                            head_sha: sha,
+                            status: 'completed',
+                            conclusion: 'success',
+                            html_url: 'https://example/bp-510',
+                        },
+                    ],
+                });
+            }
+            if (line.includes('/510/jobs?')) {
+                return JSON.stringify({
+                    jobs: [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'success' }],
+                });
+            }
+            if (line.startsWith('gh workflow run platform-breakpoint.yml')) {
+                greenBpDispatched = true;
+                return '';
+            }
+            return execute(command, args);
+        };
+        dispatchedArgs = null;
+        ciPolls = 0;
+        gatePolls = 0;
+        const greenBpResult = await buildNext({
+            execute: greenBpExecute,
+            date,
+            pollIntervalMs: 5_000,
+            nowFn: () => now,
+            sleepFn: async (ms) => {
+                now += ms;
+            },
+            stderr: { write: () => {} },
+        });
+        expect(greenBpDispatched).toBe(false);
+        expect(greenBpResult.breakpointStatus).toBe('green');
+        expect(greenBpResult.breakpointRunId).toBe(510);
+
+        // Throws and never prints APP MERGES OK or FREEZE OVER if Reserve EVB Viewer Next tag fails.
         const failedReserveStderr: string[] = [];
         let failedReservePolls = 0;
         const failedReserveExecute = (command: string, args: string[]) => {
@@ -541,11 +813,9 @@ describe('EVB Viewer Next delivery', () => {
             return execute(command, args);
         };
         dispatchedArgs = null;
-        breakpointDispatched = false;
         ciPolls = 0;
-        breakpointPolls = 0;
         await expect(
-            waitAndDispatchNext({
+            buildNext({
                 execute: failedReserveExecute,
                 date,
                 pollIntervalMs: 5_000,
@@ -559,45 +829,43 @@ describe('EVB Viewer Next delivery', () => {
         expect(failedReserveStderr.join('')).not.toContain('APP MERGES OK');
         expect(failedReserveStderr.join('')).not.toContain('FREEZE OVER');
 
-        // Verify Phase 2 failure: if finalize_next fails (e.g. 403), APP MERGES OK printed after tag reserve, throws non-zero, NEVER prints FREEZE OVER.
-        const failedPublishStderr: string[] = [];
-        let failedPublishPolls = 0;
-        const failedPublishExecute = (command: string, args: string[]) => {
+        // Phase 2 failure: draft_next fails -> APP MERGES OK printed, throws non-zero, NEVER prints FREEZE OVER.
+        const failedDraftStderr: string[] = [];
+        let failedDraftPolls = 0;
+        const failedDraftExecute = (command: string, args: string[]) => {
             const line = [command, ...args].join(' ');
             if (line.includes('/777/jobs?')) {
-                failedPublishPolls++;
+                failedDraftPolls++;
                 return JSON.stringify({
                     jobs: [
                         { name: 'Validate release target and credentials', status: 'completed', conclusion: 'success' },
                         { name: 'Reserve EVB Viewer Next tag', status: 'completed', conclusion: 'success' },
-                        ...(failedPublishPolls >= 2
-                            ? [{ name: 'Verify and publish EVB Viewer Next', status: 'completed', conclusion: 'failure' }]
-                            : [{ name: 'Verify and publish EVB Viewer Next', status: 'in_progress', conclusion: null }]),
+                        ...(failedDraftPolls >= 2
+                            ? [{ name: 'Verify and draft EVB Viewer Next', status: 'completed', conclusion: 'failure' }]
+                            : [{ name: 'Verify and draft EVB Viewer Next', status: 'in_progress', conclusion: null }]),
                     ],
                 });
             }
             return execute(command, args);
         };
         dispatchedArgs = null;
-        breakpointDispatched = false;
         ciPolls = 0;
-        breakpointPolls = 0;
         await expect(
-            waitAndDispatchNext({
-                execute: failedPublishExecute,
+            buildNext({
+                execute: failedDraftExecute,
                 date,
                 pollIntervalMs: 5_000,
                 nowFn: () => now,
                 sleepFn: async (ms) => {
                     now += ms;
                 },
-                stderr: { write: (chunk) => failedPublishStderr.push(chunk) },
+                stderr: { write: (chunk) => failedDraftStderr.push(chunk) },
             }),
-        ).rejects.toThrow(/publish job \(Verify and publish EVB Viewer Next\) concluded 'failure'/u);
-        expect(failedPublishStderr.join('')).toContain('APP MERGES OK:');
-        expect(failedPublishStderr.join('')).not.toContain('FREEZE OVER');
+        ).rejects.toThrow(/draft job \(Verify and draft EVB Viewer Next\) concluded 'failure'/u);
+        expect(failedDraftStderr.join('')).toContain('APP MERGES OK:');
+        expect(failedDraftStderr.join('')).not.toContain('FREEZE OVER');
 
-        // Verify early packaging-leg failure fails fast without printing FREEZE OVER.
+        // Early packaging-leg failure fails fast without printing FREEZE OVER.
         const failedPkgStderr: string[] = [];
         let failedPkgPolls = 0;
         const failedPkgExecute = (command: string, args: string[]) => {
@@ -617,11 +885,9 @@ describe('EVB Viewer Next delivery', () => {
             return execute(command, args);
         };
         dispatchedArgs = null;
-        breakpointDispatched = false;
         ciPolls = 0;
-        breakpointPolls = 0;
         await expect(
-            waitAndDispatchNext({
+            buildNext({
                 execute: failedPkgExecute,
                 date,
                 pollIntervalMs: 5_000,
@@ -637,7 +903,6 @@ describe('EVB Viewer Next delivery', () => {
     });
 
     it('blocks .github/ PR merges while any live Stable, Nightly, or Next release.yml run is active and ignores drills', () => {
-        // Passes when no release is active, when only completed runs exist, or when only drill runs are active.
         expect(() =>
             assertNoLiveReleaseInFlight({
                 listWorkflowRunsFn: () => [
@@ -672,7 +937,6 @@ describe('EVB Viewer Next delivery', () => {
             }),
         ).not.toThrow();
 
-        // Fails with actionable message when a live Next release run on main is active.
         expect(() =>
             assertNoLiveReleaseInFlight({
                 listWorkflowRunsFn: () => [
@@ -689,7 +953,6 @@ describe('EVB Viewer Next delivery', () => {
             }),
         ).toThrow(/Active live release in flight.*Next v0\.1\.637-nightly\.20261221\.6.*\.github\/ changes stay frozen/u);
 
-        // Fails when a live Stable tag push or Electron Nightly release run is active.
         expect(() =>
             assertNoLiveReleaseInFlight({
                 listWorkflowRunsFn: () => [
@@ -723,119 +986,7 @@ describe('EVB Viewer Next delivery', () => {
         ).toThrow(/Active live release in flight.*Nightly v0\.1\.637-nightly\.20261221\.1/u);
     });
 
-    it('reuses a green exact-SHA platform-breakpoint run and aborts release dispatch if breakpoint fails', async () => {
-        let releaseDispatched = false;
-        const failExecute = (command: string, args: string[]) => {
-            const line = [command, ...args].join(' ');
-            if (line.startsWith('git show ' + sha + ':scripts/ci/lanes.ts')) {
-                return "export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';\n";
-            }
-            if (line.startsWith('git rev-parse --verify')) {
-                return 'b'.repeat(40);
-            }
-            if (line.startsWith('git rev-parse')) {
-                return sha;
-            }
-            if (line.startsWith('git diff --numstat')) {
-                return '1\t0\tdesktop/src/main.rs';
-            }
-            if (line.startsWith('git fetch') || line.startsWith('git merge-base')) {
-                return '';
-            }
-            if (line.startsWith('gh run list --workflow release.yml')) {
-                return '[]';
-            }
-            if (line.startsWith('gh pr list --state open --base main')) {
-                return JSON.stringify([
-                    {
-                        number: 2810,
-                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
-                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
-                        files: [{ path: '.github/workflows/ci.yml' }],
-                    },
-                    {
-                        number: 2812,
-                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
-                        autoMergeRequest: null,
-                        files: [{ path: '.github/workflows/ci.yml' }],
-                    },
-                    {
-                        number: 2813,
-                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
-                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
-                        files: [{ path: 'desktop/src/main.rs' }],
-                    },
-                ]);
-            }
-            if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
-                return JSON.stringify({
-                    workflow_runs: [
-                        { id: 85, head_branch: 'main', head_sha: sha, event: 'push', status: 'completed', conclusion: 'success' },
-                    ],
-                });
-            }
-            if (line.includes('/85/jobs?')) {
-                return 'success';
-            }
-            if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
-                return JSON.stringify({
-                    workflow_runs: [
-                        {
-                            id: 606,
-                            head_branch: 'main',
-                            head_sha: sha,
-                            status: 'completed',
-                            conclusion: 'failure',
-                            html_url: 'https://example/bp-606',
-                        },
-                    ],
-                });
-            }
-            if (line.startsWith('gh workflow run platform-breakpoint.yml')) {
-                return '';
-            }
-            if (line.startsWith('gh workflow run release.yml')) {
-                releaseDispatched = true;
-                return '';
-            }
-            throw new Error('Unexpected command: ' + line);
-        };
-        let polls = 0;
-        const failingDispatchExecute = (command: string, args: string[]) => {
-            const line = [command, ...args].join(' ');
-            if (line.includes('workflows/platform-breakpoint.yml/runs?head_sha=' + sha)) {
-                polls++;
-                return JSON.stringify({
-                    workflow_runs:
-                        polls === 1
-                            ? []
-                            : [
-                                  {
-                                      id: 607,
-                                      head_branch: 'main',
-                                      head_sha: sha,
-                                      status: 'completed',
-                                      conclusion: 'failure',
-                                      html_url: 'https://example/bp-607',
-                                  },
-                              ],
-                });
-            }
-            return failExecute(command, args);
-        };
-        await expect(
-            waitAndDispatchNext({
-                execute: failingDispatchExecute,
-                date,
-                pollIntervalMs: 1000,
-                sleepFn: async () => undefined,
-                stderr: { write: () => true },
-            }),
-        ).rejects.toThrow(/Platform breakpoint run 607.*concluded 'failure'/u);
-        expect(releaseDispatched).toBe(false);
-    });
-
-    it('refuses to dispatch if origin/main moves while waiting for CI', async () => {
+    it('refuses to dispatch in buildNext if origin/main moves while waiting for CI', async () => {
         let revParseCalls = 0;
         let dispatched = false;
         const movedSha = 'c'.repeat(40);
@@ -857,31 +1008,6 @@ describe('EVB Viewer Next delivery', () => {
             if (line.startsWith('gh run list --workflow release.yml')) {
                 return '[]';
             }
-            if (line.startsWith('gh pr list --state open --base main')) {
-                return JSON.stringify([
-                    {
-                        number: 2810,
-                        url: 'https://github.com/evb0110/evb-viewer/pull/2810',
-                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
-                        files: [{ path: '.github/workflows/ci.yml' }],
-                    },
-                    {
-                        number: 2812,
-                        url: 'https://github.com/evb0110/evb-viewer/pull/2812',
-                        autoMergeRequest: null,
-                        files: [{ path: '.github/workflows/ci.yml' }],
-                    },
-                    {
-                        number: 2813,
-                        url: 'https://github.com/evb0110/evb-viewer/pull/2813',
-                        autoMergeRequest: { enabledAt: '2026-12-21T19:00:00Z' },
-                        files: [{ path: 'desktop/src/main.rs' }],
-                    },
-                ]);
-            }
-            if (line.includes('workflows/release.yml/runs?per_page=20')) {
-                return JSON.stringify({ workflow_runs: [] });
-            }
             if (line.includes('workflows/ci.yml/runs?head_sha=' + sha)) {
                 return JSON.stringify({
                     workflow_runs: [
@@ -899,7 +1025,7 @@ describe('EVB Viewer Next delivery', () => {
             throw new Error('Unexpected command: ' + line);
         };
         await expect(
-            waitAndDispatchNext({
+            buildNext({
                 execute,
                 date,
                 sleepFn: async () => {},
@@ -907,5 +1033,358 @@ describe('EVB Viewer Next delivery', () => {
             }),
         ).rejects.toThrow(/origin\/main moved/u);
         expect(dispatched).toBe(false);
+    });
+
+    it('publishes a verified Next draft locally and treats a second call on an already published version as a no-op', () => {
+        const fixture = createPublishFixture({
+            // An abandoned higher DRAFT must not block publishing this version.
+            releases: [
+                { id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.1', draft: false, prerelease: true },
+                { id: 494000001, tag_name: 'next-v0.1.638-nightly.20261223.2', draft: true, prerelease: true },
+                { id: 494000002, tag_name: 'next-v0.1.638-nightly.20261223.3', draft: true, prerelease: true },
+            ],
+        });
+        const firstStderr: string[] = [];
+        const first = publishNextRelease(fixture.targetVersion, {
+            execute: fixture.execute,
+            envText: '',
+            stderr: { write: (chunk) => firstStderr.push(chunk) },
+        });
+        expect(first).toEqual({
+            tag: fixture.targetTag,
+            version: fixture.targetVersion,
+            sha: fixture.targetSha,
+            releaseId: fixture.releaseId,
+            buildRunId: 51257974696,
+            files: fixture.files,
+            alreadyPublished: false,
+            published: true,
+        });
+        expect(fixture.state()).toEqual({ patchCalls: 1, draftState: false, prereleaseState: true });
+        expect(firstStderr.join('')).toContain('Published ' + fixture.targetTag);
+
+        // Second call on the now-published version changes nothing and says so.
+        const secondStderr: string[] = [];
+        const second = publishNextRelease(fixture.targetVersion, {
+            execute: fixture.execute,
+            envText: '',
+            stderr: { write: (chunk) => secondStderr.push(chunk) },
+        });
+        expect(second).toEqual({
+            tag: fixture.targetTag,
+            version: fixture.targetVersion,
+            sha: fixture.targetSha,
+            releaseId: fixture.releaseId,
+            buildRunId: 51257974696,
+            files: fixture.files,
+            alreadyPublished: true,
+            published: false,
+        });
+        expect(fixture.state().patchCalls).toBe(1);
+        expect(secondStderr.join('')).toContain('already published; no changes made');
+    });
+
+    it('refuses --publish for every unmet security, CI, breakpoint, inventory, manifest, or digest gate', () => {
+        const baseVersion = '0.1.638-nightly.20261223.2';
+        const baseTag = 'next-v' + baseVersion;
+        const baseFiles = makeManifestFiles(baseVersion);
+        const baseManifest = { tag: baseTag, sha, version: baseVersion, releaseId: 494000001, files: baseFiles };
+
+        // Invalid versions (rehearsal, wrong format, prefixed)
+        for (const badVersion of ['next-v' + baseVersion, '0.1.638', '0.0.1-nightly.20261223.1', '']) {
+            expect(() =>
+                publishNextRelease(badVersion, {
+                    execute: () => {
+                        throw new Error('must not call gh');
+                    },
+                }),
+            ).toThrow(/Invalid Next release version/u);
+        }
+
+        const cases: Array<{ name: string; options: IPublishFixtureOptions; envText?: string; error: RegExp }> = [
+            {
+                name: 'withdrawn in environment',
+                options: {},
+                envText: `next-v0.1.638-nightly.20261223.1, ${baseTag}`,
+                error: /withdrawn/u,
+            },
+            {
+                name: 'withdrawn in repository variable',
+                options: { withdrawnVar: baseTag },
+                error: /withdrawn/u,
+            },
+            {
+                name: 'missing tag on GitHub',
+                options: { tagRef: 'missing' },
+                error: /404|Not Found/u,
+            },
+            {
+                name: 'tag does not point directly to a commit',
+                options: { tagRef: { ref: 'refs/tags/' + baseTag, object: { type: 'tag', sha } } },
+                error: /does not point directly to a commit/u,
+            },
+            {
+                name: 'no release exists for tag',
+                options: { releases: [{ id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.1', draft: false, prerelease: true }] },
+                error: /Expected exactly one GitHub release.*found 0/u,
+            },
+            {
+                name: 'duplicate releases exist for tag',
+                options: {
+                    releases: [
+                        { id: 494000001, tag_name: baseTag, draft: true, prerelease: true },
+                        { id: 494000002, tag_name: baseTag, draft: true, prerelease: true },
+                    ],
+                },
+                error: /Expected exactly one GitHub release.*found 2/u,
+            },
+            {
+                name: 'release is not a prerelease',
+                options: { releases: [{ id: 494000001, tag_name: baseTag, draft: true, prerelease: false }] },
+                error: /not a prerelease/u,
+            },
+            {
+                name: 'build run not from release.yml',
+                options: {
+                    buildRuns: [
+                        {
+                            id: 1,
+                            path: '.github/workflows/ci.yml',
+                            event: 'workflow_dispatch',
+                            head_branch: 'main',
+                            head_sha: sha,
+                            display_title: 'Next v' + baseVersion,
+                            status: 'completed',
+                            conclusion: 'success',
+                        },
+                    ],
+                },
+                error: /No release\.yml workflow_dispatch run on main/u,
+            },
+            {
+                name: 'build run not workflow_dispatch',
+                options: {
+                    buildRuns: [
+                        {
+                            id: 1,
+                            path: '.github/workflows/release.yml',
+                            event: 'push',
+                            head_branch: 'main',
+                            head_sha: sha,
+                            display_title: 'Next v' + baseVersion,
+                            status: 'completed',
+                            conclusion: 'success',
+                        },
+                    ],
+                },
+                error: /No release\.yml workflow_dispatch run on main/u,
+            },
+            {
+                name: 'build run not on main',
+                options: {
+                    buildRuns: [
+                        {
+                            id: 1,
+                            path: '.github/workflows/release.yml',
+                            event: 'workflow_dispatch',
+                            head_branch: 't3/feature',
+                            head_sha: sha,
+                            display_title: 'Next v' + baseVersion,
+                            status: 'completed',
+                            conclusion: 'success',
+                        },
+                    ],
+                },
+                error: /No release\.yml workflow_dispatch run on main/u,
+            },
+            {
+                name: 'build run head_sha differs from tag sha',
+                options: {
+                    buildRuns: [
+                        {
+                            id: 1,
+                            path: '.github/workflows/release.yml',
+                            event: 'workflow_dispatch',
+                            head_branch: 'main',
+                            head_sha: 'b'.repeat(40),
+                            display_title: 'Next v' + baseVersion,
+                            status: 'completed',
+                            conclusion: 'success',
+                        },
+                    ],
+                },
+                error: /No release\.yml workflow_dispatch run on main/u,
+            },
+            {
+                name: 'build run did not conclude success',
+                options: {
+                    buildRuns: [
+                        {
+                            id: 1,
+                            path: '.github/workflows/release.yml',
+                            event: 'workflow_dispatch',
+                            head_branch: 'main',
+                            head_sha: sha,
+                            display_title: 'Next v' + baseVersion,
+                            status: 'completed',
+                            conclusion: 'failure',
+                        },
+                    ],
+                },
+                error: /did not succeed/u,
+            },
+            {
+                name: 'build artifact missing or expired',
+                options: { artifacts: [{ id: 9001, name: 'next-release-' + baseVersion, expired: true }] },
+                error: /Expected one non-expired next-release-/u,
+            },
+            {
+                name: 'build artifact contains unexpected extra file',
+                options: { extraArtifactFile: 'unexpected.txt' },
+                error: /Unexpected contents in artifact/u,
+            },
+            {
+                name: 'build artifact JSON is malformed',
+                options: { manifestRawOverride: '{not-json' },
+                error: /Malformed JSON/u,
+            },
+            {
+                name: 'build artifact manifest has extra keys',
+                options: { manifestOverride: { ...baseManifest, extra: true } },
+                error: /Unexpected keys in Next release manifest/u,
+            },
+            {
+                name: 'build artifact manifest sha differs from tag sha',
+                options: { manifestOverride: { ...baseManifest, sha: 'c'.repeat(40) } },
+                error: /Manifest from run .* does not match/u,
+            },
+            {
+                name: 'build artifact manifest releaseId differs from GitHub draft',
+                options: { manifestOverride: { ...baseManifest, releaseId: 999999 } },
+                error: /Manifest from run .* does not match/u,
+            },
+            {
+                name: 'build artifact asset names do not match nativeInstallerNames',
+                options: {
+                    manifestOverride: {
+                        ...baseManifest,
+                        files: [{ ...baseFiles[0]!, name: 'EVB-Viewer-Next-wrong.dmg' }, ...baseFiles.slice(1)],
+                    },
+                },
+                error: /nativeInstallerNames/u,
+            },
+            {
+                name: 'live release run active',
+                options: {
+                    activeLiveRuns: [
+                        {
+                            databaseId: 888,
+                            displayTitle: 'Next v0.1.638-nightly.20261223.3',
+                            event: 'workflow_dispatch',
+                            headBranch: 'main',
+                            status: 'in_progress',
+                            conclusion: null,
+                            url: 'https://example/888',
+                        },
+                    ],
+                },
+                error: /Active live release in flight/u,
+            },
+            {
+                name: 'not higher than an already published Next version',
+                options: {
+                    releases: [
+                        { id: 493966976, tag_name: 'next-v0.1.638-nightly.20261223.3', draft: false, prerelease: true },
+                        { id: 494000001, tag_name: baseTag, draft: true, prerelease: true },
+                    ],
+                },
+                error: /must be higher than already published/u,
+            },
+            {
+                name: 'push CI not green',
+                options: { ciGatesOk: 'failure' },
+                error: /gates_ok/u,
+            },
+            {
+                name: 'breakpoint run missing',
+                options: { breakpointRuns: [] },
+                error: /No green platform-breakpoint\.yml breakpoint_ok run/u,
+            },
+            {
+                name: 'breakpoint run still in progress',
+                options: {
+                    breakpointRuns: [
+                        {
+                            id: 505,
+                            head_branch: 'main',
+                            head_sha: sha,
+                            status: 'in_progress',
+                            conclusion: null,
+                            html_url: 'https://example/bp-505',
+                        },
+                    ],
+                },
+                error: /No green platform-breakpoint\.yml breakpoint_ok run/u,
+            },
+            {
+                name: 'breakpoint_ok job did not succeed',
+                options: { breakpointJobs: [{ name: 'breakpoint_ok', status: 'completed', conclusion: 'failure' }] },
+                error: /No green platform-breakpoint\.yml breakpoint_ok run/u,
+            },
+            {
+                name: 'remote draft asset size differs from build manifest',
+                options: { remoteReleaseFault: 'size' },
+                error: /Unexpected Next release or asset digest/u,
+            },
+            {
+                name: 'remote draft asset digest differs from build manifest',
+                options: { remoteReleaseFault: 'digest' },
+                error: /Unexpected Next release or asset digest/u,
+            },
+            {
+                name: 'remote draft missing an asset',
+                options: { remoteReleaseFault: 'missing' },
+                error: /Unexpected Next release or asset digest/u,
+            },
+            {
+                name: 'remote draft asset not uploaded',
+                options: { remoteReleaseFault: 'state' },
+                error: /Unexpected Next release or asset digest/u,
+            },
+            {
+                name: 'tag moved before PATCH',
+                options: { remoteReleaseFault: 'tag-moved' },
+                error: /Next tag moved/u,
+            },
+        ];
+
+        for (const testCase of cases) {
+            const fixture = createPublishFixture(testCase.options);
+            expect(
+                () =>
+                    publishNextRelease(fixture.targetVersion, {
+                        execute: fixture.execute,
+                        envText: testCase.envText ?? '',
+                        stderr: { write: () => {} },
+                    }),
+                testCase.name,
+            ).toThrow(testCase.error);
+            expect(fixture.state().patchCalls, testCase.name + ' must not PATCH').toBe(0);
+        }
+
+        // Post-PATCH verification fails if GitHub still reports draft=true or prerelease=false.
+        for (const postFault of ['draft-after-patch', 'prerelease-after-patch'] as const) {
+            const fixture = createPublishFixture({ remoteReleaseFault: postFault });
+            expect(
+                () =>
+                    publishNextRelease(fixture.targetVersion, {
+                        execute: fixture.execute,
+                        envText: '',
+                        stderr: { write: () => {} },
+                    }),
+                postFault,
+            ).toThrow(/Unexpected Next release or asset digest/u);
+            expect(fixture.state().patchCalls).toBe(1);
+        }
     });
 });
