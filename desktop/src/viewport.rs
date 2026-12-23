@@ -1156,6 +1156,10 @@ impl Viewer {
             && now.saturating_duration_since(self.last_input) > Duration::from_secs(4)
     }
 
+    pub(crate) fn has_rested_document(&self) -> bool {
+        self.document.is_some() && self.rested
+    }
+
     #[cfg(test)]
     pub(crate) fn rested_for_test(&self) -> bool {
         self.rested
@@ -4191,6 +4195,7 @@ impl Viewer {
         }
         self.rested = true;
         crate::application::update::page_ready(cx);
+        cx.defer(crate::default_app::document_rested);
         if self.can_schedule_preview_warm() {
             self.schedule_preview_warm(crate::preview_cache::SIDEBAR_PREWARM_DELAY, cx);
         }

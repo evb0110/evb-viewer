@@ -603,6 +603,7 @@ impl WorkspaceWindow {
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
                 ui::motion::follow_system(cx);
+                crate::default_app::refresh_on_activation(cx);
                 session::set_front(window.window_handle(), cx);
                 // Refresh the snapshot and defer menu rebuilding until this
                 // `&mut WorkspaceWindow` borrow ends; calling `shell::menus`
@@ -1703,6 +1704,81 @@ impl WorkspaceWindow {
             );
         self.toasts.update(cx, |host, cx| host.push(item, cx));
         cx.notify();
+    }
+
+    /// Reports `(has_rested_document, has_other_notice_or_dialog)` for the default-app offer rule.
+    pub(super) fn default_app_offer_readiness(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let has_rested_document = self.model.panes.iter().any(|pane| {
+            pane.active
+                .as_ref()
+                .and_then(|tab| self.tabs.get(tab))
+                .is_some_and(|viewer| viewer.read(cx).has_rested_document())
+        });
+        let has_other_notice_or_dialog = !self.notices.is_empty()
+            || !self.toasts.read(cx).is_empty()
+            || self
+                .tabs
+                .values()
+                .any(|viewer| viewer.read(cx).dialog_kind().is_some())
+            || crate::assistant::panel::has_open_guide(
+                window.window_handle().window_id().as_u64(),
+                cx,
+            );
+        (has_rested_document, has_other_notice_or_dialog)
+    }
+
+    /// Shows the non-intrusive default-app offer toast with Set as Default (primary),
+    /// Don't Ask Again, and X = Not Now.
+    pub(crate) fn show_default_app_offer(&mut self, cx: &mut Context<Self>) {
+        let strings = &cx.global::<Settings>().active.strings;
+        let title = strings.text("dialogs.defaultViewer.title").to_owned();
+        let description = strings.text("dialogs.defaultViewer.messageNext").to_owned();
+        let set_label = strings.text("dialogs.defaultViewer.setDefault").to_owned();
+        let dont_ask_label = strings
+            .text("dialogs.defaultViewer.dontAskAgain")
+            .to_owned();
+        let toast_id = crate::default_app::OFFER_TOAST_ID;
+        let toasts_set = self.toasts.downgrade();
+        let toasts_dont_ask = self.toasts.downgrade();
+        let item = ui::ToastItem::new(toast_id, ui::ToastTone::Info, title)
+            .description(description)
+            .lifetime(ui::ToastLifetime::Persistent)
+            .action(
+                ui::ToastAction::new("set-default", set_label, move |_, cx| {
+                    let _ = toasts_set.update(cx, |host, cx| {
+                        host.remove(toast_id, cx);
+                    });
+                    crate::default_app::answer_offer(
+                        crate::default_app::OfferAnswer::SetAsDefault,
+                        cx,
+                    );
+                })
+                .primary(),
+            )
+            .action(ui::ToastAction::new(
+                "dont-ask-again",
+                dont_ask_label,
+                move |_, cx| {
+                    let _ = toasts_dont_ask.update(cx, |host, cx| {
+                        host.remove(toast_id, cx);
+                    });
+                    crate::default_app::answer_offer(
+                        crate::default_app::OfferAnswer::DontAskAgain,
+                        cx,
+                    );
+                },
+            ))
+            .on_dismiss(move |_, cx| {
+                crate::default_app::answer_offer(crate::default_app::OfferAnswer::NotNow, cx);
+            });
+        self.toasts.update(cx, |host, cx| host.push(item, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn remove_default_app_offer(&mut self, cx: &mut Context<Self>) {
+        self.toasts.update(cx, |host, cx| {
+            host.remove(crate::default_app::OFFER_TOAST_ID, cx);
+        });
     }
 
     fn sync_toasts(&self, cx: &mut Context<Self>) {

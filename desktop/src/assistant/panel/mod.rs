@@ -64,6 +64,11 @@ pub fn bind(cx: &mut App) {
     ]);
 }
 
+pub(crate) fn has_open_guide(window_id: u64, cx: &App) -> bool {
+    cx.try_global::<Assistant>()
+        .is_some_and(|assistant| assistant.guides.contains_key(&window_id))
+}
+
 pub(super) fn text(cx: &App, key: &'static str) -> String {
     cx.global::<Settings>().active.strings.text(key).to_owned()
 }

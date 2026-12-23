@@ -1316,6 +1316,11 @@ impl Viewer {
         let title_bar_label = t("settings.systemTitleBar");
         let author_label = t("settings.author");
         let author_desc = t("settings.authorDescription");
+        let default_app_status = crate::default_app::status(cx);
+        let default_app_label = t("settings.defaultViewer");
+        let default_app_desc = t("settings.defaultViewerDescription");
+        let default_app_already = t("settings.defaultViewerAlreadyDefault");
+        let default_app_set = t("dialogs.defaultViewer.setDefault");
         let scale_choices = UI_SCALE_KEYS.map(&t);
         let locales = language_options();
         let mut general_labels = vec![
@@ -1329,6 +1334,16 @@ impl Viewer {
             &author_label,
             &author_desc,
         ];
+        if default_app_status != crate::default_app::Status::Unknown {
+            general_labels.push(&default_app_label);
+            general_labels.push(&default_app_desc);
+            general_labels.push(match default_app_status {
+                crate::default_app::Status::Default => &default_app_already,
+                crate::default_app::Status::NotDefault | crate::default_app::Status::Unknown => {
+                    &default_app_set
+                }
+            });
+        }
         general_labels.extend(scale_choices.iter().map(String::as_str));
         general_labels.extend(locales.iter().map(|option| option.label.as_ref()));
         if matches_query(&query, &general_labels) {
@@ -1410,6 +1425,65 @@ impl Viewer {
                 )
                 .into_any_element();
             general_rows.push(form_row(author_label, author_control, Some(author_desc)));
+
+            match default_app_status {
+                crate::default_app::Status::Unknown => {}
+                crate::default_app::Status::Default => {
+                    let status_control = div()
+                        .id("settings-default-app-status")
+                        .debug_selector(|| "settings-default-app-status".to_owned())
+                        .role(Role::Status)
+                        .aria_label(default_app_already.clone())
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .text_color(theme.strong)
+                        .whitespace_normal()
+                        .child(default_app_already)
+                        .into_any_element();
+                    general_rows.push(form_row(
+                        default_app_label,
+                        status_control,
+                        Some(default_app_desc),
+                    ));
+                }
+                crate::default_app::Status::NotDefault => {
+                    let busy = crate::default_app::is_setting(cx);
+                    let mut btn = div()
+                        .id("settings-default-app-set")
+                        .debug_selector(|| "settings-default-app-set".to_owned())
+                        .role(Role::Button)
+                        .aria_label(default_app_set.clone())
+                        .px(px(tokens::SPACE_9XL * scale))
+                        .py(px(tokens::SPACE_MD * scale))
+                        .rounded(px(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(default_app_set);
+                    if busy {
+                        btn = btn
+                            .opacity(tokens::OPACITY_DISABLED)
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
+                    } else {
+                        btn = btn
+                            .keyboard_control(theme)
+                            .hover(move |s| s.bg(theme.hover))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(|_: &ClickEvent, _, cx| {
+                                crate::default_app::request_make_default(cx);
+                            });
+                    }
+                    let button_control = div().flex().items_center().child(btn).into_any_element();
+                    general_rows.push(form_row(
+                        default_app_label,
+                        button_control,
+                        Some(default_app_desc),
+                    ));
+                }
+            }
 
             sections.push(section_band(
                 "settings-section-general",
@@ -2839,6 +2913,14 @@ mod tests {
             "settings.aboutTitle",
             "settings.openAbout",
             "settings.aboutDescription",
+            "settings.defaultViewer",
+            "settings.defaultViewerDescription",
+            "settings.defaultViewerAlreadyDefault",
+            "dialogs.defaultViewer.title",
+            "dialogs.defaultViewer.messageNext",
+            "dialogs.defaultViewer.setDefault",
+            "dialogs.defaultViewer.dontAskAgain",
+            "dialogs.defaultViewer.setFailed",
             "settings.shortcuts",
             "settings.shortcutsDescription",
             "about.eyebrow",
@@ -2896,6 +2978,18 @@ mod tests {
                 !strings.text("settings.aboutDescription").contains("Sentry"),
                 "{code}"
             );
+            for next_key in [
+                "dialogs.defaultViewer.messageNext",
+                "dialogs.defaultViewer.setFailed",
+                "settings.defaultViewerDescription",
+                "settings.defaultViewerAlreadyDefault",
+            ] {
+                assert!(
+                    strings.text(next_key).contains("EVB Viewer Next"),
+                    "{code} {next_key} must name EVB Viewer Next: {}",
+                    strings.text(next_key)
+                );
+            }
             for key in keys {
                 let text = strings.text(key);
                 assert!(
@@ -2965,6 +3059,85 @@ mod tests {
             grid.left(),
             general.left()
         );
+        let _ = view;
+    }
+
+    #[gpui::test]
+    fn settings_general_default_app_row_renders_all_three_states(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let options = crate::viewport::tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::default_app::install_for_test(true, crate::default_app::Status::Unknown, cx);
+            crate::workspace::session::install(
+                Some(dir.path().to_path_buf()),
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1280.0, 900.0),
+                cx,
+            );
+            // Suppressing the toast must never hide or disable the Settings row.
+            Settings::set_preference(PreferenceEdit::SuppressDefaultViewerPrompt(true), cx);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer =
+                Viewer::new(options.clone(), "tab-settings-default".into(), window, cx);
+            viewer.open_settings_page(window, cx);
+            viewer
+        });
+
+        // 1. Unknown: row is hidden.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-default-app-set").is_none(),
+            "Unknown must hide the Set as Default button"
+        );
+        assert!(
+            cx.debug_bounds("settings-default-app-status").is_none(),
+            "Unknown must hide the already-default status text"
+        );
+
+        // 2. NotDefault: Set as Default button is shown even when the toast was suppressed.
+        cx.update(|_, cx| {
+            crate::default_app::set_status_for_test(crate::default_app::Status::NotDefault, cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-default-app-set").is_some(),
+            "NotDefault must render the Set as Default button"
+        );
+        assert!(
+            cx.debug_bounds("settings-default-app-status").is_none(),
+            "NotDefault must not render the already-default status text"
+        );
+
+        // 3. Default: already-default text is shown and button disappears.
+        cx.update(|_, cx| {
+            crate::default_app::set_status_for_test(crate::default_app::Status::Default, cx);
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("settings-default-app-set").is_none(),
+            "Default must hide the Set as Default button"
+        );
+        assert!(
+            cx.debug_bounds("settings-default-app-status").is_some(),
+            "Default must render the already-default status text"
+        );
+
         let _ = view;
     }
 }
