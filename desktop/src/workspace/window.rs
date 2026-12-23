@@ -45,8 +45,8 @@ use crate::{
 };
 use futures::channel::oneshot;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
-    FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Along, AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity,
+    EntityId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollHandle, Styled,
     Subscription, Window, WindowBounds, WindowHandle, WindowId, WindowOptions, canvas, div, point,
     prelude::*, px, relative, size, svg,
@@ -3174,10 +3174,10 @@ impl WorkspaceWindow {
             let Some(viewer) = self.tabs.get(&tab).cloned() else {
                 continue;
             };
-            let note_confirmed = viewer
-                .read(cx)
-                .unsaved_note_draft(cx)
-                .is_some_and(|note| answers.covers_note(&tab, &note));
+            let note = viewer.read(cx).unsaved_note_draft(cx);
+            let note_confirmed = note
+                .as_ref()
+                .is_some_and(|note| answers.covers_note(&tab, note));
             if note_confirmed {
                 viewer.update(cx, |viewer, cx| viewer.discard_open_note(cx));
             }
@@ -3191,7 +3191,10 @@ impl WorkspaceWindow {
                     .as_ref()
                     .filter(|edits| edits.dirty())
                     .is_some_and(|edits| answers.covers_document(doc.key, edits.generation()));
-                doc_confirmed || (note_confirmed && !doc.unsaved())
+                // The directory holds the edits and the notes together: a note nobody was asked
+                // about keeps it.
+                let kept_note = (note.is_some() && !note_confirmed) || doc.has_open_note();
+                !kept_note && (doc_confirmed || (note_confirmed && !doc.dirty()))
             };
             if should_retire {
                 shared.update(cx, |doc, cx| doc.discard_for_restart(cx));
@@ -4691,15 +4694,7 @@ impl WorkspaceWindow {
                                 .insert(split.clone(), (orientation, bounds));
                         })
                     },
-                    move |_, _, window, _| {
-                        if dragging {
-                            window.set_window_cursor_style(if horizontal {
-                                gpui::CursorStyle::ResizeColumn
-                            } else {
-                                gpui::CursorStyle::ResizeRow
-                            });
-                        }
-                    },
+                    |_, _, _, _| {},
                 )
                 .absolute()
                 .size_full();
@@ -4719,56 +4714,69 @@ impl WorkspaceWindow {
                 let drag = id.clone();
                 let key_split = id.clone();
                 let current_ratio = *ratio;
-                let divider = div()
-                    .id(gpui::SharedString::from(format!("divider-{id}")))
-                    .role(Role::Splitter)
-                    .keyboard_control(theme)
-                    .aria_label(
-                        cx.global::<Settings>()
-                            .active
-                            .strings
-                            .text("menu.resizeEditorPanes")
-                            .to_owned(),
-                    )
-                    .flex_none()
-                    .bg(theme.border)
-                    .hover(move |s| s.bg(theme.primary.opacity(0.6)))
-                    .when(horizontal, |d| d.w(px(SASH)).h_full().cursor_col_resize())
-                    .when(!horizontal, |d| d.h(px(SASH)).w_full().cursor_row_resize())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            if event.click_count >= 2 {
-                                workspace.dragging = None;
-                                if workspace.model.layout.reset_ratio(&drag) {
-                                    workspace.schedule_checkpoint(cx);
-                                }
-                                cx.notify();
-                                return;
-                            }
-                            workspace.dragging = Some(drag.clone());
-                            cx.notify();
-                        }),
-                    )
-                    .on_key_down(cx.listener(
-                        move |workspace, event: &gpui::KeyDownEvent, _, cx| {
-                            let m = event.keystroke.modifiers;
-                            let next = Node::step_ratio_for_key(
-                                current_ratio,
-                                available_size,
-                                horizontal,
-                                event.keystroke.key.as_str(),
-                                m.alt || m.control || m.platform,
-                            );
-                            if let Some(next_ratio) = next {
-                                workspace.model.layout.set_ratio(&key_split, next_ratio);
+                let divider = ui::Sash {
+                    axis: if horizontal {
+                        gpui::Axis::Horizontal
+                    } else {
+                        gpui::Axis::Vertical
+                    },
+                    at: f32::from(first_length),
+                    gap: SASH,
+                    // The tabs of a lower pane start right at the divider and keep their full height.
+                    reach: if horizontal {
+                        [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH]
+                    } else {
+                        [ui::Sash::REACH, 0.0]
+                    },
+                    line: SASH,
+                    rest: theme.border,
+                    hover: theme.primary.opacity(0.6),
+                    active: theme.primary.opacity(0.6),
+                    dragging,
+                }
+                .grip(gpui::SharedString::from(format!("divider-{id}")))
+                .keyboard_control(theme)
+                .aria_label(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("menu.resizeEditorPanes")
+                        .to_owned(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |workspace, event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        if event.click_count >= 2 {
+                            workspace.dragging = None;
+                            if workspace.model.layout.reset_ratio(&drag) {
                                 workspace.schedule_checkpoint(cx);
-                                cx.notify();
-                                cx.stop_propagation();
                             }
-                        },
-                    ));
+                            cx.notify();
+                            return;
+                        }
+                        workspace.dragging = Some(drag.clone());
+                        cx.notify();
+                    }),
+                )
+                .on_key_down(cx.listener(
+                    move |workspace, event: &gpui::KeyDownEvent, _, cx| {
+                        let m = event.keystroke.modifiers;
+                        let next = Node::step_ratio_for_key(
+                            current_ratio,
+                            available_size,
+                            horizontal,
+                            event.keystroke.key.as_str(),
+                            m.alt || m.control || m.platform,
+                        );
+                        if let Some(next_ratio) = next {
+                            workspace.model.layout.set_ratio(&key_split, next_ratio);
+                            workspace.schedule_checkpoint(cx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    },
+                ));
                 div()
                     .relative()
                     .flex()
@@ -4777,11 +4785,49 @@ impl WorkspaceWindow {
                     .size_full()
                     .child(bounds)
                     .child(first)
-                    .child(divider)
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(horizontal, |d| d.w(px(SASH)).h_full())
+                            .when(!horizontal, |d| d.h(px(SASH)).w_full()),
+                    )
                     .child(second)
+                    .child(divider)
                     .into_any_element()
             }
         }
+    }
+
+    /// Follows the drag of a divider between two panes.
+    fn split_drag(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let split = self.dragging.clone()?;
+        let (orientation, bounds) = *self.split_bounds.get(&split)?;
+        let axis = match orientation {
+            Orientation::Horizontal => gpui::Axis::Horizontal,
+            Orientation::Vertical => gpui::Axis::Vertical,
+        };
+        Some(
+            ui::follow_drag(
+                axis,
+                cx.listener(move |workspace, event: &MouseMoveEvent, _, cx| {
+                    let offset = f32::from((event.position - bounds.origin).along(axis));
+                    let available = (f32::from(bounds.size.along(axis)) - SASH).max(0.0);
+                    if available > 0.0 {
+                        let available = f64::from(available);
+                        let ratio =
+                            Node::clamp_ratio_for_size(f64::from(offset) / available, available);
+                        workspace.model.layout.set_ratio(&split, ratio);
+                        cx.notify();
+                    }
+                }),
+                cx.listener(|workspace, _: &(), _, cx| {
+                    workspace.dragging = None;
+                    workspace.schedule_checkpoint(cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        )
     }
 }
 
@@ -5120,44 +5166,7 @@ impl Render for WorkspaceWindow {
                 w.merge_into(target, window, cx);
             }
         }))
-        .on_mouse_move(cx.listener(|workspace, event: &MouseMoveEvent, _, cx| {
-            let Some(split) = workspace.dragging.clone() else {
-                return;
-            };
-            if !event.dragging() {
-                workspace.dragging = None;
-                workspace.schedule_checkpoint(cx);
-                cx.notify();
-                return;
-            }
-            if let Some((orientation, bounds)) = workspace.split_bounds.get(&split) {
-                let (delta, axis) = match orientation {
-                    Orientation::Horizontal => (
-                        f64::from(event.position.x - bounds.origin.x),
-                        f64::from(bounds.size.width),
-                    ),
-                    Orientation::Vertical => (
-                        f64::from(event.position.y - bounds.origin.y),
-                        f64::from(bounds.size.height),
-                    ),
-                };
-                let available = (axis - f64::from(SASH)).max(0.0);
-                if available > 0.0 {
-                    let ratio = Node::clamp_ratio_for_size(delta / available, available);
-                    workspace.model.layout.set_ratio(&split, ratio);
-                    cx.notify();
-                }
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|workspace, _, _, cx| {
-                if workspace.dragging.take().is_some() {
-                    workspace.schedule_checkpoint(cx);
-                    cx.notify();
-                }
-            }),
-        )
+        .children(self.split_drag(cx))
         .on_mouse_up(
             MouseButton::Middle,
             cx.listener(|workspace, _, _, _| {

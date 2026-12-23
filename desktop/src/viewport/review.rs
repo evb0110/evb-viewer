@@ -476,10 +476,6 @@ impl Viewer {
         let Some((start_x, start_width)) = self.review.dragging else {
             return;
         };
-        if !event.dragging() {
-            self.finish_review_drag(cx);
-            return;
-        }
         let delta = f32::from(start_x - event.position.x);
         let next = clamp_review_width(start_width + delta, self.reading_width(cx));
         if (self.review_effective_width(cx) - next).abs() >= 0.5 {
@@ -2126,60 +2122,53 @@ impl Viewer {
             }
         };
 
-        let is_dragging = self.review.dragging.is_some();
-        let sash = div()
-            .id("review-resize-sash")
-            .role(Role::Splitter)
-            .keyboard_control(theme)
-            .aria_label(SharedString::from(text(cx, "textReview.resize")))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(REVIEW_SASH_WIDTH))
-            .h_full()
-            .bg(theme.chrome)
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    let current = viewer.review_effective_width(cx);
-                    viewer.review.dragging = Some((event.position.x, current));
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, cx| {
-                let step = if event.keystroke.modifiers.shift {
-                    REVIEW_KEYBOARD_STEP_LARGE
-                } else {
-                    REVIEW_KEYBOARD_STEP
-                };
+        let sash = ui::Sash {
+            axis: gpui::Axis::Horizontal,
+            at: 0.0,
+            gap: REVIEW_SASH_WIDTH,
+            reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
+            line: tokens::DIVIDER_WIDTH,
+            rest: sash_bg,
+            hover: sash_hover,
+            active: sash_hover,
+            dragging: self.review.dragging.is_some(),
+        }
+        .grip("review-resize-sash")
+        .keyboard_control(theme)
+        .aria_label(SharedString::from(text(cx, "textReview.resize")))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
                 let current = viewer.review_effective_width(cx);
-                let pane_width = viewer.reading_width(cx);
-                let next = match event.keystroke.key.as_str() {
-                    // Left widens the right-docked panel; Right narrows it.
-                    "left" => Some(clamp_review_width(current + step, pane_width)),
-                    "right" => Some(clamp_review_width(current - step, pane_width)),
-                    "home" => Some(clamp_review_width(REVIEW_WIDTH_MIN, pane_width)),
-                    "end" => Some(clamp_review_width(REVIEW_WIDTH_MAX, pane_width)),
-                    _ => None,
-                };
-                if let Some(width) = next {
-                    viewer.review.width = Some(width);
-                    viewer.sync_review_field_widths(cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .w(px(tokens::DIVIDER_WIDTH))
-                    .h_full()
-                    .bg(if is_dragging { sash_hover } else { sash_bg })
-                    .hover(move |s| s.bg(sash_hover)),
-            );
+                viewer.review.dragging = Some((event.position.x, current));
+                cx.notify();
+            }),
+        )
+        .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, cx| {
+            let step = if event.keystroke.modifiers.shift {
+                REVIEW_KEYBOARD_STEP_LARGE
+            } else {
+                REVIEW_KEYBOARD_STEP
+            };
+            let current = viewer.review_effective_width(cx);
+            let pane_width = viewer.reading_width(cx);
+            let next = match event.keystroke.key.as_str() {
+                // Left widens the right-docked panel; Right narrows it.
+                "left" => Some(clamp_review_width(current + step, pane_width)),
+                "right" => Some(clamp_review_width(current - step, pane_width)),
+                "home" => Some(clamp_review_width(REVIEW_WIDTH_MIN, pane_width)),
+                "end" => Some(clamp_review_width(REVIEW_WIDTH_MAX, pane_width)),
+                _ => None,
+            };
+            if let Some(width) = next {
+                viewer.review.width = Some(width);
+                viewer.sync_review_field_widths(cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }));
 
         let panel = div()
             .id("text-review")
@@ -2225,8 +2214,16 @@ impl Viewer {
                     .flex_none()
                     .h_full()
                     .min_h_0()
-                    .child(sash)
+                    .relative()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(REVIEW_SASH_WIDTH))
+                            .h_full()
+                            .bg(theme.chrome),
+                    )
                     .child(panel)
+                    .child(sash)
                     .into_any_element(),
             )
         }

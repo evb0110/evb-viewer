@@ -17,7 +17,7 @@ use crate::{
         settings::{PreferenceEdit, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings},
         theme::{KeyboardControl, Theme},
     },
-    ui::tokens,
+    ui::{self, tokens},
     workspace::{
         checkpoint::TabState,
         close::{Changes, Scope},
@@ -28,7 +28,7 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
+    AnyElement, AppContext, Axis, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, Pixels, Role, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
@@ -1800,12 +1800,6 @@ impl Viewer {
         let Some((start_x, start_width)) = sidebar.dragging else {
             return;
         };
-        // A release outside the window reaches no element, so the first move without the button
-        // ends the drag.
-        if !event.dragging() {
-            self.finish_sidebar_drag(cx);
-            return;
-        }
         let scale = cx.global::<Settings>().active.scale().max(0.5);
         let delta = f32::from(event.position.x - start_x) / scale;
         let max_logical = if pane_width >= SIDEBAR_DOCK_THRESHOLD {
@@ -2042,6 +2036,76 @@ impl Viewer {
         )
     }
 
+    /// The grip on a docked sidebar's edge, drawn over the page beside it.
+    pub(super) fn sidebar_grip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let [width, gap] = self.docked_widths(cx);
+        if width <= 0.0 {
+            return None;
+        }
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let drag_start_width = (width / active.scale().max(0.5))
+            .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
+        Some(
+            ui::Sash {
+                axis: Axis::Horizontal,
+                at: width,
+                gap,
+                reach: [0.0, ui::Sash::REACH],
+                line: gap,
+                rest: gpui::transparent_black(),
+                hover: theme.hover,
+                active: theme.primary,
+                dragging: self.sidebar_dragging(),
+            }
+            .grip("sidebar-resize-sash")
+            .aria_label(active.strings.text("sidebar.panelLabel").to_owned())
+            .keyboard_control(theme)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
+                        sidebar.dragging = Some((event.position.x, drag_start_width));
+                        sidebar.live_width = Some(drag_start_width);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(move |viewer, event: &KeyDownEvent, _, cx| {
+                let m = event.keystroke.modifiers;
+                if m.control || m.alt || m.platform || m.function {
+                    return;
+                }
+                let step = if m.shift {
+                    SIDEBAR_KEY_STEP_LARGE
+                } else {
+                    SIDEBAR_KEY_STEP
+                };
+                let current = cx.global::<Settings>().active.sidebar_width as f32;
+                let next = match event.keystroke.key.as_str() {
+                    "left" => Some(current - step),
+                    "right" => Some(current + step),
+                    "home" => Some(SIDEBAR_WIDTH_MIN as f32),
+                    "end" => Some(SIDEBAR_WIDTH_MAX as f32),
+                    _ => None,
+                };
+                if let Some(next) = next {
+                    let clamped = f64::from(next)
+                        .round()
+                        .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+                    Settings::set_preference(PreferenceEdit::SidebarWidth(clamped), cx);
+                    viewer.record(json!({"event": "sidebar-width", "width": clamped}));
+                    viewer.rested = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .into_any_element(),
+        )
+    }
+
     /// Builds the sidebar shell as either `(Some(docked), None)` when the pane
     /// is at least `SIDEBAR_DOCK_THRESHOLD` (548 px) wide, or `(None, Some(overlay))`
     /// with a clickable scrim backdrop below 548 px.
@@ -2060,7 +2124,6 @@ impl Viewer {
         let numbering_open = sidebar.numbering_open;
         let overlay = sidebar_is_overlay(pane_width);
         let live_width = sidebar.live_width;
-        let dragging = sidebar.dragging.is_some();
         if let Some(query) = &sidebar.query {
             sidebar.text = query.read(cx).text().to_owned();
         }
@@ -2263,64 +2326,6 @@ impl Viewer {
                 .into_any_element();
             (None, Some(overlay_el))
         } else {
-            let drag_start_width = (effective_width / scale.max(0.5))
-                .clamp(SIDEBAR_WIDTH_MIN as f32, SIDEBAR_WIDTH_MAX as f32);
-            let sash = div()
-                .id("sidebar-resize-sash")
-                .role(Role::Splitter)
-                .aria_label(strings.text("sidebar.panelLabel").to_owned())
-                .keyboard_control(theme)
-                .flex_none()
-                .w(px(SIDEBAR_SASH_WIDTH))
-                .h_full()
-                .cursor(CursorStyle::ResizeLeftRight)
-                .bg(if dragging {
-                    theme.primary
-                } else {
-                    gpui::transparent_black()
-                })
-                .hover(move |s| s.bg(theme.hover))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if let Some(sidebar) = viewer.tab.sidebar.as_mut() {
-                            sidebar.dragging = Some((event.position.x, drag_start_width));
-                            sidebar.live_width = Some(drag_start_width);
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_key_down(cx.listener(move |viewer, event: &KeyDownEvent, _, cx| {
-                    let m = event.keystroke.modifiers;
-                    if m.control || m.alt || m.platform || m.function {
-                        return;
-                    }
-                    let step = if m.shift {
-                        SIDEBAR_KEY_STEP_LARGE
-                    } else {
-                        SIDEBAR_KEY_STEP
-                    };
-                    let current = cx.global::<Settings>().active.sidebar_width as f32;
-                    let next = match event.keystroke.key.as_str() {
-                        "left" => Some(current - step),
-                        "right" => Some(current + step),
-                        "home" => Some(SIDEBAR_WIDTH_MIN as f32),
-                        "end" => Some(SIDEBAR_WIDTH_MAX as f32),
-                        _ => None,
-                    };
-                    if let Some(next) = next {
-                        let clamped = f64::from(next)
-                            .round()
-                            .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
-                        Settings::set_preference(PreferenceEdit::SidebarWidth(clamped), cx);
-                        viewer.record(json!({"event": "sidebar-width", "width": clamped}));
-                        viewer.rested = false;
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }));
             let docked = div()
                 .id("sidebar-docked")
                 .flex()
@@ -2328,7 +2333,7 @@ impl Viewer {
                 .flex_none()
                 .h_full()
                 .child(shell)
-                .child(sash)
+                .child(div().flex_none().w(px(SIDEBAR_SASH_WIDTH)).h_full())
                 .into_any_element();
             (Some(docked), None)
         }
@@ -4530,22 +4535,6 @@ pub(super) mod tests {
                 viewer.finish_sidebar_drag(cx);
                 assert_eq!(cx.global::<Settings>().active.sidebar_width, 360.0);
                 assert!(viewer.tab.sidebar.as_ref().unwrap().live_width.is_none());
-
-                // A release outside the window is only seen as a move without the button: it ends
-                // the drag at the last width instead of following the pointer.
-                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
-                sidebar.dragging = Some((px(360.0), 360.0));
-                sidebar.live_width = Some(400.0);
-                viewer.move_sidebar_drag(
-                    &MouseMoveEvent {
-                        position: gpui::point(px(300.0), px(120.0)),
-                        pressed_button: None,
-                        modifiers: Default::default(),
-                    },
-                    cx,
-                );
-                assert!(!viewer.sidebar_dragging());
-                assert_eq!(cx.global::<Settings>().active.sidebar_width, 400.0);
 
                 // Oversized drag clamps to SIDEBAR_WIDTH_MAX (520).
                 let sidebar = viewer.tab.sidebar.as_mut().unwrap();

@@ -4909,39 +4909,18 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                if viewer.sidebar_dragging() {
-                    viewer.move_sidebar_drag(event, cx);
-                }
-                if viewer.review_dragging() {
-                    viewer.move_review_drag(event, cx);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                    if viewer.sidebar_dragging() {
-                        viewer.finish_sidebar_drag(cx);
-                    }
-                    if viewer.review_dragging() {
-                        viewer.finish_review_drag(cx);
-                    }
-                }),
-            )
             .when(self.sidebar_dragging() || self.review_dragging(), |root| {
-                let cursor = if self.sidebar_dragging() {
-                    gpui::CursorStyle::ResizeLeftRight
-                } else {
-                    gpui::CursorStyle::ResizeColumn
-                };
-                root.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| window.set_window_cursor_style(cursor),
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
+                root.child(crate::ui::follow_drag(
+                    gpui::Axis::Horizontal,
+                    cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                        viewer.move_sidebar_drag(event, cx);
+                        viewer.move_review_drag(event, cx);
+                    }),
+                    cx.listener(|viewer, _: &(), _, cx| {
+                        viewer.finish_sidebar_drag(cx);
+                        viewer.finish_review_drag(cx);
+                    }),
+                ))
             })
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
@@ -4966,6 +4945,7 @@ impl Render for Viewer {
                             .child(area)
                             .children(review),
                     )
+                    .children(self.sidebar_grip(cx))
                     .children(sidebar_overlay),
             })
             .children(hint)
