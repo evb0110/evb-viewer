@@ -72,17 +72,19 @@ impl SharedDocument {
             return Err("scanCleanup.documentChangedBeforeRun");
         }
         let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
+        let output_edits = edits.output_edits(page_boxes);
         let supervisor = jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
         let options = self.scan.options.clone();
         let Some(records) = self.scan.records_for(self.generation, &options).cloned() else {
-            drop(lease);
             self.scan.retry();
             self.scan.queue_run(QueuedRun {
                 pages: pages.clone(),
                 source,
-                generation: self.generation,
                 options,
-                page_boxes,
+                basis,
+                lease,
+                output_edits,
+                edits,
             });
             self.ensure_scan_detection(total_pages, cx);
             if self.scan.detecting.is_none() {
@@ -98,7 +100,16 @@ impl SharedDocument {
             return Ok(());
         };
         self.launch_scan_run(
-            pages, page_boxes, source, options, basis, lease, edits, records, supervisor, cx,
+            pages,
+            source,
+            options,
+            basis,
+            lease,
+            output_edits,
+            edits,
+            records,
+            supervisor,
+            cx,
         );
         Ok(())
     }
@@ -107,17 +118,16 @@ impl SharedDocument {
     fn launch_scan_run(
         &mut self,
         pages: Option<Vec<u32>>,
-        page_boxes: std::sync::Arc<[crate::layout::PageBox]>,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         options: Options,
         basis: Basis,
         lease: OcrBasis,
+        output_edits: crate::pilot_edit::OutputEdits,
         edits: PilotEdit,
         records: std::sync::Arc<job::Records>,
         supervisor: jobs::Supervisor,
         cx: &mut Context<Self>,
     ) {
-        let output_edits = edits.output_edits(page_boxes);
         let page_count = records.pages.len() as u32;
         let run_pages: Vec<u32> = match &pages {
             Some(subset) => subset
@@ -371,33 +381,38 @@ impl SharedDocument {
             cx,
         );
         if settled && let Some(queued) = self.scan.queued_run.take() {
-            if queued.generation != self.generation {
+            if queued.basis.generation != self.generation {
                 self.scan.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
             } else {
                 match outcome_kind {
                     DetectionOutcome::Ready => {
                         let launched = (|| -> Result<(), &'static str> {
-                            let (basis, lease) =
-                                self.scan_basis().ok_or("scanCleanup.noDocument")?;
-                            if basis.generation != queued.generation {
+                            if let Some(expected) = queued.basis.file_revision.as_deref()
+                                && crate::engine::file_revision(&queued.basis.input)
+                                    .as_deref()
+                                    .ok()
+                                    != Some(expected)
+                            {
                                 return Err("scanCleanup.documentChangedBeforeRun");
                             }
-                            let edits = self.edits.clone().ok_or("scanCleanup.noDocument")?;
                             let supervisor =
                                 jobs::app().map_err(|_| "scanCleanup.errors.toolsUnavailable")?;
                             let records = self
                                 .scan
-                                .records_for(queued.generation, &queued.options)
+                                .records_for(queued.basis.generation, &queued.options)
                                 .cloned()
                                 .ok_or("scanCleanup.detectAll.evidenceMissing")?;
+                            if !records.fits(&queued.basis, &queued.options) {
+                                return Err("scanCleanup.documentChangedBeforeRun");
+                            }
                             self.launch_scan_run(
                                 queued.pages,
-                                queued.page_boxes,
                                 queued.source,
                                 queued.options,
-                                basis,
-                                lease,
-                                edits,
+                                queued.basis,
+                                queued.lease,
+                                queued.output_edits,
+                                queued.edits,
                                 records,
                                 supervisor,
                                 cx,
@@ -1056,23 +1071,30 @@ mod tests {
         let profile = dir.path().join("profile");
         fs::create_dir_all(&profile).unwrap();
         let pdf = dir.path().join("scan.pdf");
-        fs::write(&pdf, b"%PDF-1.4 synthetic queued bytes").unwrap();
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
 
         let document = cx.update(|cx| {
             install_test_session(profile.clone(), cx);
-            cx.new(|cx| SharedDocument::new(pdf.clone(), "rev".into(), None, cx))
+            let edits = PilotEdit::new(pdf.clone(), None);
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
         });
 
         let weak = gpui::WeakEntity::new_invalid();
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
+                let (basis, lease) = doc.scan_basis().unwrap();
+                let edits = doc.edits.clone().unwrap();
+                let output_edits = edits.output_edits([].into());
                 // Queue a run while detection has not finished yet.
                 doc.scan.queue_run(QueuedRun {
                     pages: None,
                     source: weak.clone(),
-                    generation: doc.generation,
                     options: doc.scan.options.clone(),
-                    page_boxes: [].into(),
+                    basis,
+                    lease,
+                    output_edits,
+                    edits,
                 });
                 assert!(doc.scan.has_queued_run());
                 // A second start while queued must be refused as already running.
@@ -1084,6 +1106,177 @@ mod tests {
                 doc.stop_scan_run(cx);
                 assert!(!doc.scan.has_queued_run());
                 assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn queued_run_releases_lease_on_stop_or_generation_change_and_refuses_replaced_source(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            history::pages::PageMap,
+            layout::PageBox,
+            scan::job::{Layout, PageRecord, Records},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("source.pdf");
+        let generated_src = dir.path().join("working.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        fs::write(&generated_src, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let page = PageBox {
+            view_box: [0.0, 0.0, 595.0, 842.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+
+        // 1. Working-copy lease is held while queued and released immediately on Stop.
+        let store_stop = crate::store::Store::open(&dir.path().join("store-stop")).unwrap();
+        let base_edits = PilotEdit::new(pdf.clone(), Some(store_stop));
+        let working_edits = base_edits
+            .generated(dir.path().join("working-stop.pdf"), &generated_src)
+            .unwrap();
+        let doc_stop = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            crate::workspace::document::recovered(
+                dir.path().join("working-stop.pdf"),
+                working_edits,
+                Default::default(),
+                cx,
+            )
+        });
+        cx.update(|cx| {
+            doc_stop.update(cx, |doc, cx| {
+                let (basis, _) = doc.scan_basis().unwrap();
+                let backing_file = basis.input.clone();
+                assert!(backing_file.exists());
+                doc.scan.begin(basis, 1);
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    None,
+                    cx,
+                )
+                .unwrap();
+                assert!(
+                    doc.scan
+                        .queued_run
+                        .as_ref()
+                        .and_then(|q| q.lease.lease.as_ref())
+                        .is_some(),
+                    "queued run must hold the admitted working read lease"
+                );
+                // Stopping releases the queued run's lease before retiring the document.
+                doc.stop_scan_run(cx);
+                assert!(!doc.scan.has_queued_run());
+                assert_eq!(doc.scan.ran, Some(RunEnd::Stopped));
+                doc.working = None;
+                doc.edits.as_ref().unwrap().retire(true).unwrap();
+                assert!(
+                    !backing_file.exists(),
+                    "stopping a queued run must release its lease so the retired file is removed"
+                );
+            });
+        });
+
+        // 2. Advancing document generation immediately drops the queued run, releases its lease,
+        // and records the changed-source refusal.
+        let store_gen = crate::store::Store::open(&dir.path().join("store-gen")).unwrap();
+        let working_edits = PilotEdit::new(pdf.clone(), Some(store_gen))
+            .generated(dir.path().join("working-gen.pdf"), &generated_src)
+            .unwrap();
+        let doc_gen = cx.update(|cx| {
+            crate::workspace::document::recovered(
+                dir.path().join("working-gen.pdf"),
+                working_edits,
+                Default::default(),
+                cx,
+            )
+        });
+        cx.update(|cx| {
+            doc_gen.update(cx, |doc, cx| {
+                let (basis, _) = doc.scan_basis().unwrap();
+                let backing_file = basis.input.clone();
+                doc.scan.begin(basis, 1);
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    None,
+                    cx,
+                )
+                .unwrap();
+                assert!(doc.scan.has_queued_run());
+                doc.commit_moved(PageMap::identity(1), cx);
+                assert!(!doc.scan.has_queued_run());
+                assert_eq!(
+                    doc.scan.ran,
+                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"))
+                );
+                doc.working = None;
+                doc.edits.as_ref().unwrap().retire(true).unwrap();
+                assert!(
+                    !backing_file.exists(),
+                    "generation change must drop the queued lease immediately"
+                );
+            });
+        });
+
+        // 3. Clean disk source replaced while detection is held is refused at settlement.
+        let replaceable = dir.path().join("replaceable.pdf");
+        fs::write(&replaceable, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let rev_before = crate::engine::file_revision(&replaceable).unwrap();
+        let doc_disk = cx.update(|cx| {
+            let edits = PilotEdit::new(replaceable.clone(), None);
+            cx.new(|cx| {
+                SharedDocument::new(replaceable.clone(), rev_before.clone(), Some(edits), cx)
+            })
+        });
+        cx.update(|cx| {
+            doc_disk.update(cx, |doc, cx| {
+                let (basis, _) = doc.scan_basis().unwrap();
+                let serial = doc.scan.begin(basis.clone(), 1).serial;
+                doc.start_scan_run(
+                    None,
+                    [page].into(),
+                    gpui::WeakEntity::new_invalid(),
+                    Some(&rev_before),
+                    cx,
+                )
+                .unwrap();
+                assert!(doc.scan.has_queued_run());
+                // Replace the file on disk while detection is held.
+                fs::write(&replaceable, crate::whiteboard::build_blank_pdf(2)).unwrap();
+                let records = Records::for_test(
+                    dir.path(),
+                    basis,
+                    doc.scan.options.detection_signature(),
+                    vec![PageRecord {
+                        page: 1,
+                        layout: Layout::Single,
+                        confidence: 0.95,
+                        recommended: None,
+                        reason: None,
+                        rotation: 0,
+                        content: Default::default(),
+                        cut: None,
+                        conflict: false,
+                        cohort_conflict: None,
+                        decision_basis: None,
+                        text_axis_sideways: false,
+                        suggested_keep_half: None,
+                    }],
+                );
+                assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+                assert!(doc.scan.run.is_none());
+                assert_eq!(
+                    doc.scan.ran,
+                    Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"))
+                );
             });
         });
     }
@@ -1770,5 +1963,172 @@ mod tests {
         assert_eq!(excl_stays_sum.output_pages, 1);
         assert_eq!(excl_stays_sum.excluded_pages, 1);
         assert_eq!(excl_stays_pdf.len(), 1);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn cold_and_warm_runs_use_the_annotations_from_when_run_was_pressed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            layout::PageBox,
+            pilot_edit::NoteDraft,
+            scan::settings::{LayoutMode, OutputMode},
+        };
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let mut pixels = vec![250u8; 300 * 400];
+        for y in (44..350).step_by(16) {
+            for dy in 0..4 {
+                for x in 36..264 {
+                    if (x / 7) % 5 != 0 {
+                        pixels[(y + dy) * 300 + x] = 18;
+                    }
+                }
+            }
+        }
+        let pdf_bytes = synthetic_gray_pdf(&[(300, 400, 144.0, 192.0, &pixels)]);
+        let pdf = dir.path().join("annotated.pdf");
+        fs::write(&pdf, &pdf_bytes).unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let page = PageBox {
+            view_box: [0.0, 0.0, 144.0, 192.0],
+            rotation: 0,
+            user_unit: 1.0,
+        };
+        let page_boxes: std::sync::Arc<[PageBox]> = [page].into();
+
+        let run_case = |label: &str, warm: bool| -> Vec<String> {
+            let store_dir = dir.path().join(format!("store-{label}"));
+            let profile_dir = dir.path().join(format!("profile-{label}"));
+            fs::create_dir_all(&profile_dir).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile_dir.clone(), cx);
+                let store = crate::store::Store::open(&store_dir).unwrap();
+                let mut edits = PilotEdit::new(pdf.clone(), Some(store));
+                edits.import(Vec::new(), &revision).unwrap();
+                let mut before = NoteDraft::sticky(0, page, [30.0, 40.0], "#ffc400").unwrap();
+                before.text = "Before Run".into();
+                edits.accept_sticky(before).unwrap();
+                cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+            });
+
+            let options = Options {
+                output_mode: OutputMode::Bw,
+                layout_mode: LayoutMode::ForceSingle,
+                crop: false,
+                ..Default::default()
+            };
+            let basis = cx.read(|cx| document.read(cx).scan_basis().unwrap().0);
+            let real_records = job::detect(
+                &jobs::app().unwrap(),
+                1,
+                basis.clone(),
+                &options,
+                &jobs::Stop::default(),
+                &mut |_, _| {},
+            )
+            .expect("detect records");
+
+            let held_serial = cx.update(|cx| {
+                document.update(cx, |doc, _| {
+                    doc.scan.load_state = LoadState::Loaded;
+                    doc.scan.options = options.clone();
+                    let serial = doc.scan.begin(basis.clone(), 1).serial;
+                    if warm {
+                        assert!(doc.scan.settle(serial, Ok(real_records)));
+                        None
+                    } else {
+                        Some((serial, real_records))
+                    }
+                })
+            });
+
+            let generation_before = cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    let gen_before = doc.generation;
+                    doc.start_scan_run(
+                        None,
+                        page_boxes.clone(),
+                        gpui::WeakEntity::new_invalid(),
+                        Some(&revision),
+                        cx,
+                    )
+                    .unwrap();
+                    if warm {
+                        assert!(doc.scan.run.is_some());
+                    } else {
+                        assert!(doc.scan.has_queued_run());
+                    }
+
+                    // Commit a second sticky note after Run was pressed; generation stays unchanged.
+                    let mut edits = doc.edits.clone().unwrap();
+                    let mut after = NoteDraft::sticky(0, page, [80.0, 120.0], "#4da6ff").unwrap();
+                    after.text = "After Run".into();
+                    edits.accept_sticky(after).unwrap();
+                    doc.set_edits("tab-1", edits, cx);
+                    assert_eq!(doc.generation, gen_before);
+                    gen_before
+                })
+            });
+
+            if let Some((serial, records)) = held_serial {
+                cx.update(|cx| {
+                    document.update(cx, |doc, cx| {
+                        assert_eq!(doc.generation, generation_before);
+                        assert!(doc.finish_scan_detection(serial, Ok(records), cx));
+                        assert!(doc.scan.run.is_some());
+                    });
+                });
+            }
+
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                cx.run_until_parked();
+                let finished = cx.read(|cx| {
+                    let doc = document.read(cx);
+                    doc.scan.run.is_none() && !doc.scan.has_queued_run()
+                });
+                if finished {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{label}: timed out waiting for cleanup"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+
+            let output_path = cx.read(|cx| {
+                let doc = document.read(cx);
+                match &doc.scan.ran {
+                    Some(RunEnd::Opened(_)) => {}
+                    other => panic!("{label}: expected Opened, got {other:?}"),
+                }
+                doc.scan
+                    .output
+                    .as_ref()
+                    .expect("pending output")
+                    .document
+                    .read(cx)
+                    .view_path()
+            });
+            let mut texts: Vec<String> = PilotEdit::read_annotations(&output_path)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| e.fields["contents"].as_str().map(str::to_owned))
+                .collect();
+            texts.sort();
+            texts
+        };
+
+        let warm_notes = run_case("warm", true);
+        let cold_notes = run_case("cold", false);
+        assert_eq!(warm_notes, vec!["Before Run".to_owned()]);
+        assert_eq!(
+            cold_notes, warm_notes,
+            "cold queued run must use the same annotations from when Run was pressed as warm run"
+        );
     }
 }

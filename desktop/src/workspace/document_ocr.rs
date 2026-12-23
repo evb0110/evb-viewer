@@ -169,7 +169,7 @@ impl SharedDocument {
             edits.ocr_adopted(adopted);
             self.working = edits.working().map(Arc::new);
         }
-        self.generation += 1;
+        self.advance_generation();
         self.drafts.stored = None;
         self.persist_drafts(cx);
         cx.notify();
