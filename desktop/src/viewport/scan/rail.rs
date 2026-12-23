@@ -755,7 +755,7 @@ impl Viewer {
                 } else {
                     accesskit::Toggled::False
                 })
-                .app_tooltip(needs_review_label.clone(), "")
+                .app_tooltip(needs_review_label, "")
                 .flex()
                 .items_center()
                 .min_w_0()

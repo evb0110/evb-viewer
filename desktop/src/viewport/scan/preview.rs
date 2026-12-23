@@ -1616,7 +1616,10 @@ impl Viewer {
                                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                                         window.prevent_default();
                                     })
-                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                                        if let Some(focus) = viewer.scan.focus.clone() {
+                                            window.focus(&focus, cx);
+                                        }
                                         viewer.scan_use_mixed_output(cx);
                                     }))
                             })
