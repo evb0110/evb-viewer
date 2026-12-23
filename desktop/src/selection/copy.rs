@@ -8,7 +8,7 @@ use super::{Inventory, text_query};
 use crate::{application::grant::Grant, engine::Reply, session::Session};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{cell::Cell, path::Path, time::Duration};
 
 /// Maximum number of pages requested per portion during multi-page Copy.
 pub(crate) const COPY_PORTION_PAGES: usize = 64;
@@ -142,7 +142,10 @@ pub(crate) fn copy_in_portions<F>(
     mut read_portion: F,
 ) -> Result<CopyOutcome, String>
 where
-    F: FnMut(&[usize], &mut dyn FnMut(usize, Result<String, String>)) -> Result<(), String>,
+    F: FnMut(
+        &mut dyn Iterator<Item = usize>,
+        &mut dyn FnMut(usize, Result<String, String>),
+    ) -> Result<(), String>,
 {
     let mut output = String::new();
     let mut copied_pages = 0usize;
@@ -188,24 +191,21 @@ where
             }
         }
 
-        if !truncated && !to_read.is_empty() {
-            read_portion(&to_read, &mut |_p, result| {
-                if truncated {
-                    return;
-                }
-                match result {
-                    Ok(text) => {
-                        if append_page_text(&mut output, &text, collapse_paragraphs, max_bytes) {
-                            copied_pages += 1;
-                        } else {
-                            truncated = true;
-                        }
-                    }
-                    Err(_) => {
-                        failed_pages += 1;
+        if !truncated && let Some(&last_read) = to_read.last() {
+            let full = Cell::new(output.len() == max_bytes);
+            let mut pending = to_read.into_iter().take_while(|_| !full.get());
+            read_portion(&mut pending, &mut |p, result| match result {
+                Ok(text) => {
+                    if append_page_text(&mut output, &text, collapse_paragraphs, max_bytes) {
+                        copied_pages += 1;
+                        full.set(output.len() == max_bytes && p != last_read);
+                    } else {
+                        full.set(true);
                     }
                 }
+                Err(_) => failed_pages += 1,
             })?;
+            truncated = full.get();
         }
 
         // Handle a trailing preloaded last_page after reading preceding pages in the portion.
@@ -326,7 +326,7 @@ pub(crate) fn copy_pdf_file(
     let mut session = Some(open_copy_session(&grant.path, &revision)?);
     let mut generation = 1u64;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
-        for &page in chunk {
+        for page in chunk {
             let start_offset = if page == request.first_page {
                 request.first_offset
             } else {
