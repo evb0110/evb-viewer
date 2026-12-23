@@ -281,3 +281,101 @@ fn changing_numbered_headers_use_only_the_previous_source_page() {
         .contains(">Book 3<")
     );
 }
+
+#[test]
+fn printed_folios_follow_the_book_not_the_pdf_or_sentence() {
+    let mut body = DocumentXml::new(false);
+    let pages = [
+        (1, "24 Book title", "One complete sentence."),
+        (2, "Other title 25", "A second complete sentence."),
+        (3, "26 Book title", "A third complete sentence."),
+        (4, "Other title 27", "A fourth complete sentence."),
+        (5, "Book title 28", "A fifth complete sentence."),
+        (6, "Other title 34", "A different numbered title."),
+        (7, "ISBN 12-3", "A fresh sentence."),
+        (8, "ISBN 1-23", "Another sentence."),
+        (9, "CIVIL", "A final sentence."),
+    ];
+    let mut xml = String::new();
+    for (number, title, prose) in pages {
+        xml.push_str(&body.page(&page(&serde_json::json!({
+            "text":"", "pageNumber":number, "layout":{"regions":[
+                {"columns":[[title]],"direction":"ltr","kind":"header"},
+                {"columns":[[prose]],"direction":"ltr","kind":"prose"}
+            ]}
+        }))));
+    }
+    xml.push_str(&body.end());
+    for kept in [
+        "24 Book title",
+        "Other title 25",
+        "Other title 34",
+        "ISBN 12-3",
+        "ISBN 1-23",
+        "CIVIL",
+    ] {
+        assert!(xml.contains(kept), "{kept}");
+    }
+    for removed in ["26 Book title", "Other title 27", "Book title 28"] {
+        assert!(!xml.contains(removed), "{removed}");
+    }
+}
+
+#[test]
+fn a_moving_printed_folio_does_not_interrupt_an_open_paragraph() {
+    let mut body = DocumentXml::new(false);
+    let first = page(
+        &serde_json::json!({"text":"","pageNumber":7,"layout":{"regions":[
+            {"columns":[["Reference book 25"]],"direction":"ltr","kind":"header"},
+            {"columns":[["A complete paragraph remains"]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let next = page(
+        &serde_json::json!({"text":"","pageNumber":8,"layout":{"regions":[
+            {"columns":[["26 Reference book"]],"direction":"ltr","kind":"header"},
+            {"columns":[["open at the next page."]],"direction":"ltr","kind":"prose"}
+        ]}}),
+    );
+    let mut xml = body.page(&first);
+    xml.push_str(&body.page(&next));
+    xml.push_str(&body.end());
+    assert!(xml.contains("remains open at the next page."));
+    assert!(!xml.contains("26 Reference book"));
+}
+
+#[test]
+fn ambiguous_short_numbered_titles_do_not_disappear() {
+    for titles in [
+        ["Chapter 10", "Chapter 11", "Chapter 12"],
+        ["10 Chapter", "11 Chapter", "12 Chapter"],
+        ["Chapter 1", "Chapter 2", "Chapter 3"],
+        ["Annex 10", "Other matter", "Annex 12"],
+        ["Abschnitt 10", "Abschnitt 11", "Abschnitt 12"],
+        ["الفصل 10", "الفصل 11", "الفصل 12"],
+    ] {
+        let mut writer = DocumentXml::new(false);
+        let mut xml = String::new();
+        for (i, title) in titles.iter().enumerate() {
+            xml.push_str(&writer.page(&page(&serde_json::json!({
+                "text":"", "pageNumber":i + 1, "layout":{"regions":[
+                    {"columns":[[title]],"direction":"ltr","kind":"header"},
+                    {"columns":[["An independent complete sentence."]],"direction":"ltr","kind":"prose"}
+                ]}
+            }))));
+        }
+        xml.push_str(&writer.end());
+        // A bidi run may divide the Arabic title. All its independently
+        // numbered paragraphs must survive, not just the first.
+        for title in titles {
+            let letter = title
+                .split_whitespace()
+                .find(|s| s.chars().any(layout::is_letter_char))
+                .unwrap();
+            if title.starts_with("الفصل") {
+                assert_eq!(xml.matches(letter).count(), 3);
+            } else {
+                assert!(xml.contains(title), "{title}");
+            }
+        }
+    }
+}

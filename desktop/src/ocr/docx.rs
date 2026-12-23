@@ -24,6 +24,7 @@ const COLUMN_GUTTER_TWIPS: u32 = 360;
 const TEXT_WIDTH_TWIPS: u32 = 9360;
 const FULL_WIDTH: u32 = 5000;
 const MAX_RUNNING_HEADER_MEMORY: usize = 64;
+const RUNNING_HEADER_LOOKBACK: u32 = 4;
 
 /// Which paragraphs of a page's column or cell the reader set a direction for: by region (before
 /// running headers are dropped) and column or cell, then paragraph.
@@ -307,6 +308,33 @@ fn header_key(text: &str) -> String {
         .to_lowercase()
 }
 
+/// A printed decimal folio at either edge of a normalized header.
+fn numbered_title(key: &str) -> Option<(&str, u32, bool)> {
+    let number = |text: &str| {
+        (!text.is_empty() && text.len() <= 5 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+    };
+    let leading = key
+        .split_once(' ')
+        .and_then(|(first, title)| number(first).map(|n| (title, n, true)));
+    let trailing = key
+        .rsplit_once(' ')
+        .and_then(|(title, last)| number(last).map(|n| (title, n, false)));
+    match (leading, trailing) {
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        _ => None,
+    }
+}
+
+struct NumberedHeader {
+    page: u32,
+    kind: Kind,
+    title: String,
+    offset: i64,
+    leading: bool,
+}
+
 /// `DocxBodyWriter`: lays pages out as the document body.
 struct Body {
     fallback_rtl: bool,
@@ -316,8 +344,7 @@ struct Body {
     ends_with_table: bool,
     pending: Option<(String, bool)>,
     seen_headers: HashSet<String>,
-    // Header or footer, and the title before a suffix matching its own page.
-    numbered_headers: Vec<(Kind, String)>,
+    numbered_headers: Vec<NumberedHeader>,
 }
 
 impl Body {
@@ -345,12 +372,7 @@ impl Body {
         }
     }
 
-    fn suppress(
-        &mut self,
-        region: &Region,
-        continued: bool,
-        previous_numbered_headers: &[(Kind, String)],
-    ) -> bool {
+    fn suppress(&mut self, region: &Region, continued: bool) -> bool {
         if !matches!(region.kind, Some(Kind::Header | Kind::Footer)) {
             return false;
         }
@@ -368,22 +390,48 @@ impl Body {
         if key.is_empty() {
             return true;
         }
-        // A changing suffix is evidence of a folio only when it matches its own
-        // source page, the previous page carried the same title in the same
-        // region kind, and the body continues across the page turn.
+        // Printed page numbers often differ from PDF page numbers, and
+        // verso and recto titles may alternate. Look for a matching signed
+        // offset within the recent contiguous source pages.
         let mut follows_folio = false;
-        if let (Some(number), Some(kind), Some((title, suffix))) =
-            (self.previous_page, region.kind, key.rsplit_once(' '))
-            && suffix == number.to_string()
+        if let (Some(page), Some(kind), Some((title, printed, leading))) =
+            (self.previous_page, region.kind, numbered_title(&key))
+            // A single-word title with a number can simply name a chapter or
+            // section. Preserve it rather than infer a folio from arithmetic.
+            && title.split_whitespace()
+                .filter(|word| word.chars().any(layout::is_letter_char))
+                .nth(1).is_some()
         {
-            follows_folio = continued
-                && previous_numbered_headers
-                    .iter()
-                    .any(|(previous_kind, previous_title)| {
-                        *previous_kind == kind && previous_title == title
-                    });
-            if self.numbered_headers.len() < MAX_RUNNING_HEADER_MEMORY {
-                self.numbered_headers.push((kind, title.to_owned()));
+            let offset = i64::from(printed) - i64::from(page);
+            let mut matching = self.numbered_headers.iter().filter(|old| {
+                old.page < page && old.kind == kind && old.title == title && old.offset == offset
+            });
+            if let Some(old) = matching.next() {
+                // Two consecutive trailing numbers equal to their PDF page
+                // numbers can be distinct headings with independent body text.
+                // Keep the ambiguous second title until a repeated run emerges.
+                follows_folio = offset != 0
+                    || leading
+                    || old.leading
+                    || page - old.page > 1
+                    || continued
+                    || matching.any(|other| other.page != old.page);
+            }
+            if self.numbered_headers.len() < MAX_RUNNING_HEADER_MEMORY
+                && !self.numbered_headers.iter().any(|old| {
+                    old.page == page
+                        && old.kind == kind
+                        && old.title == title
+                        && old.offset == offset
+                })
+            {
+                self.numbered_headers.push(NumberedHeader {
+                    page,
+                    kind,
+                    title: title.to_owned(),
+                    offset,
+                    leading,
+                });
             }
         }
         if self.seen_headers.contains(&key) {
@@ -520,8 +568,15 @@ impl Body {
         {
             self.flush_pending(&mut out);
         }
+        if let (Some(number), Some(previous)) = (page.number, self.previous_page)
+            && previous.checked_add(1) == Some(number)
+        {
+            self.numbered_headers
+                .retain(|old| number - old.page <= RUNNING_HEADER_LOOKBACK);
+        } else {
+            self.numbered_headers.clear();
+        }
         self.previous_page = page.number;
-        let previous_numbered_headers = std::mem::take(&mut self.numbered_headers);
         self.directions = page.directions.clone();
         let raw = page
             .layout
@@ -556,7 +611,7 @@ impl Body {
             .regions
             .iter()
             .enumerate()
-            .filter(|(_, region)| !self.suppress(region, continued, &previous_numbered_headers))
+            .filter(|(_, region)| !self.suppress(region, continued))
             .collect();
         let Some(&(first_index, first)) = regions.first() else {
             self.flush_pending(&mut out);
