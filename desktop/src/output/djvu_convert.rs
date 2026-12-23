@@ -1175,7 +1175,9 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let base = crate::output::tests::fixture_source(&root, "djvu/sources/indirect/index.djvu");
+        let index = root.join("index.djvu");
+        std::fs::write(&index, b"index").unwrap();
+        let base = crate::output::tests::local_source(&root, index);
         let p1 = root.join("low-dpi.djvu");
         let p2 = root.join("high-dpi.djvu");
 
