@@ -5406,9 +5406,10 @@ mod tests {
                 .unwrap()
                 .page_skew
                 .clone();
+            let typed_skew = "2.5";
             skew.update(cx, |n, cx| {
                 n.field()
-                    .update(cx, |f, cx| f.sync_text("2.5", false, Some(window), cx));
+                    .update(cx, |f, cx| f.sync_text(typed_skew, false, Some(window), cx));
             });
             view.update(cx, |v, cx| v.scan_select_page(2, Modifiers::none(), cx));
         });
@@ -5486,9 +5487,11 @@ mod tests {
                 .unwrap()
                 .page_skew
                 .clone();
+            let discarded_skew = "4.0";
             skew.update(cx, |n, cx| {
-                n.field()
-                    .update(cx, |f, cx| f.sync_text("4.0", false, Some(window), cx));
+                n.field().update(cx, |f, cx| {
+                    f.sync_text(discarded_skew, false, Some(window), cx)
+                });
                 n.revert(window, cx);
             });
             view.update(cx, |v, cx| v.scan_select_page(2, Modifiers::none(), cx));

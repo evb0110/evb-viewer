@@ -1102,7 +1102,7 @@ mod tests {
         };
         let document = cx.update(|cx| {
             install_test_session(dir.path().into(), cx);
-            let store = crate::store::Store::open(dir.path().join("store")).unwrap();
+            let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
             let edits = PilotEdit::new(pdf.clone(), Some(store));
             cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
         });
@@ -1276,7 +1276,7 @@ mod tests {
         };
         let document = cx.update(|cx| {
             install_test_session(dir.path().into(), cx);
-            let store = crate::store::Store::open(dir.path().join("store")).unwrap();
+            let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
             let edits = PilotEdit::new(pdf.clone(), Some(store));
             cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
         });
@@ -1357,7 +1357,7 @@ mod tests {
 
         let document = cx.update(|cx| {
             install_test_session(dir.path().into(), cx);
-            let store = crate::store::Store::open(dir.path().join("store")).unwrap();
+            let store = crate::store::Store::open(&dir.path().join("store")).unwrap();
             let edits = PilotEdit::new(pdf.clone(), Some(store));
             cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
         });

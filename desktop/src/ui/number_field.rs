@@ -504,17 +504,6 @@ impl NumberField {
         emit: bool,
     ) -> Option<Option<f64>> {
         let raw = self.field.read(cx).text().to_owned();
-        if raw == self.last_text
-            && !self.pending_step_commit
-            && self.hold_task.is_none()
-            && self.active_stepper.is_none()
-        {
-            return None;
-        }
-        self.hold_task = None;
-        self.pending_step_commit = false;
-        self.active_stepper = None;
-        self.consumed_click = None;
         let next = if raw.trim().is_empty() {
             if self.config.allow_empty {
                 None
@@ -532,6 +521,19 @@ impl NumberField {
             .unwrap_or_default();
         let value_changed = self.value != next;
         let committed_changed = self.committed != next;
+        if !value_changed
+            && !committed_changed
+            && raw == formatted
+            && !self.pending_step_commit
+            && self.hold_task.is_none()
+            && self.active_stepper.is_none()
+        {
+            return None;
+        }
+        self.hold_task = None;
+        self.pending_step_commit = false;
+        self.active_stepper = None;
+        self.consumed_click = None;
         self.committed = next;
         self.value = next;
         self.last_text = formatted.clone();
