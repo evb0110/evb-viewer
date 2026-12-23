@@ -108,18 +108,20 @@ impl SplitOwner<'_> {
     }
 
     /// How far the owner's centre lies, in source units, from what `output` shows.
+    /// Endless for a note whose marker is larger than the page: it cannot stay there.
     fn distance_to(&self, output: &crate::split_output::SplitOutputPage) -> f64 {
         let Some(rect) = self.rect else {
             return 0.0;
         };
         let matrix = crate::split_output::split_annotation_matrix(output.transform);
-        let (area, rect, scale) = output.source_clip.map_or_else(
-            || {
-                let placed = PdfMatrix::from_values(matrix).bounds(rect);
-                (output.crop, placed, matrix[0])
-            },
-            |clip| (clip, rect, 1.0),
-        );
+        let placed = PdfMatrix::from_values(matrix).bounds(rect);
+        let page = output.crop;
+        if self.note && (placed.width() > page.width() || placed.height() > page.height()) {
+            return f64::INFINITY;
+        }
+        let (area, rect, scale) = output
+            .source_clip
+            .map_or((page, placed, matrix[0]), |clip| (clip, rect, 1.0));
         let outside = |at: f64, low: f64, high: f64| (low - at).max(at - high).max(0.0);
         let (x, y) = ((rect.x1 + rect.x2) / 2.0, (rect.y1 + rect.y2) / 2.0);
         outside(x, area.x1, area.x2).hypot(outside(y, area.y1, area.y2)) / scale
@@ -176,17 +178,17 @@ pub(crate) fn keep_split_annotation(
     let siblings = siblings.filter(|&at| {
         outputs[at].source_id == output.source_id && outputs[at].source_output_index == at - first
     });
-    let mut nearest = (index, f64::INFINITY);
+    let mut nearest = (None, f64::INFINITY);
     for at in siblings {
         if owner.shown_on(&outputs[at]) {
             return Ok(false);
         }
         let distance = owner.distance_to(&outputs[at]);
         if distance < nearest.1 {
-            nearest = (at, distance);
+            nearest = (Some(at), distance);
         }
     }
-    Ok(nearest.0 == index)
+    Ok(nearest.0 == Some(index))
 }
 
 /// Allocate from all retained page lists before rebinding any thread link.
@@ -650,6 +652,11 @@ mod tests {
             names(&split(&format!(r#""wholePage":true,{one}"#))),
             [vec!["gutter box", "margin note"]]
         );
+        // A page smaller than the marker cannot take the note; the split still succeeds.
+        let narrow = split(
+            r#""outputs":[{"cropRect":{"x":20,"y":20,"width":80,"height":120}},{"cropRect":{"x":214,"y":20,"width":8,"height":120}}]"#,
+        );
+        assert_eq!(names(&narrow), [vec!["gutter box", "margin note"], vec![]]);
         // Without `wholePage` the rest of the page may have been left out on purpose.
         assert_eq!(names(&split(one)), [vec!["gutter box"]]);
     }
