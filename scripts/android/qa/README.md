@@ -90,7 +90,7 @@ or the Android installer. No release certificate or production key is needed.
 The historical app must request the app-specific installation permission in
 Android Settings. The helper checks the EVB Activity, current focused system
 screen and exact labelled control before consenting. It then requires the
-system's Update confirmation for each replacement. The fixture versions are historical .605 (ABI 5) → candidate .606 (ABI 8) →
+system's Update confirmation for each replacement. The fixture versions are historical .605 (ABI 5) → candidate .606 (ABI 9) →
 .607 Nightly → .607 Stable. These are synthetic candidate version numbers;
 they do not describe the shipped .606 app or imply a public Nightly exists.
 The app's data and preference must survive. A missing confirmation or failed
