@@ -9732,25 +9732,23 @@ impl<'a> ScanSource<'a> {
     /// that is already open. What a page paints takes `inspect`, which parses its content.
     pub fn outline(&self) -> Result<Vec<serde_json::Value>> {
         let source = self.session.source();
-        let mut pages = Vec::new();
-        crate::PageTreeResolver::new(&source.document)?.for_each_page_id_with_ancestors_and_count(
-            &source.document,
-            |page_id, ancestors| {
-                let number =
-                    u32::try_from(pages.len() + 1).map_err(|_| "Page-size page number overflow")?;
-                pages.push(serde_json::to_value(page_size_entry(
+        let resolver = crate::PageTreeResolver::new(&source.document)?;
+        (1..=self.page_count())
+            .map(|number| {
+                let (page_id, ancestors) =
+                    resolver.page_id_with_ancestors(&source.document, number)?;
+                let ancestors = ancestors.as_deref();
+                Ok(serde_json::to_value(page_size_entry(
                     source,
                     number,
                     page_id,
-                    resolve_page_rotation_with_ancestors(source, page_id, Some(ancestors))?,
-                    crate::resolve_poppler_page_rotation(source, page_id, Some(ancestors)),
+                    resolve_page_rotation_with_ancestors(source, page_id, ancestors)?,
+                    crate::resolve_poppler_page_rotation(source, page_id, ancestors),
                     resolve_page_view(source, page_id)?,
                     None,
-                )?)?);
-                Ok(())
-            },
-        )?;
-        Ok(pages)
+                )?)?)
+            })
+            .collect()
     }
     pub fn slice(&self, page: u32, max: usize) -> Result<Vec<u8>> {
         evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(

@@ -2776,3 +2776,39 @@ fn a_preview_scales_the_margins_of_an_oversized_72_dpi_sheet(
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn a_preview_opens_a_document_that_lists_one_page_twice() -> Result<(), Box<dyn std::error::Error>>
+{
+    let page = || (200., 300., "20 20 100 200 re f".to_string());
+    let mut pdf = build_vector_pages_pdf(&[page(), page()]);
+    let kids = b"[4 0 R 6 0 R]";
+    let at = pdf.windows(kids.len()).position(|w| w == kids).unwrap();
+    pdf[at..at + kids.len()].copy_from_slice(b"[4 0 R 4 0 R]");
+    let dir = std::env::temp_dir().join(format!("scan-preview-twice-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("twice.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": "force-single",
+                "outputMode": "color",
+                "matchPageSize": true,
+                "pageOverrides": {}
+            }),
+            preview: Some(2),
+            preview_dpi: Some(36),
+            ..Default::default()
+        },
+    )?;
+    assert!(report.preview.is_some());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
