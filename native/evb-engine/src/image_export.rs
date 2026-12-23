@@ -4,9 +4,11 @@ mod pdf;
 mod tiff;
 
 use crate::Result;
-use evb_native_support::job::Host;
-#[cfg(not(target_family = "wasm"))]
-use evb_native_support::{NativeError, NativeErrorEnvelope};
+use evb_native_support::{
+    batch::{decoded_batch_budget, run_ordered_batch, BatchOutput, BatchStep},
+    job::Host,
+    NativeError, NativeErrorEnvelope,
+};
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -177,8 +179,9 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                 host,
                 options,
                 &pages,
+                host.workers(),
                 |number| {
-                    Ok(document
+                    let page = document
                         .page(number as usize, |name| {
                             let i = names
                                 .iter()
@@ -186,7 +189,10 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                                 .ok_or_else(|| Error::Missing(name.to_owned()))?;
                             Ok(host.input(i + 1)?)
                         })?
-                        .clone())
+                        .clone();
+                    let (w, h, _) = evb_djvu::dimensions(&page);
+                    let weight = (w as u64).saturating_mul(h as u64).saturating_mul(4);
+                    Ok((page, weight))
                 },
                 |_, page| {
                     let dpi = u32::from(page.dpi());
@@ -210,13 +216,15 @@ pub fn run(host: &impl Host, options: &ExportOptions, inputs: usize) -> Result<E
                 host,
                 options,
                 &pages,
+                host.workers(),
                 |page| {
                     let i = page as usize - 1;
                     let size = sizes[i];
-                    if host.input_len(i)? != size.bytes()? as u64 {
+                    let expected = size.bytes()? as u64;
+                    if host.input_len(i)? != expected {
                         return Err("Unexpected RGBA image length".into());
                     }
-                    Ok((size, host.input(i)?))
+                    Ok(((size, host.input(i)?), expected))
                 },
                 |_, (size, rgba)| {
                     if size.bytes()? != rgba.len() {
@@ -249,25 +257,32 @@ pub(super) fn export_encoded(
     host: &impl Host,
     options: &ExportOptions,
     pages: &[u32],
-    encode_page: impl FnMut(u32) -> Result<Vec<u8>>,
+    mut encode_page: impl FnMut(u32) -> Result<Vec<u8>>,
 ) -> Result<ExportReport> {
-    export_encoded_batched(host, options, pages, encode_page, |_, bytes| Ok(bytes))
+    export_encoded_batched(
+        host,
+        options,
+        pages,
+        1,
+        |page| Ok((encode_page(page)?, 0)),
+        |_, bytes| Ok(bytes),
+    )
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
     let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
     NativeError::new(code, message)
 }
 
 /// Prepares per-page inputs sequentially on the calling thread, renders and
-/// encodes bounded batches in parallel when multiple workers are available, and
+/// encodes memory-bounded batches in parallel via `run_ordered_batch`, and
 /// streams checkpoints + output bytes in exact page order.
 pub(super) fn export_encoded_batched<T: Send>(
     host: &impl Host,
     options: &ExportOptions,
     pages: &[u32],
-    mut prepare_page: impl FnMut(u32) -> Result<T>,
+    max_workers: usize,
+    mut prepare_page: impl FnMut(u32) -> Result<(T, u64)>,
     encode_page: impl Fn(u32, T) -> Result<Vec<u8>> + Sync,
 ) -> Result<ExportReport> {
     let total = pages.len() as u32
@@ -280,117 +295,46 @@ pub(super) fn export_encoded_batched<T: Send>(
     let mut output = std::io::BufWriter::new(host.create("output")?);
     let mut report = ExportReport::default();
     let persist_checkpoints = !options.is_print();
+    let budget_bytes = decoded_batch_budget(host.memory_mb());
     type WritePage<'a> = dyn FnMut(String, String, &[u8]) -> Result<()> + 'a;
     let mut visit = |write: &mut WritePage<'_>| -> Result<()> {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let batch_limit = host.workers().clamp(1, 8);
-            if batch_limit > 1 && pages.len() > 1 {
-                use rayon::prelude::*;
-                type EncodedBatchItem = (
-                    usize,
-                    String,
-                    String,
-                    bool,
-                    std::result::Result<Vec<u8>, NativeError>,
-                );
-                enum BatchItem<T> {
-                    Cached {
-                        index: usize,
-                        name: String,
-                        suffix: String,
-                        bytes: Vec<u8>,
-                    },
-                    Pending {
-                        index: usize,
-                        page: u32,
-                        name: String,
-                        suffix: String,
-                        prepared: T,
-                    },
+        run_ordered_batch(
+            pages.iter().copied().enumerate(),
+            max_workers,
+            budget_bytes,
+            |(index, page)| {
+                let name = format!("image-{page}");
+                let suffix = options.suffix(index, page, pages.len());
+                if let Some(bytes) = host.scratch(&name)? {
+                    return Ok(BatchStep::Ready((index, name, suffix, bytes)));
                 }
-
-                let mut offset = 0usize;
-                while offset < pages.len() {
-                    let end = (offset + batch_limit).min(pages.len());
-                    let mut batch = Vec::with_capacity(end - offset);
-                    for (rel, &page) in pages[offset..end].iter().enumerate() {
-                        let index = offset + rel;
-                        let name = format!("image-{page}");
-                        let suffix = options.suffix(index, page, pages.len());
-                        if let Some(bytes) = host.scratch(&name)? {
-                            batch.push(BatchItem::Cached {
-                                index,
-                                name,
-                                suffix,
-                                bytes,
-                            });
-                        } else {
-                            let prepared = prepare_page(page)?;
-                            batch.push(BatchItem::Pending {
-                                index,
-                                page,
-                                name,
-                                suffix,
-                                prepared,
-                            });
-                        }
+                let (prepared, weight) = prepare_page(page)?;
+                Ok(BatchStep::Work {
+                    input: (index, page, name, suffix, prepared),
+                    weight,
+                })
+            },
+            |(index, page, name, suffix, prepared), _| {
+                let bytes = encode_page(page, prepared).map_err(sendable)?;
+                Ok::<_, NativeError>((index, name, suffix, bytes))
+            },
+            |out| {
+                let (index, name, suffix, bytes, fresh) = match out {
+                    BatchOutput::Ready((index, name, suffix, bytes)) => {
+                        (index, name, suffix, bytes, false)
                     }
-                    let encoded: Vec<EncodedBatchItem> = batch
-                        .into_par_iter()
-                        .map(|item| match item {
-                            BatchItem::Cached {
-                                index,
-                                name,
-                                suffix,
-                                bytes,
-                            } => (index, name, suffix, false, Ok(bytes)),
-                            BatchItem::Pending {
-                                index,
-                                page,
-                                name,
-                                suffix,
-                                prepared,
-                            } => (
-                                index,
-                                name,
-                                suffix,
-                                true,
-                                encode_page(page, prepared).map_err(sendable),
-                            ),
-                        })
-                        .collect();
-                    for (index, name, suffix, fresh, result) in encoded {
-                        let bytes = result?;
-                        if fresh && persist_checkpoints {
-                            host.checkpoint(&name, &bytes)?;
-                        }
-                        write(name, suffix, &bytes)?;
-                        host.progress(index as u32 + 1, total)?;
+                    BatchOutput::Worked((index, name, suffix, bytes)) => {
+                        (index, name, suffix, bytes, true)
                     }
-                    offset = end;
+                };
+                if fresh && persist_checkpoints {
+                    host.checkpoint(&name, &bytes)?;
                 }
-                return Ok(());
-            }
-        }
-
-        for (index, &page) in pages.iter().enumerate() {
-            let name = format!("image-{page}");
-            let suffix = options.suffix(index, page, pages.len());
-            let bytes = if let Some(bytes) = host.scratch(&name)? {
-                bytes
-            } else {
-                let prepared = prepare_page(page)?;
-                let encoded = encode_page(page, prepared)?;
-                if persist_checkpoints {
-                    host.checkpoint(&name, &encoded)?;
-                }
-                encoded
-            };
-            write(name, suffix, &bytes)?;
-            host.progress(index as u32 + 1, total)?;
-        }
-        Ok(())
+                write(name, suffix, &bytes)?;
+                host.progress(index as u32 + 1, total)?;
+                Ok(())
+            },
+        )
     };
     match options.format {
         ExportFormat::Zip => {
@@ -683,9 +627,14 @@ fn export_encoded_batched_runs_parallel_and_preserves_order() {
         workers: 1,
         output: seq_out.clone(),
     };
-    export_encoded_batched(&seq_host, &options, &pages, Ok, |p, _| {
-        Ok(format!("page-{p:02}").into_bytes())
-    })
+    export_encoded_batched(
+        &seq_host,
+        &options,
+        &pages,
+        1,
+        |p| Ok((p, 1024)),
+        |p, _| Ok(format!("page-{p:02}").into_bytes()),
+    )
     .unwrap();
 
     // Parallel run: require >= 2 workers concurrently inside `encode_page`.
@@ -695,22 +644,29 @@ fn export_encoded_batched_runs_parallel_and_preserves_order() {
         output: par_out.clone(),
     };
     let gate = Arc::new((Mutex::new((0usize, 0usize)), Condvar::new()));
-    export_encoded_batched(&par_host, &options, &pages, Ok, |p, _| {
-        let (lock, cv) = &*gate;
-        let mut state = lock.lock().unwrap();
-        state.0 += 1;
-        state.1 = state.1.max(state.0);
-        cv.notify_all();
-        if state.1 < 2 {
-            let _ = cv
-                .wait_timeout_while(state, Duration::from_secs(2), |s| s.1 < 2)
-                .unwrap();
-        } else {
-            drop(state);
-        }
-        lock.lock().unwrap().0 -= 1;
-        Ok(format!("page-{p:02}").into_bytes())
-    })
+    export_encoded_batched(
+        &par_host,
+        &options,
+        &pages,
+        4,
+        |p| Ok((p, 1024)),
+        |p, _| {
+            let (lock, cv) = &*gate;
+            let mut state = lock.lock().unwrap();
+            state.0 += 1;
+            state.1 = state.1.max(state.0);
+            cv.notify_all();
+            if state.1 < 2 {
+                let _ = cv
+                    .wait_timeout_while(state, Duration::from_secs(2), |s| s.1 < 2)
+                    .unwrap();
+            } else {
+                drop(state);
+            }
+            lock.lock().unwrap().0 -= 1;
+            Ok(format!("page-{p:02}").into_bytes())
+        },
+    )
     .unwrap();
 
     let peak_concurrent = gate.0.lock().unwrap().1;

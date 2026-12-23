@@ -327,6 +327,34 @@ fn flate_worst_case_overhead(raw_bytes: u64) -> u64 {
 }
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) fn probe_tiff_decoded_bytes(bytes: &[u8], max_tiff_frames: usize) -> u64 {
+    if verify_tiff_ifd_chain(&mut Cursor::new(bytes), "in-memory TIFF", max_tiff_frames).is_err() {
+        return bytes.len() as u64;
+    }
+    let Ok(mut decoder) = Decoder::new(BufReader::new(Cursor::new(bytes))) else {
+        return bytes.len() as u64;
+    };
+    let mut max_frame = bytes.len() as u64;
+    let mut frames = 0usize;
+    while frames < max_tiff_frames {
+        let Ok((width, height)) = decoder.dimensions() else {
+            break;
+        };
+        let orientation = read_tiff_orientation(&mut decoder);
+        let Ok(color_type) = resolve_tiff_pdf_color_type(&mut decoder) else {
+            break;
+        };
+        let decoded = estimate_tiff_frame_decode_bytes(width, height, color_type, orientation);
+        max_frame = max_frame.max(decoded);
+        frames += 1;
+        if !decoder.more_images() || decoder.next_image().is_err() {
+            break;
+        }
+    }
+    max_frame
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn estimate_tiff_frame_decode_bytes(
     width: u32,
     height: u32,
