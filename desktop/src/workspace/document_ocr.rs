@@ -356,4 +356,125 @@ mod tests {
             });
         });
     }
+
+    #[gpui::test]
+    fn undo_of_ocr_keeps_review_drafts_on_other_pages(cx: &mut gpui::TestAppContext) {
+        use crate::history::ledger::Direction;
+        use crate::ocr::{catalog, layout, review};
+        use crate::pilot_edit::{NoteDrafts, PilotEdit};
+        use crate::store::Store;
+
+        let make_page = |number: u32, text: &str| {
+            let line = layout::Line {
+                block: 0,
+                text: text.into(),
+                left: 10.0,
+                right: 110.0,
+                baseline: 200.0,
+                size: 12.0,
+                role: None,
+                heading_level: None,
+                paragraph_break: None,
+                table_cell: None,
+            };
+            match catalog::from_evb_ocr_lines(number, &[line]) {
+                catalog::Read::Page(page) => page,
+                _ => panic!("expected page"),
+            }
+        };
+        let p1 = make_page(1, "Page one scan");
+        let p2 = make_page(2, "Page two scan");
+        let p3_ocr = make_page(3, "Page three OCR");
+        let p3_reverted = make_page(3, "Page three raw");
+
+        let root = crate::store::testing::scratch("undo-ocr-keeps-drafts");
+        let pdf = root.join("book.pdf");
+        let candidate = root.join("book-ocr.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
+        std::fs::write(&candidate, b"%PDF-1.7 with-ocr-page-3\n%%EOF\n").unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let store = Store::open(&root.join("store")).unwrap();
+        let edits = PilotEdit::new(pdf.clone(), Some(store));
+
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: std::time::Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            session::install(
+                None,
+                None,
+                Recent::load(None, false).unwrap(),
+                options,
+                (800., 600.),
+                cx,
+            );
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+        });
+
+        // Put drafts on pages 1 and 2, adopt OCR on page 3, then Undo the OCR file entry.
+        let adopted = cx.update(|cx| {
+            let edits = document.read(cx).edits.clone().expect("edits");
+            let basis = edits.ocr_basis().expect("ocr basis");
+            edits
+                .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                .expect("adopt ocr")
+        });
+
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let mut d1 = review::Draft::new(&p1);
+                d1.edit(0, "Page one edited".into(), review::Choice::Auto);
+                doc.review.put(&p1, d1);
+
+                let mut d2 = review::Draft::new(&p2);
+                d2.edit(0, "Page two edited".into(), review::Choice::Auto);
+                doc.review.put(&p2, d2);
+
+                let mut d3 = review::Draft::new(&p3_ocr);
+                d3.edit(0, "Page three edited".into(), review::Choice::Auto);
+                doc.review.put(&p3_ocr, d3);
+
+                doc.bytes_committed(adopted, cx);
+                assert!(doc.review.correction(&p1).is_some());
+                assert!(doc.review.correction(&p2).is_some());
+
+                let mut edits = doc.edits.clone().expect("edits");
+                assert!(
+                    edits.step(Direction::Undo, false).expect("undo ocr"),
+                    "OCR file entry must undo"
+                );
+                assert!(edits.same_page_order());
+                doc.set_edits("tab-1", edits, cx);
+
+                assert!(
+                    doc.review.correction(&p1).is_some(),
+                    "Undo of OCR on page 3 must keep page 1 review draft"
+                );
+                assert!(
+                    doc.review.correction(&p2).is_some(),
+                    "Undo of OCR on page 3 must keep page 2 review draft"
+                );
+                assert_eq!(
+                    doc.review.retained_unmapped_count(),
+                    0,
+                    "Undo of OCR must not move drafts to unmapped"
+                );
+                assert!(
+                    doc.review.correction(&p3_reverted).is_none(),
+                    "reverted page 3 text must not match the OCR draft"
+                );
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

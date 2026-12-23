@@ -56,7 +56,7 @@ async function writeFrame(channel: IOutputChannel, id: string, sequence: number,
     });
 }
 
-export type TDownloadsSaveOutcome = { status: 'saved'; uri: string; name: string } | { status: 'conflict' };
+export type TDownloadsSaveOutcome = { status: 'saved'; uri: string; name: string; replaced: boolean } | { status: 'conflict' };
 
 export async function sendDownloadsDocument(
     name: string,
@@ -106,11 +106,11 @@ export async function sendDownloadsDocument(
             throw new RangeError('Incomplete document');
         }
         options.signal?.throwIfAborted();
-        const { ok, savedUri, savedName } = await evbShell.finishDocument({ id, abort: false });
+        const { ok, savedUri, savedName, replaced } = await evbShell.finishDocument({ id, abort: false });
         if (!ok) {
             throw new Error('The document copy could not be verified');
         }
-        return { status: 'saved', uri: savedUri ?? uri, name: savedName ?? name };
+        return { status: 'saved', uri: savedUri ?? uri, name: savedName ?? name, replaced: replaced === true };
     } catch (error) {
         await evbShell.finishDocument({ id, abort: true }).catch(() => undefined);
         throw error;

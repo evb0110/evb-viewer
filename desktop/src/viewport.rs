@@ -361,6 +361,12 @@ enum Source {
 /// finishing within 300 ms never flash a loading indicator.
 pub(crate) const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
 
+#[cfg(test)]
+thread_local! {
+    /// Set by a test whose readers send no tiles, so that a slow machine shows no indicator.
+    pub(crate) static NO_LOADING_INDICATORS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Default)]
 pub(crate) struct DelayedLoading {
     since: Option<Instant>,
@@ -378,7 +384,7 @@ impl DelayedLoading {
             return false;
         }
         let since = *self.since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= LOADING_REVEAL_DELAY {
+        if self.is_shown() {
             self._timer = None;
             return true;
         }
@@ -393,6 +399,10 @@ impl DelayedLoading {
     }
 
     pub(crate) fn is_shown(&self) -> bool {
+        #[cfg(test)]
+        if NO_LOADING_INDICATORS.get() {
+            return false;
+        }
         self.since
             .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
     }
@@ -4909,39 +4919,18 @@ impl Render for Viewer {
             .relative()
             .bg(theme.chrome)
             .text_color(theme.text)
-            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                if viewer.sidebar_dragging() {
-                    viewer.move_sidebar_drag(event, cx);
-                }
-                if viewer.review_dragging() {
-                    viewer.move_review_drag(event, cx);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                    if viewer.sidebar_dragging() {
-                        viewer.finish_sidebar_drag(cx);
-                    }
-                    if viewer.review_dragging() {
-                        viewer.finish_review_drag(cx);
-                    }
-                }),
-            )
             .when(self.sidebar_dragging() || self.review_dragging(), |root| {
-                let cursor = if self.sidebar_dragging() {
-                    gpui::CursorStyle::ResizeLeftRight
-                } else {
-                    gpui::CursorStyle::ResizeColumn
-                };
-                root.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| window.set_window_cursor_style(cursor),
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
+                root.child(crate::ui::follow_drag(
+                    gpui::Axis::Horizontal,
+                    cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                        viewer.move_sidebar_drag(event, cx);
+                        viewer.move_review_drag(event, cx);
+                    }),
+                    cx.listener(|viewer, _: &(), _, cx| {
+                        viewer.finish_sidebar_drag(cx);
+                        viewer.finish_review_drag(cx);
+                    }),
+                ))
             })
             .child(match scan {
                 Some(scan) => div().flex().flex_row().flex_1().min_h_0().child(scan),
@@ -4966,6 +4955,7 @@ impl Render for Viewer {
                             .child(area)
                             .children(review),
                     )
+                    .children(self.sidebar_grip(cx))
                     .children(sidebar_overlay),
             })
             .children(hint)
@@ -5073,13 +5063,6 @@ impl Viewer {
         document.pages = pages;
         document.pages_generation += 1;
         cx.notify();
-    }
-
-    /// A test reader sends no tiles. Starts the wait for the notice that the document is opening
-    /// again, so it does not come up in the middle of a test.
-    #[cfg(test)]
-    pub(crate) fn delay_opening_notice_for_test(&mut self) {
-        self.opening_delay.clear();
     }
 
     #[cfg(test)]

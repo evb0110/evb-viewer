@@ -71,6 +71,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         window::open(options, vec![Seed::blank()], None, cx);
@@ -87,6 +88,7 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints,
         });
         options
@@ -218,6 +220,7 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
         });
         let page = crate::layout::PageBox {
@@ -376,6 +379,48 @@ fn write_queued(writes: &mpsc::Receiver<Job>, checkpoints: &Checkpoints) {
     }
 }
 
+/// A write that failed is not on disk, however often a quit asks, until it was written again.
+#[gpui::test]
+fn a_failed_checkpoint_stays_unwritten_until_it_is_written_again(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("checkpoint-retry");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store);
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    // A file where the checkpoints' folder belongs fails every write.
+    let folder = root.join(crate::workspace::checkpoint::WORKSPACES_DIR);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::write(&folder, b"").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer::start(checkpoints.clone()));
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let written = |cx: &mut gpui::TestAppContext| {
+        let answer = cx.update(|cx| {
+            write_checkpoints(cx);
+            checkpoints_written(cx)
+        });
+        futures::executor::block_on(answer).unwrap()
+    };
+    assert!(!written(cx));
+    assert!(!written(cx), "nothing changed, and nothing is on disk");
+
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(written(cx));
+    assert_eq!(checkpoints.read_all().unwrap().len(), 1);
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// W42: a shutdown does not wait for the 400 ms checkpoint delay. Preservation writes the window's
 /// pending checkpoint and the open note's latest drafts now, and the next start finds the note.
 #[gpui::test]
@@ -396,6 +441,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
@@ -820,6 +866,7 @@ fn a_tab_menu_closes_to_the_right_and_moves_to_a_named_window(cx: &mut gpui::Tes
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
     });
@@ -1157,6 +1204,7 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -1330,6 +1378,7 @@ fn w45_dirty_tab_prompts_on_update_restart(cx: &mut gpui::TestAppContext) {
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -3254,9 +3303,10 @@ fn a_recent_file_that_cannot_open_leaves_no_empty_tab(cx: &mut gpui::TestAppCont
                 let host = toasts.read(cx);
                 let error = host.ids().iter().any(|id| {
                     host.item_for_test(id).is_some_and(|item| {
-                        item.details
-                            .as_ref()
-                            .is_some_and(|details| details.as_ref() == path.to_string_lossy())
+                        // The path first, then what went wrong.
+                        item.details.as_ref().is_some_and(|details| {
+                            details.lines().next() == Some(&*path.to_string_lossy())
+                        })
                     })
                 });
                 (w.agent_tabs().1.len(), error)
@@ -5405,6 +5455,7 @@ fn w45_update_restart_waits_for_post_save_reopen_one_dirty_tab(cx: &mut gpui::Te
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -5483,6 +5534,7 @@ fn w45_update_restart_waits_for_two_dirty_tabs_in_two_windows(cx: &mut gpui::Tes
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
@@ -7604,6 +7656,7 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
+            failed: Default::default(),
             checkpoints: checkpoints.clone(),
         });
         let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
@@ -7701,7 +7754,10 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     const EDIT: &[u8] = b"\n% first edit\n%%EOF\n";
     const EDIT2: &[u8] = b"\n% second edit\n%%EOF\n";
 
-    let root = std::fs::canonicalize(crate::store::testing::scratch("save-as-unadopted")).unwrap();
+    let root = crate::store::fsio::resolve_destination(&crate::store::testing::scratch(
+        "save-as-unadopted",
+    ))
+    .unwrap();
     let store = Store::open(&root.join("document-store")).unwrap();
     let make_doc = |name: &str, dir_id: &str, cx: &mut gpui::TestAppContext| {
         let source = root.join(name);
@@ -8067,6 +8123,379 @@ fn same_file_queued_into_two_panes_reaches_both_while_identical_destinations_ded
             "distinct pane targets must still honor the 256-item queue cap"
         );
     });
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn edits_typed_during_quit_preservation_reenter_confirm_close(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-edit-during-preserve");
+    let store = Store::open(&root).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("live.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+
+    // Start ordinary Quit on a clean tab: preservation waits on the checkpoint barrier.
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(is_quitting));
+    assert_eq!(cx.read(workspaces).len(), 1);
+
+    // While preservation is still running, the user makes a new edit in the document.
+    cx.update(|cx| {
+        let shared = viewer.read(cx).shared().unwrap().clone();
+        let mut edits = shared.read(cx).edits.clone().unwrap();
+        let _ = edits.ink(0, &[vec![[10., 10.], [30., 30.]]], "#112233", 2., 1.);
+        shared.update(cx, |doc, cx| doc.set_edits("tab", edits, cx));
+    });
+
+    // Preservation finishes cleanly: quit must re-check and prompt instead of dropping the edit.
+    for _ in 0..8 {
+        cx.run_until_parked();
+        write_queued(&writes, &checkpoints);
+    }
+    assert_eq!(
+        cx.read(workspaces).len(),
+        1,
+        "window must stay open when an edit arrived during quit preservation"
+    );
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "quit must re-enter ConfirmClose for edits typed while preserving"
+    );
+    assert!(
+        cx.read(|cx| viewer.read(cx).shared().unwrap().read(cx).dirty()),
+        "edits typed during preservation must remain intact"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn dont_save_before_failed_checkpoint_retires_refused_edits_on_explicit_quit_keeping_unrefused(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::directory::{Change, Init, Mutation, MutationResult, Name};
+
+    let root = crate::store::testing::scratch("quit-dont-save-failed-checkpoint");
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    const ORIG: &[u8] = b"%PDF-1.7\n% orig\n%%EOF\n";
+    const EDIT: &[u8] = b"\n% edit\n%%EOF\n";
+
+    // Create two dirty directories: `refused` (user will choose Don't Save) and `unrefused`
+    // (an unshown dirty directory not refused by the user, which must stay on disk).
+    let refused_path = root.join("refused.pdf");
+    std::fs::write(&refused_path, ORIG).unwrap();
+    let mut refused_dir = DocumentDirectory::create(
+        &store,
+        Name::File("refused.pdf"),
+        Some("refused-dir".into()),
+        Init::Destination(&refused_path),
+    )
+    .unwrap();
+    assert!(matches!(
+        refused_dir
+            .mutate(None, Mutation::new(Change::Append(EDIT)))
+            .unwrap(),
+        MutationResult::Committed(_)
+    ));
+    drop(refused_dir);
+
+    let unrefused_path = root.join("unrefused.pdf");
+    std::fs::write(&unrefused_path, ORIG).unwrap();
+    let mut unrefused_dir = DocumentDirectory::create(
+        &store,
+        Name::File("unrefused.pdf"),
+        Some("unrefused-dir".into()),
+        Init::Destination(&unrefused_path),
+    )
+    .unwrap();
+    assert!(matches!(
+        unrefused_dir
+            .mutate(None, Mutation::new(Change::Append(EDIT)))
+            .unwrap(),
+        MutationResult::Committed(_)
+    ));
+    drop(unrefused_dir);
+
+    let reopened = DocumentDirectory::open(&store, "refused-dir").unwrap();
+    let (refused_edits, _) =
+        PilotEdit::recover(refused_path.clone(), &store, reopened, "tab", |_| None).unwrap();
+
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        let shared =
+            document::recovered(refused_path.clone(), refused_edits, Default::default(), cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf(refused_path.clone(), page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(write_checkpoints);
+    write_queued(&writes, &checkpoints);
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+
+    let fail_writes = |cx: &mut gpui::TestAppContext| {
+        for _ in 0..8 {
+            cx.run_until_parked();
+            for job in writes.try_iter() {
+                match job {
+                    Job::Write { written, .. } => {
+                        if let Some(done) = written {
+                            let _ = done.send(false);
+                        }
+                    }
+                    Job::Remove { .. } => {}
+                    Job::Barrier(done) => {
+                        let _ = done.send(false);
+                    }
+                }
+            }
+        }
+    };
+
+    // 1. Quit -> Don't Save -> checkpoint fails -> held toast appears.
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "down down enter");
+    fail_writes(cx);
+    assert_eq!(cx.read(workspaces).len(), 1);
+
+    // 2. Explicit Quit from toast -> Don't Save again -> checkpoint still fails -> exits,
+    //    retiring `refused-dir` while keeping `unrefused-dir` and the window checkpoint.
+    cx.update(quit_anyway);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(handle.window(), "down down enter");
+    fail_writes(cx);
+    assert!(cx.read(workspaces).is_empty());
+
+    assert!(
+        !checkpoint::holds_unsaved_work(store.root(), "refused-dir"),
+        "refused edits confirmed with Don't Save must be retired before forced exit"
+    );
+    assert!(
+        checkpoint::holds_unsaved_work(store.root(), "unrefused-dir"),
+        "unrefused edits must stay intact on disk"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpui::TestAppContext) {
+    use crate::store::directory::{Change, Init, Mutation, MutationResult, Name};
+
+    let root = crate::store::testing::scratch("quit-edit-before-exit");
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let (sender, _writes) = mpsc::channel();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("late.pdf");
+    std::fs::write(&path, b"%PDF-1.7\n% orig\n%%EOF\n").unwrap();
+    let mut directory = DocumentDirectory::create(
+        &store,
+        Name::File("late.pdf"),
+        Some("late-dir".into()),
+        Init::Destination(&path),
+    )
+    .unwrap();
+    assert!(matches!(
+        directory
+            .mutate(None, Mutation::new(Change::Append(b"\n% edit\n%%EOF\n")))
+            .unwrap(),
+        MutationResult::Committed(_)
+    ));
+    drop(directory);
+    let reopened = DocumentDirectory::open(&store, "late-dir").unwrap();
+    let (edits, _) = PilotEdit::recover(path.clone(), &store, reopened, "tab", |_| None).unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: checkpoints.clone(),
+        });
+        let shared = document::recovered(path.clone(), edits, Default::default(), cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared);
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let shared = cx.read(|cx| viewer.read(cx).shared().unwrap().clone());
+    let quitting = |allow_unpreserved| Quitting {
+        attempt: 7,
+        answers: Confirmations::default(),
+        allow_unpreserved,
+        preserving: true,
+        ended: false,
+    };
+
+    // The write ended just after its deadline, and an edit had come meanwhile: the question about
+    // it stays open, and the late notice of the held quit does not take its answer away.
+    cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(quitting(false));
+        let outcome = end_quit(7, true, false, cx);
+        assert!(matches!(
+            outcome,
+            crate::application::shutdown::QuitPreserve::Reconfirm
+        ));
+        quit_held(7, cx);
+        assert!(is_quitting(cx), "the open question still belongs to a quit");
+    });
+    assert_eq!(
+        cx.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close")
+    );
+
+    // Don't Save covers the edit, not a note begun after it: their directory stays.
+    let changes = cx.read(|cx| {
+        let doc = shared.read(cx);
+        crate::workspace::close::Changes {
+            document: Some((doc.key, doc.edits.as_ref().unwrap().generation())),
+            note: None,
+        }
+    });
+    cx.update(|cx| {
+        let mut quit = quitting(true);
+        quit.answers.record(&changes);
+        cx.global_mut::<Session>().quitting = Some(quit);
+        shared.update(cx, |doc, cx| {
+            let mut note =
+                crate::pilot_edit::NoteDraft::new(0, page, [72., 80., 192., 118.], 18.).unwrap();
+            note.text = "Not asked about".into();
+            doc.set_note("tab", Some(note), cx);
+        });
+        finish_quit(false, cx);
+        // The windows are gone in this same turn, before any background job ends.
+        assert!(workspaces(cx).is_empty());
+        assert!(quit_ended(cx));
+        // A file or the Dock may still ask for a window while the last jobs end.
+        reopen(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+    assert!(checkpoint::holds_unsaved_work(store.root(), "late-dir"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("quit-busy-doc-ops");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("busy.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, None, cx));
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1);
+
+    // 1. Text Review Apply (`correcting`) blocks Quit.
+    cx.update(|cx| shared.update(cx, |doc, _| doc.correcting = true));
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1, "correcting must block Quit");
+    assert!(!cx.read(is_quitting));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.correcting = false));
+
+    // 2. Page operation (`paging`) blocks Quit.
+    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = true));
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1, "paging must block Quit");
+    assert!(!cx.read(is_quitting));
+    cx.update(|cx| shared.update(cx, |doc, _| doc.paging = false));
+
+    // 3. OCR adoption (`ocr.applying()`) blocks Quit.
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = crate::ocr::session::Status::Applying;
+        });
+    });
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1, "OCR adoption must block Quit");
+    assert!(!cx.read(is_quitting));
+    cx.update(|cx| {
+        shared.update(cx, |doc, _| {
+            doc.ocr.status = crate::ocr::session::Status::Idle;
+        });
+    });
+
+    // 4. Positive control: once idle, Quit closes the window cleanly.
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
 
     std::fs::remove_dir_all(root).unwrap();
 }

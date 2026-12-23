@@ -4,10 +4,10 @@
 //! shutdown and exits within 4.5 s (`query-session-end`, `mainProcess.ts`).
 //!
 //! A hidden top-level window on a thread of its own answers here, so the
-//! GPUI thread stays free to write the drafts and checkpoints. The query
-//! starts the system shutdown and is answered once preservation settles,
-//! because GPUI's own window exits the process on the `WM_ENDSESSION` that
-//! follows. While unsaved work exists, the window names a block reason
+//! GPUI thread stays free to write the drafts and checkpoints. Once created, it
+//! calls `gpui_platform_windows::defer_end_session()` so GPUI's own helper
+//! window does not exit the process on `WM_ENDSESSION` before preservation
+//! finishes. While unsaved work exists, the window names a block reason
 //! (`ShutdownBlockReasonCreate`), and it refuses the query if preservation has
 //! not settled within Windows' answer time; the process then exits on the
 //! system clock and the end continues.
@@ -148,6 +148,7 @@ pub(super) fn install() {
                     );
                     return;
                 }
+                gpui_platform_windows::defer_end_session();
                 let mut message: MSG = std::mem::zeroed();
                 while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
                     TranslateMessage(&message);

@@ -210,6 +210,22 @@ describe('browser save target publication facts', () => {
         });
     });
 
+    it('reports the existing original-changed conflict message when Save detects external modification', async () => {
+        stubDownloadBackedWorkingEntry();
+        vi.spyOn(browserDocumentStore, 'save').mockResolvedValue({ status: 'conflict' });
+        const { saveWorkingBytesToSourceStructured } = await import('@app/platform/browser-api/browserSaveTargets');
+
+        const result = await saveWorkingBytesToSourceStructured(workingRef, { expectedDocumentRevisionToken: revision.token });
+
+        expect(result).toEqual({
+            ok: false,
+            reason: 'original-changed',
+            message: expect.stringMatching(/changed outside|Save As/iu),
+            externalWriteCommitted: false,
+            validation: null,
+        });
+    });
+
     it('tags post-publication Save As adoption failure with externalWriteCommitted=true', async () => {
         const writable = {
             write: vi.fn(async () => undefined),

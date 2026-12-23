@@ -450,6 +450,8 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
             );
             div()
                 .size_full()
+                .flex()
+                .justify_end()
                 .children(mounted.map(|(element, _)| element))
         }
     }
@@ -515,7 +517,22 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
                 .layout_width(),
             composer_field_width(ASSISTANT_WIDTH_MAX as f32)
         );
+
+        Settings::set_preference(PreferenceEdit::AssistantWidth(400.0), cx);
+        window.draw(cx).clear(cx);
     });
+
+    // Its edge is dragged out over the document beside it as well as back over the panel.
+    let right = visual.update(|window, _| window.viewport_size().width);
+    let edge = |width: f32| gpui::point(right - px(width + SASH_WIDTH * 0.5), px(200.0));
+    let none = gpui::Modifiers::none();
+    for (from, to) in [(400.0, 500.0), (500.0, 350.0)] {
+        visual.simulate_mouse_down(edge(from), MouseButton::Left, none);
+        visual.simulate_mouse_move(edge(to), MouseButton::Left, none);
+        visual.simulate_mouse_up(edge(to), MouseButton::Left, none);
+        let saved = visual.update(|_, cx| cx.global::<Settings>().active.assistant_width);
+        assert_eq!(saved, f64::from(to));
+    }
 }
 
 #[gpui::test]

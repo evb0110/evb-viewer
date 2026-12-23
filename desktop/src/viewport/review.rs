@@ -476,10 +476,6 @@ impl Viewer {
         let Some((start_x, start_width)) = self.review.dragging else {
             return;
         };
-        if !event.dragging() {
-            self.finish_review_drag(cx);
-            return;
-        }
         let delta = f32::from(start_x - event.position.x);
         let next = clamp_review_width(start_width + delta, self.reading_width(cx));
         if (self.review_effective_width(cx) - next).abs() >= 0.5 {
@@ -594,9 +590,26 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether this view's shown PDF has not yet followed the shared document's current bytes.
+    fn review_view_stale(&self, cx: &App) -> bool {
+        self.reopening()
+            || self
+                .shared()
+                .is_some_and(|shared| self.shown_generation() != shared.read(cx).generation)
+    }
+
     /// Reads the page again when the page shown, the document's bytes or its file changed.
     pub(super) fn refresh_review(&mut self, cx: &mut Context<Self>) {
         if !self.review.open {
+            return;
+        }
+        if self.review_view_stale(cx) {
+            self.review.key = None;
+            self.review.state = State::Loading;
+            self.review.active = None;
+            self.review._changes.clear();
+            self.review._load = None;
+            self.sync_direction_select(cx);
             return;
         }
         let Some(shared) = self.shared().cloned() else {
@@ -626,6 +639,9 @@ impl Viewer {
     }
 
     fn review_read(&mut self, read: Result<Read, crate::engine::Error>, cx: &mut Context<Self>) {
+        if self.review_view_stale(cx) {
+            return;
+        }
         self.review.state = match read {
             Ok(Read::Page(page)) => {
                 if let (Some(applied), Some(shared)) =
@@ -894,7 +910,7 @@ impl Viewer {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Draft),
     ) {
-        if self.review.applying {
+        if self.review.applying || self.review_view_stale(cx) {
             return;
         }
         let Some(shared) = self.shared().cloned() else {
@@ -911,9 +927,10 @@ impl Viewer {
 
     fn review_locked(&self, cx: &App) -> bool {
         self.review.applying
+            || self.review_view_stale(cx)
             || self.shared().is_some_and(|s| {
                 let d = s.read(cx);
-                d.saving || d.correcting || d.ocr.active()
+                d.saving || d.paging || d.correcting || d.ocr.active()
             })
     }
 
@@ -934,7 +951,7 @@ impl Viewer {
             (Tool::Next, self.page < total),
         ];
         if !draft.paragraphs.is_empty() {
-            let editable = !self.review.applying;
+            let editable = !self.review.applying && !self.review_view_stale(cx);
             tools.push((Tool::Direction, editable && active.is_some()));
             tools.push((Tool::Undo, editable && !draft.undo.is_empty()));
             tools.push((Tool::Redo, editable && !draft.redo.is_empty()));
@@ -1127,6 +1144,9 @@ impl Viewer {
     }
 
     fn review_apply(&mut self, page: Rc<Page>, cx: &mut Context<Self>) {
+        if self.review_view_stale(cx) {
+            return;
+        }
         let Some(shared) = self.shared().cloned() else {
             return;
         };
@@ -2102,60 +2122,53 @@ impl Viewer {
             }
         };
 
-        let is_dragging = self.review.dragging.is_some();
-        let sash = div()
-            .id("review-resize-sash")
-            .role(Role::Splitter)
-            .keyboard_control(theme)
-            .aria_label(SharedString::from(text(cx, "textReview.resize")))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(REVIEW_SASH_WIDTH))
-            .h_full()
-            .bg(theme.chrome)
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    let current = viewer.review_effective_width(cx);
-                    viewer.review.dragging = Some((event.position.x, current));
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, cx| {
-                let step = if event.keystroke.modifiers.shift {
-                    REVIEW_KEYBOARD_STEP_LARGE
-                } else {
-                    REVIEW_KEYBOARD_STEP
-                };
+        let sash = ui::Sash {
+            axis: gpui::Axis::Horizontal,
+            at: 0.0,
+            gap: REVIEW_SASH_WIDTH,
+            reach: [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
+            line: tokens::DIVIDER_WIDTH,
+            rest: sash_bg,
+            hover: sash_hover,
+            active: sash_hover,
+            dragging: self.review.dragging.is_some(),
+        }
+        .grip("review-resize-sash")
+        .keyboard_control(theme)
+        .aria_label(SharedString::from(text(cx, "textReview.resize")))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
                 let current = viewer.review_effective_width(cx);
-                let pane_width = viewer.reading_width(cx);
-                let next = match event.keystroke.key.as_str() {
-                    // Left widens the right-docked panel; Right narrows it.
-                    "left" => Some(clamp_review_width(current + step, pane_width)),
-                    "right" => Some(clamp_review_width(current - step, pane_width)),
-                    "home" => Some(clamp_review_width(REVIEW_WIDTH_MIN, pane_width)),
-                    "end" => Some(clamp_review_width(REVIEW_WIDTH_MAX, pane_width)),
-                    _ => None,
-                };
-                if let Some(width) = next {
-                    viewer.review.width = Some(width);
-                    viewer.sync_review_field_widths(cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .w(px(tokens::DIVIDER_WIDTH))
-                    .h_full()
-                    .bg(if is_dragging { sash_hover } else { sash_bg })
-                    .hover(move |s| s.bg(sash_hover)),
-            );
+                viewer.review.dragging = Some((event.position.x, current));
+                cx.notify();
+            }),
+        )
+        .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, _, cx| {
+            let step = if event.keystroke.modifiers.shift {
+                REVIEW_KEYBOARD_STEP_LARGE
+            } else {
+                REVIEW_KEYBOARD_STEP
+            };
+            let current = viewer.review_effective_width(cx);
+            let pane_width = viewer.reading_width(cx);
+            let next = match event.keystroke.key.as_str() {
+                // Left widens the right-docked panel; Right narrows it.
+                "left" => Some(clamp_review_width(current + step, pane_width)),
+                "right" => Some(clamp_review_width(current - step, pane_width)),
+                "home" => Some(clamp_review_width(REVIEW_WIDTH_MIN, pane_width)),
+                "end" => Some(clamp_review_width(REVIEW_WIDTH_MAX, pane_width)),
+                _ => None,
+            };
+            if let Some(width) = next {
+                viewer.review.width = Some(width);
+                viewer.sync_review_field_widths(cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }));
 
         let panel = div()
             .id("text-review")
@@ -2201,8 +2214,16 @@ impl Viewer {
                     .flex_none()
                     .h_full()
                     .min_h_0()
-                    .child(sash)
+                    .relative()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(REVIEW_SASH_WIDTH))
+                            .h_full()
+                            .bg(theme.chrome),
+                    )
                     .child(panel)
+                    .child(sash)
                     .into_any_element(),
             )
         }
@@ -3744,6 +3765,98 @@ pub(super) mod tests {
                 );
             });
             window.draw(cx).clear(cx);
+        });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn stale_linked_view_waits_for_page_map_before_reading_editing_or_applying_review(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+
+        let (dir, view, cx) = tab::tests::editable_tab("review-stale-linked-view", cx);
+        let page1 = seeded_paragraphs_page(&["Original alpha"]);
+        let mut page2 = seeded_paragraphs_page(&["Moved beta"]);
+        page2.number = 2;
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                ready_review_page(viewer, page1.clone(), window, cx);
+                assert!(matches!(viewer.review.state, State::Ready { .. }));
+                assert!(!viewer.review_locked(cx));
+            });
+        });
+
+        // Another view moves pages: the shared document advances to a newer generation while this
+        // linked view still shows the old PDF at its old page ordinal.
+        let shared = cx.update(|_, cx| view.read(cx).shared().cloned().expect("shared document"));
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.commit_moved(PageMap::reorder(&[1, 0]).unwrap(), cx);
+            });
+            view.update(cx, |viewer, cx| {
+                assert_ne!(
+                    viewer.shown_generation(),
+                    shared.read(cx).generation,
+                    "linked view has not followed the page map yet"
+                );
+                viewer.refresh_review(cx);
+                assert!(
+                    viewer.review.key.is_none(),
+                    "stale view must not read the new PDF at the old page position"
+                );
+                assert!(
+                    matches!(viewer.review.state, State::Loading),
+                    "stale view must leave Text Review loading until it follows the page map"
+                );
+                assert!(
+                    viewer.review_locked(cx),
+                    "stale view must lock Text Review until it follows the page map"
+                );
+
+                // A late or direct read while stale must not become Ready.
+                viewer.review_read(Ok(Read::Page(page2.clone())), cx);
+                assert!(matches!(viewer.review.state, State::Loading));
+
+                // Edits and Apply while stale must be refused.
+                viewer.review_edit(&page2, cx, |draft| {
+                    draft.edit(0, "Wrong beta".into(), Choice::Auto);
+                });
+                assert_eq!(
+                    shared.read(cx).review.get(&page2).paragraphs[0].text,
+                    "Moved beta",
+                    "stale view must not record review edits before following the page map"
+                );
+
+                // Even if another view already has a correction on the page, this stale view
+                // must not Apply it before catching up.
+                shared.update(cx, |doc, _| {
+                    let mut draft = Draft::new(&page2);
+                    draft.edit(0, "Edited beta".into(), Choice::Auto);
+                    doc.review.put(&page2, draft);
+                });
+                viewer.review_apply(Rc::new(page2.clone()), cx);
+                assert!(
+                    !viewer.review.applying && !shared.read(cx).correcting,
+                    "stale view must not start Apply before following the page map"
+                );
+
+                // Once the view finishes following the page map, review unlocks and edits work.
+                viewer.finish_reopen_for_test(shared.read(cx).generation);
+                assert!(!viewer.review_locked(cx));
+                viewer.review_read(Ok(Read::Page(page2.clone())), cx);
+                assert!(matches!(viewer.review.state, State::Ready { .. }));
+                viewer.review_edit(&page2, cx, |draft| {
+                    draft.edit(0, "Fixed beta".into(), Choice::Auto);
+                });
+                assert_eq!(
+                    shared.read(cx).review.get(&page2).paragraphs[0].text,
+                    "Fixed beta"
+                );
+                assert!(shared.read(cx).review.correction(&page2).is_some());
+            });
         });
 
         let _ = fs::remove_dir_all(dir);

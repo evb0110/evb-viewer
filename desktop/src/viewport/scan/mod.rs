@@ -26,8 +26,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role,
-    SharedString, Task, Window, canvas, div, font, prelude::*, px, rgba, svg,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, Role, SharedString,
+    Task, Window, div, font, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
@@ -1690,24 +1690,25 @@ impl Viewer {
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, crop_focus, cx);
 
-        let make_sash = |id: &'static str, which: PanelResize, label_key: &'static str| {
-            let active = self
-                .scan
-                .resizing_panel
-                .is_some_and(|(kind, _, _)| kind == which);
-            let border_color = theme.border;
-            let primary_color = theme.primary;
-            div()
-                .id(id)
-                .role(Role::Splitter)
+        let sash_gap = || div().flex_none().w(px(SASH_WIDTH)).h_full();
+        let make_sash =
+            |id: &'static str, which: PanelResize, at: f32, reach, label_key: &'static str| {
+                ui::Sash {
+                    axis: gpui::Axis::Horizontal,
+                    at,
+                    gap: SASH_WIDTH,
+                    reach,
+                    line: 1.0,
+                    rest: theme.border,
+                    hover: theme.primary,
+                    active: theme.primary,
+                    dragging: self
+                        .scan
+                        .resizing_panel
+                        .is_some_and(|(kind, _, _)| kind == which),
+                }
+                .grip(id)
                 .aria_label(SharedString::from(text(cx, label_key)))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .w(px(SASH_WIDTH))
-                .h_full()
-                .cursor_col_resize()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
@@ -1721,12 +1722,7 @@ impl Viewer {
                         cx.notify();
                     }),
                 )
-                .child(div().w(px(1.)).h_full().bg(if active {
-                    primary_color
-                } else {
-                    border_color
-                }))
-        };
+            };
 
         let body = if self.scan_narrow() {
             div()
@@ -1755,35 +1751,54 @@ impl Viewer {
         } else {
             // Stable 3-column order: thumbnails | sash | preview | sash | settings.
             div()
+                .relative()
                 .flex()
                 .flex_row()
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
                 .child(pages)
+                .child(sash_gap())
+                .child(preview)
+                .child(sash_gap())
+                .child(rail)
                 .child(make_sash(
                     "scan-page-list-sash",
                     PanelResize::PageList,
+                    page_list_w,
+                    [ui::Sash::BESIDE_SCROLLBAR, ui::Sash::REACH],
                     "scanCleanup.pages.resize",
                 ))
-                .child(preview)
                 .child(make_sash(
                     "scan-settings-sash",
                     PanelResize::Settings,
+                    f32::from(self.pane.width) - settings_w - SASH_WIDTH,
+                    [ui::Sash::BESIDE_SCROLLBAR; 2],
                     "sidebar.resize",
                 ))
-                .child(rail)
         };
-        // One pointer for the whole window while a sash is dragged.
-        let drag_pointer = self.scan.resizing_panel.is_some().then(|| {
-            canvas(
-                |_, _, _| {},
-                |_, (), window, _| {
-                    window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn);
-                },
+        let drag = self.scan.resizing_panel.map(|(which, start_x, start_w)| {
+            ui::follow_drag(
+                gpui::Axis::Horizontal,
+                cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
+                    let dx = f32::from(event.position.x) - start_x;
+                    match which {
+                        PanelResize::PageList => {
+                            viewer.scan.page_list_width =
+                                (start_w + dx).clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
+                        }
+                        PanelResize::Settings => {
+                            viewer.scan.settings_width =
+                                (start_w - dx).clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
+                        }
+                    }
+                    cx.notify();
+                }),
+                cx.listener(|viewer, _: &(), _, cx| {
+                    viewer.scan.resizing_panel = None;
+                    cx.notify();
+                }),
             )
-            .absolute()
-            .size_full()
         });
         // A pane too short for the narrow arrangement scrolls as a whole.
         let content = div()
@@ -1791,44 +1806,6 @@ impl Viewer {
             .role(Role::Region)
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
-            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
-                let Some((which, start_x, start_w)) = viewer.scan.resizing_panel else {
-                    return;
-                };
-                if !event.dragging() {
-                    viewer.scan.resizing_panel = None;
-                    cx.notify();
-                    return;
-                }
-                let dx = f32::from(event.position.x) - start_x;
-                match which {
-                    PanelResize::PageList => {
-                        viewer.scan.page_list_width =
-                            (start_w + dx).clamp(PAGE_LIST_MIN, PAGE_LIST_MAX);
-                    }
-                    PanelResize::Settings => {
-                        viewer.scan.settings_width =
-                            (start_w - dx).clamp(SETTINGS_WIDTH_MIN, SETTINGS_WIDTH_MAX);
-                    }
-                }
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                    if viewer.scan.resizing_panel.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
-                    if viewer.scan.resizing_panel.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
             .flex()
             .flex_col()
             .size_full()
@@ -1841,7 +1818,7 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
-                .children(drag_pointer)
+                .children(drag)
                 .child(content)
                 .children(self.scan_menu_layer(cx))
                 .into_any_element(),

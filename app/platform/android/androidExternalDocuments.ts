@@ -101,10 +101,9 @@ export const androidSafPublication: IPublicationPort = {
             if (outcome.status === 'conflict') {
                 return { status: 'conflict' };
             }
-            const updatedInPlace = Boolean(targetUri && outcome.uri === targetUri);
             reportSavedPdf({
                 name: outcome.name,
-                ...(updatedInPlace ? { updated: true } : { location: 'downloads' }),
+                ...(outcome.replaced ? { updated: true } : { location: 'downloads' }),
             });
             return {
                 status: 'published',

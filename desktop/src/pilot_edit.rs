@@ -463,6 +463,14 @@ enum Baseline {
     Ready,
 }
 
+/// How a byte-changing step affected page order: OCR and Text Review Apply keep every page where
+/// it is, while page operations carry their page-identity delta.
+#[derive(Clone)]
+enum PageChange {
+    SameOrder,
+    Moved(Arc<crate::history::pages::PageMap>, Option<u64>),
+}
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -486,8 +494,8 @@ pub struct PilotEdit {
     bytes: u64,
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
-    /// The page map of the change that made `bytes` current, when a page operation or its Undo made it.
-    moved: Option<(u64, Arc<crate::history::pages::PageMap>, Option<u64>)>,
+    /// How the change that made `bytes` current affected page order.
+    moved: Option<(u64, PageChange)>,
     /// The title a bookmark without one is written with, in the reader's language (M18).
     untitled: Arc<str>,
     /// Author name stamped on newly created annotations (`authorName`, W25).
