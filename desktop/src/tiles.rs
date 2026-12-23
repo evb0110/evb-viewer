@@ -1079,6 +1079,12 @@ impl<I> Tiles<I> {
             .is_some_and(|keys| keys.iter().any(|old| old.same_raster(key)))
     }
 
+    pub fn has_refusal_for_page(&self, page: u32) -> bool {
+        self.refusals
+            .get(&page)
+            .is_some_and(|keys| !keys.is_empty())
+    }
+
     pub fn refuse(&mut self, key: TileKey) {
         if !self.refused(&key) {
             self.refusals.entry(key.page).or_default().push(key);
