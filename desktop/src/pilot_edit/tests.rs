@@ -1722,3 +1722,91 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
         Some(small_b64.as_str())
     );
 }
+
+#[test]
+fn ocr_p10_timestamp_only_changes_keep_the_result_but_new_bytes_do_not() {
+    for (changed, should_apply) in [(false, true), (true, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(
+            path.clone(),
+            Some(Store::open(&dir.path().join("store")).unwrap()),
+        );
+        edits.remember_content(u64::MAX);
+        let basis = edits.ocr_basis().unwrap();
+        if changed {
+            std::fs::write(&path, b"%PDF-1.4\n% new page\n").unwrap();
+        }
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400_000),
+        )
+        .unwrap();
+        let candidate = dir.path().join("candidate.pdf");
+        std::fs::write(&candidate, ORIGINAL).unwrap();
+        let result = edits.adopt_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            &NoteDrafts::default(),
+            &|| false,
+        );
+        assert_eq!(
+            result.is_ok(),
+            should_apply,
+            "candidate adoption on changed bytes={changed}: {result:?}"
+        );
+        if let Ok(adopted) = result {
+            edits.ocr_adopted(adopted);
+            assert!(edits.dirty());
+        }
+    }
+}
+
+#[test]
+fn ocr_p10_review_recovered_no_copy_doc_rejects_second_external_change() {
+    for overwrite in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let pages = |index| {
+            (index < 3).then_some(PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            })
+        };
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        crate::store::fsio::NO_CLONE.set(true);
+        edits
+            .document
+            .copied
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        edits.keep_copy_with(|_, _| false, pages);
+        crate::store::fsio::NO_CLONE.set(false);
+        assert!(!copied(&edits));
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        std::fs::write(&source, b"%PDF-1.7\nnewly opened after crash\n").unwrap();
+        touch(&source);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, notes) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", pages).unwrap();
+        assert!(edits.changed_since_crash());
+        let rev = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        assert_eq!(basis.file_revision.as_deref(), Some(rev.as_str()));
+        let candidate = root.path().join("candidate.pdf");
+        std::fs::copy(&source, &candidate).unwrap();
+        if overwrite {
+            std::fs::write(&source, b"%PDF-1.7\nexternal rewrite during this OCR\n").unwrap();
+            assert_ne!(engine::file_revision(&source).unwrap(), rev);
+        }
+        let got = edits.adopt_ocr(&basis, &rev, &candidate, &notes, &|| false);
+        assert_eq!(
+            got.is_ok(),
+            !overwrite,
+            "recovered OCR source changed after start = {overwrite}: {got:?}"
+        );
+    }
+}

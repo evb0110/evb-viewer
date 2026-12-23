@@ -93,8 +93,10 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            // Text recognized in a file another program put there must not join these edits.
-            if engine::file_revision(&destination)? != *read
+            // The content witness can settle a metadata change only for the original input.
+            // A candidate started on a different named file is not covered by that witness.
+            if (engine::file_revision(&destination)? != *read
+                && (read != revision || self.document.changed_since_crash))
                 || self.document.destination(document)?.is_none()
             {
                 return Err(changed());
