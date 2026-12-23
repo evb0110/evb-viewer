@@ -1,4 +1,67 @@
 #[test]
+fn a_deletion_drops_the_bookmarks_of_its_pages_and_keeps_their_children() {
+    // Page two owns both an explicit destination and the nested named GoTo.
+    // An unrelated branch with the same title is closed and has a remote child.
+    let input = include_bytes!("../../tests/fixtures/delete-outlines.pdf");
+    let edited =
+        page_structure_bytes(PageStructureEdit::DeleteAndPruneBookmarks(&[2]), &[input]).unwrap();
+    let pdf = Document::load_mem(&edited.data).unwrap();
+    let dictionary = |node: &Dictionary, key: &[u8]| {
+        pdf.get_dictionary(node.get(key).unwrap().as_reference().unwrap())
+            .unwrap()
+    };
+    let root = dictionary(pdf.catalog().unwrap(), b"Outlines");
+    let survivor = dictionary(root, b"First");
+    assert_eq!(
+        survivor.get(b"Title").unwrap().as_str().unwrap(),
+        b"Survivor"
+    );
+    assert_eq!(
+        survivor.get(b"Dest").unwrap().as_array().unwrap()[0],
+        Object::Reference(pdf.get_pages()[&2])
+    );
+    let closed = dictionary(survivor, b"Next");
+    assert_eq!(closed.get(b"Title").unwrap().as_str().unwrap(), b"Same");
+    assert_eq!(closed.get(b"Count").unwrap().as_i64().unwrap(), -1);
+    let remote = dictionary(closed, b"First")
+        .get(b"A")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert_eq!(remote.get(b"S").unwrap().as_name().unwrap(), b"GoToR");
+    assert_eq!(remote.get(b"F").unwrap().as_str().unwrap(), b"other.pdf");
+    assert_eq!(
+        remote.get(b"D").unwrap().as_array().unwrap()[0],
+        Object::Integer(1)
+    );
+    let folder = dictionary(closed, b"Next");
+    assert_eq!(folder.get(b"Title").unwrap().as_str().unwrap(), b"Folder");
+    assert_eq!(
+        dictionary(folder, b"First")
+            .get(b"Title")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        b"Unresolved"
+    );
+    assert!(folder.get(b"Next").is_err());
+
+    // Extract still preserves the heading without its deleted destination.
+    let extracted = extract_browser_pdf_pages(input, &[1, 3]).unwrap();
+    let copy = Document::load_mem(&extracted.data).unwrap();
+    let root = copy
+        .catalog()
+        .unwrap()
+        .get_deref(b"Outlines", &copy)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let first = root.get_deref(b"First", &copy).unwrap().as_dict().unwrap();
+    assert_eq!(first.get(b"Title").unwrap().as_str().unwrap(), b"Same");
+    assert!(first.get(b"Dest").is_err());
+}
+
+#[test]
 fn deleting_an_outlined_page_does_not_resurrect_it() {
     let mut source = Document::with_version("1.4");
     let pages_id = source.new_object_id();

@@ -1,7 +1,7 @@
 //! The page-label plans and writes of `createDocumentAgentPageLabels.ts` (M23): proposals from
 //! ranges, inclusive segments or explicit labels, with the changed-page diff, over the ranges the
 //! document's metadata holds. Pure: the caller commits the next ranges as one undoable edit.
-use super::{PageLabels, Segment, Style};
+use super::{PageLabels, Segment};
 use crate::history::metadata::{self, LabelRange};
 use serde_json::{Map, Value, json};
 
@@ -39,24 +39,8 @@ fn page_number(value: Option<f64>, total: u32, id: &str) -> Result<u32, String> 
     Ok(page as u32)
 }
 
-fn style_of(style: Option<&str>) -> Option<Style> {
-    Some(match style? {
-        "R" => Style::UpperRoman,
-        "r" => Style::LowerRoman,
-        "A" => Style::UpperLetters,
-        "a" => Style::LowerLetters,
-        _ => Style::Decimal,
-    })
-}
-
 fn segment(range: &LabelRange) -> Segment {
-    Segment {
-        start_page: range.start_page as usize,
-        end_page: usize::MAX,
-        style: style_of(range.style.as_deref()),
-        prefix: range.prefix.clone(),
-        start_number: range.start_number,
-    }
+    Segment::from_range(range, usize::MAX)
 }
 
 fn range(start_page: u32, style: Option<&str>, prefix: &str, start_number: u64) -> LabelRange {

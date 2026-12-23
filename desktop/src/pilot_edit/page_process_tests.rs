@@ -729,6 +729,60 @@ fn catalog(pdf: &Path) -> serde_json::Value {
     engine::run(&[pdf], &scratch, job).unwrap().report["data"].clone()
 }
 
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR and qpdf"]
+fn deleting_a_page_preserves_the_closed_outline_through_undo_redo_and_save() {
+    let mut doc = check_pdf("delete-outlines", |path| {
+        fs::write(
+            path,
+            include_bytes!("../../../native/pdf-page-ops/tests/fixtures/delete-outlines.pdf"),
+        )
+        .unwrap();
+    });
+    let snapshot = doc.source.with_extension("inspect.pdf");
+    let inspect = |path: &Path, deleted: bool| {
+        fs::copy(path, &snapshot).unwrap();
+        let result = Command::new("qpdf")
+            .args(["--json=2", "--json-key=outlines", "--json-key=qpdf", "--"])
+            .arg(&snapshot)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let pdf: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let items = pdf["outlines"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        if deleted {
+            assert_eq!(items[0]["title"], "Survivor");
+            assert_eq!(items[0]["destpageposfrom1"], 2);
+        } else {
+            assert_eq!(items[0]["title"], "Same");
+            assert_eq!(items[0]["kids"][0]["title"], "Named");
+            assert_eq!(items[0]["kids"][0]["kids"][0]["destpageposfrom1"], 3);
+        }
+        assert_eq!(items[1]["title"], "Same");
+        let closed = items[1]["object"].as_str().unwrap();
+        assert_eq!(
+            pdf["qpdf"][1][format!("obj:{closed}")]["value"]["/Count"],
+            -1
+        );
+        assert_eq!(items[1]["kids"][0]["title"], "Remote");
+        assert_eq!(items[2]["title"], "Folder");
+    };
+    inspect(&doc.source, false);
+    run(&mut doc, PageOp::Delete { pages: vec![1] }).unwrap();
+    inspect(&current(&doc), true);
+    assert!(doc.edits.undo());
+    inspect(&current(&doc), false);
+    assert!(doc.edits.redo());
+    inspect(&current(&doc), true);
+    doc.edits.save(None, &doc.revision, &boxes(&doc)).unwrap();
+    inspect(&doc.source, true);
+}
+
 /// Section 9.2: labels, a bookmark and the opening page are one history with the annotations. Save
 /// writes them, an independent read finds them, `/Info` stays; a page operation takes an unsaved label
 /// edit into its bytes first and the engine moves every part with the pages; Undo brings it back unsaved.
