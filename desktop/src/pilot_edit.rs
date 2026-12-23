@@ -489,6 +489,8 @@ pub struct PilotEdit {
     shaped: HashMap<String, String>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
+    /// The steps of `generation` that left the content alone: a read of what the file holds, a Save.
+    kept: u64,
     baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
@@ -854,6 +856,7 @@ impl PilotEdit {
             appearances: HashMap::new(),
             shaped: HashMap::new(),
             generation: 0,
+            kept: 0,
             baseline: Baseline::Fresh,
             bytes: 0,
             paging: false,
@@ -979,7 +982,7 @@ impl PilotEdit {
             .read(entities, self.unpublished, Some(revision.to_owned()))
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
-        self.generation += 1;
+        self.content_kept();
         Ok(())
     }
 
@@ -1123,6 +1126,17 @@ impl PilotEdit {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Changes only with what the document says: every edit, undo, page operation and OCR moves it, a
+    /// Save or a finished read of the file does not.
+    pub fn content(&self) -> u64 {
+        self.generation - self.kept
+    }
+
+    fn content_kept(&mut self) {
+        self.generation += 1;
+        self.kept += 1;
     }
 
     /// The working revision, leased for a view, while its destination does not hold those bytes: after a
@@ -2048,7 +2062,7 @@ impl PilotEdit {
             Outcome::Working(_) => self.unpublished = true,
             Outcome::Unwritten => {}
         }
-        self.generation += 1;
+        self.content_kept();
         done.result
     }
 

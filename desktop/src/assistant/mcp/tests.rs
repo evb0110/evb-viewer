@@ -393,7 +393,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
     };
     denied(
         tool(&cx, "evb_read_action", json!({"id": "document.read_pages"})),
-        "document changed",
+        "Another document replaced",
     );
     denied(
         tool(
@@ -401,7 +401,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
             "evb_read_resource",
             json!({"uri":"evb://document/tab-a/page-labels"}),
         ),
-        "document changed",
+        "Another document replaced",
     );
     denied(
         tool(
@@ -409,7 +409,7 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
             "evb_run_action",
             json!({"id": "view.go_to_page", "input": {"page": 2}}),
         ),
-        "document changed",
+        "Another document replaced",
     );
     assert!(fake.applied.lock().unwrap().is_empty());
     scopes.unbind("chat-a", binding.turn);
@@ -440,36 +440,40 @@ fn a_late_effect_after_the_user_switches_documents_is_denied() {
     *fake.interleave.lock().unwrap() = Some(Box::new(|view| {
         let a = view.tabs.iter_mut().find(|t| t.tab_id == "tab-a").unwrap();
         a.instance = Some(42);
-        a.revision = Some("other".into());
+        a.content = Some("other".into());
     }));
     let result = tool(&cx, "evb_run_action", json!({"id": "file.save"}));
     assert!(
         result["structuredContent"]["message"]
             .as_str()
             .unwrap()
-            .contains("document changed")
+            .contains("Another document replaced")
     );
     assert!(fake.applied.lock().unwrap().is_empty());
-    // An external caller's effect is guarded by the snapshot it planned against.
+    // An external caller's change is guarded by the snapshot it planned against.
     let external = Context {
         caller: Caller::External,
         ..cx
     };
     *fake.interleave.lock().unwrap() = Some(Box::new(|view| {
-        view.tabs[0].revision = Some("edited".into());
+        view.tabs[0].content = Some("edited".into());
     }));
-    let result = tool(&external, "evb_go_to_page", json!({"page": 3}));
+    let result = tool(
+        &external,
+        "evb_run_action",
+        json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}}),
+    );
     assert!(
         result["structuredContent"]["message"]
             .as_str()
             .unwrap()
-            .contains("document changed")
+            .contains("The document changed since this was planned")
     );
     assert!(fake.applied.lock().unwrap().is_empty());
 }
 
 #[test]
-fn the_turn_follows_its_own_save_and_rejects_an_unrelated_change() {
+fn a_turn_goes_on_through_saves_and_reads_what_the_user_changed() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let cancel = Cancel::default();
     let id = identity();
@@ -487,11 +491,8 @@ fn the_turn_follows_its_own_save_and_rejects_an_unrelated_change() {
     };
     let saved = tool(&cx, "evb_run_action", json!({"id": "file.save"}));
     assert_eq!(saved["structuredContent"]["saved"], true, "{saved}");
-    assert_eq!(
-        scopes.current("chat-a").unwrap().guard.revision.as_deref(),
-        Some("r1+saved")
-    );
-    // Read again after the save: the turn reads the successor revision.
+    // The user edits: the turn reads the document as it is now.
+    fake.view.lock().unwrap().tabs[0].content = Some("user-edit".into());
     let read = tool(
         &cx,
         "evb_read_action",
@@ -499,20 +500,20 @@ fn the_turn_follows_its_own_save_and_rejects_an_unrelated_change() {
     );
     assert_eq!(
         read["structuredContent"]["pages"][0]["text"],
-        "tab-a page 1 at r1+saved"
+        "tab-a page 1 at user-edit"
     );
-    // A change the turn did not make is not followed.
-    fake.view.lock().unwrap().tabs[0].revision = Some("user-edit".into());
-    let read = tool(
+    let shown = tool(
         &cx,
-        "evb_read_action",
-        json!({"id": "document.read_pages", "input": {"pages": [1]}}),
+        "evb_run_action",
+        json!({"id": "view.go_to_page", "input": {"page": 3}}),
     );
-    assert!(
-        read["structuredContent"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("document changed")
+    assert_eq!(shown["structuredContent"]["ok"], true, "{shown}");
+    let saved = tool(&cx, "evb_run_action", json!({"id": "file.save"}));
+    assert_eq!(saved["structuredContent"]["saved"], true, "{saved}");
+    // None of these counts as having planned anew: the next change is still refused.
+    assert_eq!(
+        scopes.current("chat-a").unwrap().guard.content.as_deref(),
+        Some("r1")
     );
 }
 
@@ -670,10 +671,10 @@ fn view_capabilities_run_in_their_tab_with_their_input_and_dry_runs_change_nothi
     );
     let views = fake.view.lock().unwrap();
     assert_eq!(
-        views.tab("tab-b").unwrap().revision.as_deref(),
+        views.tab("tab-b").unwrap().content.as_deref(),
         Some("r1+bookmarks.update")
     );
-    assert_eq!(views.tab("tab-a").unwrap().revision.as_deref(), Some("r1"));
+    assert_eq!(views.tab("tab-a").unwrap().content.as_deref(), Some("r1"));
 }
 
 #[test]
@@ -704,15 +705,15 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
     );
     let live = scopes.current("chat-a").unwrap();
     assert_eq!(
-        live.guard.revision.as_deref(),
+        live.guard.content.as_deref(),
         Some("r1+annotation.create_note_at_point")
     );
-    // The turn's own undo runs against the revision its note committed.
+    // The turn's own undo runs against what its note made of the document.
     let undone = tool(&cx, "evb_run_action", json!({"id": "history.undo"}));
     assert_eq!(undone["structuredContent"]["ok"], true);
     // The user edits before the next write lands: it is refused and the tab stays as the user left it.
     *fake.interleave.lock().unwrap() = Some(Box::new(|view| {
-        view.tabs[0].revision = Some("user-edit".into());
+        view.tabs[0].content = Some("user-edit".into());
     }));
     let before = fake.applied.lock().unwrap().len();
     let stale = tool(
@@ -724,14 +725,21 @@ fn an_embedded_write_follows_its_own_successor_and_a_stale_one_changes_nothing()
         stale["structuredContent"]["message"]
             .as_str()
             .unwrap()
-            .contains("document changed")
+            .contains("The document changed since this was planned")
     );
     assert_eq!(fake.applied.lock().unwrap().len(), before);
     assert_eq!(
-        fake.view.lock().unwrap().tabs[0].revision.as_deref(),
+        fake.view.lock().unwrap().tabs[0].content.as_deref(),
         Some("user-edit")
     );
     assert_eq!(binding.session, "chat-a");
+    // Told of the change, the turn repeats the request and it runs: one edit never ends its access.
+    let again = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "bookmarks.update", "input": {"path": [0], "title": "X"}}),
+    );
+    assert_eq!(again["structuredContent"]["ok"], true, "{again}");
 }
 
 #[test]

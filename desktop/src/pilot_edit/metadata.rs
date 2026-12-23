@@ -30,7 +30,7 @@ impl PilotEdit {
     /// Takes the metadata read of the bytes the views show, beside `import` of their annotations.
     pub fn import_metadata(&mut self, read: Metadata) {
         Arc::make_mut(&mut self.history).read_metadata(read, self.unpublished);
-        self.generation += 1;
+        self.content_kept();
     }
 
     /// The labels, bookmarks and opening page the views show.

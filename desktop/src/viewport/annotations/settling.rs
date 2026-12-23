@@ -208,6 +208,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An assistant turn plans its changes against the content: the user's Save must not look like an edit.
+    #[gpui::test]
+    fn a_save_leaves_the_content_an_assistant_turn_planned_on(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("settling-content", cx);
+        let tab = |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).agent_tab(cx));
+        let opened = tab(cx);
+        let (_reader, gate) = save_two(&view, cx);
+        let saving = tab(cx);
+        assert!(saving.reopening);
+        assert_ne!(
+            saving.content, opened.content,
+            "the edits before it are a change"
+        );
+        gate.send(Ok(())).unwrap();
+        draw(&view, cx);
+        let saved = tab(cx);
+        assert!(!saved.reopening);
+        assert_ne!(saved.revision, saving.revision);
+        assert_eq!(saved.content, saving.content);
+        // The annotations and labels read again from the saved file say nothing new either.
+        view.update(cx, |viewer, cx| {
+            let shared = viewer.shared().cloned().unwrap();
+            shared.update(cx, |shared, _| {
+                let edits = shared.edits.as_mut().unwrap();
+                let entities = edits.live().cloned().collect();
+                edits.import(entities, "rev-2").unwrap();
+                edits.import_metadata(edits.metadata().clone());
+            });
+        });
+        assert_eq!(tab(cx).content, saved.content);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn an_edit_while_settling_draws_the_live_annotation(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("settling-edit", cx);
