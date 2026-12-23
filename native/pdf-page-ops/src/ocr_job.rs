@@ -71,7 +71,6 @@ pub fn bounded_ocr_dpi(width_pts: f64, height_pts: f64, requested_dpi: f64) -> O
     }
     (dpi >= 1.0).then_some(dpi)
 }
-#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
 const DEFAULT_PDF_FONT_ASCENT: f64 = 0.8;
 
 struct ChainedSource<'a, H> {
