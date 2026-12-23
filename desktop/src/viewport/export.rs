@@ -359,12 +359,23 @@ impl Viewer {
             return None;
         }
         if let Some((active, done, total)) = &self.export.running {
-            let label = strings.text(match active {
+            let (done, total, phase) =
+                if matches!(active, Running::Engine(_, output::Format::MultipageTiff)) {
+                    let pages = total / 2;
+                    if *done > pages {
+                        (*done - pages, pages, Some("export.combiningTiff"))
+                    } else {
+                        (*done, pages, Some("export.renderingTiff"))
+                    }
+                } else {
+                    (*done, *total, None)
+                };
+            let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
-            });
+            }));
             let line = if matches!(active, Running::SystemPrint(_)) {
                 label.to_owned()
             } else {
@@ -401,7 +412,7 @@ impl Viewer {
             retry,
             reveal,
         } = self.export.outcome.as_ref()?;
-        let mut item = if *warn {
+        let mut item = if *warn && reveal.is_none() {
             ToastItem::error(
                 format!("export-{tab_id}"),
                 line.clone(),
@@ -410,13 +421,20 @@ impl Viewer {
             )
             .lifetime(ToastLifetime::Failure)
         } else {
-            let mut item =
-                ToastItem::new(format!("export-{tab_id}"), ToastTone::Success, line.clone())
-                    .lifetime(if reveal.is_some() {
-                        ToastLifetime::SavedFile
-                    } else {
-                        ToastLifetime::Default
-                    });
+            let mut item = ToastItem::new(
+                format!("export-{tab_id}"),
+                if *warn {
+                    ToastTone::Warning
+                } else {
+                    ToastTone::Success
+                },
+                line.clone(),
+            )
+            .lifetime(if reveal.is_some() {
+                ToastLifetime::SavedFile
+            } else {
+                ToastLifetime::Default
+            });
             if let Some(description) = description {
                 item = item.description(description.clone());
             }
@@ -948,7 +966,12 @@ impl Viewer {
             .readers
             .clone();
         let owner = source.owner;
-        self.export.running = Some((Running::Engine(stop.clone(), format), 0, count));
+        let progress_total = if format == output::Format::MultipageTiff {
+            count * 2
+        } else {
+            count
+        };
+        self.export.running = Some((Running::Engine(stop.clone(), format), 0, progress_total));
         self.record(
             serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
         );
@@ -1011,12 +1034,26 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("djvu.sourceTextOmitted"));
                         }
-                        if let Some((requested, used)) = dpi_clamped {
-                            summary.push_str(&format!(
-                                " · Exported at {used} DPI (lowered from {requested} DPI)"
+                        if let Some((requested, used, page_count)) = dpi_clamped {
+                            summary.push_str(" · ");
+                            summary.push_str(&fill(
+                                strings.text("export.loweredDpi"),
+                                &[
+                                    ("count", page_count.to_string()),
+                                    ("requested", requested.to_string()),
+                                    ("used", used.to_string()),
+                                ],
                             ));
                         }
-                        let warn = omitted || dpi_clamped.is_some();
+                        let split = format == output::Format::MultipageTiff && paths.len() > 1;
+                        if split {
+                            summary.push_str(" · ");
+                            summary.push_str(&fill(
+                                strings.text("export.tiffSplit"),
+                                &[("count", paths.len().to_string())],
+                            ));
+                        }
+                        let warn = omitted || dpi_clamped.is_some() || split;
                         ("saved", Some((summary, warn, None)), first)
                     }
                     output::Outcome::Warning(message) => {
@@ -1246,6 +1283,47 @@ mod tests {
     use crate::ui::ToastTone;
     use crate::viewport::tab::tests::editable_tab;
     use std::{fs, time::Duration};
+
+    #[gpui::test]
+    fn multipage_tiff_shows_the_page_count_and_the_current_phase(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let title = |viewer: &mut Viewer, done, cx: &mut Context<Viewer>| {
+                viewer.export.running = Some((
+                    Running::Engine(Stop::default(), output::Format::MultipageTiff),
+                    done,
+                    52,
+                ));
+                viewer
+                    .export_toast("t", &cx.entity(), cx)
+                    .unwrap()
+                    .title
+                    .to_string()
+            };
+            let rendering = title(viewer, 3, cx);
+            let combining = title(viewer, 29, cx);
+            assert!(rendering.contains("3/26"), "{rendering}");
+            assert!(combining.contains("3/26"), "{combining}");
+            assert_ne!(rendering, combining);
+            assert!(title(viewer, 52, cx).contains("26/26"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_saved_export_with_a_notice_is_not_an_error(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.export.outcome = Some(ExportOutcome {
+                description: Some("26 pages".into()),
+                detail: None,
+                line: "TIFF exported".into(),
+                warn: true,
+                retry: None,
+                reveal: Some(std::env::temp_dir().join("book.tiff")),
+            });
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Warning);
+            assert!(toast.actions.iter().any(|a| a.id.as_ref() == "export-open"));
+        });
+    }
 
     #[gpui::test]
     fn only_a_print_job_still_drawing_sheets_offers_cancel(cx: &mut gpui::TestAppContext) {

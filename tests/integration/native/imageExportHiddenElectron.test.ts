@@ -37,6 +37,7 @@ interface IHarnessOutput {
     allEngineChildrenExited: boolean;
     secondWindowFailure?: {
         rejected: boolean;
+        secondPartReached: boolean;
         publishedFilesCount: number;
         brokerActiveAfter: number;
     };
@@ -181,18 +182,22 @@ async function run() {
             await mkdir(secondWindowDir, {recursive: true});
             let secondWindowRejected = false;
             try {
+                Reflect.set(globalThis, '__evbTestTiffPartLimit', 8192);
                 await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(secondWindowDir, 'book.tiff'));
             } catch {
                 secondWindowRejected = true;
+            } finally {
+                Reflect.deleteProperty(globalThis, '__evbTestTiffPartLimit');
             }
             const secondWindowPublished = (await readdir(secondWindowDir)).length;
             const secondWindowBrokerActive = countWorkingJobLeases(mainJobBroker.getSnapshot());
 
-            // 11. Multi-window split multi-page TIFF (26 pages -> 25 + 1 => -part-001.tiff, -part-002.tiff)
+            // Without the injected byte budget all 26 pages fit one TIFF.
             const splitTiffOutputs = await exportPdfAsMultiPageTiff(input.splitTiffFixturePath, join(outDir, 'split', 'book.tiff'));
 
             payload.secondWindowFailure = {
                 rejected: secondWindowRejected,
+                secondPartReached: Reflect.get(globalThis, '__evbTestTiffPart2Reached') === true,
                 publishedFilesCount: secondWindowPublished,
                 brokerActiveAfter: secondWindowBrokerActive,
             };
@@ -261,6 +266,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
 
     const childPath = join(REPO_ROOT, 'electron', 'utils', 'nativeChildProcess.ts');
     const atomicReplacePath = join(REPO_ROOT, 'electron', 'utils', 'atomicReplace.ts');
+    const enginePath = join(REPO_ROOT, 'electron', 'engine.ts');
 
     await esbuild.build({
         entryPoints: [harnessSourcePath],
@@ -290,6 +296,25 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                         resolveDir: REPO_ROOT,
                         loader: 'js',
                     }));
+                    build.onResolve({ filter: /^@electron\/engine$/ }, () => ({
+                        path: enginePath,
+                        namespace: 'observe-export-engine',
+                    }));
+                    build.onLoad({ filter: /.*/, namespace: 'observe-export-engine' }, () => ({
+                        contents: `
+                            import * as actual from ${JSON.stringify(enginePath)};
+                            export * from ${JSON.stringify(enginePath)};
+                            export function runDesktopEngine(job, ...args) {
+                                const limit = Reflect.get(globalThis, '__evbTestTiffPartLimit');
+                                if (limit && job.kind === 'image-export' && job.options.format === 'multipage-tiff') {
+                                    job = { ...job, options: { ...job.options, maxPartBytes: limit } };
+                                }
+                                return actual.runDesktopEngine(job, ...args);
+                            }
+                        `,
+                        resolveDir: REPO_ROOT,
+                        loader: 'js',
+                    }));
                     build.onResolve({ filter: /atomicReplace(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-atomic-replace') {
                             return { path: atomicReplacePath };
@@ -302,6 +327,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                             export * from ${JSON.stringify(atomicReplacePath)};
                             export async function moveFileToMissingPath(source, target) {
                                 if (target.includes('second-window-fail') && target.endsWith('-part-002.tiff')) {
+                                    Reflect.set(globalThis, '__evbTestTiffPart2Reached', true);
                                     throw new Error('Injected second part publication failure');
                                 }
                                 await actual.moveFileToMissingPath(source, target);
@@ -458,20 +484,19 @@ describe('P2-09 hidden-Electron second-window failure rollback and classic-TIFF 
         sliceResult = await runHarnessSlice('resilience-tiff-split');
     });
 
-    it('handles second-window failure rollback and 26-page TIFF split cleanly', async () => {
+    it('rolls back a byte-limited TIFF split and normally keeps all 26 pages together', async () => {
         expectSliceClean(sliceResult);
         // Second-window failure rolls back window 1 and leaves zero published files, broker at 0
         expect(sliceResult.secondWindowFailure).toEqual({
             rejected: true,
+            secondPartReached: true,
             publishedFilesCount: 0,
             brokerActiveAfter: 0,
         });
 
-        // 26-page multi-page TIFF splits deterministically across 25-page window boundary
-        expect(sliceResult.splitTiffOutputs!).toHaveLength(2);
-        expect(sliceResult.splitTiffOutputs![0]).toMatch(/-part-001\.tiff$/u);
-        expect(sliceResult.splitTiffOutputs![1]).toMatch(/-part-002\.tiff$/u);
-        expect(decodeTiff(new Uint8Array(await readFile(sliceResult.splitTiffOutputs![0]!)))).toHaveLength(25);
-        expect(decodeTiff(new Uint8Array(await readFile(sliceResult.splitTiffOutputs![1]!)))).toHaveLength(1);
+        // All 26 pages fit in one normal Classic TIFF.
+        expect(sliceResult.splitTiffOutputs!).toHaveLength(1);
+        expect(sliceResult.splitTiffOutputs![0]).toMatch(/book\.tiff$/u);
+        expect(decodeTiff(new Uint8Array(await readFile(sliceResult.splitTiffOutputs![0]!)))).toHaveLength(26);
     });
 });
