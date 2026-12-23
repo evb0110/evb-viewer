@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -21,6 +21,14 @@ const trials = AVAILABLE_OCR_LANGUAGES.filter(({ script }) => script === 'latin'
 );
 
 describe('Latin probe controls', () => {
+    it('describes the native production probe, not a dictionary-free model comparison', async () => {
+        const guide = await readFile('scripts/fixtures/ocr-language-detection-corpus/README.md', 'utf8');
+        const publicControls = guide.split('## Optional private book check')[0]!;
+        expect(publicControls).not.toMatch(/dictionaries off|without dictionaries/iu);
+        expect(publicControls).toMatch(/native.*balanced/isu);
+        expect(publicControls).toMatch(/model dictionaries (?:active|enabled)/iu);
+    });
+
     it('rejects confident identifications from truncated or unrelated readings', () => {
         const recovered = (recognizedText: string) => scoreLatinProbes(trials.map((row) => ({ ...row, recognizedText })));
         expect(recovered(foldOcrLanguageText(reference)).size).toBe(26);
