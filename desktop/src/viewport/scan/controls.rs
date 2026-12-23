@@ -711,6 +711,40 @@ enum AutoValueState {
 type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type AlignmentCallback = Arc<dyn Fn(Alignment, &mut Window, &mut App)>;
 
+/// Shared row layout for short label + control pairs (Rotation, linked Margins):
+/// places label and control side by side when there is room, and stacks the label
+/// above the control when `stacked` is true (Stable `.scan-cleanup-row` / `< 19rem`).
+pub(super) fn setting_row(
+    stacked: bool,
+    label: AnyElement,
+    control: AnyElement,
+    scale: f32,
+) -> AnyElement {
+    let s = |v: f32| px(v * scale);
+    if stacked {
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_MD))
+            .child(label)
+            .child(control)
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .min_w_0()
+            .gap(s(tokens::SPACE_3XL))
+            .child(div().flex_1().min_w_0().child(label))
+            .child(control)
+            .into_any_element()
+    }
+}
+
 /// Renders Stable's `ScanCleanupSettingLabel`:
 /// `[label] [reserved 6px dot slot] [flex-1] [optional mixed] [reserved 20px reset IconButton slot]`
 /// so toggling an override dot or reset button never shifts layout.
@@ -737,7 +771,7 @@ fn setting_label(
         .child(
             div()
                 .min_w_0()
-                .whitespace_normal()
+                .truncate()
                 .text_size(s(if as_heading {
                     tokens::TEXT_SIZE_BODY_SM
                 } else {
@@ -2450,9 +2484,8 @@ impl Viewer {
             .map_or(&[][..], |records| records.pages.as_slice());
         let blank_page_count = pages.iter().filter(|page| page.blank()).count();
 
-        let preview_output_mode = self
-            .scan_current_preview(cx)
-            .and_then(|shown| shown.outputs.first().map(|o| o.mode));
+        let preview_output_mode =
+            self.scan_preview_output_mode(options, &options.page(self.scan.page), cx);
 
         let stacked_rows = self.scan_narrow() || self.scan.settings_width < 304.0;
         let has_doc_overrides = *options != Options::default();
@@ -2619,24 +2652,22 @@ impl Viewer {
             });
         });
 
-        let doc_rotation_row = div()
-            .flex()
-            .items_center()
-            .w_full()
-            .min_w_0()
-            .gap(s(tokens::SPACE_3XL))
-            .child(
-                div()
-                    .w(relative(0.39))
-                    .max_w(s(128.0))
-                    .min_w_0()
-                    .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .truncate()
-                    .child(t("scanCleanup.settings.rotation")),
-            )
-            .child(div().flex_1().min_w(s(164.0)).child(doc_rotation_control));
+        let doc_rotation_row = setting_row(
+            stacked_rows,
+            div()
+                .text_size(s(tokens::TEXT_SIZE_SECONDARY))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .truncate()
+                .child(t("scanCleanup.settings.rotation"))
+                .into_any_element(),
+            div()
+                .when(stacked_rows, |el| el.w_full())
+                .when(!stacked_rows, |el| el.flex_none().min_w(s(164.0)))
+                .child(doc_rotation_control)
+                .into_any_element(),
+            scale,
+        );
 
         let layout_section = div()
             .flex()
@@ -2774,94 +2805,58 @@ impl Viewer {
                 }),
             );
 
-        let doc_margins_block: AnyElement = if margins_linked && !stacked_rows {
+        let doc_margins_block: AnyElement = if margins_linked {
+            let input_field = number_field(
+                &handles.doc_margin_linked,
+                "scan-doc-margin-all",
+                t("scanCleanup.margins.all"),
+                dec_label.clone(),
+                inc_label.clone(),
+                cx,
+            )
+            .unit_suffix(unit_mm);
+            let control = if stacked_rows {
+                div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(div().flex_1().min_w_0().child(input_field))
+                    .child(doc_margins_link_btn)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(input_field.width(s(116.0)))
+                    .child(doc_margins_link_btn)
+                    .into_any_element()
+            };
             div()
                 .id("scan-doc-margins-group")
-                .flex()
-                .items_center()
-                .justify_between()
                 .w_full()
                 .min_w_0()
-                .gap(s(tokens::SPACE_3XL))
                 .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
                     if viewer.scan.margin_boundary_visible != *entered {
                         viewer.scan.margin_boundary_visible = *entered;
                         cx.notify();
                     }
                 }))
-                .child(
+                .child(setting_row(
+                    stacked_rows,
                     div()
-                        .min_w_0()
                         .text_size(s(tokens::TEXT_SIZE_SECONDARY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .truncate()
-                        .child(t("scanCleanup.margins.title")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            number_field(
-                                &handles.doc_margin_linked,
-                                "scan-doc-margin-all",
-                                t("scanCleanup.margins.all"),
-                                dec_label.clone(),
-                                inc_label.clone(),
-                                cx,
-                            )
-                            .unit_suffix(unit_mm.clone())
-                            .width(s(116.0)),
-                        )
-                        .child(doc_margins_link_btn),
-                )
-                .into_any_element()
-        } else if margins_linked {
-            div()
-                .id("scan-doc-margins-group")
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_MD))
-                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
-                    if viewer.scan.margin_boundary_visible != *entered {
-                        viewer.scan.margin_boundary_visible = *entered;
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    div()
-                        .text_size(s(tokens::TEXT_SIZE_SECONDARY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(t("scanCleanup.margins.title")),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .w_full()
-                        .min_w_0()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                number_field(
-                                    &handles.doc_margin_linked,
-                                    "scan-doc-margin-all",
-                                    t("scanCleanup.margins.all"),
-                                    dec_label.clone(),
-                                    inc_label.clone(),
-                                    cx,
-                                )
-                                .unit_suffix(unit_mm),
-                            ),
-                        )
-                        .child(doc_margins_link_btn),
-                )
+                        .child(t("scanCleanup.margins.title"))
+                        .into_any_element(),
+                    control,
+                    scale,
+                ))
                 .into_any_element()
         } else {
             let make_side_cell = |entity: &Entity<NumberField>, id: &'static str, side: Side| {
@@ -3250,7 +3245,7 @@ impl Viewer {
                                 .text_size(s(tokens::TEXT_SIZE_CAPTION))
                                 .text_color(theme.dimmed)
                                 .child(t("scanCleanup.advanced.bwThreshold.lessInk"))
-                                .child(div().font(font(tokens::FONT_MONO[0])).child("0"))
+                                .child(div().w(px(1.0)).h(s(tokens::SPACE_LG)).bg(theme.border))
                                 .child(t("scanCleanup.advanced.bwThreshold.moreInk")),
                         )
                         .when_some(bw_note, |el, note| {
@@ -3722,20 +3717,16 @@ impl Viewer {
                 });
             }
         });
-        let page_rotation_row = div()
-            .flex()
-            .items_center()
-            .w_full()
-            .min_w_0()
-            .gap(s(tokens::SPACE_3XL))
-            .child(
-                div()
-                    .min_w_0()
-                    .w(relative(0.39))
-                    .max_w(s(128.0))
-                    .child(page_rotation_label),
-            )
-            .child(div().flex_1().min_w(s(164.0)).child(page_rotation_seg));
+        let page_rotation_row = setting_row(
+            stacked_rows,
+            page_rotation_label,
+            div()
+                .when(stacked_rows, |el| el.w_full())
+                .when(!stacked_rows, |el| el.flex_none().min_w(s(164.0)))
+                .child(page_rotation_seg)
+                .into_any_element(),
+            scale,
+        );
 
         let mut layout_section = div()
             .flex()
@@ -3876,80 +3867,52 @@ impl Viewer {
                 }),
             );
 
-        let page_margins_block: AnyElement = if margins_linked && !stacked_rows {
+        let page_margins_block: AnyElement = if margins_linked {
+            let input_field = number_field(
+                &handles.page_margin_linked,
+                "scan-page-margin-all",
+                t("scanCleanup.margins.all"),
+                dec_label.clone(),
+                inc_label.clone(),
+                cx,
+            )
+            .unit_suffix(unit_mm);
+            let control = if stacked_rows {
+                div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(div().flex_1().min_w_0().child(input_field))
+                    .child(page_margins_link_btn)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(s(tokens::SPACE_SM))
+                    .child(input_field.width(s(116.0)))
+                    .child(page_margins_link_btn)
+                    .into_any_element()
+            };
             div()
                 .id("scan-page-margins-group")
-                .flex()
-                .items_center()
-                .justify_between()
                 .w_full()
                 .min_w_0()
-                .gap(s(tokens::SPACE_3XL))
                 .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
                     if viewer.scan.margin_boundary_visible != *entered {
                         viewer.scan.margin_boundary_visible = *entered;
                         cx.notify();
                     }
                 }))
-                .child(div().flex_1().min_w_0().child(page_margins_label))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            number_field(
-                                &handles.page_margin_linked,
-                                "scan-page-margin-all",
-                                t("scanCleanup.margins.all"),
-                                dec_label.clone(),
-                                inc_label.clone(),
-                                cx,
-                            )
-                            .unit_suffix(unit_mm.clone())
-                            .width(s(116.0)),
-                        )
-                        .child(page_margins_link_btn),
-                )
-                .into_any_element()
-        } else if margins_linked {
-            div()
-                .id("scan-page-margins-group")
-                .flex()
-                .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(s(tokens::SPACE_MD))
-                .on_hover(cx.listener(|viewer, entered: &bool, _, cx| {
-                    if viewer.scan.margin_boundary_visible != *entered {
-                        viewer.scan.margin_boundary_visible = *entered;
-                        cx.notify();
-                    }
-                }))
-                .child(page_margins_label)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .w_full()
-                        .min_w_0()
-                        .gap(s(tokens::SPACE_SM))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                number_field(
-                                    &handles.page_margin_linked,
-                                    "scan-page-margin-all",
-                                    t("scanCleanup.margins.all"),
-                                    dec_label.clone(),
-                                    inc_label.clone(),
-                                    cx,
-                                )
-                                .unit_suffix(unit_mm),
-                            ),
-                        )
-                        .child(page_margins_link_btn),
-                )
+                .child(setting_row(
+                    stacked_rows,
+                    page_margins_label,
+                    control,
+                    scale,
+                ))
                 .into_any_element()
         } else {
             let make_side_cell = |entity: &Entity<NumberField>, id: &'static str, side: Side| {

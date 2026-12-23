@@ -5181,7 +5181,7 @@ impl Viewer {
         if let Some(combine) = self.combine_toast(tab_id, viewer, cx) {
             items.push(combine);
         }
-        if let Some(scan) = self.scan_toast(tab_id, cx) {
+        if let Some(scan) = self.scan_toast(tab_id, viewer, cx) {
             items.push(scan);
         }
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
