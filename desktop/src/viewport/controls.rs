@@ -1573,6 +1573,12 @@ impl Viewer {
         }
     }
 
+    /// An explicit scale choice owns the view until a fresh wheel contact.
+    fn command_zoom(&mut self, zoom: Zoom, centre: (f64, f64)) {
+        self.wheel.fence();
+        self.zoom_to(zoom, centre);
+    }
+
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
     pub(super) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
@@ -1641,7 +1647,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let centre = self.centre();
-        self.zoom_to(
+        self.command_zoom(
             Zoom::Manual(crate::layout::clamp_manual_zoom(scale)),
             centre,
         );
@@ -1665,7 +1671,7 @@ impl Viewer {
         if let Some(percent) = parsed {
             let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
             let centre = self.centre();
-            self.zoom_to(Zoom::Manual(clamped), centre);
+            self.command_zoom(Zoom::Manual(clamped), centre);
             self.close_zoom_popover(FocusReturn::Page, window, cx);
         } else {
             let current = self.zoom_percent().to_string();
@@ -2171,14 +2177,14 @@ impl Viewer {
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
-                self.zoom_to(
+                self.command_zoom(
                     super::Zoom::Manual(step_zoom(self.scale(self.viewport), delta)),
                     centre,
                 );
             }
-            Reader(ActualSize) => self.zoom_to(super::Zoom::Manual(1.0), centre),
-            Reader(FitWidth) => self.zoom_to(super::Zoom::FitWidth, centre),
-            Reader(FitHeight) => self.zoom_to(super::Zoom::FitHeight, centre),
+            Reader(ActualSize) => self.command_zoom(super::Zoom::Manual(1.0), centre),
+            Reader(FitWidth) => self.command_zoom(super::Zoom::FitWidth, centre),
+            Reader(FitHeight) => self.command_zoom(super::Zoom::FitHeight, centre),
             RotateLeft => self.rotate(3),
             RotateRight => self.rotate(1),
             Reader(QuickNote) => self.arm(super::editor::Tool::Note, cx),
