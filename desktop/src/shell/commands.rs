@@ -28,6 +28,7 @@ actions!(
         About,
         Acknowledgements,
         TaskManager,
+        ShowLog,
         Hide,
         HideOthers,
         ShowAll,

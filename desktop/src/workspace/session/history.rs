@@ -117,13 +117,23 @@ impl History {
                                     publish(&recent);
                                     Update::Error("errors.recent.notFoundDescription", Some(path))
                                 }
-                                Err(_) => Update::Error("errors.recent.remove", Some(path)),
+                                Err(error) => {
+                                    stderr_line!(
+                                        "Cannot remove missing recent file {}: {error}",
+                                        path.display()
+                                    );
+                                    Update::Error("errors.recent.remove", Some(path))
+                                }
                             };
                             let _ = updates.unbounded_send(action);
                             continue;
                         }
                         Request::Remove(path) => {
-                            if recent.remove(&path).is_err() {
+                            if let Err(error) = recent.remove(&path) {
+                                stderr_line!(
+                                    "Cannot remove recent file {}: {error}",
+                                    path.display()
+                                );
                                 let _ = updates.unbounded_send(Update::Error(
                                     "errors.recent.remove",
                                     Some(path),

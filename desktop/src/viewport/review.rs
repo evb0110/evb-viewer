@@ -71,10 +71,11 @@ pub(super) enum CopyMode {
     Formatted,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct ReviewToast {
     seq: u64,
     key: &'static str,
+    detail: Option<String>,
     error: bool,
 }
 
@@ -508,28 +509,21 @@ impl Viewer {
         viewer: &Entity<Viewer>,
         cx: &App,
     ) -> Option<ui::ToastItem> {
-        let toast = self.review.toast?;
+        let toast = self.review.toast.as_ref()?;
         let title = text(cx, toast.key);
         let seq = toast.seq;
         let dismiss_viewer = viewer.downgrade();
         let expire_viewer = viewer.downgrade();
-        let mut item = ui::ToastItem::new(
-            format!("review-toast-{tab_id}-{seq}"),
-            if toast.error {
-                ui::ToastTone::Error
-            } else {
-                ui::ToastTone::Success
-            },
-            title.clone(),
-        )
-        .lifetime(if toast.error {
-            ui::ToastLifetime::Failure
+        let id = format!("review-toast-{tab_id}-{seq}");
+        let item = if toast.error {
+            ui::ToastItem::error(id, title, Option::<String>::None, toast.detail.clone())
         } else {
-            ui::ToastLifetime::Default
-        })
+            ui::ToastItem::new(id, ui::ToastTone::Success, title)
+                .lifetime(ui::ToastLifetime::Default)
+        }
         .on_dismiss(move |_, cx| {
             let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                if viewer.review.toast.is_some_and(|t| t.seq == seq) {
+                if viewer.review.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     viewer.review.toast = None;
                     cx.notify();
                 }
@@ -537,23 +531,30 @@ impl Viewer {
         })
         .on_expire(move |cx| {
             let _ = expire_viewer.update(cx, |viewer, cx| {
-                if viewer.review.toast.is_some_and(|t| t.seq == seq) {
+                if viewer.review.toast.as_ref().is_some_and(|t| t.seq == seq) {
                     viewer.review.toast = None;
                     cx.notify();
                 }
             });
         });
-        if toast.error {
-            item = item.copy_text(title);
-        }
         Some(item)
     }
 
     fn push_review_toast(&mut self, key: &'static str, error: bool) {
+        self.push_review_toast_with_detail(key, error, None);
+    }
+
+    fn push_review_toast_with_detail(
+        &mut self,
+        key: &'static str,
+        error: bool,
+        detail: Option<String>,
+    ) {
         self.review.toast_seq = self.review.toast_seq.wrapping_add(1).max(1);
         self.review.toast = Some(ReviewToast {
             seq: self.review.toast_seq,
             key,
+            detail,
             error,
         });
     }
@@ -579,7 +580,7 @@ impl Viewer {
                 menu.update(cx, |menu, cx| menu.close(window, cx));
             }
             let width = self.review.width;
-            let toast = self.review.toast;
+            let toast = self.review.toast.take();
             let toast_seq = self.review.toast_seq;
             self.review = Review {
                 width,
@@ -1117,7 +1118,10 @@ impl Viewer {
                 self.review.applied = Some(page);
                 self.push_review_toast("textReview.applied", false);
             }
-            Err(_) => self.push_review_toast("textReview.failed", true),
+            Err(reason) => {
+                crate::app_log::error(&format!("text review apply failed: {reason}"));
+                self.push_review_toast_with_detail("textReview.failed", true, Some(reason));
+            }
         }
         cx.notify();
     }
@@ -3007,7 +3011,11 @@ pub(super) mod tests {
             assert_eq!(applied.title.as_ref(), text(cx, "textReview.applied"));
 
             view.update(cx, |viewer, cx| {
-                viewer.push_review_toast("textReview.failed", true);
+                viewer.push_review_toast_with_detail(
+                    "textReview.failed",
+                    true,
+                    Some("engine write failed".into()),
+                );
                 cx.notify();
             });
             let toasts = view.read(cx).collect_toasts("tab-1", &view, cx);
@@ -3018,6 +3026,7 @@ pub(super) mod tests {
             assert_eq!(failed.tone, ToastTone::Error);
             assert_eq!(failed.lifetime, ToastLifetime::Failure);
             assert_eq!(failed.title.as_ref(), text(cx, "textReview.failed"));
+            assert_eq!(failed.details.as_deref(), Some("engine write failed"));
             assert!(failed.copy_text.is_some());
         });
 
@@ -3226,8 +3235,13 @@ pub(super) mod tests {
         view.read_with(cx, |viewer, cx| {
             assert!(!viewer.review.applying);
             assert!(!field.read(cx).is_read_only());
-            let toast = viewer.review.toast.expect("expected failure toast");
+            let toast = viewer
+                .review
+                .toast
+                .as_ref()
+                .expect("expected failure toast");
             assert_eq!((toast.key, toast.error), ("textReview.failed", true));
+            assert_eq!(toast.detail.as_deref(), Some("engine"));
             let emitted = viewer.collect_toasts("tab-1", &view, cx);
             assert!(
                 emitted.iter().any(|t| t.tone == ToastTone::Error
@@ -3258,7 +3272,11 @@ pub(super) mod tests {
         view.read_with(cx, |viewer, cx| {
             assert!(!viewer.review.applying);
             assert!(!field.read(cx).is_read_only());
-            let toast = viewer.review.toast.expect("expected applied toast");
+            let toast = viewer
+                .review
+                .toast
+                .as_ref()
+                .expect("expected applied toast");
             assert_eq!((toast.key, toast.error), ("textReview.applied", false));
             let emitted = viewer.collect_toasts("tab-1", &view, cx);
             assert!(emitted.iter().any(|t| t.tone == ToastTone::Success

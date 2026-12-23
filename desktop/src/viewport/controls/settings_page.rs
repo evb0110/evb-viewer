@@ -1798,12 +1798,26 @@ impl Viewer {
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(status_color)
                 .whitespace_normal();
+            let mut status_detail = None;
             if let Some(status) = panel_status {
                 status_row = status_row
                     .aria_label(status.text.clone())
                     .child(status.text);
+                status_detail = status.detail;
             }
             update_rows.push(status_row.into_any_element());
+            if let Some(detail) = status_detail {
+                update_rows.push(
+                    div()
+                        .id("settings-updates-detail")
+                        .font_family(crate::ui::mono_font(cx))
+                        .text_size(px(tokens::FONT_SIZE_XS * scale))
+                        .text_color(theme.muted)
+                        .whitespace_normal()
+                        .child(detail)
+                        .into_any_element(),
+                );
+            }
 
             let palette = if active.dark {
                 tokens::DARK

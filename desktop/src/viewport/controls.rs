@@ -223,7 +223,7 @@ pub(super) struct Controls {
     /// Where the next application menu opens when not under the toolbar's Menu button.
     app_menu_at: Option<ui::MenuAnchor>,
     picker: bool,
-    error: Option<(&'static str, Option<PathBuf>)>,
+    error: Option<(&'static str, Option<PathBuf>, Option<String>)>,
     /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
     copy_notice: Option<String>,
     /// In-flight background portioned Copy task for multi-page PDF selections.
@@ -629,7 +629,20 @@ impl Viewer {
         path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        self.controls.error = Some((key, path));
+        self.open_error_with_reason(key, path, None, cx);
+    }
+
+    pub(crate) fn open_error_with_reason(
+        &mut self,
+        key: &'static str,
+        path: Option<PathBuf>,
+        reason: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) = &reason {
+            crate::app_log::error(&format!("viewer error ({key}): {reason}"));
+        }
+        self.controls.error = Some((key, path, reason));
         self.record(json!({"event":"open-failed","error":key}));
         cx.notify();
     }
@@ -2252,7 +2265,7 @@ impl Viewer {
                             == Some(&path)
                     });
                 if !copied {
-                    self.controls.error = Some(("assistant.copyFailed", None));
+                    self.controls.error = Some(("assistant.copyFailed", None, None));
                 }
             }
             Reader(NavigateBack) => self.navigate(crate::workspace::navigation::Step::Back, cx),

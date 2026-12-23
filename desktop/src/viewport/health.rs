@@ -438,6 +438,10 @@ impl Viewer {
         line["detail"] = json!(detail);
         self.record(line);
         if self.health.recovered {
+            crate::app_log::error(&format!(
+                "page {} render failed ({reason}): {detail}",
+                self.page
+            ));
             self.health.problem = Some(Problem {
                 page: self.page,
                 reason,

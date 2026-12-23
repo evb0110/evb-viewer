@@ -345,7 +345,14 @@ impl Viewer {
                 _ => "errors.pageOps.extract",
             }),
         };
+        let detail = format!("[{}] {}", error.code, error.message);
+        if !matches!(error.code.as_str(), "busy" | "stale") {
+            crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
+        }
         match key {
+            Some(key) if !matches!(error.code.as_str(), "busy" | "stale") => {
+                self.editor.feedback_key_with_detail(key, detail)
+            }
             Some(key) => self.editor.feedback_key(key),
             None => self.editor.feedback(error.message.clone()),
         }
@@ -1011,7 +1018,14 @@ mod tests {
                 viewer.set_opening_page(Some(4), cx);
                 assert_eq!(viewer.rail_opening_page(), Some(5));
 
-                viewer.dispatch_on(reset_action, Origin::Menu, reset_target, reset_pages, window, cx);
+                viewer.dispatch_on(
+                    reset_action,
+                    Origin::Menu,
+                    reset_target,
+                    reset_pages,
+                    window,
+                    cx,
+                );
                 assert_eq!(
                     viewer.rail_opening_page(),
                     Some(5),

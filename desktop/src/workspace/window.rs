@@ -303,6 +303,7 @@ pub(super) struct MenuSnapshot {
 pub(super) struct WindowNotice {
     pub id: u64,
     pub text: String,
+    pub detail: Option<String>,
     pub persistent: bool,
     /// If set, dismissing this notice forgets the persisted kept-original notice for this PDF (ED-24).
     pub kept_original_for: Option<PathBuf>,
@@ -589,6 +590,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::app_log::log_graphics_adapter(window);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
@@ -1535,6 +1537,28 @@ impl WorkspaceWindow {
         self.push_notices(notices, false, cx);
     }
 
+    pub(super) fn add_error_notice(
+        &mut self,
+        text: String,
+        detail: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.notices.iter().any(|existing| existing.text == text) {
+            let id = self.next_notice_id;
+            self.next_notice_id += 1;
+            let notice = WindowNotice {
+                id,
+                text,
+                detail,
+                persistent: false,
+                kept_original_for: None,
+            };
+            self.push_window_notice_toast(&notice, cx);
+            self.notices.push(notice);
+        }
+        cx.notify();
+    }
+
     pub(super) fn add_persistent_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
         self.push_notices(notices, true, cx);
     }
@@ -1547,6 +1571,7 @@ impl WorkspaceWindow {
                 let notice = WindowNotice {
                     id,
                     text,
+                    detail: None,
                     persistent,
                     kept_original_for: None,
                 };
@@ -1595,6 +1620,7 @@ impl WorkspaceWindow {
             let notice = WindowNotice {
                 id,
                 text,
+                detail: None,
                 persistent: true,
                 kept_original_for: Some(original),
             };
@@ -1610,29 +1636,30 @@ impl WorkspaceWindow {
         let notice_id = notice.id;
         let weak = cx.weak_entity();
         let expire_weak = weak.clone();
-        let tone = if notice.kept_original_for.is_some() || notice.persistent {
-            ui::ToastTone::Warning
+        let is_warning = notice.kept_original_for.is_some() || notice.persistent;
+        let item = if is_warning {
+            ui::ToastItem::new(toast_id, ui::ToastTone::Warning, notice.text.clone())
+                .lifetime(ui::ToastLifetime::Persistent)
         } else {
-            ui::ToastTone::Error
-        };
-        let lifetime = if notice.persistent || notice.kept_original_for.is_some() {
-            ui::ToastLifetime::Persistent
-        } else {
-            ui::ToastLifetime::Failure
-        };
-        let item = ui::ToastItem::new(toast_id, tone, notice.text.clone())
-            .lifetime(lifetime)
-            .on_dismiss(move |_, cx| {
-                let _ = weak.update(cx, |workspace, cx| {
-                    workspace.dismiss_notice_by_id(notice_id, cx);
-                });
-            })
-            .on_expire(move |cx| {
-                let _ = expire_weak.update(cx, |workspace, cx| {
-                    workspace.notices.retain(|entry| entry.id != notice_id);
-                    cx.notify();
-                });
+            ui::ToastItem::error(
+                toast_id,
+                notice.text.clone(),
+                Option::<String>::None,
+                notice.detail.clone(),
+            )
+            .lifetime(ui::ToastLifetime::Failure)
+        }
+        .on_dismiss(move |_, cx| {
+            let _ = weak.update(cx, |workspace, cx| {
+                workspace.dismiss_notice_by_id(notice_id, cx);
             });
+        })
+        .on_expire(move |cx| {
+            let _ = expire_weak.update(cx, |workspace, cx| {
+                workspace.notices.retain(|entry| entry.id != notice_id);
+                cx.notify();
+            });
+        });
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -1822,6 +1849,7 @@ impl WorkspaceWindow {
         Some((tab.clone(), self.tabs.get(tab)?.clone()))
     }
 
+    #[allow(dead_code)]
     pub fn open_error(
         &mut self,
         key: &'static str,
@@ -1829,19 +1857,38 @@ impl WorkspaceWindow {
         pane: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        self.open_error_with_reason(key, path, None, pane, cx);
+    }
+
+    pub fn open_error_with_reason(
+        &mut self,
+        key: &'static str,
+        path: Option<PathBuf>,
+        reason: Option<String>,
+        pane: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         match path {
             Some(path) if !key.starts_with("errors.recent.") => {
-                self.report_open_failure(key, path, cx);
+                self.report_open_failure(key, path, reason, cx);
             }
             path => {
                 if let Some((_, viewer)) = self.pane_viewer(pane) {
-                    viewer.update(cx, |viewer, cx| viewer.open_error(key, path, cx));
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.open_error_with_reason(key, path, reason, cx)
+                    });
                 }
             }
         }
     }
 
-    fn report_open_failure(&self, key: &'static str, path: PathBuf, cx: &mut Context<Self>) {
+    fn report_open_failure(
+        &self,
+        key: &'static str,
+        path: PathBuf,
+        technical: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
         let reason = strings.text(if key == "errors.file.open" {
@@ -1860,16 +1907,16 @@ impl WorkspaceWindow {
         } else {
             format!("{name}: {reason}")
         };
-        let details = path.display().to_string();
-        let copy = format!("{title}\n{description}\n{details}");
-        let mut item = ui::ToastItem::new(
+        let details = match technical.filter(|detail| !detail.trim().is_empty()) {
+            Some(detail) => format!("{}\n{detail}", path.display()),
+            None => path.display().to_string(),
+        };
+        let mut item = ui::ToastItem::error(
             open_failure_id(&path),
-            ui::ToastTone::Error,
             title.to_owned(),
+            Some(description),
+            Some(details),
         )
-        .description(description)
-        .details(details)
-        .copy_text(copy)
         .lifetime(ui::ToastLifetime::QueuedFailure);
         if path.is_absolute() {
             let workspace = cx.weak_entity();
@@ -2132,7 +2179,7 @@ impl WorkspaceWindow {
                 self.reconcile_tab_lifecycle(cx);
             }
             TabEvent::FileOpenFailed { key, path } => {
-                self.report_open_failure(key, path.clone(), cx);
+                self.report_open_failure(key, path.clone(), None, cx);
                 if !self.restoring.contains(tab)
                     && !self.moving(tab)
                     && self.tabs.get(tab).is_some_and(|viewer| {
@@ -2403,7 +2450,7 @@ impl WorkspaceWindow {
                     .strings
                     .text("errors.file.open")
                     .to_owned();
-                self.add_notices(vec![format!("{message} ({error})")], cx);
+                self.add_error_notice(message, Some(error.to_string()), cx);
                 return;
             }
         };

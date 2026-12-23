@@ -26,8 +26,14 @@ impl SharedDocument {
             return Err("errors.ocr.disabled");
         }
         let edits = self.edits.as_ref().ok_or("errors.ocr.noDocument")?;
-        let basis = edits.ocr_basis().map_err(|_| "errors.ocr.noDocument")?;
-        let supervisor = jobs::app().map_err(|_| "errors.ocr.start")?;
+        let basis = edits.ocr_basis().map_err(|error| {
+            crate::app_log::error(&format!("cannot start OCR (document basis): {error}"));
+            "errors.ocr.noDocument"
+        })?;
+        let supervisor = jobs::app().map_err(|error| {
+            crate::app_log::error(&format!("cannot start OCR (job supervisor): {error}"));
+            "errors.ocr.start"
+        })?;
         let models = ocr_session::models(cx);
         let request = Request {
             input: basis.input.clone(),
@@ -210,7 +216,15 @@ impl SharedDocument {
             Outcome::Applied { .. } => "applied".to_owned(),
             Outcome::NothingToDo { .. } => "nothing-to-do".to_owned(),
             Outcome::Changed => "changed".to_owned(),
-            Outcome::Failed { code, .. } => format!("failed:{code}"),
+            Outcome::Failed { code, outline } => {
+                let detail = if outline.errors.is_empty() {
+                    code.clone()
+                } else {
+                    format!("{code}: {}", outline.errors.join("; "))
+                };
+                crate::app_log::error(&format!("OCR failed: {detail}"));
+                format!("failed:{code}")
+            }
         };
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
         self.ocr.unseen = true;
