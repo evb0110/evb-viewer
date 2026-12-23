@@ -170,6 +170,7 @@ pub(in crate::viewport) struct OcrDialog {
     /// Whether the user has started keyboard navigation on the current page.
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
+    reveal_language: std::cell::Cell<bool>,
     _changes: Vec<Subscription>,
 }
 
@@ -299,6 +300,7 @@ impl Viewer {
                 announce_result: false,
                 refusal: None,
                 keyboard_nav: false,
+                reveal_language: Default::default(),
                 _changes: changes,
             })),
             window,
@@ -865,9 +867,9 @@ impl Viewer {
                 } else {
                     (state.selected + 1) % len
                 };
-                state.scroll.scroll_to_item(state.selected);
                 if let Panel::Ocr(ocr) = &mut state.panel {
                     ocr.keyboard_nav = true;
+                    ocr.reveal_language.set(page == Page::Languages);
                 }
                 window.focus(&state.focus, cx);
                 cx.notify();
@@ -1851,9 +1853,12 @@ impl Viewer {
 
                     // Bounded scrollable available list with real Checkboxes and muted codes.
                     let mut available = ui::focus_ring_scroll_y("ocr-language-available", scale)
+                        .track_scroll(&dialog.scroll)
                         .debug_selector(|| "ocr-language-available".into())
                         .max_h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
                         .when(at_limit, |el| el.pt(ui::focus_ring_bleed(scale)));
+                    let reveal = ocr.reveal_language.replace(false);
+                    let mut child_index = 0;
                     let mut any = false;
                     let subtle_hover = rgba(palette.chrome_subtle_hover);
                     for (group, heading_key) in [
@@ -1867,6 +1872,7 @@ impl Viewer {
                         }
                         any = true;
                         if !at_limit {
+                            child_index += 1;
                             available = available.child(
                                 div()
                                     .pt(pad(tokens::SPACE_9XL))
@@ -1883,6 +1889,10 @@ impl Viewer {
                             let code = item.code;
                             let toggle_act = Act::Toggle(code);
                             let row_selected = !item.disabled && active_target == Some(toggle_act);
+                            if reveal && row_selected {
+                                dialog.scroll.scroll_to_item(child_index);
+                            }
+                            child_index += 1;
                             let entity = cx.entity();
                             let state_badge =
                                 matches!(item.display, Display::Error | Display::Downloading).then(
@@ -2630,6 +2640,49 @@ mod tests {
             cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
             Segmentation::SparseText,
             "untouched linked view must retain the confirmed layout choice"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_keyboard_scrolls_an_available_language_into_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-keyboard-reveal", cx);
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let targets = cx.read(|cx| view.read(cx).ocr_targets(cx));
+        let (last, code) = targets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| match a {
+                Act::Toggle(code) => Some((i, *code)),
+                _ => None,
+            })
+            .next_back()
+            .expect("available languages loaded");
+        press("tab", cx);
+        for _ in 0..last {
+            press("down", cx);
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer.ocr_targets(cx)[viewer.controls.dialog.as_ref().unwrap().selected],
+                Act::Toggle(code)
+            );
+        });
+        let clip = cx.debug_bounds("ocr-language-available").unwrap();
+        let row = cx
+            .debug_bounds(format!("ocr-avail-row-{code}").leak())
+            .expect("the selected row should be visible");
+        assert!(
+            row.top() >= clip.top() && row.bottom() <= clip.bottom(),
+            "keyboard left {code} outside list: {row:?} vs {clip:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
