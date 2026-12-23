@@ -1785,6 +1785,12 @@ impl Viewer {
         let Some((start_x, start_width)) = sidebar.dragging else {
             return;
         };
+        // A release outside the window reaches no element, so the first move without the button
+        // ends the drag.
+        if !event.dragging() {
+            self.finish_sidebar_drag(cx);
+            return;
+        }
         let scale = cx.global::<Settings>().active.scale().max(0.5);
         let delta = f32::from(event.position.x - start_x) / scale;
         let max_logical = if pane_width >= SIDEBAR_DOCK_THRESHOLD {
@@ -4505,6 +4511,22 @@ pub(super) mod tests {
                 viewer.finish_sidebar_drag(cx);
                 assert_eq!(cx.global::<Settings>().active.sidebar_width, 360.0);
                 assert!(viewer.tab.sidebar.as_ref().unwrap().live_width.is_none());
+
+                // A release outside the window is only seen as a move without the button: it ends
+                // the drag at the last width instead of following the pointer.
+                let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                sidebar.dragging = Some((px(360.0), 360.0));
+                sidebar.live_width = Some(400.0);
+                viewer.move_sidebar_drag(
+                    &MouseMoveEvent {
+                        position: gpui::point(px(300.0), px(120.0)),
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    },
+                    cx,
+                );
+                assert!(!viewer.sidebar_dragging());
+                assert_eq!(cx.global::<Settings>().active.sidebar_width, 400.0);
 
                 // Oversized drag clamps to SIDEBAR_WIDTH_MAX (520).
                 let sidebar = viewer.tab.sidebar.as_mut().unwrap();
