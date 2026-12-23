@@ -342,7 +342,7 @@ impl Review {
     }
 
     /// Clears in-memory undo/redo history while keeping the current choices.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn forget_history(&mut self) {
         self.undo.clear();
         self.redo.clear();

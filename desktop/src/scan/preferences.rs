@@ -4,15 +4,12 @@
 //! omitted on the next write. A file that cannot be read is moved aside as `<file>.<ms>.corrupt`
 //! and the defaults are used, as at BASE.
 use super::settings::{
-    Alignment, Binarization, Despeckle, Half, LayoutMode, MARGIN_MAX_MM, Margins, Options,
-    OutputMode, PageLayout, PageOverride, ReadingOrder,
+    Alignment, Binarization, Despeckle, Half, MARGIN_MAX_MM, Margins, Options, PageLayout,
+    PageOverride, ReadingOrder,
 };
 use crate::store::fsio;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = "scan-cleanup-settings.json";
 const SCHEMA: u64 = 2;
@@ -364,16 +361,9 @@ impl GeneralPatch {
 impl Saved {
     /// Records `options`' document-wide preferences for every document. Per-document choices
     /// (page overrides, layout mode, output mode, margins) are never persisted.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn record(&mut self, options: &Options) {
-        self.preferences = Options {
-            layout_mode: LayoutMode::Auto,
-            output_mode: OutputMode::Auto,
-            page_override_defaults: PageOverride::default(),
-            page_overrides: BTreeMap::new(),
-            margins_mm: self.preferences.margins_mm,
-            ..options.clone()
-        };
+        self.apply_patch(&GeneralPatch::diff(&self.preferences, options));
     }
 
     /// Applies only the changed general preference fields in `patch` over the stored preferences.
@@ -432,7 +422,7 @@ pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
 }
 
 /// Reads, records and writes `options`' general preferences in one step.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result<()> {
     static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -462,7 +452,7 @@ pub fn now_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::settings::{PageLayout, Rect, Split};
+    use crate::scan::settings::{LayoutMode, OutputMode, PageLayout, Rect, Split};
 
     fn scratch(name: &str) -> PathBuf {
         let dir =

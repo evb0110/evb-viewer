@@ -231,9 +231,6 @@ pub(super) fn comfort_padding(viewport_height: f64) -> f64 {
         .clamp(COMFORT_PADDING_MIN_PX, COMFORT_PADDING_MAX_PX)
 }
 
-/// Shared current-page reveal policy (`resolveDocumentThumbnailRevealScrollTop`, SB-T6).
-/// Returns `None` when the page already lies within the comfort viewport; centres
-/// distant pages and shifts nearby pages just enough to restore the comfort inset.
 /// Adjusts an anchored row's viewport-relative top offset when a thumbnail rail resizes,
 /// scaling a partially clipped top row and clamping a previously fully visible row.
 pub(super) fn adjust_resize_anchor_top(
@@ -251,6 +248,9 @@ pub(super) fn adjust_resize_anchor_top(
     }
 }
 
+/// Shared current-page reveal policy (`resolveDocumentThumbnailRevealScrollTop`, SB-T6).
+/// Returns `None` when the page already lies within the comfort viewport; centres
+/// distant pages and shifts nearby pages just enough to restore the comfort inset.
 pub(super) fn resolve_reveal_scroll_top(
     scroll_top: f64,
     viewport_height: f64,
