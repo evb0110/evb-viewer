@@ -654,8 +654,16 @@ impl Viewer {
             self.clear_note_bounds();
             return panel.into_any_element();
         };
-        let loading = shared.read(cx).importing_annotations();
-        let show_loading = self.notes_loading.active(loading, cx);
+        let (doc_id, generation, loading) = {
+            let doc = shared.read(cx);
+            (doc.key, doc.generation, doc.importing_annotations())
+        };
+        if loading {
+            self.notes_import.begin((doc_id, generation, true), cx);
+        } else {
+            self.notes_import.set_ready((doc_id, generation, false), ());
+        }
+        let show_loading = self.notes_import.waiting_shown();
         let inventory = shared.read(cx).inventory().filter(|inv| !inv.complete);
         if show_loading {
             let cancel = shared.clone();
@@ -1541,8 +1549,8 @@ mod tests {
             assert!(!tree.contains("notes-loading") && !tree.contains("notes-empty"));
             view.update(cx, |viewer, cx| {
                 viewer
-                    .notes_loading
-                    .force_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
+                    .notes_import
+                    .force_waiting_elapsed_for_test(crate::viewport::LOADING_REVEAL_DELAY);
                 cx.notify();
             });
             window.draw(cx).clear(cx);
@@ -2231,6 +2239,40 @@ mod tests {
                 "deleting the last focused row must move focus to the list filter"
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn comments_panel_controls_stay_stable_across_every_frame_on_page_turn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("comments-every-frame", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let selectors = ["notes-filter-slot"];
+        let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.run_action(
+                        crate::shell::commands::Action::NextPage,
+                        crate::shell::commands::Origin::Toolbar,
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        assert!(
+            frames[0][0] && frames.last().unwrap()[0],
+            "expected Comments filter control present across every frame: {frames:?}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

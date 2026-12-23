@@ -14,7 +14,7 @@ use crate::{
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::{
         self, Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxSize,
-        Disclosure, RadioCard, RadioCardGroup, RadioCardVariant, Select, SelectChanged,
+        Disclosure, Kept, RadioCard, RadioCardGroup, RadioCardVariant, Select, SelectChanged,
         SelectOption, tokens,
     },
 };
@@ -44,6 +44,8 @@ struct TestDjvuHooks {
 
 #[cfg(test)]
 static TEST_DJVU_HOOKS: std::sync::Mutex<Option<TestDjvuHooks>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+static TEST_DJVU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn image_format_options() -> Vec<SelectOption<Format>> {
     vec![
@@ -134,29 +136,13 @@ pub(super) struct OutputDialog {
     /// Fallback page metrics from the currently open DjVu view before async metadata finishes.
     fallback_page_metrics: Option<Vec<PageMetric>>,
     fallback_source_dpi: Option<u32>,
-    djvu_info: Option<DjvuConvertInfo>,
-    djvu_info_loading: bool,
-    djvu_info_error: Option<String>,
-    djvu_info_stop: Option<Stop>,
+    djvu_info: Kept<u64, Result<DjvuConvertInfo, String>>,
     djvu_info_gen: u64,
-    djvu_estimates: Vec<SizeEstimate>,
-    djvu_estimates_loading: bool,
-    djvu_estimates_stop: Option<Stop>,
+    djvu_estimates: Kept<u64, Vec<SizeEstimate>>,
     _range_change: gpui::Subscription,
     _range_focus: gpui::Subscription,
     _range_blur: gpui::Subscription,
     range_touched: bool,
-}
-
-impl Drop for OutputDialog {
-    fn drop(&mut self) {
-        if let Some(stop) = self.djvu_info_stop.take() {
-            stop.stop();
-        }
-        if let Some(stop) = self.djvu_estimates_stop.take() {
-            stop.stop();
-        }
-    }
 }
 
 /// Parses a typed comma list of [`page_range::span`]s:
@@ -426,9 +412,23 @@ impl OutputDialog {
             ))
     }
 
-    fn djvu_source_dpi(&self) -> Option<u32> {
+    fn djvu_info_ok(&self) -> Option<&DjvuConvertInfo> {
+        self.djvu_info.shown().and_then(|res| res.as_ref().ok())
+    }
+
+    fn djvu_info_error(&self) -> Option<&str> {
         self.djvu_info
-            .as_ref()
+            .shown()
+            .and_then(|res| res.as_ref().err())
+            .map(String::as_str)
+    }
+
+    fn djvu_estimates_slice(&self) -> &[SizeEstimate] {
+        self.djvu_estimates.shown().map_or(&[], Vec::as_slice)
+    }
+
+    fn djvu_source_dpi(&self) -> Option<u32> {
+        self.djvu_info_ok()
             .map(|info| info.source_dpi)
             .or(self.fallback_source_dpi)
     }
@@ -438,7 +438,7 @@ impl OutputDialog {
         let selected_slice = selected
             .as_deref()
             .filter(|p| p.len() < self.total as usize);
-        match &self.djvu_info {
+        match self.djvu_info_ok() {
             Some(info) => djvu_convert::estimate_source(
                 info.page_count,
                 info.source_dpi,
@@ -457,8 +457,7 @@ impl OutputDialog {
 
     fn djvu_effective_page_count(&self, cx: &App) -> u32 {
         let total = self
-            .djvu_info
-            .as_ref()
+            .djvu_info_ok()
             .map_or(self.total, |info| info.page_count);
         self.pages(cx)
             .map_or(total, |pages| (pages.len() as u32).max(1))
@@ -637,14 +636,9 @@ impl Viewer {
             file_name,
             fallback_page_metrics,
             fallback_source_dpi,
-            djvu_info: None,
-            djvu_info_loading: is_djvu,
-            djvu_info_error: None,
-            djvu_info_stop: None,
+            djvu_info: Kept::new(),
             djvu_info_gen: 0,
-            djvu_estimates: Vec::new(),
-            djvu_estimates_loading: false,
-            djvu_estimates_stop: None,
+            djvu_estimates: Kept::new(),
             _range_change: range_change,
             _range_focus: range_focus,
             _range_blur: range_blur,
@@ -673,35 +667,32 @@ impl Viewer {
         }
     }
 
+    fn output_dialog_mut(&mut self) -> Option<&mut OutputDialog> {
+        match &mut self.controls.dialog {
+            Some(Dialog {
+                panel: Panel::Output(dialog),
+                ..
+            }) => Some(dialog),
+            _ => None,
+        }
+    }
+
     fn start_djvu_info_load(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog {
-            panel: Panel::Output(dialog),
-            ..
-        }) = &mut self.controls.dialog
-        else {
-            return;
+        let load_gen = {
+            let Some(dialog) = self.output_dialog_mut() else {
+                return;
+            };
+            if !matches!(dialog.target, Target::File(Format::Pdf)) {
+                return;
+            }
+            dialog.djvu_info_gen = dialog.djvu_info_gen.wrapping_add(1);
+            // Reloading DjVu info invalidates estimates calculated for an earlier load.
+            dialog.djvu_estimates.forget();
+            dialog.conversion = Conversion::default();
+            dialog.advanced_open = false;
+            dialog.bookmarks = true;
+            dialog.djvu_info_gen
         };
-        if !matches!(dialog.target, Target::File(Format::Pdf)) {
-            return;
-        }
-        if let Some(stop) = dialog.djvu_info_stop.take() {
-            stop.stop();
-        }
-        if let Some(stop) = dialog.djvu_estimates_stop.take() {
-            stop.stop();
-        }
-        dialog.djvu_info_gen = dialog.djvu_info_gen.wrapping_add(1);
-        let load_gen = dialog.djvu_info_gen;
-        dialog.djvu_info = None;
-        dialog.djvu_info_error = None;
-        dialog.djvu_info_loading = true;
-        dialog.djvu_estimates.clear();
-        dialog.djvu_estimates_loading = false;
-        dialog.conversion = Conversion::default();
-        dialog.advanced_open = false;
-        dialog.bookmarks = true;
-        let stop = Stop::default();
-        dialog.djvu_info_stop = Some(stop.clone());
         cx.notify();
 
         #[cfg(test)]
@@ -710,101 +701,91 @@ impl Viewer {
             .unwrap()
             .as_mut()
             .and_then(|hooks| hooks.info_loader.as_mut().map(|loader| loader()));
-        #[cfg(test)]
-        if let Some(result) = test_result {
-            cx.spawn(async move |viewer, cx| {
-                let _ = viewer.update(cx, |viewer, cx| {
-                    viewer.finish_djvu_info_load(load_gen, result, cx);
-                });
-            })
-            .detach();
-            return;
-        }
 
-        let Some(source) = self.output_source(cx) else {
-            let fallback = cx
-                .global::<Settings>()
-                .active
-                .strings
-                .text("errors.djvu.open")
-                .to_owned();
-            self.finish_djvu_info_load(
-                load_gen,
-                Err(crate::engine::Error::new("djvu", fallback)),
-                cx,
-            );
+        let source = self.output_source(cx);
+        let stop = Stop::default();
+        let cancel_stop = stop.clone();
+        let fallback = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("errors.djvu.open")
+            .to_owned();
+        let Some(dialog) = self.output_dialog_mut() else {
             return;
         };
-        let bg = cx
-            .background_executor()
-            .spawn(async move { djvu_convert::load_info(&source, &stop) });
-        cx.spawn(async move |viewer, cx| {
-            let result = bg.await;
-            let _ = viewer.update(cx, |viewer, cx| {
-                viewer.finish_djvu_info_load(load_gen, result, cx);
-            });
-        })
-        .detach();
+        dialog.djvu_info.load_staged(
+            load_gen,
+            None,
+            Some(Box::new(move || cancel_stop.stop())),
+            cx,
+            |viewer| viewer.output_dialog_mut().map(|d| &mut d.djvu_info),
+            move |_, _, _| {
+                #[cfg(test)]
+                if let Some(result) = test_result {
+                    return Ok(Ok(result));
+                }
+                match source {
+                    Some(src) => Ok(Err((src, stop))),
+                    None => Ok(Ok(Err(crate::engine::Error::new("djvu", fallback)))),
+                }
+            },
+            |prepared: Result<
+                Result<DjvuConvertInfo, crate::engine::Error>,
+                (crate::output::Source, Stop),
+            >| match prepared {
+                Ok(result) => result,
+                Err((src, stop)) => djvu_convert::load_info(&src, &stop),
+            },
+            |viewer, _, result, cx| viewer.apply_djvu_info_result(result, cx),
+        );
     }
 
-    fn finish_djvu_info_load(
+    fn apply_djvu_info_result(
         &mut self,
-        load_gen: u64,
         result: Result<DjvuConvertInfo, crate::engine::Error>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<Result<DjvuConvertInfo, String>> {
         let should_estimate = {
-            let Some(Dialog {
-                panel: Panel::Output(dialog),
-                ..
-            }) = &mut self.controls.dialog
-            else {
-                return;
-            };
-            if dialog.djvu_info_gen != load_gen {
-                return;
-            }
-            dialog.djvu_info_loading = false;
-            dialog.djvu_info_stop = None;
-            match result {
+            let dialog = self.output_dialog_mut()?;
+            match &result {
                 Ok(info) => {
                     dialog.total = info.page_count.max(1);
                     dialog.current = dialog.current.clamp(1, dialog.total);
                     dialog.has_bookmarks = info.has_bookmarks;
-                    dialog.djvu_info = Some(info);
-                    dialog.djvu_info_error = None;
                     dialog.advanced_open
                 }
-                Err(error) if error.code == "cancelled" => false,
-                Err(error) => {
-                    let msg = if error.message.trim().is_empty() {
-                        cx.global::<Settings>()
-                            .active
-                            .strings
-                            .text("errors.djvu.open")
-                            .to_owned()
-                    } else {
-                        error.message
-                    };
-                    dialog.djvu_info = None;
-                    dialog.djvu_info_error = Some(msg);
-                    false
-                }
+                Err(_) => false,
             }
         };
-        cx.notify();
+        let mapped = match result {
+            Ok(info) => Some(Ok(info)),
+            Err(error) if error.code == "cancelled" => None,
+            Err(error) => {
+                let msg = if error.message.trim().is_empty() {
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("errors.djvu.open")
+                        .to_owned()
+                } else {
+                    error.message
+                };
+                Some(Err(msg))
+            }
+        };
         if should_estimate {
-            self.start_djvu_estimates_load(cx);
+            let entity = cx.entity();
+            cx.defer(move |cx| {
+                entity.update(cx, |viewer, cx| viewer.start_djvu_estimates_load(cx));
+            });
         }
+        mapped
     }
 
     fn set_advanced_open(&mut self, open: bool, cx: &mut Context<Self>) {
         let should_load = {
-            let Some(Dialog {
-                panel: Panel::Output(dialog),
-                ..
-            }) = &mut self.controls.dialog
-            else {
+            let Some(dialog) = self.output_dialog_mut() else {
                 return;
             };
             let was_open = dialog.advanced_open;
@@ -818,29 +799,18 @@ impl Viewer {
     }
 
     fn start_djvu_estimates_load(&mut self, cx: &mut Context<Self>) {
-        let (load_gen, info, stop) = {
-            let Some(Dialog {
-                panel: Panel::Output(dialog),
-                ..
-            }) = &mut self.controls.dialog
-            else {
+        let (load_gen, info) = {
+            let Some(dialog) = self.output_dialog_mut() else {
                 return;
             };
-            if !matches!(dialog.target, Target::File(Format::Pdf))
-                || dialog.djvu_estimates_loading
-                || !dialog.djvu_estimates.is_empty()
-            {
+            if !matches!(dialog.target, Target::File(Format::Pdf)) {
                 return;
             }
-            let Some(info) = dialog.djvu_info.clone() else {
+            let Some(info) = dialog.djvu_info_ok().cloned() else {
                 return;
             };
-            let stop = Stop::default();
-            dialog.djvu_estimates_loading = true;
-            dialog.djvu_estimates_stop = Some(stop.clone());
-            (dialog.djvu_info_gen, info, stop)
+            (dialog.djvu_info_gen, info)
         };
-        cx.notify();
 
         #[cfg(test)]
         let test_result = TEST_DJVU_HOOKS
@@ -848,55 +818,41 @@ impl Viewer {
             .unwrap()
             .as_mut()
             .and_then(|hooks| hooks.estimate_loader.as_mut().map(|loader| loader(&info)));
-        #[cfg(test)]
-        if let Some(result) = test_result {
-            cx.spawn(async move |viewer, cx| {
-                let _ = viewer.update(cx, |viewer, cx| {
-                    viewer.finish_djvu_estimates_load(load_gen, result, cx);
-                });
-            })
-            .detach();
-            return;
-        }
 
-        let Some(source) = self.output_source(cx) else {
-            self.finish_djvu_estimates_load(load_gen, Ok(Vec::new()), cx);
+        let source = self.output_source(cx);
+        let stop = Stop::default();
+        let cancel_stop = stop.clone();
+        let Some(dialog) = self.output_dialog_mut() else {
             return;
         };
-        let bg = cx
-            .background_executor()
-            .spawn(async move { djvu_convert::estimate_sizes(&source, &info, &stop) });
-        cx.spawn(async move |viewer, cx| {
-            let result = bg.await;
-            let _ = viewer.update(cx, |viewer, cx| {
-                viewer.finish_djvu_estimates_load(load_gen, result, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn finish_djvu_estimates_load(
-        &mut self,
-        load_gen: u64,
-        result: Result<Vec<SizeEstimate>, crate::engine::Error>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(Dialog {
-            panel: Panel::Output(dialog),
-            ..
-        }) = &mut self.controls.dialog
-        else {
-            return;
-        };
-        if dialog.djvu_info_gen != load_gen {
-            return;
+        let started = dialog.djvu_estimates.load_staged(
+            load_gen,
+            None,
+            Some(Box::new(move || cancel_stop.stop())),
+            cx,
+            |viewer| viewer.output_dialog_mut().map(|d| &mut d.djvu_estimates),
+            move |_, _, _| {
+                #[cfg(test)]
+                if let Some(result) = test_result {
+                    return Ok(Ok(result));
+                }
+                match source {
+                    Some(src) => Ok(Err((src, info, stop))),
+                    None => Err(Some(Vec::new())),
+                }
+            },
+            |prepared: Result<
+                Result<Vec<SizeEstimate>, crate::engine::Error>,
+                (crate::output::Source, DjvuConvertInfo, Stop),
+            >| match prepared {
+                Ok(result) => result,
+                Err((src, info, stop)) => djvu_convert::estimate_sizes(&src, &info, &stop),
+            },
+            |_, _, result, _| Some(result.unwrap_or_default()),
+        );
+        if started {
+            cx.notify();
         }
-        dialog.djvu_estimates_loading = false;
-        dialog.djvu_estimates_stop = None;
-        if let Ok(estimates) = result {
-            dialog.djvu_estimates = estimates;
-        }
-        cx.notify();
     }
 
     fn set_print_layout(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
@@ -936,7 +892,7 @@ impl Viewer {
                 if !dialog.djvu_preset_allowed(preset, cx) {
                     return;
                 }
-                if !preset.is_compact() && dialog.djvu_estimates_loading {
+                if !preset.is_compact() && dialog.djvu_estimates.is_waiting() {
                     return;
                 }
             }
@@ -981,7 +937,7 @@ impl Viewer {
                         .into_iter()
                         .filter(|&preset| {
                             out.djvu_preset_allowed(preset, cx)
-                                && (preset.is_compact() || !out.djvu_estimates_loading)
+                                && (preset.is_compact() || !out.djvu_estimates.is_waiting())
                         })
                         .collect::<Vec<_>>(),
                     ),
@@ -1083,7 +1039,7 @@ impl Viewer {
                 }
                 Row::Apply => {
                     let is_djvu = matches!(d.target, Target::File(Format::Pdf));
-                    if is_djvu && (d.djvu_info_loading || d.djvu_info.is_none()) {
+                    if is_djvu && !d.djvu_info.current().is_some_and(Result::is_ok) {
                         cx.notify();
                         return;
                     }
@@ -1192,7 +1148,7 @@ impl Viewer {
         let djvu_source = djvu.then(|| d.djvu_source_estimate(cx));
         let conversion_allowed =
             djvu_source.is_none_or(|source| djvu_convert::preset_allowed(source, d.conversion));
-        let djvu_ready = !djvu || (!d.djvu_info_loading && d.djvu_info.is_some());
+        let djvu_ready = !djvu || d.djvu_info.current().is_some_and(Result::is_ok);
         let can_apply = selected_pages.is_some() && conversion_allowed && djvu_ready;
         let show_range_error = d.range_has_syntax_error(cx)
             && (!print || d.range_touched || !d.field.focus_handle(cx).is_focused(window));
@@ -1216,20 +1172,20 @@ impl Viewer {
         // DjVu conversion metadata header (file, page count with loading state,
         // source resolution DPI) + error alert with Retry button.
         if djvu {
-            let pages_text = if let Some(info) = &d.djvu_info {
+            let pages_text = if let Some(info) = d.djvu_info_ok() {
                 s.format_uint(u64::from(info.page_count))
-            } else if d.djvu_info_loading {
+            } else if d.djvu_info.waiting_shown() {
                 s.text("common.loading").to_owned()
             } else {
                 "-".to_owned()
             };
-            let dpi_text = if let Some(info) = &d.djvu_info {
+            let dpi_text = if let Some(info) = d.djvu_info_ok() {
                 format!(
                     "{} {}",
                     s.format_uint(u64::from(info.source_dpi)),
                     s.text("common.unitDpi")
                 )
-            } else if d.djvu_info_loading {
+            } else if d.djvu_info.waiting_shown() {
                 s.text("common.loading").to_owned()
             } else {
                 "-".to_owned()
@@ -1325,7 +1281,8 @@ impl Viewer {
                         dpi_text,
                     )),
             );
-            if let Some(error_text) = &d.djvu_info_error {
+            if let Some(error_text) = d.djvu_info_error() {
+                let error_text = error_text.to_owned();
                 let retry_label = s.text("common.retry").to_owned();
                 body = body.child(
                     div()
@@ -1553,7 +1510,7 @@ impl Viewer {
             let adv_label = s.text("djvu.convertDialog.advancedRaster").to_owned();
             let source = djvu_source.unwrap_or_else(|| d.djvu_source_estimate(cx));
             let eff_pages = d.djvu_effective_page_count(cx);
-            let total_pages = d.djvu_info.as_ref().map_or(d.total, |info| info.page_count);
+            let total_pages = d.djvu_info_ok().map_or(d.total, |info| info.page_count);
             let recommended_direct = djvu_convert::recommended_direct_subsample(eff_pages, source);
             let base_dpi = d.djvu_source_dpi();
             let direct_cards: Vec<RadioCard<Conversion>> = Conversion::DIRECT_ALL
@@ -1561,13 +1518,13 @@ impl Viewer {
                 .map(|preset| {
                     let sub = preset.subsample();
                     let estimate = d
-                        .djvu_estimates
+                        .djvu_estimates_slice()
                         .iter()
                         .find(|e| e.subsample == sub)
                         .copied();
                     let allowed = djvu_convert::preset_allowed(source, preset);
-                    let estimate_loading = d.djvu_estimates_loading && estimate.is_none();
-                    let disabled = !allowed || d.djvu_estimates_loading;
+                    let estimate_loading = d.djvu_estimates.waiting_shown() && estimate.is_none();
+                    let disabled = !allowed || d.djvu_estimates.controls_dimmed();
                     let out_dpi = estimate
                         .map(|e| e.resulting_dpi)
                         .or_else(|| base_dpi.map(|dpi| djvu_convert::resulting_dpi(dpi, sub)));
@@ -1670,7 +1627,7 @@ impl Viewer {
                 .child(div().pt(pad(tokens::SPACE_MD)).child(disclosure));
 
             let bm_label = s.text("djvu.convertDialog.preserveBookmarks").to_owned();
-            let bm_available = d.djvu_info.as_ref().is_some_and(|info| info.has_bookmarks);
+            let bm_available = d.djvu_info_ok().is_some_and(|info| info.has_bookmarks);
             let bm_checked = d.bookmarks && bm_available;
             let bm_entity = cx.entity();
             let bm_row = div()
@@ -2285,6 +2242,7 @@ mod tests {
     fn djvu_convert_loads_metadata_retries_on_error_and_lazily_estimates_when_advanced_opens(
         cx: &mut gpui::TestAppContext,
     ) {
+        let _djvu_guard = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Judges the finished surface, not its fade.
         cx.update(|cx| cx.set_reduce_motion(true));
         use gpui::{Modifiers, size};
@@ -2463,7 +2421,7 @@ mod tests {
             else {
                 panic!("djvu dialog open");
             };
-            assert_eq!(out.djvu_estimates.len(), 3);
+            assert_eq!(out.djvu_estimates_slice().len(), 3);
             assert_eq!(out.conversion, Conversion::Half);
             assert!(!out.bookmarks);
             assert!(!out.djvu_preset_allowed(Conversion::Original, cx));
@@ -2615,6 +2573,68 @@ mod tests {
                 Some(Format::Tiff)
             );
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn djvu_convert_dialog_controls_stay_stable_across_every_frame_on_estimate_load(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _djvu_guard = TEST_DJVU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("djvu-every-frame", cx);
+        *TEST_DJVU_HOOKS.lock().unwrap() = Some(TestDjvuHooks {
+            info_loader: Some(Box::new(|| {
+                Ok(DjvuConvertInfo {
+                    page_count: 10,
+                    source_dpi: 300,
+                    has_bookmarks: true,
+                    page_sizes: None,
+                })
+            })),
+            estimate_loader: Some(Box::new(|_| {
+                Ok(vec![
+                    SizeEstimate {
+                        subsample: 1,
+                        resulting_dpi: 300,
+                        estimated_bytes: 20_000_000,
+                        bytes_per_page: 2_000_000.0,
+                    },
+                    SizeEstimate {
+                        subsample: 2,
+                        resulting_dpi: 150,
+                        estimated_bytes: 5_000_000,
+                        bytes_per_page: 500_000.0,
+                    },
+                    SizeEstimate {
+                        subsample: 4,
+                        resulting_dpi: 75,
+                        estimated_bytes: 1_500_000,
+                        bytes_per_page: 150_000.0,
+                    },
+                ])
+            })),
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_output(Action::ConvertDjvu, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let selectors = ["djvu-convert-meta", "djvu-preserve-bookmarks"];
+        let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.set_advanced_open(true, cx);
+                });
+            });
+        });
+        assert!(
+            frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
+            "expected DjVu Convert metadata and bookmark controls present across every frame: {frames:?}"
+        );
+        *TEST_DJVU_HOOKS.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(dir);
     }
 }

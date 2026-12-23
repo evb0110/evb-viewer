@@ -679,4 +679,124 @@ mod tests {
             assert!(!host.kept.is_waiting());
         });
     }
+
+    /// Architecture guard (`kept.md` check `b`):
+    /// 1. `DelayedLoading` may only live in `ui/` (`motion.rs`, `kept.rs`) plus the short
+    ///    allowlist of non-`Kept` owners below.
+    /// 2. No new `enum` variant named `Loading` may appear outside `Kept` and the short
+    ///    allowlist below.
+    #[test]
+    fn architecture_guard_no_new_delayed_loading_or_loading_enum_variants() {
+        use std::path::Path;
+
+        // Allowed files referencing `DelayedLoading` outside `src/ui/`:
+        // - `viewport.rs`: document open (`opening_delay`), page-op job busy (`busy_loading`,
+        //   `tab_busy_loading`), and streaming search (`search_loading`; `search/mod.rs` is owned
+        //   by an outside agent).
+        // - `assistant/runtime.rs`: provider checking delay (`desktop/src/assistant/**` is owned
+        //   by an outside stream).
+        const ALLOWED_DELAYED_LOADING: &[&str] = &["viewport.rs", "assistant/runtime.rs"];
+
+        // Allowed files declaring an `enum` variant named `Loading`:
+        // - `scan/review.rs`: `LoadState::Loading` (owned by an outside agent per `kept.md` rule 3).
+        const ALLOWED_LOADING_VARIANT: &[&str] = &["scan/review.rs"];
+
+        fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, root, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let content = std::fs::read_to_string(&path).unwrap();
+                    out.push((rel, content));
+                }
+            }
+        }
+
+        let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src_root, &src_root, &mut files);
+
+        let mut delayed_violations = Vec::new();
+        let mut variant_violations = Vec::new();
+
+        for (rel, content) in files {
+            let in_ui = rel.starts_with("ui/");
+            let allow_delayed = in_ui || ALLOWED_DELAYED_LOADING.contains(&rel.as_str());
+            let allow_variant = ALLOWED_LOADING_VARIANT.contains(&rel.as_str());
+
+            let mut enum_depth: usize = 0;
+            let mut in_enum_header = false;
+            for (line_no, raw) in content.lines().enumerate() {
+                let code = raw.split("//").next().unwrap_or("").trim();
+                if code.is_empty() {
+                    continue;
+                }
+                if !allow_delayed && code.contains("DelayedLoading") {
+                    delayed_violations.push(format!("{rel}:{}: {code}", line_no + 1));
+                }
+                if !allow_variant {
+                    if enum_depth == 0
+                        && (code.starts_with("enum ")
+                            || code.contains(" enum ")
+                            || code.starts_with("pub enum "))
+                    {
+                        in_enum_header = true;
+                    }
+                    if in_enum_header {
+                        if let Some(pos) = code.find('{') {
+                            in_enum_header = false;
+                            enum_depth = 1;
+                            let rest = &code[pos + 1..];
+                            for ch in rest.chars() {
+                                if ch == '{' {
+                                    enum_depth += 1;
+                                } else if ch == '}' {
+                                    enum_depth = enum_depth.saturating_sub(1);
+                                }
+                            }
+                            continue;
+                        } else if code.contains(';') {
+                            in_enum_header = false;
+                        }
+                    } else if enum_depth > 0 {
+                        if enum_depth == 1
+                            && let Some(rest) = code.strip_prefix("Loading")
+                            && (rest.is_empty()
+                                || rest.starts_with(',')
+                                || rest.starts_with('(')
+                                || rest.starts_with('{')
+                                || rest.starts_with(' '))
+                        {
+                            variant_violations.push(format!("{rel}:{}: {code}", line_no + 1));
+                        }
+                        for ch in code.chars() {
+                            if ch == '{' {
+                                enum_depth += 1;
+                            } else if ch == '}' {
+                                enum_depth = enum_depth.saturating_sub(1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(
+            delayed_violations.is_empty(),
+            "DelayedLoading used outside ui/ and allowlist (use ui::Kept<K, T>):\n{}",
+            delayed_violations.join("\n")
+        );
+        assert!(
+            variant_violations.is_empty(),
+            "Loading enum variant declared outside allowlist (use ui::Kept<K, T>):\n{}",
+            variant_violations.join("\n")
+        );
+    }
 }

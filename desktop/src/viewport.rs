@@ -767,8 +767,8 @@ pub struct Viewer {
     busy_loading: DelayedLoading,
     tab_busy_loading: DelayedLoading,
     search_loading: DelayedLoading,
-    notes_loading: DelayedLoading,
-    bookmarks_loading: DelayedLoading,
+    notes_import: crate::ui::Kept<(u64, u64, bool), ()>,
+    bookmarks_load: crate::ui::Kept<(u64, u64, bool), ()>,
     /// The complete frame on screen, kept for the next page turn or zoom.
     last_complete_frame: Option<HeldFrame>,
     /// The picture before a page turn, zoom or view mode change, shown until
@@ -927,8 +927,8 @@ impl Viewer {
             busy_loading: DelayedLoading::default(),
             tab_busy_loading: DelayedLoading::default(),
             search_loading: DelayedLoading::default(),
-            notes_loading: DelayedLoading::default(),
-            bookmarks_loading: DelayedLoading::default(),
+            notes_import: crate::ui::Kept::new(),
+            bookmarks_load: crate::ui::Kept::new(),
             last_complete_frame: None,
             page_turn_hold: None,
             stretched: Default::default(),
@@ -1737,6 +1737,9 @@ impl Viewer {
     }
 
     fn close_document(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        // Document closed: clear per-document annotation/bookmark loading state.
+        self.notes_import.forget();
+        self.bookmarks_load.forget();
         self.export = Default::default();
         self.close_optimize();
         self.editor = editor::Editor::default();

@@ -25,7 +25,6 @@ type Rect = Bounds<Pixels>;
 
 pub(super) enum Stage {
     Select(Capture),
-    Reading,
     Edit,
 }
 
@@ -292,6 +291,7 @@ impl Viewer {
             .crop_bounds(page)
             .is_some_and(|bounds| bounds.contains(&position))
             && let Some((_, crop)) = self.crop_dialog()
+            && !crop.geometry_read.is_waiting()
             && let Stage::Select(selection) = &mut crop.stage
         {
             crop.current = page;
@@ -304,6 +304,9 @@ impl Viewer {
         let page = self.crop_dialog()?.1.current;
         let bounds = self.crop_bounds(page)?;
         let (_, crop) = self.crop_dialog()?;
+        if crop.geometry_read.is_waiting() {
+            return None;
+        }
         let Stage::Select(selection) = &mut crop.stage else {
             return None;
         };
@@ -334,6 +337,7 @@ impl Viewer {
             self.dismiss(window, cx);
         } else if matches!(key, "left" | "right" | "up" | "down" | "enter")
             && let Some((_, crop)) = self.crop_dialog()
+            && !crop.geometry_read.is_waiting()
             && let Stage::Select(Capture::Select { start: None, area }) = &crop.stage
         {
             let (page, area) = (crop.current, *area);
@@ -376,14 +380,23 @@ impl Viewer {
             return;
         };
         let (path, lease) = (shared.read(cx).view_path(), shared.read(cx).lease());
-        self.crop_dialog().unwrap().1.stage = Stage::Reading;
-        let task = cx.background_executor().spawn(async move {
-            let _lease = lease;
-            Geometry::read(&path, page)
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |viewer, window, cx| {
+        let Some((_, crop)) = self.crop_dialog() else {
+            return;
+        };
+        crop.geometry_read.load_in(
+            (page, generation),
+            window,
+            cx,
+            |viewer| {
+                viewer
+                    .crop_dialog()
+                    .map(|(_, crop)| &mut crop.geometry_read)
+            },
+            move || {
+                let _lease = lease;
+                Geometry::read(&path, page)
+            },
+            move |viewer, _, result, window, cx| {
                 // Escape can dismiss this request and a second Crop can open before its reply.
                 if viewer.controls.dialog.as_ref().map(|dialog| &dialog.focus) != Some(&focus) {
                     return;
@@ -395,7 +408,6 @@ impl Viewer {
                 let Ok(geometry) = result else {
                     viewer.dismiss(window, cx);
                     viewer.editor.feedback_key("errors.pageOps.crop");
-                    cx.notify();
                     return;
                 };
                 let margins_pt = geometry
@@ -404,10 +416,8 @@ impl Viewer {
                 viewer.enter_crop_edit(page, geometry, margins_pt, window, cx);
                 viewer.rested = false;
                 viewer.record(json!({"event": "crop-selected", "page": page}));
-                cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
