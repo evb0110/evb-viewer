@@ -1286,11 +1286,14 @@ impl Viewer {
                     );
                     self.report_open_failure(key, path, cx);
                 }
+                self.controls.recent_click = None;
                 self.open_failed(cx);
                 cx.notify();
                 return;
             }
         };
+        self.controls.start_page_shown = false;
+        self.controls.recent_click = None;
         if matches!(self.status, Status::Opening) {
             let opened_path = self
                 .owner()
@@ -2978,6 +2981,9 @@ impl Viewer {
             self.send_requests(cx);
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
+        if self.opening_indicator_shown(cx) {
+            frame.shell_labels.clear();
+        }
         self.start_page_turn_deadline(cx);
         self.fade_stretched(&placed, &mut frame, cx);
         if holding && self.page_turn_hold.is_none() {
@@ -4428,10 +4434,8 @@ impl Viewer {
         document.tiles.all_ready(&self.planned)
     }
 
-    /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
-    /// across opening, busy work and scan preview so fast loads never flash.
-    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
-        let opening_active = application::pending(cx) > 0
+    pub(in crate::viewport) fn opening_active(&self, cx: &gpui::App) -> bool {
+        application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
             || (matches!(self.status, Status::Presenting)
                 && self.health.problem.is_none()
@@ -4439,7 +4443,29 @@ impl Viewer {
                 && self
                     .document
                     .as_ref()
-                    .is_some_and(|doc| !doc.source.unavailable(self.page)));
+                    .is_some_and(|doc| !doc.source.unavailable(self.page)))
+    }
+
+    pub(in crate::viewport) fn opening_indicator_shown(&self, cx: &gpui::App) -> bool {
+        self.opening_active(cx) && self.opening_delay.is_shown()
+    }
+
+    pub(in crate::viewport) fn opening_in_progress(&self, cx: &gpui::App) -> bool {
+        matches!(self.status, Status::Opening)
+            || application::pending(cx) > 0
+            || self.controls.picking()
+    }
+
+    pub(in crate::viewport) fn keeping_start_while_opening(&self, cx: &gpui::App) -> bool {
+        self.document.is_none()
+            && self.controls.start_page_shown
+            && (matches!(self.status, Status::Opening) || application::pending(cx) > 0)
+    }
+
+    /// Keeps the shared 300 ms loading-indicator reveal timers synchronized
+    /// across opening, busy work and scan preview so fast loads never flash.
+    pub(super) fn sync_loading_delays(&mut self, cx: &mut Context<Self>) {
+        let opening_active = self.opening_active(cx);
         self.opening_delay.active(opening_active, cx);
         let busy_active = self.raw_busy_or_saving(cx);
         self.busy_loading.active(busy_active, cx);
@@ -4541,6 +4567,7 @@ impl Render for Viewer {
                 .then(|| settings.strings.text("zoom.zoomToAreaHint").to_owned())
         });
         let opening = self.opening_indicator(cx);
+        let opening_shown = opening.is_some();
         // Note windows and style groups contribute only the current frame's controls.
         self.edit_buttons.clear();
         self.style_buttons.clear();
@@ -4554,6 +4581,12 @@ impl Render for Viewer {
             self.sidebar_bounds.remove("djvu-banner-dismiss");
         }
         let modal = self.overlay(window, cx);
+        let (opening_in_area, opening_on_modal) =
+            if modal.is_some() && self.controls.dialog_kind().is_none() {
+                (None, opening)
+            } else {
+                (opening, None)
+            };
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
@@ -4713,8 +4746,10 @@ impl Render for Viewer {
                             window.paint_drop_shadows(*page, Corners::default(), &shadow);
                             window.paint_quad(fill(*page, rgb(0xffffff)));
                         }
-                        for (page, label) in &frame.shell_labels {
-                            paint_shell_page_label(*page, _area, label, window, cx);
+                        if !opening_shown {
+                            for (page, label) in &frame.shell_labels {
+                                paint_shell_page_label(*page, _area, label, window, cx);
+                            }
                         }
                         let mut keys = Vec::with_capacity(frame.images.len());
                         // G08: a tile that cannot be painted is reported, not left white.
@@ -4836,7 +4871,7 @@ impl Render for Viewer {
                 )
                 .size_full(),
             )
-            .children(opening)
+            .children(opening_in_area)
             .children(djvu_banner)
             .children(self.scrollbar_page_bubble(theme, cx))
             .children(self.image_controls(cx))
@@ -4903,6 +4938,7 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
+                        viewer.controls.start_page_shown = false;
                         application::submit(paths.paths().to_vec(), cx);
                     }
                 }
@@ -4960,6 +4996,7 @@ impl Render for Viewer {
             })
             .children(hint)
             .children(modal)
+            .children(opening_on_modal)
             .children(conversion)
             .children(self.review_menu_layer(cx))
     }
@@ -7038,6 +7075,7 @@ mod tests {
     #[gpui::test]
     fn held_page_turn_draws_no_new_page_mark_and_ends_at_its_limit(cx: &mut gpui::TestAppContext) {
         use crate::selection::{layer::PageData, tests::inventory_partial};
+        cx.executor().allow_parking();
         // The fixture's first word, as a match on page 25.
         let word = inventory_partial()
             .text()
@@ -8003,6 +8041,248 @@ mod tests {
             viewer.geometry = None;
             viewer.zoom_by(1.25, point(px(100.), px(100.)), Duration::ZERO, cx);
             assert!((viewer.scale(viewer.viewport) - 1.25).abs() < 1e-6);
+        });
+    }
+
+    #[gpui::test]
+    fn start_page_stays_painted_while_opening_but_cold_start_and_drop_keep_blank(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 720.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(options.clone(), "tab-start".into(), window, cx)
+        });
+        // 1. Initial empty tab renders the Start page.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "empty tab must render Start page"
+        );
+        // 2. While Status::Opening or pending queue is active on a tab that showed Start,
+        // the Start page stays painted (no grey blank flash), and after 300ms the
+        // opening indicator appears over it.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.status = Status::Opening;
+                viewer.options.file = Some(PathBuf::from("/tmp/plan.pdf"));
+                viewer.opening_delay.active(true, cx);
+                assert!(viewer.keeping_start_while_opening(cx));
+                assert!(viewer.opening_in_progress(cx));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "Start page must stay painted while opening from Start"
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .opening_delay
+                    .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+                assert!(viewer.opening_indicator(cx).is_some());
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("start-page").is_some());
+
+        // 3. Failure returns to the same Start page cleanly.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.status = Status::Empty;
+                viewer.open_error("errors.file.open", viewer.options.file.clone(), cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("start-page").is_some());
+
+        // 4. A fresh tab that starts opening immediately (app start / CLI) never showed Start,
+        // so it keeps the blank opening look instead of painting the Start page.
+        let (cold_view, cold_cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = Viewer::new(options.clone(), "tab-cold".into(), window, cx);
+            viewer.status = Status::Opening;
+            viewer.options.file = Some(PathBuf::from("/tmp/cli.pdf"));
+            viewer
+        });
+        cold_cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!cold_view.read(cx).keeping_start_while_opening(cx));
+        });
+        assert!(
+            cold_cx.debug_bounds("start-page").is_none(),
+            "tab opening at app start must not paint Start page"
+        );
+    }
+
+    #[gpui::test]
+    fn presenting_hides_shell_page_number_while_opening_indicator_is_shown(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            viewer.status = Status::Presenting;
+            viewer.rested = false;
+            // Before 300ms: opening_indicator is hidden, shell page number is shown.
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.opening_indicator_shown(cx));
+            let early = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                early.shell_labels.first().map(|(_, l)| l.as_ref()),
+                Some("1")
+            );
+
+            // After 300ms: opening_indicator is shown, shell page number is suppressed.
+            viewer
+                .opening_delay
+                .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+            assert!(viewer.opening_indicator_shown(cx));
+            assert!(viewer.opening_indicator(cx).is_some());
+            let loading = viewer.prepare(bounds, 2.0, false, cx);
+            assert!(
+                loading.shell_labels.is_empty(),
+                "page number must not paint underneath the opening indicator"
+            );
+
+            // When not presenting/opening (e.g. Status::Open scrolling to an unrendered page),
+            // opening_indicator is off and the shell page number works as before.
+            viewer.status = Status::Open;
+            viewer.sync_loading_delays(cx);
+            assert!(!viewer.opening_indicator_shown(cx));
+            let open_shell = viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(
+                open_shell.shell_labels.first().map(|(_, l)| l.as_ref()),
+                Some("1")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn zoom_6400_on_a0_and_1000_page_document_keeps_exact_hit_selection_and_annotation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::selection::{layer::PageData, tests::inventory_partial};
+
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            // 1. A0 landscape page at 6400% on 2x HiDPI.
+            let a0 = PageBox {
+                view_box: [0.0, 0.0, 3370.39, 2383.94],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![a0];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+            }
+            viewer.zoom = Zoom::Manual(layout::ZOOM_MAX);
+            viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(viewer.zoom_percent(), 6400);
+            let geometry = viewer.geometry.clone().unwrap();
+            let placed = viewer.place(&geometry, 2.0);
+            assert_eq!(placed.len(), 1);
+            assert_eq!(placed[0].raster, (431_409, 305_144));
+            assert!(!viewer.planned.is_empty());
+
+            // 2. 1000-page document at 6400%, jumped to page 1000:
+            // click hit test, text selection, scrollbar, and annotation coordinates stay exact.
+            let letter = PageBox {
+                view_box: [0.0, 0.0, 612.0, 792.0],
+                rotation: 0,
+                user_unit: 1.0,
+            };
+            {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![letter; 1000];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                doc.text = Default::default();
+            }
+            viewer.continuous = true;
+            viewer.zoom = Zoom::Manual(layout::ZOOM_MAX);
+            viewer.jump(1000);
+            viewer.prepare(bounds, 2.0, false, cx);
+            assert_eq!(viewer.page, 1000);
+            assert_eq!(viewer.zoom_percent(), 6400);
+            // Position page 1000 around PDF point (120, 700) in the center of the viewport.
+            let geometry = viewer.geometry.clone().unwrap();
+            let anchor = Anchor {
+                page: 1000,
+                page_x_fraction: 120.0 / 612.0,
+                page_y_fraction: (792.0 - 700.0) / 792.0,
+                viewport_x_fraction: 0.5,
+                viewport_y_fraction: 0.5,
+                affinity: layout::Affinity::Center,
+                row_gap_fraction: None,
+                pointer_y: None,
+            };
+            viewer.scroll = geometry.scroll_for_anchor(&anchor, None);
+            viewer.prepare(bounds, 2.0, false, cx);
+
+            let place = viewer
+                .document
+                .as_ref()
+                .unwrap()
+                .text
+                .placement(1000)
+                .expect("page 1000 placement");
+            let [a, b, c, d, e, f] = place.matrix;
+            let click = point(
+                px((a * 120.0 + c * 700.0 + e) as f32),
+                px((b * 120.0 + d * 700.0 + f) as f32),
+            );
+            let hit = viewer.point_hit(click).expect("hit on page 1000 at 6400%");
+            assert_eq!(hit.page, 1000);
+            assert!(
+                (hit.page_point[0] - 120.0).abs() < 0.05
+                    && (hit.page_point[1] - 700.0).abs() < 0.05,
+                "expected PDF (120, 700), got {:?}",
+                hit.page_point
+            );
+
+            // Text selection on page 1000 at 6400%.
+            {
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                for read in 1..=4 {
+                    if text.request(read, 1000).is_some() {
+                        text.receive(read, read, Some(PageData::Text(inventory_partial())));
+                    }
+                }
+                let start = point(
+                    px((a * 110.0 + c * 700.0 + e) as f32),
+                    px((b * 110.0 + d * 700.0 + f) as f32),
+                );
+                let end = point(
+                    px((a * 130.0 + c * 700.0 + e) as f32),
+                    px((b * 130.0 + d * 700.0 + f) as f32),
+                );
+                text.begin(start, 1);
+                text.extend(end);
+                text.release(end);
+                assert!(
+                    text.has_selection(),
+                    "text selection must work on page 1000 at 6400%"
+                );
+            }
+            // Scrollbar at page 1000 stays valid.
+            assert!(viewer.scrollbar_at(point(px(1195.0), px(400.0))).is_some());
         });
     }
 }

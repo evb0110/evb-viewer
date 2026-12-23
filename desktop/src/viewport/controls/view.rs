@@ -1931,6 +1931,10 @@ impl Viewer {
         }
         let theme = Theme::new(active.dark);
         let scale = active.scale();
+        let over_page_surface = self.keeping_start_while_opening(cx)
+            || self.controls.settings_page.is_some()
+            || self.controls.combine_page.is_some()
+            || self.controls.task_manager_page.is_some();
         let spinner = crate::ui::motion::icon("ph:circle-notch", px(16. * scale), theme.muted);
         let mut status = div()
             .id("opening-document")
@@ -1940,6 +1944,15 @@ impl Viewer {
             .flex()
             .items_center()
             .gap_2()
+            .when(over_page_surface, |el| {
+                el.px_3()
+                    .py_1p5()
+                    .rounded_full()
+                    .bg(theme.overlay)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_sm()
+            })
             .text_sm()
             .text_color(theme.muted)
             .child(spinner)
@@ -2927,23 +2940,36 @@ impl Viewer {
                     );
                 }
 
-                row = row
-                    .child(remove_btn)
-                    .on_click(cx.listener({
-                        let path = open_path.clone();
-                        move |_, event: &ClickEvent, _, cx| {
-                            if event.modifiers().secondary(cx) {
-                                cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
-                            } else {
-                                session::open_recent(path.clone(), cx);
+                row =
+                    row.child(remove_btn)
+                        .on_click(cx.listener({
+                            let path = open_path.clone();
+                            move |viewer, event: &ClickEvent, _, cx| {
+                                if viewer.opening_in_progress(cx)
+                                    || viewer.controls.recent_click.as_ref().is_some_and(
+                                        |(p, at)| {
+                                            *p == path
+                                                && at.elapsed()
+                                                    < std::time::Duration::from_millis(500)
+                                        },
+                                    )
+                                {
+                                    return;
+                                }
+                                viewer.controls.recent_click =
+                                    Some((path.clone(), std::time::Instant::now()));
+                                if event.modifiers().secondary(cx) {
+                                    cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
+                                } else {
+                                    session::open_recent(path.clone(), cx);
+                                }
                             }
-                        }
-                    }))
-                    .on_aux_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                        if event.is_middle_click() {
-                            cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
-                        }
-                    }));
+                        }))
+                        .on_aux_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                            if event.is_middle_click() && !viewer.opening_in_progress(cx) {
+                                cx.emit(super::super::TabEvent::OpenInNewTab(open_path.clone()));
+                            }
+                        }));
                 list = list.child(row);
             }
 
@@ -2997,7 +3023,6 @@ impl Viewer {
             .when(!page_scrolls, |d| d.flex_1())
             .w_full()
             .min_h_0()
-            .overflow_hidden()
             .child(header)
             .child(body)
             .into_any_element()
@@ -3026,11 +3051,13 @@ impl Viewer {
             return Some(self.task_manager_page_element(theme, scale, window, cx));
         }
         let Some(dialog) = &self.controls.dialog else {
-            if self.document.is_some()
-                || !matches!(self.status, Status::Empty)
-                || application::pending(cx) > 0
-            {
+            let idle_empty = matches!(self.status, Status::Empty) && application::pending(cx) == 0;
+            let opening_in_start = self.keeping_start_while_opening(cx);
+            if self.document.is_some() || (!idle_empty && !opening_in_start) {
                 return None;
+            }
+            if idle_empty {
+                self.controls.start_page_shown = true;
             }
             let action = Action::Reader(Command::OpenFile);
             let open_label = text(cx, "emptyState.openFileEllipsis");
@@ -3082,6 +3109,9 @@ impl Viewer {
                         )
                         .child(open_label)
                         .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            if viewer.opening_in_progress(cx) {
+                                return;
+                            }
                             viewer.dispatch(action, Origin::Toolbar, None, window, cx)
                         })),
                 )
@@ -3096,18 +3126,20 @@ impl Viewer {
                 );
             let start_main = div()
                 .relative()
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        |bounds, (), _, cx| {
-                            if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
-                                update::empty_start_painted(cx);
-                            }
-                        },
+                .when(idle_empty, |el| {
+                    el.child(
+                        canvas(
+                            |_, _, _| (),
+                            |bounds, (), _, cx| {
+                                if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+                                    update::empty_start_painted(cx);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
                     )
-                    .absolute()
-                    .size_full(),
-                )
+                })
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -4224,7 +4256,7 @@ mod tests {
             );
         });
 
-        // Out-of-range percentage clamps cleanly to ZOOM.MAX (1000%).
+        // 5000% is accepted, and out-of-range percentage clamps cleanly to ZOOM_MAX (6400%).
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
         });
@@ -4237,7 +4269,22 @@ mod tests {
             window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
         });
         cx.run_until_parked();
-        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 10.0).abs() < 0.01);
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 50.0).abs() < 0.01);
+
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.toggle_zoom_popover(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+            field.update(cx, |f, cx| {
+                f.replace_text_in_range(None, "9000", window, cx)
+            });
+            window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+        });
+        cx.run_until_parked();
+        assert!((cx.read(|cx| view.read(cx).scale(view.read(cx).viewport)) - 64.0).abs() < 0.01);
+        assert_eq!(cx.read(|cx| view.read(cx).zoom_percent()), 6400);
 
         // Invalid custom zoom resets text to current effective zoom and stays open; Escape closes.
         cx.update(|window, cx| {
@@ -4256,7 +4303,7 @@ mod tests {
                 .controls
                 .zoom_popover_field()
                 .expect("invalid custom zoom keeps popover open with reset value");
-            assert_eq!(field.read(cx).text(), "1000");
+            assert_eq!(field.read(cx).text(), "6400");
             window.dispatch_action(Box::new(crate::field::CancelZoom), cx);
         });
         cx.run_until_parked();
@@ -5720,6 +5767,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::EntityInputHandler as _;
+        cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-return", cx);
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_window_resize(handle, gpui::size(px(1440.), px(820.)));

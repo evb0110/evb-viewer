@@ -169,7 +169,11 @@ fn read_request(reader: &mut impl BufRead, id: u32) -> Option<Command> {
         {
             None
         }
-        Command::Zoom { factor } if !(0.1..=10.).contains(&factor) => None,
+        Command::Zoom { factor }
+            if !(crate::layout::ZOOM_MIN..=crate::layout::ZOOM_MAX).contains(&factor) =>
+        {
+            None
+        }
         Command::Jump { page: 0 } => None,
         input => Some(input),
     }
