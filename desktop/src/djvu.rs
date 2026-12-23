@@ -4,6 +4,7 @@
 //! as `resolveDjvuIndirectComponents` requires in the Electron app. A sibling
 //! that is absent is not granted, and the engine refuses its page alone.
 use crate::{
+    application::grant::Grant,
     engine::{ComponentGrant, DjvuDocument, Error, Reply},
     session::Session,
 };
@@ -266,6 +267,45 @@ pub fn open(path: PathBuf, revision: String, timeout: Duration) -> Result<Opened
         grants,
         outline,
     })
+}
+
+/// Check the same index and component identities the reader opened.
+pub(crate) fn recheck(grant: &Grant, components: &[(ComponentGrant, String)]) -> Result<(), Error> {
+    grant.recheck()?;
+    for (component, expected) in components {
+        let current = crate::store::witness::path_fact(&component.path)?;
+        if current.as_deref() != Some(expected.as_str()) {
+            return Err(Error::new(
+                "stale-revision",
+                format!(
+                    "The DjVu component {} changed. Reopen the document before continuing.",
+                    component.name
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Start an independent reader of this open revision without discovering new siblings.
+pub(crate) fn reopen(
+    grant: &Grant,
+    revision: &str,
+    components: &[(ComponentGrant, String)],
+    timeout: Duration,
+) -> Result<(Session, DjvuDocument), Error> {
+    recheck(grant, components)?;
+    let mut session = Session::open_with_components(
+        grant.path.clone(),
+        revision.to_owned(),
+        components
+            .iter()
+            .map(|(component, _)| component.clone())
+            .collect(),
+    )?;
+    let document = opened(&mut session, timeout)?;
+    recheck(grant, components)?;
+    Ok((session, document))
 }
 
 /// The siblings `path`'s index names, none for a document of one file. A large index takes the

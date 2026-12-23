@@ -147,6 +147,22 @@ pub(super) mod tests {
 
     #[gpui::test]
     #[ignore = "requires evb-engine beside the test executable"]
+    fn find_requires_reopening_a_changed_djvu_component(cx: &mut gpui::TestAppContext) {
+        let (pages, _, error) = find_in_indirect_book(cx, true, true);
+        assert!(
+            pages.is_empty(),
+            "Find returned new words not in the opened book: {pages:?}"
+        );
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|message| message.to_ascii_lowercase().contains("reopen")),
+            "{error:?}"
+        );
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
     fn find_accepts_unchanged_djvu_components(cx: &mut gpui::TestAppContext) {
         let (pages, coverage, error) = find_in_indirect_book(cx, true, false);
         assert_eq!(error, None);
@@ -1251,8 +1267,9 @@ impl Viewer {
                     path: document.path.clone(),
                     pages: document.pages.len() as u32,
                 },
-                Source::Djvu(_) => search::Source::Djvu {
-                    path: document.path.clone(),
+                Source::Djvu(djvu) => search::Source::Djvu {
+                    grant: document.grant.clone(),
+                    components: djvu.components.clone(),
                     revision: document.revision.to_string(),
                 },
             };

@@ -14,6 +14,7 @@ pub mod text;
 pub(crate) mod visual;
 
 use crate::{
+    application::grant::Grant,
     djvu,
     engine::{self, Error, Reply, RunEvent, RunProcess, Scratch},
 };
@@ -201,8 +202,15 @@ pub struct Request {
 /// What the worker reads.
 #[derive(Clone)]
 pub enum Source {
-    Pdf { path: PathBuf, pages: u32 },
-    Djvu { path: PathBuf, revision: String },
+    Pdf {
+        path: PathBuf,
+        pages: u32,
+    },
+    Djvu {
+        grant: Grant,
+        revision: String,
+        components: Arc<[(engine::ComponentGrant, String)]>,
+    },
 }
 
 /// One index for the current working revision. Only its worker touches the
@@ -734,9 +742,11 @@ impl Worker<'_> {
                 Some(*pages)
             }
             // Coverage counts the whole document, also when the index ends early.
-            Source::Djvu { path, revision } => {
-                Some(self.read_djvu(path, revision, &mut file, &records, follow)?)
-            }
+            Source::Djvu {
+                grant,
+                revision,
+                components,
+            } => Some(self.read_djvu(grant, revision, components, &mut file, &records, follow)?),
         };
         file.flush()?;
         drop(file);
@@ -968,14 +978,15 @@ impl Worker<'_> {
     /// Electron's `djvuSearchDocument`: every page's zones, in order.
     fn read_djvu(
         &self,
-        path: &Path,
+        grant: &Grant,
         revision: &str,
+        components: &[(engine::ComponentGrant, String)],
         file: &mut BufWriter<File>,
         records: &Path,
         follow: &mut Option<Follow>,
     ) -> Result<u32, Error> {
-        let mut opened = djvu::open(path.to_owned(), revision.to_owned(), DJVU_TIMEOUT)?;
-        let total = opened.document.page_count;
+        let (mut session, document) = djvu::reopen(grant, revision, components, DJVU_TIMEOUT)?;
+        let total = document.page_count;
         let mut result = Ok(total);
         let mut total_bytes = 0;
         let mut follow_batch = 0usize;
@@ -985,14 +996,14 @@ impl Worker<'_> {
                 result = Err(Error::new("cancelled", "search cancelled"));
                 break;
             }
-            let text = if opened.document.pages[page as usize - 1].is_none() {
+            let text = if document.pages[page as usize - 1].is_none() {
                 PageText::Unavailable
             } else {
-                opened.session.read_djvu(
+                session.read_djvu(
                     u64::from(page),
                     json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
                 )?;
-                match djvu::answer(&mut opened.session, DJVU_TIMEOUT)? {
+                match djvu::answer(&mut session, DJVU_TIMEOUT)? {
                     Reply::Data {
                         generation,
                         data: Some(data),
@@ -1019,7 +1030,7 @@ impl Worker<'_> {
                 break;
             }
         }
-        let _ = opened.session.close();
+        let _ = session.close();
         result
     }
 

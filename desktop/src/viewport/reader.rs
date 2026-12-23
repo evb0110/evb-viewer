@@ -3,6 +3,7 @@
 //! pipe. It never holds the queue lock across IO, pixel copies or a restart.
 use super::{Error, Grant, PageBox, Reply, Session, TileKey, TileRequest};
 use crate::{
+    djvu::recheck as recheck_djvu,
     pilot_edit::Appearance,
     store::lease::ReadLease,
     viewport_djvu::{self, Djvu},
@@ -560,26 +561,6 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
             rejected: rejected.clone(),
         });
     }
-}
-
-fn recheck_djvu(
-    grant: &Grant,
-    components: &[(crate::engine::ComponentGrant, String)],
-) -> Result<(), Error> {
-    grant.recheck()?;
-    for (component, expected) in components {
-        let current = crate::store::witness::path_fact(&component.path)?;
-        if current.as_deref() != Some(expected.as_str()) {
-            return Err(Error::new(
-                "stale-revision",
-                format!(
-                    "The DjVu component {} changed after the document was opened",
-                    component.name
-                ),
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn restart_djvu(session: &mut Session, grant: &Grant, djvu: &DjvuRestart) -> Result<(), Error> {

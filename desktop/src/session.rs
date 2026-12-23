@@ -66,11 +66,19 @@ enum Intern {
 
 impl Session {
     pub fn open(path: PathBuf, revision: String) -> Result<Self, Error> {
+        Self::open_with_components(path, revision, Vec::new())
+    }
+
+    pub(crate) fn open_with_components(
+        path: PathBuf,
+        revision: String,
+        components: Vec<ComponentGrant>,
+    ) -> Result<Self, Error> {
         let (sender, replies) = mpsc::channel();
         let mut session = Self {
             path,
             revision,
-            components: Vec::new(),
+            components,
             process: None,
             epoch: 0,
             generation: 0,
