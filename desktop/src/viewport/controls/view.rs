@@ -1489,7 +1489,7 @@ impl Viewer {
         let scale = active.scale();
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
-        let has_document = focus.document.is_some();
+        let has_document = focus.document.is_some() && !self.keeping_start_while_opening(cx);
 
         let bar = div()
             .id("reader-toolbar")
@@ -1905,14 +1905,7 @@ impl Viewer {
                     .as_deref()
                     .and_then(|p| p.file_name())
                     .map(|name| name.to_string_lossy())
-            } else if matches!(self.status, Status::Presenting)
-                && self.health.problem.is_none()
-                && !self.opening_page_ready()
-            {
-                let document = self.document.as_ref()?;
-                if document.source.unavailable(self.page) {
-                    return None;
-                }
+            } else if self.presenting_first_picture() {
                 Some(self.title(cx).into())
             } else {
                 return None;
@@ -1935,6 +1928,9 @@ impl Viewer {
         let spinner = crate::ui::motion::icon("ph:circle-notch", px(16. * scale), theme.muted);
         let mut status = div()
             .id("opening-document")
+            .when(cfg!(test), |el| {
+                el.debug_selector(|| "opening-document".into())
+            })
             .role(Role::Status)
             .aria_label(label.clone())
             .max_w_full()
@@ -3046,7 +3042,7 @@ impl Viewer {
         }
         let idle_empty = matches!(self.status, Status::Empty) && application::pending(cx) == 0;
         let opening_in_start = self.keeping_start_while_opening(cx);
-        if self.document.is_some() || (!idle_empty && !opening_in_start) {
+        if !opening_in_start && (self.document.is_some() || !idle_empty) {
             return None;
         }
         if idle_empty {

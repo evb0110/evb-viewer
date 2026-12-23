@@ -1237,8 +1237,8 @@ impl Viewer {
                 return;
             }
         };
-        self.controls.start_page_shown = false;
         self.controls.recent_click = None;
+        self.planned.clear();
         if matches!(self.status, Status::Opening) {
             let opened_path = self
                 .owner()
@@ -4138,6 +4138,7 @@ impl Viewer {
         // `request_animation_frame()`.
         if matches!(self.status, Status::Presenting) {
             self.status = Status::Open;
+            self.dismiss_start_after_open();
             return;
         }
         self.rested = true;
@@ -4390,16 +4391,27 @@ impl Viewer {
         document.tiles.all_ready(&self.planned)
     }
 
+    fn dismiss_start_after_open(&mut self) {
+        self.controls.dismiss_start_after_open();
+    }
+
+    /// Whether this view is waiting on the first visible tiles of a newly opened
+    /// document (so an empty white sheet must not replace the prior Start surface
+    /// or show a premature page number).
+    pub(in crate::viewport) fn presenting_first_picture(&self) -> bool {
+        matches!(self.status, Status::Presenting)
+            && self.health.problem.is_none()
+            && !self.opening_page_ready()
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| !doc.pages.is_empty() && !doc.source.unavailable(self.page))
+    }
+
     pub(in crate::viewport) fn opening_active(&self, cx: &gpui::App) -> bool {
         application::pending(cx) > 0
             || matches!(self.status, Status::Opening)
-            || (matches!(self.status, Status::Presenting)
-                && self.health.problem.is_none()
-                && !self.opening_page_ready()
-                && self
-                    .document
-                    .as_ref()
-                    .is_some_and(|doc| !doc.source.unavailable(self.page)))
+            || self.presenting_first_picture()
     }
 
     pub(in crate::viewport) fn opening_indicator_shown(&self, cx: &gpui::App) -> bool {
@@ -4409,13 +4421,15 @@ impl Viewer {
     pub(in crate::viewport) fn opening_in_progress(&self, cx: &gpui::App) -> bool {
         matches!(self.status, Status::Opening)
             || application::pending(cx) > 0
+            || self.presenting_first_picture()
             || self.controls.picking()
     }
 
     pub(in crate::viewport) fn keeping_start_while_opening(&self, cx: &gpui::App) -> bool {
-        self.document.is_none()
-            && self.controls.start_page_shown
-            && (matches!(self.status, Status::Opening) || application::pending(cx) > 0)
+        self.controls.start_page_shown
+            && ((self.document.is_none()
+                && (matches!(self.status, Status::Opening) || application::pending(cx) > 0))
+                || self.presenting_first_picture())
     }
 
     pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
@@ -4515,6 +4529,7 @@ impl Render for Viewer {
         // the opening indicator is never drawn on top of the painted page.
         if matches!(self.status, Status::Presenting) && self.opening_page_ready() {
             self.status = Status::Open;
+            self.dismiss_start_after_open();
         }
         self.sync_loading_delays(cx);
         if self.controls.take_menu_stale() {
@@ -8100,6 +8115,147 @@ mod tests {
             cold_cx.debug_bounds("start-page").is_none(),
             "tab opening at app start must not paint Start page"
         );
+    }
+
+    #[gpui::test]
+    fn start_stays_painted_with_delayed_first_tile_until_first_picture_is_ready(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = crate::store::testing::scratch("start-delayed-first-tile");
+        let path = root.join("heavy.pdf");
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        let page = layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        let options = tab::tests::test_options();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::field::install(cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            crate::workspace::session::install(
+                None,
+                None,
+                crate::workspace::recent::Recent::load(None, false).unwrap(),
+                options.clone(),
+                (1000.0, 720.0),
+                cx,
+            );
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(options.clone(), "tab-start-delayed".into(), window, cx)
+        });
+
+        // 1. Initial empty tab renders the Start page and can be reused by Recent row,
+        //    Open dialog, drop on Start, and Ctrl+O.
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("start-page").is_some());
+        assert!(cx.read(|cx| view.read(cx).can_reuse_for_open()));
+
+        // 2. Opening completes metadata parse (accept -> Status::Presenting), but the
+        //    first page's tiles are delayed: Start must stay painted (never a white page),
+        //    while the underlying canvas plans the first page's tiles. Before 300ms, no
+        //    loading mark shows.
+        let req_id_before = cx.read(|cx| view.read(cx).tile_request_id);
+        cx.update(|window, cx| {
+            let opened = cx
+                .global::<crate::workspace::session::Session>()
+                .readers
+                .inert_pdf_pages(path.clone(), vec![page; 4]);
+            view.update(cx, |viewer, cx| {
+                viewer.accept(opened, cx);
+                assert!(matches!(viewer.status, Status::Presenting));
+                assert!(viewer.keeping_start_while_opening(cx));
+                assert!(viewer.opening_in_progress(cx));
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "Start must stay painted while Status::Presenting awaits the first tile"
+        );
+        assert!(
+            cx.debug_bounds("opening-document").is_none(),
+            "no loading mark before 300ms"
+        );
+        let planned_keys = cx.read(|cx| view.read(cx).planned.clone());
+        assert!(
+            !planned_keys.is_empty(),
+            "canvas beneath Start must plan the first page's tiles during Status::Presenting"
+        );
+
+        // 3. After 300ms with the first tile still delayed: Start stays painted with
+        //    one loading mark over it (never a white page with Opening document...).
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .opening_delay
+                    .force_elapsed_for_test(LOADING_REVEAL_DELAY);
+                assert!(viewer.keeping_start_while_opening(cx));
+                assert!(viewer.opening_indicator_shown(cx));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_some(),
+            "Start must still be painted after 300ms while waiting for the first tile"
+        );
+        assert!(
+            cx.debug_bounds("opening-document").is_some(),
+            "one loading mark must show over Start after 300ms"
+        );
+
+        // 4. Once the delayed first tiles upload, Start and the loading mark leave on
+        //    that exact frame and the painted document takes over.
+        let tile_image = Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255])),
+        )]));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let ledger = &mut viewer.ledger;
+                let doc = viewer.document.as_mut().expect("document");
+                for req_id in (req_id_before + 1)..=viewer.tile_request_id {
+                    if let tiles::Delivery::Ready(key) = doc.tiles.delivered(req_id, true, ledger) {
+                        doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
+                    }
+                }
+                for _ in 0..planned_keys.len() {
+                    viewer.tile_request_id = viewer.tile_request_id.wrapping_add(1);
+                    let Some(key) = doc
+                        .tiles
+                        .next_visible_request(viewer.tile_request_id, ledger)
+                    else {
+                        break;
+                    };
+                    let _ = doc.tiles.delivered(viewer.tile_request_id, true, ledger);
+                    doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
+                }
+                assert!(viewer.opening_page_ready());
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            cx.debug_bounds("start-page").is_none(),
+            "Start must leave on the frame the first picture is ready"
+        );
+        assert!(
+            cx.debug_bounds("opening-document").is_none(),
+            "loading mark must dismiss on the frame the first picture is ready"
+        );
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert!(matches!(viewer.status, Status::Open));
+            assert!(!viewer.keeping_start_while_opening(cx));
+            assert!(!viewer.controls.start_page_shown);
+        });
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[gpui::test]

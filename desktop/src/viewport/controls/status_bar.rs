@@ -186,8 +186,10 @@ impl Viewer {
         let compact = width <= px(640.);
         let show_save_label = width > px(800.);
 
-        let is_start_tool =
-            self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page();
+        let is_start_tool = self.is_settings_page()
+            || self.is_combine_page()
+            || self.is_task_manager_page()
+            || self.keeping_start_while_opening(cx);
         let has_document = !is_start_tool && self.document.is_some();
         let visual_pending = matches!(self.status, Status::Opening | Status::Presenting);
 
