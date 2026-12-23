@@ -161,9 +161,23 @@ pub struct JobResult {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
-    Progress { completed: u32, total: u32 },
-    Result { result: Box<JobResult> },
-    Error { code: String, message: String },
+    Progress {
+        completed: u32,
+        total: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        phase: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        page: Option<u32>,
+    },
+    Result {
+        result: Box<JobResult>,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
 }
 
 #[cfg(test)]

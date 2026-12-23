@@ -479,7 +479,6 @@ impl Viewer {
             .font_weight(FontWeight::MEDIUM)
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
-                    .cursor_pointer()
                     .text_color(theme.text)
                     .hover(|s| s.bg(theme.hover))
             })
@@ -545,7 +544,6 @@ impl Viewer {
             .font_weight(FontWeight::MEDIUM)
             .when(!disabled, |el| {
                 el.keyboard_control(theme)
-                    .cursor_pointer()
                     .text_color(theme.text)
                     .hover(|s| s.bg(theme.hover))
             })
@@ -767,7 +765,6 @@ impl Viewer {
                     .app_tooltip(swatch_label, "")
                     .flex_none()
                     .size(px(swatch_size))
-                    .cursor_pointer()
                     .when(picked, |el| {
                         el.rounded(px(swatch_radius + 1.0))
                             .border_2()
@@ -816,7 +813,6 @@ impl Viewer {
                 .app_tooltip(custom_label, "")
                 .flex_none()
                 .size(px(swatch_size))
-                .cursor_pointer()
                 .when_some(custom_rgb, |el, rgb| {
                     el.rounded(px(swatch_radius + 1.0))
                         .border_2()
@@ -1132,7 +1128,6 @@ impl Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
                 .when_some(rgb, |el, rgb| {
                     el.child(
                         div()
@@ -1204,7 +1199,6 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .text_size(meta_size)
-                .cursor_pointer()
                 .child(no_fill_label)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| viewer.pick_fill(None, cx)));

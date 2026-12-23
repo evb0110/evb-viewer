@@ -528,6 +528,38 @@ fn broken_and_oversized_text_reads_leave_other_pages_usable() {
 }
 
 #[test]
+fn a_lost_link_answer_spares_a_page_that_left_and_came_back() {
+    let mut text = layer::Layer::default();
+    text.place([placed(1)].into_iter());
+    text.request(1, 1);
+    text.receive(1, 1, Some(layer::PageData::Text(inventory("mixed"))));
+    text.request(1, 1);
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({"kind":"structure","tree":null})),
+    );
+    text.request(1, 1);
+    text.receive(
+        1,
+        1,
+        layer::PageData::decode(json!({
+            "kind":"annotations", "nextIndex":null,
+            "annotations":[{"subtype":"Link", "id":"7R", "rect":[0,0,10,10], "dest":"chapter"}]
+        })),
+    );
+    assert!(
+        text.request(1, 1).is_some(),
+        "the named target is asked for"
+    );
+    // Scrolled away and back while the engine is still busy with it.
+    text.place([placed(2)].into_iter());
+    text.place([placed(1)].into_iter());
+    text.lost_in_flight();
+    assert_eq!(text.request(2, 1), Some(text_query(1)));
+}
+
+#[test]
 fn saved_notes_follow_visible_pages_and_reject_stale_or_repeated_cursors() {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());

@@ -9,15 +9,13 @@ use crate::{
     ui::{tokens, tooltip::TooltipExt as _},
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, Context, Entity, FontWeight,
-    HighlightStyle, Hsla, IntoElement, MouseButton, Role, SharedString, StyledText, Transformation,
-    canvas, div, percentage, prelude::*, px, rgba, svg,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, HighlightStyle, Hsla, IntoElement,
+    MouseButton, Role, SharedString, StyledText, canvas, div, prelude::*, px, rgba, svg,
 };
 use serde_json::json;
 use std::{
     collections::{BTreeSet, HashSet},
     ops::Range,
-    time::Duration,
 };
 use unicode_bidi::{BidiClass, bidi_class};
 
@@ -427,20 +425,11 @@ impl Viewer {
                     .child(summary),
             )
             .when(found.searching, |header| {
-                header.child(
-                    svg()
-                        .path("ph:circle-notch")
-                        .size(px(14. * scale))
-                        .flex_none()
-                        .text_color(theme.muted)
-                        .with_animation(
-                            "search-spinner",
-                            Animation::new(Duration::from_secs(1)).repeat(),
-                            |icon, delta| {
-                                icon.with_transformation(Transformation::rotate(percentage(delta)))
-                            },
-                        ),
-                )
+                header.child(crate::ui::motion::icon(
+                    "ph:circle-notch",
+                    px(14. * scale),
+                    theme.muted,
+                ))
             })
             .when_some(progress, |header, (scanned, total)| {
                 header.child(
@@ -481,7 +470,12 @@ impl Viewer {
                         .flex_none()
                         .h(px(3. * scale))
                         .when(found.searching, |bar| bar.bg(theme.border))
-                        .child(div().h_full().w(gpui::relative(fraction)).bg(theme.primary)),
+                        .child(crate::ui::motion::glide(
+                            div().h_full().bg(theme.primary),
+                            "search-fill",
+                            fraction,
+                            |fill, fraction| fill.w(gpui::relative(fraction)),
+                        )),
                 )
                 .when(!found.results.is_empty(), |panel| {
                     panel.child(self.result_rows(found, ring, &strings, theme, scale, cx))
@@ -629,21 +623,16 @@ impl Viewer {
             .rounded(px(tokens::CONTROL_RADIUS))
             .bg(muted)
             .hover(move |row| row.bg(theme.hover))
-            .cursor_pointer()
             .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.text)
-            .child(
+            .child(crate::ui::motion::caret(
                 svg()
-                    .path(if open {
-                        "ph:caret-down"
-                    } else {
-                        "ph:caret-right"
-                    })
                     .size(px(tokens::ICON_SIZE_XS * scale))
                     .flex_none()
                     .text_color(theme.dimmed),
-            )
+                open,
+            ))
             .child({
                 let key = format!("page-{page}");
                 div()
@@ -743,7 +732,7 @@ impl Viewer {
             })
             .when(!current, |row| row.hover(move |row| row.bg(theme.hover)))
             .when(cursor && ring, |row| row.border_color(focus_ring(cx)))
-            .cursor_pointer()
+            .map(crate::ui::navigation_cursor)
             .child(
                 div()
                     .flex_none()

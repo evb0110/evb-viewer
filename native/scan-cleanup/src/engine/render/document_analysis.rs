@@ -1680,14 +1680,40 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
     // details, but cannot revoke ownership once this mask is nonempty.
     let preserve_confirmed_photo_tones =
         confirmed_photo_preservation_policy(picture_mask.as_deref());
+    let has_manual_zones =
+        !options.manual_zones.picture.is_empty() || !options.manual_zones.fill.is_empty();
+    let apply_zones_to_mask = |mask: Option<Arc<BinaryImage>>| -> Option<Arc<BinaryImage>> {
+        if !has_manual_zones {
+            return mask;
+        }
+        mask.map(|mask| {
+            let mut owned = (*mask).clone();
+            apply_manual_zones(&mut owned, options);
+            Arc::new(owned)
+        })
+    };
     let mut output_picture_mask = if resolved_output_mode == ResolvedOutputMode::Mixed {
         // Only the vetted owner may enter the Mixed partition. The
         // continuous-tone mask remains corroborating/protection evidence;
         // OR-ing it here recreated the non-monotonic ownership bug after
         // mode selection and let paper/show-through become "Text+pics".
-        union_optional_masks(picture_mask.as_ref(), chroma_picture_mask.as_ref())
+        apply_zones_to_mask(union_optional_masks(
+            picture_mask.as_ref(),
+            chroma_picture_mask.as_ref(),
+        ))
     } else {
         picture_mask.clone()
+    };
+    // Explicit user zones run after automatic picture and independent chroma
+    // ownership are merged, so Eraser1/Painter2/Eraser3/fill precedence holds
+    // for chromatic marks as well as texture-detected pictures.
+    let chroma_picture_mask = if has_manual_zones {
+        chroma_picture_mask
+            .and_then(|chroma| output_picture_mask.as_ref().map(|owner| chroma.and(owner)))
+            .filter(|mask| mask.count_black() > 0)
+            .map(Arc::new)
+    } else {
+        chroma_picture_mask
     };
     // Layer ownership and illumination ownership are deliberately
     // different. A coherent line-art/map field must stay out of the
@@ -1701,7 +1727,10 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
         if resolved_output_mode == ResolvedOutputMode::Mixed && significant_picture {
             output_picture_mask.clone()
         } else if resolved_output_mode == ResolvedOutputMode::Mixed {
-            union_optional_masks(picture_mask.as_ref(), chroma_picture_mask.as_ref())
+            apply_zones_to_mask(union_optional_masks(
+                picture_mask.as_ref(),
+                chroma_picture_mask.as_ref(),
+            ))
         } else {
             picture_mask.clone()
         };
@@ -1747,6 +1776,7 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
                 })
                 .flatten()
         });
+    let coherent_photo_mask = apply_zones_to_mask(coherent_photo_mask);
     let photo_preservation_alpha = if let Some(field) = coherent_photo_mask.as_ref() {
         // The high-confidence continuous field is the representation
         // boundary. Detector fragments attached to a scanner shadow or a
@@ -1754,7 +1784,10 @@ fn resolve_mode_and_preservation(input: ModePreservationInput<'_, '_>) -> ModePr
         // the whole photographic enclosure stays on one source-preserved
         // low-DPI layer.
         if resolved_output_mode == ResolvedOutputMode::Mixed {
-            let field_and_chroma = union_optional_masks(Some(field), chroma_picture_mask.as_ref());
+            let field_and_chroma = apply_zones_to_mask(union_optional_masks(
+                Some(field),
+                chroma_picture_mask.as_ref(),
+            ));
             // A coherent-field replacement must not discard the exact
             // classifier zone that selected the layered owner. Keep the
             // zone in the normalization/photo owner as well as carrying

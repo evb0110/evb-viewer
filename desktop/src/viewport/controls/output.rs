@@ -10,6 +10,7 @@ use crate::{
         Conversion, Export, Format, Orientation, Print,
         djvu_convert::{self, DjvuConvertInfo, PageMetric, SizeEstimate, SourceEstimate},
     },
+    page_range,
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::{
         self, Badge, BadgeSize, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxSize,
@@ -158,55 +159,17 @@ impl Drop for OutputDialog {
     }
 }
 
-/// Parses a typed physical page range matching Stable `parsePrintPageRangeInput`:
-/// - accepts hyphen `-`, en dash `–`, em dash `—`, and `..` range separators
-/// - accepts reversed ranges (`5-2` -> `2..=5`)
+/// Parses a typed comma list of [`page_range::span`]s:
 /// - deduplicates and sorts ascending within `1..=total`
 /// - returns `None` for empty input, out-of-bounds, malformed syntax, or >100,000 pages
 pub(crate) fn typed_pages(text: &str, total: u32) -> Option<Vec<u32>> {
-    if total == 0 {
-        return None;
-    }
-    let normalized = text.trim().replace(['–', '—'], "-").replace("..", "-");
-    if normalized.is_empty() {
-        return None;
-    }
-    let parts: Vec<&str> = normalized
+    let mut pages = BTreeSet::new();
+    for part in text
         .split(',')
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let mut pages = BTreeSet::new();
-    for part in parts {
-        let compact: String = part.chars().filter(|c| !c.is_whitespace()).collect();
-        let (first, second) = match compact.split_once('-') {
-            Some((a, b)) => {
-                if a.is_empty()
-                    || b.is_empty()
-                    || b.contains('-')
-                    || !a.bytes().all(|byte| byte.is_ascii_digit())
-                    || !b.bytes().all(|byte| byte.is_ascii_digit())
-                {
-                    return None;
-                }
-                (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)
-            }
-            None => {
-                if !compact.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return None;
-                }
-                let page = compact.parse::<u32>().ok()?;
-                (page, page)
-            }
-        };
-        if first < 1 || first > total || second < 1 || second > total {
-            return None;
-        }
-        let start = first.min(second);
-        let end = first.max(second);
+    {
+        let (start, end) = page_range::span(part, total)?;
         let span = (end - start) as usize + 1;
         if pages.len().saturating_add(span) > MAX_MATERIALIZED_PAGES {
             return None;
@@ -1403,7 +1366,6 @@ impl Viewer {
                                 .border_color(theme.border)
                                 .bg(theme.chrome)
                                 .text_color(theme.text)
-                                .cursor_pointer()
                                 .hover(move |el| el.bg(theme.selected))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
@@ -1860,6 +1822,7 @@ mod tests {
         for bad in ["", "   ", "0", "4, 9", "2--3", "1-999999999999999999999999"] {
             assert!(typed_pages(bad, 8).is_none(), "{bad}");
         }
+        assert!(typed_pages("1 2", 20).is_none());
         assert!(typed_pages("1-100001", 100_001).is_none());
     }
 
@@ -2322,6 +2285,8 @@ mod tests {
     fn djvu_convert_loads_metadata_retries_on_error_and_lazily_estimates_when_advanced_opens(
         cx: &mut gpui::TestAppContext,
     ) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         use gpui::{Modifiers, size};
         use std::sync::{
             Arc,

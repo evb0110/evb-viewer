@@ -7,14 +7,14 @@ use crate::{
     application::update,
     shell::{
         catalog::Strings,
-        commands, icons, reveal,
+        commands, reveal,
         theme::{KeyboardControl, Theme},
     },
     ui::{TooltipExt as _, tokens},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, MouseButton, Role, SharedString, Window, div, prelude::*,
-    px, svg,
+    px,
 };
 use std::time::Duration;
 
@@ -159,10 +159,6 @@ fn divider(theme: Theme, scale: f32) -> gpui::Div {
         .bg(theme.border)
 }
 
-fn icon_svg(name: &str, size: f32, color: gpui::Hsla) -> Option<gpui::Svg> {
-    icons::svg(name).map(|data| svg().data(data).size(px(size)).text_color(color))
-}
-
 impl Viewer {
     pub(super) fn document_file_bytes(&self, cx: &App) -> Option<u64> {
         if let Some(doc) = &self.document
@@ -185,6 +181,10 @@ impl Viewer {
         let theme = Theme::new(active.dark);
         let scale = active.scale();
         let strings = active.strings.clone();
+        let width = crate::ui::content_size(window).width;
+        // PdfStatusBar.vue hides file and zoom metrics in the compact row.
+        let compact = width <= px(640.);
+        let show_save_label = width > px(800.);
 
         let is_start_tool =
             self.is_settings_page() || self.is_combine_page() || self.is_task_manager_page();
@@ -204,6 +204,7 @@ impl Viewer {
         let folder_icon_size = 13.5 * scale;
         let mut folder_btn = div()
             .id("status-show-in-folder")
+            .debug_selector(|| "status-show-in-folder".into())
             .role(Role::Button)
             .aria_label(SharedString::from(show_in_folder_label.clone()))
             .flex_none()
@@ -217,9 +218,9 @@ impl Viewer {
             } else {
                 theme.muted.opacity(tokens::OPACITY_DISABLED)
             })
-            .children(icon_svg(
+            .child(crate::ui::motion::icon(
                 "ph:folder-open",
-                folder_icon_size,
+                px(folder_icon_size),
                 if can_show_in_folder {
                     theme.muted
                 } else {
@@ -229,7 +230,6 @@ impl Viewer {
         if let Some(path) = file_path.clone().filter(|p| p.is_absolute()) {
             folder_btn = folder_btn
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| s.bg(theme.hover).text_color(theme.text))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, _, cx| {
@@ -245,6 +245,7 @@ impl Viewer {
         let path_tip = full_path.unwrap_or_else(|| display_name.clone());
         let path_label = div()
             .id("status-file-path")
+            .debug_selector(|| "status-file-path".into())
             .flex_initial()
             .min_w_0()
             .max_w(px(512. * scale))
@@ -265,7 +266,7 @@ impl Viewer {
         let mut metrics = div().flex_none().flex().items_center().gap(px(10. * scale));
 
         let mut has_metric = false;
-        if has_document && !visual_pending {
+        if has_document && !visual_pending && !compact {
             let size_text = match self.document_file_bytes(cx) {
                 Some(bytes) => strings
                     .text("status.fileSizeValue")
@@ -275,18 +276,19 @@ impl Viewer {
             metrics = metrics.child(
                 div()
                     .id("status-file-size")
+                    .debug_selector(|| "status-file-size".into())
                     .whitespace_nowrap()
                     .child(size_text),
             );
             has_metric = true;
 
-            let zoom_pct = (self.scale(self.viewport) * 100.0).round() as i64;
             let zoom_text = strings
                 .text("status.zoomValue")
-                .replace("{zoom}", &zoom_pct.to_string());
+                .replace("{zoom}", &self.zoom_percent().to_string());
             metrics = metrics.child(divider(theme, scale)).child(
                 div()
                     .id("status-zoom")
+                    .debug_selector(|| "status-zoom".into())
                     .min_w(px(74. * scale))
                     .whitespace_nowrap()
                     .child(zoom_text),
@@ -310,6 +312,7 @@ impl Viewer {
             let target = focus.document;
             let mut save_btn = div()
                 .id("status-save-state")
+                .debug_selector(|| "status-save-state".into())
                 .role(Role::Button)
                 .aria_label(SharedString::from(aria_label))
                 .flex_none()
@@ -320,17 +323,19 @@ impl Viewer {
                 .px(px(6. * scale))
                 .rounded(px(tokens::RADIUS_SM))
                 .text_color(tint)
-                .children(icon_svg(icon_name, 13.5 * scale, tint))
-                .child(
-                    div()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .whitespace_nowrap()
-                        .child(label),
-                );
+                .child(crate::ui::motion::icon(icon_name, px(13.5 * scale), tint))
+                .when(show_save_label, |button| {
+                    button.child(
+                        div()
+                            .max_w(px(192. * scale))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .truncate()
+                            .child(label),
+                    )
+                });
             if actionable {
                 save_btn = save_btn
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -367,10 +372,11 @@ impl Viewer {
             let focus = self.controls.update_status_focus.clone();
             let tooltip = status.tooltip.clone();
             let label_el = div().min_w_0().truncate().child(status.label.clone());
-            let icon_el = icon_svg(status.icon, 12.5 * scale, tint).map(|s| s.flex_none());
+            let icon_el = crate::ui::motion::icon(status.icon, px(12.5 * scale), tint);
 
             let mut control = div()
                 .id("status-update")
+                .debug_selector(|| "status-update".into())
                 .track_focus(&focus)
                 .flex()
                 .items_center()
@@ -388,9 +394,9 @@ impl Viewer {
                 control = control
                     .aria_description(version_desc)
                     .child(label_el)
-                    .children(icon_el);
+                    .child(icon_el);
             } else {
-                control = control.children(icon_el).child(label_el);
+                control = control.child(icon_el).child(label_el);
                 if let Some(percent) = status.percent_label {
                     control = control.child(
                         div()
@@ -408,7 +414,6 @@ impl Viewer {
                     .role(Role::Button)
                     .aria_label(SharedString::from(status.tooltip))
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| {
                         s.bg(theme.hover)
                             .text_color(if is_idle { theme.text } else { tint })
@@ -468,7 +473,8 @@ impl Viewer {
             .border_color(theme.border)
             .text_color(theme.muted)
             .text_size(px(tokens::STATUSBAR_FONT_SIZE * scale))
-            .child(left)
+            .when(!compact, |bar| bar.child(left))
+            .when(compact, |bar| bar.justify_end())
             .child(metrics)
             .into_any_element()
     }

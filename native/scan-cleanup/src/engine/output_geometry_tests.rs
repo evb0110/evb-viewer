@@ -2291,3 +2291,117 @@ fn letterboxed_uncut_landscape_sheet_centers_vertically_under_ink_alignment() {
     );
     assert_eq!(unanchored.top, 30);
 }
+
+#[test]
+fn explicit_per_half_vertical_placement_does_not_move_the_other_spread_half() {
+    use crate::{PageAlignment, PlacementOverrides};
+
+    let canvas = DocumentCanvas {
+        width_px: 240,
+        height_px: 360,
+        width_points: 240.0,
+        height_points: 360.0,
+    };
+    let make_pair = |left_override: Option<PageAlignment>,
+                     right_override: Option<PageAlignment>,
+                     left_top: f64,
+                     right_top: f64| {
+        let options = CleanupOptions {
+            dpi: 72.0,
+            source_dpi: Some(72.0),
+            match_page_size: true,
+            page_alignment: PageAlignment::TopCenter,
+            placement_overrides: PlacementOverrides {
+                full: None,
+                left: left_override,
+                right: right_override,
+            },
+            margins_mm: Some(crate::MarginsMm {
+                left_mm: 0.0,
+                top_mm: 0.0,
+                right_mm: 0.0,
+                bottom_mm: 0.0,
+            }),
+            ..CleanupOptions::default()
+        };
+        let make_leaf = |half: PageHalf, spread_top: f64| GeometryOutput {
+            source_page_index: 5,
+            half,
+            width: 96,
+            height: 90,
+            paper_width: 240.0,
+            paper_height: 360.0,
+            content_detected: true,
+            options: options.clone(),
+            optical_content_bounds_x: None,
+            fold_side_near_paper_run: 0,
+            outer_near_paper_edge_runs: NearPaperEdgeRuns::default(),
+            spread_content_top: Some(spread_top),
+            top_paper_rows: 0,
+            ink_anchor_x: None,
+        };
+        plan_canvas_placements(
+            &[
+                make_leaf(PageHalf::Left, left_top),
+                make_leaf(PageHalf::Right, right_top),
+            ],
+            &canvas,
+        )
+    };
+
+    // Top / Top -> both at top (0, 0).
+    let top_top = make_pair(
+        Some(PageAlignment::TopLeft),
+        Some(PageAlignment::TopLeft),
+        24.0,
+        24.0,
+    );
+    assert_eq!((top_top[0].top, top_top[1].top), (0, 0));
+
+    // Top / Bottom -> left stays at top (0), right moves to bottom (270).
+    let top_bottom = make_pair(
+        Some(PageAlignment::TopLeft),
+        Some(PageAlignment::BottomLeft),
+        24.0,
+        24.0,
+    );
+    assert_eq!(
+        (top_bottom[0].top, top_bottom[1].top),
+        (0, 270),
+        "placing right half at bottom must not move left half"
+    );
+
+    // Bottom / Top -> left at bottom (270), right stays at top (0).
+    let bottom_top = make_pair(
+        Some(PageAlignment::BottomLeft),
+        Some(PageAlignment::TopLeft),
+        24.0,
+        24.0,
+    );
+    assert_eq!(
+        (bottom_top[0].top, bottom_top[1].top),
+        (270, 0),
+        "placing left half at bottom must not move right half"
+    );
+
+    // Bottom / Bottom -> both at bottom (270, 270).
+    let bottom_bottom = make_pair(
+        Some(PageAlignment::BottomLeft),
+        Some(PageAlignment::BottomLeft),
+        24.0,
+        24.0,
+    );
+    assert_eq!((bottom_bottom[0].top, bottom_bottom[1].top), (270, 270));
+
+    // Default (None) / BottomLeft -> untouched left half stays at document top (0), right at bottom (270).
+    let default_bottom = make_pair(None, Some(PageAlignment::BottomLeft), 24.0, 24.0);
+    assert_eq!((default_bottom[0].top, default_bottom[1].top), (0, 270));
+
+    // Untouched automatic pair (None / None) still equalizes differing content tops.
+    let auto_pair = make_pair(None, None, 10.0, 40.0);
+    assert_eq!(
+        (auto_pair[0].top, auto_pair[1].top),
+        (30, 0),
+        "automatic spread pairs must keep facing-page vertical equalization"
+    );
+}

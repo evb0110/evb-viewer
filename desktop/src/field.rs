@@ -5,13 +5,14 @@ use crate::shell::{settings::Settings, theme::Theme};
 use crate::text_layout::{self, Affinity, BaseDirection, Layout, Shaped};
 use crate::ui::tokens;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WindowTextSystem, actions, div, fill, font, point, prelude::*, px, rgba, size,
+    Animation, AnimationExt as _, App, Bounds, ClipboardItem, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable,
+    GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Role, ShapedLine, SharedString, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, WindowTextSystem, actions, div, fill, font, point,
+    prelude::*, px, rgba, size,
 };
-use std::{borrow::Cow, ops::Range, rc::Rc};
+use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
 actions!(
@@ -2124,10 +2125,29 @@ impl Render for Field {
                     })
                     .bg(colors.background)
             })
-            .child(FieldElement {
-                field: cx.entity(),
-                access,
-                first_line: 0,
+            .child({
+                let text = FieldElement {
+                    field: cx.entity(),
+                    access,
+                    first_line: 0,
+                    caret_shown: true,
+                };
+                if focused && window.is_window_active() && self.anchor == self.head {
+                    // Half a second on, half off. Its id starts it anew where the caret moves.
+                    text.with_animation(
+                        ("caret", self.head),
+                        Animation::new(Duration::from_secs(1))
+                            .repeat()
+                            .with_steps(2),
+                        |mut text, half| {
+                            text.caret_shown = half < 0.5;
+                            text
+                        },
+                    )
+                    .into_any_element()
+                } else {
+                    text.into_any_element()
+                }
             })
     }
 }
@@ -2473,6 +2493,7 @@ struct FieldElement {
     first_line: usize,
     field: Entity<Field>,
     access: Option<Rc<accessibility::Text>>,
+    caret_shown: bool,
 }
 
 impl Element for FieldElement {
@@ -2603,7 +2624,8 @@ impl Element for FieldElement {
                 }
             }
         }
-        if focus_handle.is_focused(window) && !disabled && selection.is_empty() {
+        if self.caret_shown && focus_handle.is_focused(window) && !disabled && selection.is_empty()
+        {
             window.paint_quad(fill(
                 Bounds::new(
                     point(

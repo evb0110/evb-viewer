@@ -48,7 +48,6 @@ pub(super) struct Export {
     /// Per-open-document dismiss state for the floating DjVu banner.
     djvu_banner_dismissed: bool,
     /// Last measured narrow-layout state for the floating DjVu banner (`area` width <= threshold).
-    djvu_banner_narrow: bool,
     _task: Option<Task<()>>,
 }
 
@@ -185,11 +184,7 @@ impl Viewer {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_owned();
-        let name = source
-            .destination
-            .file_stem()
-            .map(|stem| format!("{}.docx", stem.to_string_lossy()))
-            .unwrap_or_else(|| "document.docx".into());
+        let name = docx_name(&source.destination);
         let destination = cx.prompt_for_new_path(&directory, Some(&name));
         self.controls.set_picker(true);
         self.export.outcome = None;
@@ -551,21 +546,6 @@ impl Viewer {
         self.export.djvu_banner_dismissed = false;
     }
 
-    pub(super) fn sync_djvu_banner_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        if width <= 0.0 || !self.djvu_banner_visible() {
-            return;
-        }
-        let scale = cx.global::<Settings>().active.scale();
-        let narrow = width <= DJVU_BANNER_NARROW_WIDTH * scale;
-        if self.export.djvu_banner_narrow != narrow {
-            self.export.djvu_banner_narrow = narrow;
-            let entity = cx.entity();
-            cx.defer(move |cx| {
-                entity.update(cx, |_, cx| cx.notify());
-            });
-        }
-    }
-
     /// Floating view-only pill banner anchored near top-center of the DjVu document viewport
     /// matching Stable's `DjvuBanner.vue` (B5 / Track K).
     pub(super) fn djvu_banner(
@@ -595,12 +575,8 @@ impl Viewer {
                 inset: false,
             })
             .collect();
-        let narrow = if self.viewport.0 > 0.0 {
-            self.export.djvu_banner_narrow
-        } else {
-            let pane_width = self.effective_pane_width(window);
-            pane_width > 0.0 && pane_width <= DJVU_BANNER_NARROW_WIDTH * scale
-        };
+        let page_width = self.page_width(window, cx);
+        let narrow = page_width > 0.0 && page_width <= DJVU_BANNER_NARROW_WIDTH * scale;
 
         let hint = active.strings.text("djvu.bannerHint").to_owned();
         let action_label = active.strings.text("djvu.convertToPdf").to_owned();
@@ -642,7 +618,6 @@ impl Viewer {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.primary)
                     .whitespace_nowrap()
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.primary.opacity(0.15)))
                     .aria_label(SharedString::from(action_label.clone()))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -1232,6 +1207,17 @@ impl Viewer {
     }
 }
 
+fn docx_name(source: &Path) -> String {
+    let stem = source
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .filter(|stem| !stem.is_empty());
+    stem.and_then(|stem| {
+        crate::store::publication::name_with_suffix(&format!("{stem}.docx"), "").ok()
+    })
+    .unwrap_or_else(|| "document.docx".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1695,5 +1681,30 @@ mod tests {
             assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
         });
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn docx_name_bounds_long_utf8_stems_and_keeps_extension() {
+        assert_eq!(docx_name(Path::new("/books/Scan.PDF")), "Scan.docx");
+        assert_eq!(docx_name(Path::new("/")), "document.docx");
+
+        let ascii = PathBuf::from(format!("/books/{}.pdf", "a".repeat(251)));
+        let suggested = docx_name(&ascii);
+        assert!(
+            suggested.len() <= crate::store::publication::MAX_PATH_COMPONENT_BYTES,
+            "suggested DOCX name {} bytes exceeds limit",
+            suggested.len()
+        );
+        assert!(suggested.ends_with(".docx"));
+
+        let utf8 = PathBuf::from(format!("/books/{}a.pdf", "ט".repeat(125)));
+        let suggested = docx_name(&utf8);
+        assert!(
+            suggested.len() <= crate::store::publication::MAX_PATH_COMPONENT_BYTES,
+            "suggested UTF-8 DOCX name {} bytes exceeds limit",
+            suggested.len()
+        );
+        assert!(suggested.ends_with(".docx"));
+        assert!(suggested.starts_with("ט"));
     }
 }

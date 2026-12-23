@@ -812,7 +812,6 @@ impl Viewer {
                                     .role(Role::Button)
                                     .aria_label(strings.text("search.clearSearchLabel").to_owned())
                                     .keyboard_control(theme)
-                                    .cursor_pointer()
                                     .rounded_md()
                                     .border_1()
                                     .border_color(theme.border)
@@ -1083,7 +1082,7 @@ impl Viewer {
                                         .bg(theme.primary),
                                 )
                         })
-                        .cursor_pointer()
+                        .map(crate::ui::navigation_cursor)
                         .child(
                             canvas(
                                 move |bounds: Bounds<Pixels>, _, cx| {
@@ -1157,7 +1156,6 @@ impl Viewer {
                 .when(!on, |d| {
                     d.hover(move |s| s.bg(theme.hover).text_color(theme.text))
                 })
-                .cursor_pointer()
                 .child(gpui::svg().path(icon).size(px(15.)).text_color(if on {
                     theme.primary
                 } else {
@@ -1198,6 +1196,7 @@ impl Viewer {
                 })
             })
             .id("sidebar-tabs")
+            .debug_selector(|| "sidebar-tabs".into())
             .role(Role::TabList)
             .flex()
             .flex_none()

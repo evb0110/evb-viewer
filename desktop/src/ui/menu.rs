@@ -20,15 +20,19 @@ use crate::{
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, PathBuilder, Pixels, Point, Render, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window,
-    anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _,
+    Subscription, Window, WindowId, anchored, canvas, deferred, div, point,
+    prelude::FluentBuilder as _, px, rgba, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
     menu::{PopupMenu, PopupMenuItem},
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// Paint order of an open menu, the library's popup layer.
 const MENU_PRIORITY: usize = 100;
@@ -53,6 +57,7 @@ fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
 /// Stable's gap between a dropdown and its trigger (`sideOffset: 8` in
 /// `AppDropdownMenuContent.vue`). It clears the toolbar's bottom line.
 const SIDE_OFFSET: f32 = tokens::SPACE_3XL;
+pub(crate) const MENU_MARGIN: f32 = 8.;
 
 /// One icon toggle button inside [`MenuEntry::IconBar`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,6 +294,20 @@ impl From<f32> for MenuLayout {
     }
 }
 
+impl MenuAnchor {
+    fn placement(self, scale: f32) -> (Point<Pixels>, Anchor) {
+        let gap = px(SIDE_OFFSET * scale);
+        match self {
+            Self::Point(position) => (position, Anchor::TopLeft),
+            Self::Below(bounds) => (point(bounds.left(), bounds.bottom() + gap), Anchor::TopLeft),
+            Self::BelowEnd(bounds) => (
+                point(bounds.right(), bounds.bottom() + gap),
+                Anchor::TopRight,
+            ),
+        }
+    }
+}
+
 /// A row was chosen. Emitted before [`MenuClosed`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuChosen<T>(pub T);
@@ -300,31 +319,108 @@ pub struct MenuClosed;
 
 /// Menus open in one GPUI `App`: a tooltip does not show over an open menu.
 #[derive(Default)]
-struct OpenMenus(Rc<Cell<usize>>);
+struct OpenMenus(Rc<RefCell<Vec<Rc<OpenMenu>>>>);
 
 impl Global for OpenMenus {}
 
-/// Counts one open menu while it lives.
-struct Shown(Rc<Cell<usize>>);
+type Close = Box<dyn Fn(&mut Window, &mut App)>;
+
+struct OpenMenu {
+    window: WindowId,
+    /// A menu hides tooltips behind it; a popover has tooltips of its own.
+    hides_tooltips: bool,
+    close: Close,
+}
+
+/// Lists one open menu or toolbar popover while it lives.
+pub(crate) struct Shown {
+    all: Rc<RefCell<Vec<Rc<OpenMenu>>>>,
+    this: Rc<OpenMenu>,
+}
 
 impl Shown {
-    fn new(cx: &mut App) -> Self {
-        let open = cx.default_global::<OpenMenus>().0.clone();
-        open.set(open.get() + 1);
-        Self(open)
+    fn menu<T: Clone + 'static>(window: &Window, cx: &mut Context<Menu<T>>) -> Self {
+        let menu = cx.entity().downgrade();
+        Self::new(true, window, cx, move |window, cx| {
+            let _ = menu.update(cx, |menu, cx| menu.close(window, cx));
+        })
+    }
+
+    pub(crate) fn popover(
+        window: &Window,
+        cx: &mut App,
+        close: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::new(false, window, cx, close)
+    }
+
+    fn new(
+        hides_tooltips: bool,
+        window: &Window,
+        cx: &mut App,
+        close: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        let all = cx.default_global::<OpenMenus>().0.clone();
+        let this = Rc::new(OpenMenu {
+            window: window.window_handle().window_id(),
+            hides_tooltips,
+            close: Box::new(close),
+        });
+        all.borrow_mut().push(this.clone());
+        Self { all, this }
     }
 }
 
 impl Drop for Shown {
     fn drop(&mut self) {
-        self.0.set(self.0.get().saturating_sub(1));
+        self.all
+            .borrow_mut()
+            .retain(|open| !Rc::ptr_eq(open, &self.this));
     }
+}
+
+/// Lets a press on `trigger` close the window's open menu and run `open` in the same update,
+/// so no frame is without a menu. A press on the trigger whose menu is open (`own`) only
+/// closes it. With no menu open the press does nothing here: the trigger's `on_click` opens,
+/// as Stable's does. The press goes no further, so its release is not a click as well.
+pub fn switch_on_press<E: InteractiveElement>(
+    trigger: E,
+    own: impl Fn(&App) -> bool + 'static,
+    open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> E {
+    trigger.capture_any_mouse_down(move |event, window, cx| {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let here = window.window_handle().window_id();
+        let shown: Vec<_> = cx
+            .default_global::<OpenMenus>()
+            .0
+            .borrow()
+            .iter()
+            .filter(|menu| menu.window == here)
+            .cloned()
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        let own = own(cx);
+        for menu in shown {
+            (menu.close)(window, cx);
+        }
+        super::tooltip::dismiss_active_tooltips(cx);
+        if !own {
+            open(event, window, cx);
+        }
+    })
 }
 
 /// Whether a menu is open in `cx`, so a tooltip stays hidden behind it (Stable hides it).
 pub fn any_open(cx: &App) -> bool {
     cx.try_global::<OpenMenus>()
-        .is_some_and(|open| open.0.get() > 0)
+        .is_some_and(|open| open.0.borrow().iter().any(|menu| menu.hides_tooltips))
 }
 
 enum OpenContent<T: 'static> {
@@ -492,7 +588,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         } else {
                             colors.hover
                         };
-                        el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                        el.hover(move |s| s.bg(hover_bg))
                     })
                     .app_tooltip(btn.label.clone(), "")
                     .child(
@@ -577,7 +673,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
                         .when(disabled, |el| el.opacity(OPACITY_DISABLED))
                         .when(!disabled, |el| {
                             let hover_bg = colors.hover;
-                            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+                            el.hover(move |s| s.bg(hover_bg))
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             if *entered && !disabled && this.highlighted != Some(ix) {
@@ -907,7 +1003,13 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
             self.submenu = None;
         }
         self.highlighted = Some(next);
-        if let (Some(scroll), RichFocus::Row(index)) = (&self.scroll, next) {
+        if let Some(scroll) = &self.scroll {
+            let index = match next {
+                RichFocus::Row(index)
+                | RichFocus::ColorSwatch { entry: index, .. }
+                | RichFocus::BookmarkToggle { entry: index, .. }
+                | RichFocus::BookmarkSwatch { entry: index, .. } => index,
+            };
             scroll.scroll_to_item(index);
         }
         cx.notify();
@@ -1139,6 +1241,19 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
 
         let toolbar = matches!(self.layout, MenuLayout::Toolbar(_));
         let pdf_context = matches!(self.layout, MenuLayout::PdfContext);
+        let toolbar_height = if toolbar {
+            self.owner.upgrade().and_then(|owner| {
+                let anchor = owner.read(cx).open.as_ref()?.anchor;
+                match anchor {
+                    MenuAnchor::Below(_) | MenuAnchor::BelowEnd(_) => {
+                        toolbar_menu_max_height(window, anchor.placement(scale).0.y)
+                    }
+                    MenuAnchor::Point(_) => None,
+                }
+            })
+        } else {
+            None
+        };
         let item_icon_size = if toolbar {
             tokens::TOOLBAR_ICON_SIZE
         } else {
@@ -1149,9 +1264,13 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .flex()
             .flex_col()
             .when_some(self.scroll.as_ref(), |body, scroll| {
-                body.max_h(menu_max_height(window))
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
+                // The panel's top and bottom borders sit outside the scrolling body.
+                body.max_h(toolbar_height.map_or_else(
+                    || menu_max_height(window),
+                    |height| (height - px(2.)).max(px(0.)),
+                ))
+                .overflow_y_scroll()
+                .track_scroll(scroll)
             })
             // Stable pads the toolbar panel and group by 4px each, plus scrollbar gutters.
             .when(toolbar, |body| {
@@ -1294,7 +1413,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                             })
-                            .when(!disabled, |el| el.cursor_pointer())
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -1406,7 +1524,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 } else {
                                     colors.hover
                                 };
-                                el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                                el.hover(move |st| st.bg(hover_bg))
                             })
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
@@ -1485,7 +1603,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
                             })
-                            .when(!disabled, |el| el.cursor_pointer())
                             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                 window.prevent_default();
                                 cx.stop_propagation();
@@ -1530,6 +1647,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     let icon_color = menu_icon_color(dark, item.danger, disabled);
                     let mut row = div()
                         .id(("menu-rich-item", ix))
+                        .debug_selector(move || format!("menu-rich-row-{ix}"))
                         .role(Role::MenuItem)
                         .aria_label(item.label.clone())
                         .when(highlighted && !disabled, |el| el.aria_active_descendant())
@@ -1549,7 +1667,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         })
                         .when(!disabled, |el| {
                             let hover_bg = colors.hover;
-                            el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                            el.hover(move |st| st.bg(hover_bg))
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             if *entered && !disabled {
@@ -1650,7 +1768,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         })
                         .when(!disabled, |el| {
                             let hover_bg = colors.hover;
-                            el.cursor_pointer().hover(move |st| st.bg(hover_bg))
+                            el.hover(move |st| st.bg(hover_bg))
                         })
                         .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
@@ -1711,13 +1829,14 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                     .position(sub.anchor)
                     .anchor(Anchor::TopLeft)
                     .snap_to_window_with_margin(px(8.))
-                    .child(
+                    .child(super::motion::menu_in(
                         div().relative().child(sub.popup.clone()).child(
                             canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
                                 .absolute()
                                 .inset_0(),
                         ),
-                    ),
+                        ("submenu-in", sub.popup.entity_id()),
+                    )),
             )
             .with_priority(MENU_PRIORITY + 1)
             .into_any_element()
@@ -1896,7 +2015,7 @@ impl<T: Clone + 'static> Menu<T> {
                 owner: this,
             });
             self.open = Some(Open {
-                _shown: Shown::new(cx),
+                _shown: Shown::menu(window, cx),
                 content: OpenContent::Panel { panel, focus },
                 anchor,
                 previous,
@@ -1936,7 +2055,7 @@ impl<T: Clone + 'static> Menu<T> {
                 }
             });
             self.open = Some(Open {
-                _shown: Shown::new(cx),
+                _shown: Shown::menu(window, cx),
                 content: OpenContent::Rich { panel, focus },
                 anchor,
                 previous,
@@ -1978,7 +2097,7 @@ impl<T: Clone + 'static> Menu<T> {
         );
         popup.focus_handle(cx).focus(window, cx);
         self.open = Some(Open {
-            _shown: Shown::new(cx),
+            _shown: Shown::menu(window, cx),
             content: OpenContent::Popup {
                 popup,
                 pending_select_first: std::rc::Rc::new(std::cell::Cell::new(false)),
@@ -2160,8 +2279,19 @@ pub fn validate_section_icons<T>(entries: &[MenuEntry<T>]) -> Result<(), String>
     )
 }
 
+/// Keep a menu from the top half below its trigger. Lower anchors keep the
+/// existing fitting behavior.
+pub(crate) fn toolbar_menu_max_height(window: &Window, top: Pixels) -> Option<Pixels> {
+    let height = window.viewport_size().height;
+    (top <= height / 2.).then(|| {
+        (height - top - px(MENU_MARGIN) - window.client_inset().unwrap_or_default()).max(px(0.))
+    })
+}
+
 fn menu_max_height(window: &Window) -> gpui::Pixels {
-    (window.viewport_size().height - px(16.)).max(px(160.))
+    // The viewport includes the window's own shadow, on both sides.
+    let edges = px(MENU_MARGIN) + window.client_inset().unwrap_or_default();
+    (window.viewport_size().height - edges * 2.).max(px(160.))
 }
 
 fn fill<T: Clone + 'static>(
@@ -2173,6 +2303,8 @@ fn fill<T: Clone + 'static>(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    // Without this the library lets a menu of up to 20 rows run off a short window.
+    menu = menu.scrollable(true);
     // Labels line up: when a row has an icon, every row keeps its icon's place.
     let iconic = entries.iter().any(|entry| match entry {
         MenuEntry::Item(item) => item.icon.is_some(),
@@ -2339,16 +2471,8 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
     let scale = cx
         .try_global::<Settings>()
         .map_or(1.0, |settings| settings.active.scale());
-    let gap = px(SIDE_OFFSET * scale);
-    let (position, corner) = match open.anchor {
-        MenuAnchor::Point(position) => (position, Anchor::TopLeft),
-        MenuAnchor::Below(bounds) => (point(bounds.left(), bounds.bottom() + gap), Anchor::TopLeft),
-        MenuAnchor::BelowEnd(bounds) => (
-            point(bounds.right(), bounds.bottom() + gap),
-            Anchor::TopRight,
-        ),
-    };
-    let child: AnyElement = match &open.content {
+    let (position, corner) = open.anchor.placement(scale);
+    let (child, opening) = match &open.content {
         OpenContent::Popup {
             popup,
             pending_select_first,
@@ -2356,7 +2480,7 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
         } => {
             let popup_handle = popup.clone();
             let pending = pending_select_first.clone();
-            div()
+            let surface = div()
                 .on_children_prepainted(move |_, window, cx| {
                     if pending.replace(false) {
                         let popup_handle = popup_handle.clone();
@@ -2369,19 +2493,20 @@ pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Optio
                         });
                     }
                 })
-                .child(popup.clone())
-                .into_any_element()
+                .child(popup.clone());
+            (surface, popup.entity_id())
         }
-        OpenContent::Panel { panel, .. } => panel.clone().into_any_element(),
-        OpenContent::Rich { panel, .. } => panel.clone().into_any_element(),
+        OpenContent::Panel { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
+        OpenContent::Rich { panel, .. } => (div().child(panel.clone()), panel.entity_id()),
     };
     Some(
         deferred(
             anchored()
                 .position(position)
                 .anchor(corner)
-                .snap_to_window_with_margin(px(8.))
-                .child(child),
+                .snap_to_window_with_margin(px(MENU_MARGIN))
+                // Each opening has its own entity, so a menu that replaces another fades in too.
+                .child(super::motion::menu_in(child, ("menu-in", opening))),
         )
         .with_priority(MENU_PRIORITY)
         .into_any_element(),
@@ -2489,6 +2614,54 @@ mod tests {
             });
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn short_toolbar_menu_stays_below_its_trigger_and_scrolls_to_the_last_row(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::shell::settings::PreferenceEdit;
+
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1600.), px(500.)));
+        for (preference, scale) in [(2, 1.0), (4, 1.25)] {
+            let bottom = cx.update(|window, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(preference), cx);
+                let menu = host.read(cx).menu.clone();
+                let trigger = Bounds::new(point(px(100.), px(60.)), gpui::size(px(30.), px(36.)));
+                menu.update(cx, |menu, cx| {
+                    menu.open(
+                        "Annotate",
+                        (0..24)
+                            .map(|i| {
+                                MenuItem::new(
+                                    if i == 23 { "last" } else { "row" },
+                                    format!("Row {i}"),
+                                )
+                                .into()
+                            })
+                            .collect(),
+                        MenuAnchor::Below(trigger),
+                        MenuLayout::Toolbar(240.),
+                        window,
+                        cx,
+                    );
+                });
+                px(500. - 8.) - window.client_inset().unwrap_or_default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let first = cx.debug_bounds("menu-rich-row-0").unwrap();
+            assert!(first.top() >= px(96. + SIDE_OFFSET * scale));
+            for _ in 0..24 {
+                press(cx, "down");
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let last = cx.debug_bounds("menu-rich-row-23").unwrap();
+            assert!(last.top() >= px(96. + SIDE_OFFSET * scale));
+            assert!(last.bottom() <= bottom);
+            press(cx, "enter");
+            assert_eq!(seen.borrow().iter().rev().nth(1).unwrap(), "chosen last");
+        }
     }
 
     #[gpui::test]
@@ -2600,6 +2773,41 @@ mod tests {
         cx.run_until_parked();
         press(cx, "down down right enter");
         assert_eq!(*seen.borrow(), ["chosen zoom", "closed"]);
+    }
+
+    /// A submenu too short for the library to scroll it still fits a low window.
+    #[gpui::test]
+    fn a_submenu_taller_than_a_low_window_reaches_its_last_row(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(1100.), px(400.)));
+        let entries = vec![MenuEntry::Submenu {
+            label: "File".into(),
+            icon: None,
+            disabled: false,
+            entries: (0..15)
+                .map(|i| {
+                    let value = if i == 14 { "quit" } else { "other" };
+                    MenuItem::new(value, format!("Row {i}")).into()
+                })
+                .collect(),
+        }];
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Point(point(px(10.), px(40.)));
+                menu.open("Menu", entries, anchor, 240., window, cx)
+            });
+        });
+        cx.run_until_parked();
+        press(cx, "down right");
+        for _ in 0..14 {
+            press(cx, "down");
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let last = cx.debug_bounds("menu-row-Row 14").unwrap();
+        assert!(last.bottom() <= px(400.), "{last:?}");
+        press(cx, "enter");
+        assert_eq!(*seen.borrow(), ["chosen quit", "closed"]);
     }
 
     #[test]

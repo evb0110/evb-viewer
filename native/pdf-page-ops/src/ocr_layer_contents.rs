@@ -6,6 +6,7 @@
 use super::*;
 use crate::split_pages::PdfMatrix;
 use lopdf::content::{Content, Operation as ContentOperation};
+use serde::Serialize;
 
 pub(crate) const EVB_OCR_LAYER_BEGIN: &[u8] = b"% EVB_VIEWER_OCR_LAYER_BEGIN\n";
 pub(crate) const EVB_OCR_LAYER_END: &[u8] = b"\n% EVB_VIEWER_OCR_LAYER_END\n";
@@ -376,16 +377,54 @@ pub(crate) struct StrippedOcrText {
     pub(crate) kept_fonts: Option<HashSet<Vec<u8>>>,
 }
 
+/// Which existing hidden text streams `strip_previous_ocr_text` removes before writing a new EVB layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StripHiddenText {
+    /// Remove EVB OCR layer streams and unmarked foreign hidden text (`replace-all`).
+    #[default]
+    All,
+    /// Remove only EVB-marked OCR layer streams; leave other producers' hidden text untouched (`replace-evb`).
+    EvbOnly,
+    /// If the page has an EVB OCR layer stream, remove only EVB-marked streams and preserve other
+    /// producers' hidden text; if it has no EVB layer, remove replaceable foreign hidden text (`missing-only`).
+    EvbOnlyIfPresent,
+}
+
+impl StripHiddenText {
+    pub(crate) fn is_all(&self) -> bool {
+        *self == Self::All
+    }
+}
+
 /// Remove previous OCR text from a page whose dictionary is already in the
-/// incremental revision. EVB layers go by their marker. Hidden text from
-/// other producers goes by rendering mode; a stream that holds it is rewritten
-/// without those show operators and otherwise unchanged.
+/// incremental revision. EVB layers go by their marker. Under `StripHiddenText::All`,
+/// hidden text from other producers goes by rendering mode; under `StripHiddenText::EvbOnly`
+/// (and `StripHiddenText::EvbOnlyIfPresent` when the page has an EVB stream), non-EVB
+/// streams stay untouched.
 pub(crate) fn strip_previous_ocr_text(
     incremental: &mut IncrementalDocument,
     structural: Option<StructuralSource<'_>>,
     page_id: ObjectId,
+    mode: StripHiddenText,
 ) -> Result<StrippedOcrText> {
     let content_ids = incremental.new_document.get_page_contents(page_id);
+    let preserve_foreign = match mode {
+        StripHiddenText::All => false,
+        StripHiddenText::EvbOnly => true,
+        StripHiddenText::EvbOnlyIfPresent => {
+            let mut has_evb = false;
+            for &content_id in &content_ids {
+                if read_content_stream(incremental, structural, content_id)?
+                    .is_some_and(|bytes| is_evb_ocr_layer_stream(&bytes))
+                {
+                    has_evb = true;
+                    break;
+                }
+            }
+            has_evb
+        }
+    };
     let mut kept = Vec::with_capacity(content_ids.len());
     let mut changed = false;
     let mut stripped = StrippedOcrText {
@@ -424,6 +463,10 @@ pub(crate) fn strip_previous_ocr_text(
         }
         if let Some(fonts) = stripped.kept_fonts.as_mut() {
             fonts.extend(selected_fonts(&content.operations).map(<[u8]>::to_vec));
+        }
+        if preserve_foreign {
+            kept.push(content_id);
+            continue;
         }
         let hidden = scan.scan_stream(&content.operations, |name, _, ctm, _, can_cover| {
             match (can_cover, name, ctm, cover.as_ref()) {

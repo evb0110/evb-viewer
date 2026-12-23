@@ -249,12 +249,12 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
                 .items_start()
                 .gap(px(tokens::SPACE_SM * scale))
                 .child(
-                    svg()
-                        .path(status_icon)
-                        .size(px(tokens::ICON_SIZE_SM * scale))
-                        .flex_none()
-                        .mt(px(tokens::SPACE_3XS * scale))
-                        .text_color(status_color),
+                    crate::ui::motion::icon(
+                        status_icon,
+                        px(tokens::ICON_SIZE_SM * scale),
+                        status_color,
+                    )
+                    .mt(px(tokens::SPACE_3XS * scale)),
                 )
                 .child(
                     div()
@@ -365,7 +365,6 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
             .font_weight(FontWeight::MEDIUM)
             .text_color(if copied { theme.success } else { theme.text })
-            .cursor_pointer()
             .hover(move |s| s.bg(theme.hover))
             .keyboard_control(theme)
             .child(

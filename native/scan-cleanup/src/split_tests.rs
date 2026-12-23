@@ -1965,3 +1965,96 @@ fn a_corridor_validates_its_order_and_only_rides_on_a_spread_prior() {
     .validate()
     .is_err());
 }
+
+#[test]
+fn keep_half_uses_detected_off_center_cut_on_spread_and_middle_on_single() {
+    // Build a synthetic off-center two-page spread: left leaf text shifted right
+    // by a wide left margin so the real gutter sits around x = 0.57, not 0.50.
+    let width = 1200usize;
+    let height = 800usize;
+    let gutter = 684usize; // 0.57 * 1200
+    let mut spread = GrayImage::new(width, height, 245);
+    for line in 0..22 {
+        let top = 80 + line * 28;
+        // Left page block: x = 260..630 (crosses geometric center x = 600!)
+        for y in top..top + 10 {
+            for x in (260..630).step_by(9) {
+                for dx in 0..5 {
+                    spread.set(x + dx, y, 25);
+                }
+            }
+        }
+        // Right page block: x = 735..1120
+        for y in top..top + 10 {
+            for x in (735..1120).step_by(9) {
+                for dx in 0..5 {
+                    spread.set(x + dx, y, 25);
+                }
+            }
+        }
+    }
+    // Subtle fold crease at the real off-center gutter.
+    for y in 40..height - 40 {
+        for dx in 0..6 {
+            spread.set(gutter - 3 + dx, y, 195);
+        }
+    }
+
+    let auto = detect_split(&spread, 150.0, LayoutMode::Auto, None);
+    assert_eq!(auto.classification, LayoutClassification::TwoPageSpread);
+    let auto_cut = auto.cutter_x.expect("auto spread should measure a cut");
+    assert!(
+        auto_cut > width as f64 * 0.54,
+        "expected off-center cut > 0.54, got {}",
+        auto_cut / width as f64
+    );
+
+    let keep_left = detect_split(&spread, 150.0, LayoutMode::KeepLeft, None);
+    assert_eq!(
+        keep_left.classification,
+        LayoutClassification::PageWithOffcut
+    );
+    assert_eq!(
+        keep_left.decision_basis,
+        LayoutDecisionBasis::ExplicitOverride
+    );
+    assert_eq!(
+        keep_left.cutter_x,
+        Some(auto_cut),
+        "KeepLeft should keep the detected off-center cut instead of 0.5"
+    );
+
+    let keep_right = detect_split(&spread, 150.0, LayoutMode::KeepRight, None);
+    assert_eq!(
+        keep_right.classification,
+        LayoutClassification::PageWithOffcut
+    );
+    assert_eq!(
+        keep_right.decision_basis,
+        LayoutDecisionBasis::ExplicitOverride
+    );
+    assert_eq!(
+        keep_right.cutter_x,
+        Some(auto_cut),
+        "KeepRight should keep the detected off-center cut instead of 0.5"
+    );
+
+    // An explicit manual cut still wins over detection.
+    let manual = detect_split(&spread, 150.0, LayoutMode::KeepLeft, Some(500.0));
+    assert_eq!(manual.cutter_x, Some(500.0));
+
+    // A single page without a spread cut falls back to the geometric middle.
+    let mut single = GrayImage::new(700, 900, 245);
+    for line in 0..20 {
+        let top = 80 + line * 32;
+        for y in top..top + 10 {
+            for x in (100..600).step_by(9) {
+                for dx in 0..5 {
+                    single.set(x + dx, y, 25);
+                }
+            }
+        }
+    }
+    let unmeasured_left = detect_split(&single, 150.0, LayoutMode::KeepLeft, None);
+    assert_eq!(unmeasured_left.cutter_x, Some(350.0));
+}

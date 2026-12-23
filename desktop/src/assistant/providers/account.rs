@@ -1,7 +1,7 @@
 //! What a check of an instance learns besides its models: the version of its
 //! CLI and who it is signed in as, as `assistantService.ts` reports them.
 use super::{
-    super::process::{Line, Provider, Spec},
+    super::process::{Line, Provider, Spec, receive_before},
     Driver, Launch, value,
 };
 use regex::Regex;
@@ -48,9 +48,7 @@ pub fn version(driver: Driver, launch: &Launch, cwd: &Path) -> Option<String> {
     .ok()?;
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut found = None;
-    while let Ok(Line::Text(line)) =
-        received.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-    {
+    while let Ok(Line::Text(line)) = receive_before(&received, deadline) {
         found = read_version(driver, &line);
         if found.is_some() {
             break;

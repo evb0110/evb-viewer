@@ -175,7 +175,7 @@ fn text(cx: &App, key: &'static str) -> String {
 }
 
 fn custom_range_invalid(settings: &Choice, custom: &str, total: u32) -> bool {
-    settings.page_range == PageRange::Custom && chooser::custom_problem(custom, total)
+    settings.page_range == PageRange::Custom && chooser::custom_pages(custom, total).is_none()
 }
 
 fn inset_focus_ring(color: gpui::Hsla, width: f32) -> Vec<BoxShadow> {
@@ -228,7 +228,7 @@ impl Viewer {
                 cx.notify();
             }),
             cx.observe(&custom, |viewer, field, cx| {
-                let text = field.read(cx).text().replace('–', "-");
+                let text = field.read(cx).text().to_owned();
                 if let Some(document) = viewer.ocr_document() {
                     document.update(cx, |document, cx| {
                         if !document.ocr.active() && document.ocr.settings.custom != text {
@@ -489,11 +489,7 @@ impl Viewer {
                 targets.extend([Act::PageRange, Act::Languages, Act::Policy, Act::Options]);
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
-                    && !custom_range_invalid(
-                        form,
-                        &dialog.custom.read(cx).text().replace('–', "-"),
-                        total,
-                    );
+                    && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
                 if states.is_some() && valid && !document.saving {
                     targets.push(Act::Start);
                 }
@@ -727,7 +723,7 @@ impl Viewer {
         let Some(dialog) = self.ocr_dialog() else {
             return;
         };
-        let custom = dialog.custom.read(cx).text().replace('–', "-");
+        let custom = dialog.custom.read(cx).text().to_owned();
         let total = self.pages().len() as u32;
         let current = self.page as u32;
         let shown = self.shown_generation();
@@ -735,9 +731,6 @@ impl Viewer {
             // The current page and the selection are where this view shows them (T3).
             if document.current(shown).is_err() {
                 return Some("errors.pageOps.changed");
-            }
-            if custom_range_invalid(&document.ocr.settings, &custom, total) {
-                return Some("errors.ocr.noValidPages");
             }
             let pages = if document.ocr.settings.page_range == PageRange::Custom {
                 chooser::custom_pages(&custom, total)
@@ -984,7 +977,6 @@ impl Viewer {
             .py(pad(tokens::SPACE_3XL))
             .border_t_1()
             .border_color(theme.border)
-            .cursor_pointer()
             .hover(move |s| s.bg(theme.hover))
             .when(selected, |s| {
                 s.aria_active_descendant().shadow(inset_focus_ring(
@@ -1427,10 +1419,10 @@ impl Viewer {
                     cx,
                 ));
 
-                let custom = ocr.custom.read(cx).text().replace('–', "-");
+                let custom = ocr.custom.read(cx).text().to_owned();
                 if form.page_range == PageRange::Custom {
-                    let range_error =
-                        !custom.trim().is_empty() && chooser::custom_problem(&custom, total);
+                    let range_error = !custom.trim().is_empty()
+                        && chooser::custom_pages(&custom, total).is_none();
                     body = body.child(
                         div()
                             .flex()
@@ -1513,13 +1505,11 @@ impl Viewer {
                             .min_w_0()
                             .text_size(pad(tokens::TEXT_SIZE_KICKER))
                             .text_color(theme.muted)
-                            .child(
-                                svg()
-                                    .path("ph:circle-notch")
-                                    .flex_none()
-                                    .size(pad(tokens::ICON_SIZE_SM))
-                                    .text_color(theme.muted),
-                            )
+                            .child(crate::ui::motion::icon(
+                                "ph:circle-notch",
+                                pad(tokens::ICON_SIZE_SM),
+                                theme.muted,
+                            ))
                             .child(
                                 div()
                                     .min_w_0()
@@ -1717,7 +1707,6 @@ impl Viewer {
                                     .rounded(pad(tokens::CONTROL_RADIUS))
                                     .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                     .text_color(theme.muted)
-                                    .cursor_pointer()
                                     .hover(move |s| s.bg(theme.hover).text_color(theme.strong))
                                     .when(promote_selected, |s| {
                                         s.aria_active_descendant().shadow(inset_focus_ring(

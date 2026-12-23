@@ -311,7 +311,6 @@ impl RenderOnce for Checkbox {
                 el.opacity(OPACITY_DISABLED)
                     .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })
-            .when(!disabled, |el| el.cursor_pointer())
             .when(is_card, |el| {
                 // Permanent 1px border + inset focus shadow: zero layout shift across states.
                 let checked_bg = theme.primary.opacity(0.10);

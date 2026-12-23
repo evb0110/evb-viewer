@@ -11,9 +11,8 @@ use crate::shell::{
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
 use crate::workspace::{recent::Entry, session};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Edges, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*,
-    px, svg,
+    AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
+    Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -329,10 +328,30 @@ fn track_button(el: impl IntoElement, id: &'static str, cx: &Context<Viewer>) ->
         .child(el)
 }
 
+/// Lets a press on a toolbar menu's button take over from another open menu.
+fn menu_trigger(
+    button: gpui::Div,
+    id: &'static str,
+    cx: &Context<Viewer>,
+    open: impl Fn(&mut Viewer, &mut Window, &mut Context<Viewer>) + 'static,
+) -> gpui::Div {
+    let viewer = cx.entity().downgrade();
+    crate::ui::menu::switch_on_press(
+        button,
+        move |cx| {
+            viewer
+                .upgrade()
+                .is_some_and(|viewer| viewer.read(cx).menu_opened_by(id, cx))
+        },
+        cx.listener(move |viewer, _: &MouseDownEvent, window, cx| open(viewer, window, cx)),
+    )
+}
+
 struct TaskTrigger {
     id: &'static str,
     label_key: &'static str,
     icon: Option<&'static str>,
+    label_width: gpui::Pixels,
     actions: &'static [Action],
 }
 
@@ -397,6 +416,12 @@ impl Viewer {
             }
             viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
         }));
+        if matches!(
+            action,
+            Action::Reader(Command::NavigateBack | Command::NavigateForward)
+        ) {
+            button = button.navigates();
+        }
         if action == Action::Reader(Command::ContinuousScroll) {
             button = button.pressed(selected);
         }
@@ -408,7 +433,18 @@ impl Viewer {
             };
             button = button.aria_description(hint.clone()).tooltip_text(hint);
         }
-        track_button(button, diagnostic_id(action), cx).into_any_element()
+        let button = track_button(button, diagnostic_id(action), cx);
+        if action == Action::Menu && state.enabled {
+            return crate::ui::menu::switch_on_press(
+                button,
+                |_| false,
+                cx.listener(move |viewer, _: &MouseDownEvent, window, cx| {
+                    viewer.dispatch(action, Origin::Toolbar, state.target, window, cx);
+                }),
+            )
+            .into_any_element();
+        }
+        button.into_any_element()
     }
 
     fn control(
@@ -494,17 +530,16 @@ impl Viewer {
             .radius(px(tokens::TOOLBAR_BUTTON_RADIUS))
             .round_sides(!primary_enabled && trigger_enabled, true)
             .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                viewer.open_command_menu(
-                    &[
-                        Action::Reader(Command::Save),
-                        Action::Reader(Command::SaveAs),
-                    ],
-                    "save",
-                    "toolbar.saveOptions",
-                    window,
-                    cx,
-                );
+                viewer.open_save_menu(window, cx);
             }));
+        let trigger = div()
+            .flex_none()
+            .child(trigger)
+            .when(trigger_enabled, |el| {
+                menu_trigger(el, "save", cx, |viewer, window, cx| {
+                    viewer.open_save_menu(window, cx)
+                })
+            });
 
         div()
             .flex_none()
@@ -514,6 +549,19 @@ impl Viewer {
             .child(primary)
             .child(trigger)
             .into_any_element()
+    }
+
+    fn open_save_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_command_menu(
+            &[
+                Action::Reader(Command::Save),
+                Action::Reader(Command::SaveAs),
+            ],
+            "save",
+            "toolbar.saveOptions",
+            window,
+            cx,
+        );
     }
 
     fn edge_page_button(
@@ -570,7 +618,7 @@ impl Viewer {
         focus: Focus,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, gpui::Pixels) {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -613,7 +661,14 @@ impl Viewer {
             } else {
                 0.0
             };
-        let ordinal_w = (digits.max(3.0) + 0.5) * ch;
+        // Keep enough room for the physical page and an ellipsis when the
+        // printed label shrinks. The parentheses and separating space also
+        // take a character each in the monospace face.
+        let ordinal_w = if show_edges && !ordinal.is_empty() {
+            (ordinal.len() as f32 + 1.0) * ch
+        } else {
+            (digits.max(3.0) + 0.5) * ch
+        };
         let minimum = px(f32::from(layout.page_field_width) * scale).max(px(ordinal_w + fixed_w));
         let preferred = px(current_w + fixed_w).max(minimum);
         let mono = crate::ui::mono_font(cx);
@@ -624,6 +679,11 @@ impl Viewer {
         } else {
             format!("{label}  {shortcut}\n{value}")
         };
+        #[cfg(test)]
+        let label_text =
+            chrome_layout_tests::capture_text("page-label-text", &page, page.clone().into(), cx);
+        #[cfg(not(test))]
+        let label_text = page.clone();
         let display = if let Some(field) = self.controls.page_editor_field().cloned() {
             let focus_field = field.clone();
             let editor = div()
@@ -721,6 +781,7 @@ impl Viewer {
                             .max_w(px(current_w))
                             .flex()
                             .items_baseline()
+                            .debug_selector(|| "page-current-slot".into())
                             .justify_end()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -728,13 +789,15 @@ impl Viewer {
                                 div()
                                     .min_w_0()
                                     .text_ellipsis()
+                                    .debug_selector(|| "page-label-text".into())
                                     .text_color(theme.text)
-                                    .child(page.clone()),
+                                    .child(label_text),
                             )
                             .when(!ordinal.is_empty(), |row| {
                                 row.child(
                                     div()
                                         .flex_none()
+                                        .debug_selector(|| "page-ordinal-text".into())
                                         .text_color(theme.dimmed)
                                         .child(ordinal.clone()),
                                 )
@@ -767,7 +830,6 @@ impl Viewer {
             if page_state.enabled {
                 display = display
                     .keyboard_control(theme)
-                    .cursor_pointer()
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
@@ -783,8 +845,11 @@ impl Viewer {
             track_button(display.app_tooltip(tip, ""), "page-navigation", cx)
         };
 
-        div()
-            .min_w_0()
+        let arrows = if show_edges { 4. } else { 2. };
+        let group_minimum =
+            minimum + px(arrows * ((control_h * 0.85).round() + tokens::TOOLBAR_GROUP_GAP * scale));
+        let group = div()
+            .min_w(group_minimum)
             .flex()
             .items_center()
             .gap(px(tokens::TOOLBAR_GROUP_GAP * scale))
@@ -811,7 +876,8 @@ impl Viewer {
             .when(show_edges, |group| {
                 group.child(self.edge_page_button(true, focus, window, cx))
             })
-            .into_any_element()
+            .into_any_element();
+        (group, group_minimum)
     }
 
     fn zoom_control_group(
@@ -855,14 +921,23 @@ impl Viewer {
         if enabled {
             display = display
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| s.bg(theme.hover))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
                     viewer.toggle_zoom_popover(window, cx);
                 }));
         }
-        let display = track_button(display.app_tooltip(tip, ""), "actual-size", cx);
+        let open = self.controls.zoom_popover.is_some();
+        let display =
+            track_button(display.app_tooltip(tip, ""), "actual-size", cx).when(enabled, |button| {
+                crate::ui::menu::switch_on_press(
+                    button,
+                    move |_| open,
+                    cx.listener(|viewer, _: &MouseDownEvent, window, cx| {
+                        viewer.open_zoom_popover(window, cx);
+                    }),
+                )
+            });
 
         div()
             .flex_none()
@@ -950,7 +1025,7 @@ impl Viewer {
                 })
                 .text_size(px(text_sm))
                 .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_pointer()
+                .cursor_default()
                 .hover(move |s| {
                     if is_active {
                         s.bg(theme.selected)
@@ -1071,7 +1146,7 @@ impl Viewer {
                 })
                 .text_size(px(text_sm))
                 .text_color(if is_active { theme.text } else { theme.muted })
-                .cursor_pointer()
+                .cursor_default()
                 .hover(move |s| {
                     if is_active {
                         s.bg(theme.selected)
@@ -1099,6 +1174,7 @@ impl Viewer {
             div()
                 .w_full()
                 .h(px(tokens::ZOOM_MENU_SEPARATOR_HEIGHT))
+                .flex_none()
                 .bg(theme.border)
                 .my(px(8.0 * scale))
         };
@@ -1118,6 +1194,10 @@ impl Viewer {
             .shadow_md()
             .flex()
             .flex_col()
+            .when_some(
+                crate::ui::menu::toolbar_menu_max_height(window, anchor_pos.y),
+                |panel, height| panel.max_h(height).overflow_y_scroll(),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(
                 cx.listener(move |viewer, event: &MouseDownEvent, window, cx| {
@@ -1139,6 +1219,7 @@ impl Viewer {
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(4.0 * scale))
@@ -1166,6 +1247,7 @@ impl Viewer {
             .child(divider())
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(4.0 * scale))
@@ -1190,29 +1272,42 @@ impl Viewer {
                         cx,
                     )),
             )
-            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
-                "zoom-to-area-item",
-                "ph:selection-plus",
-                None,
-                text(cx, "zoom.zoomToArea"),
-                text(cx, "zoom.zoomToArea"),
-                self.area_armed,
-                Action::ZoomToArea,
-                cx,
-            )))
-            .child(div().mt(px(4.0 * scale)).flex().child(toggle_button(
-                "zoom-equalize-widths",
-                "ph:arrows-out-line-horizontal",
-                None,
-                text(cx, "zoom.equalizePageWidths"),
-                text(cx, "zoom.equalizePageWidths"),
-                self.equalize_widths,
-                Action::EqualizePageWidths,
-                cx,
-            )))
+            .child(
+                div()
+                    .mt(px(4.0 * scale))
+                    .flex_none()
+                    .flex()
+                    .child(toggle_button(
+                        "zoom-to-area-item",
+                        "ph:selection-plus",
+                        None,
+                        text(cx, "zoom.zoomToArea"),
+                        text(cx, "zoom.zoomToArea"),
+                        self.area_armed,
+                        Action::ZoomToArea,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .mt(px(4.0 * scale))
+                    .flex_none()
+                    .flex()
+                    .child(toggle_button(
+                        "zoom-equalize-widths",
+                        "ph:arrows-out-line-horizontal",
+                        None,
+                        text(cx, "zoom.equalizePageWidths"),
+                        text(cx, "zoom.equalizePageWidths"),
+                        self.equalize_widths,
+                        Action::EqualizePageWidths,
+                        cx,
+                    )),
+            )
             .child(divider())
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(4.0 * scale))
@@ -1252,8 +1347,8 @@ impl Viewer {
             deferred(
                 anchored()
                     .position(anchor_pos)
-                    .snap_to_window_with_margin(Edges::all(px(8.0)))
-                    .child(content),
+                    .snap_to_window_with_margin(px(crate::ui::menu::MENU_MARGIN))
+                    .child(crate::ui::motion::menu_in(content, "zoom-popover-in")),
             )
             .with_priority(100)
             .into_any_element(),
@@ -1299,14 +1394,46 @@ impl Viewer {
         if let Some(icon) = trigger.icon
             && let Some(data) = icons::svg(icon)
         {
-            btn = btn.child(svg().data(data).size(px(16.0 * scale)).text_color(ink));
+            btn = btn.child(
+                svg()
+                    .data(data)
+                    .size(px(16.0 * scale))
+                    .flex_none()
+                    .text_color(ink),
+            );
         }
-        btn = btn.child(div().whitespace_nowrap().child(label.clone()));
+        let mut rendered_label = SharedString::from(label.clone());
+        if trigger.label_width < px(f32::MAX) {
+            // Truncate with the toolbar's font before layout. Intrinsic text
+            // measurement can otherwise leave the full run in the capped box.
+            let style = gpui::TextStyle {
+                font_family: crate::ui::FONT.into(),
+                font_weight: gpui::FontWeight::MEDIUM,
+                ..Default::default()
+            };
+            let run = style.to_run(rendered_label.len());
+            rendered_label = cx
+                .text_system()
+                .line_wrapper(style.font(), px(13. * scale))
+                .truncate_line(
+                    rendered_label,
+                    trigger.label_width,
+                    "…",
+                    &[run],
+                    gpui::TruncateFrom::End,
+                )
+                .0;
+        }
+        #[cfg(test)]
+        let rendered_label =
+            chrome_layout_tests::capture_text(trigger.id, &label, rendered_label, cx);
+        btn = btn.child(div().whitespace_nowrap().child(rendered_label));
         if let Some(data) = icons::svg("ph:caret-down") {
             btn = btn.child(
                 svg()
                     .data(data)
                     .size(px(tokens::TOOLBAR_SAVE_CHEVRON_SIZE * scale))
+                    .flex_none()
                     .text_color(theme.muted),
             );
         }
@@ -1314,7 +1441,6 @@ impl Viewer {
             let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
             btn = btn
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| {
                     s.bg(if active_state {
                         theme.selected
@@ -1332,7 +1458,15 @@ impl Viewer {
                     viewer.open_command_menu(actions, id, key, window, cx);
                 }));
         }
-        track_button(btn.app_tooltip(label, ""), trigger.id, cx).into_any_element()
+        let btn = track_button(btn.app_tooltip(label, ""), trigger.id, cx);
+        if !enabled {
+            return btn.into_any_element();
+        }
+        let (actions, id, key) = (trigger.actions, trigger.id, trigger.label_key);
+        menu_trigger(btn, id, cx, move |viewer, window, cx| {
+            viewer.open_command_menu(actions, id, key, window, cx);
+        })
+        .into_any_element()
     }
 
     fn set_button_bounds(&mut self, id: &'static str, rect: gpui::Bounds<gpui::Pixels>) {
@@ -1376,6 +1510,7 @@ impl Viewer {
             .border_b_1()
             .border_color(theme.border)
             .h(px((crate::viewport::TOOLBAR * scale).round()))
+            .font_family(crate::ui::FONT)
             .text_size(px(13.0 * scale));
 
         let bar = if !has_document {
@@ -1514,8 +1649,9 @@ impl Viewer {
                 }
             }
 
+            let (page_group, page_minimum) = self.page_control_group(layout, focus, window, cx);
             center = center
-                .child(self.page_control_group(layout, focus, window, cx))
+                .child(page_group)
                 .child(self.zoom_control_group(layout, focus, window, cx));
 
             if layout.fit {
@@ -1568,7 +1704,84 @@ impl Viewer {
                     .child(toolbar_separator(theme, scale));
             }
 
-            if layout.tasks {
+            if let Some([annotate_width, scan_width]) = layout
+                .tasks
+                .then(|| {
+                    let section_gap = tokens::TOOLBAR_SECTION_GAP * scale;
+                    let group_gap = tokens::TOOLBAR_GROUP_GAP * scale;
+                    let segmented = (control_h * 0.85).round();
+                    // The tasks breakpoint includes Edges, File, History and zoom steppers.
+                    let left = 5. * control_h
+                        + 3. * group_gap
+                        + 2. * section_gap
+                        + (tokens::TOOLBAR_SAVE_PRIMARY_WIDTH * scale).round()
+                        + (tokens::TOOLBAR_SAVE_TRIGGER_WIDTH * scale).round();
+                    let center = f32::from(page_minimum)
+                        + f32::from(layout.zoom_field_width) * scale
+                        + 2. * (segmented + group_gap)
+                        + section_gap
+                        + if layout.nav_history {
+                            2. * segmented + group_gap + section_gap
+                        } else {
+                            0.
+                        }
+                        + if layout.fit {
+                            let buttons = if layout.continuous_scroll { 3. } else { 2. };
+                            buttons * control_h + (buttons - 1.) * group_gap + section_gap
+                        } else {
+                            0.
+                        };
+                    let edge_count = if focus.assistant_enabled { 4. } else { 3. };
+                    let right = edge_count * control_h
+                        + (edge_count - 1.) * group_gap
+                        + if layout.interaction {
+                            3. * control_h + 2. * group_gap + 1. + 2. * section_gap
+                        } else {
+                            0.
+                        };
+                    let task_chrome = (42.
+                        + 2. * tokens::TOOLBAR_SAVE_CHEVRON_SIZE
+                        + if layout.fit { 21. } else { 0. })
+                        * scale
+                        + group_gap
+                        + 1.
+                        + 2. * section_gap;
+                    let available = f32::from(toolbar_width)
+                        - 2. * tokens::SPACE_7XL * scale
+                        - left
+                        - center
+                        - right
+                        - task_chrome
+                        - 2. * section_gap;
+                    let style = gpui::TextStyle {
+                        font_family: crate::ui::FONT.into(),
+                        font_weight: gpui::FontWeight::MEDIUM,
+                        ..Default::default()
+                    };
+                    let widths = ["mobile.annotate", "toolbar.scanAndOcr"].map(|key| {
+                        let label = text(cx, key);
+                        let run = style.to_run(label.len());
+                        f32::from(
+                            window
+                                .text_system()
+                                .shape_line(label.into(), px(13. * scale), &[run], None)
+                                .width
+                                .ceil(),
+                        )
+                    });
+                    if widths.iter().sum::<f32>() <= available {
+                        Some([px(f32::MAX); 2])
+                    } else if available >= 2. * 32. * scale {
+                        Some([
+                            px((available - widths[1].min(available / 2.)).floor()),
+                            px((available - widths[0].min(available / 2.)).floor()),
+                        ])
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+            {
                 right = right
                     .child(
                         div()
@@ -1581,6 +1794,7 @@ impl Viewer {
                                     id: "toolbar-annotate",
                                     label_key: "mobile.annotate",
                                     icon: layout.fit.then_some("ph:pen-nib"),
+                                    label_width: annotate_width,
                                     actions: super::ANNOTATE_MENU,
                                 },
                                 focus.tool.is_some_and(|tool| {
@@ -1594,6 +1808,7 @@ impl Viewer {
                                     id: "toolbar-scan-ocr",
                                     label_key: "toolbar.scanAndOcr",
                                     icon: None,
+                                    label_width: scan_width,
                                     actions: super::SCAN_OCR_MENU,
                                 },
                                 focus.scan || focus.review,
@@ -1716,13 +1931,7 @@ impl Viewer {
         }
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let spinner = icons::svg("ph:circle-notch").map(|data| {
-            svg()
-                .data(data)
-                .size(px(16. * scale))
-                .flex_none()
-                .text_color(theme.muted)
-        });
+        let spinner = crate::ui::motion::icon("ph:circle-notch", px(16. * scale), theme.muted);
         let mut status = div()
             .id("opening-document")
             .role(Role::Status)
@@ -1733,7 +1942,7 @@ impl Viewer {
             .gap_2()
             .text_sm()
             .text_color(theme.muted)
-            .children(spinner)
+            .child(spinner)
             .child(
                 div()
                     .min_w_0()
@@ -1750,7 +1959,6 @@ impl Viewer {
                     .keyboard_control(theme)
                     .aria_label(cancel.clone())
                     .flex_none()
-                    .cursor_pointer()
                     .text_color(theme.primary)
                     .child(cancel)
                     .on_click(|_, _, cx| application::cancel(cx)),
@@ -1764,7 +1972,7 @@ impl Viewer {
                 .items_center()
                 .justify_center()
                 .px_6()
-                .child(status)
+                .child(crate::ui::motion::overlay_in(status, "opening-in"))
                 .into_any_element(),
         )
     }
@@ -2309,7 +2517,6 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_1()
-                    .min_w_0()
                     .items_center()
                     .justify_end()
                     .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
@@ -2337,7 +2544,6 @@ impl Viewer {
                                 .text_size(px(tokens::TEXT_SIZE_UI * scale))
                                 .text_color(theme.text)
                                 .whitespace_nowrap()
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(theme.hover))
                                 .child(
                                     svg()
@@ -2391,7 +2597,6 @@ impl Viewer {
                         .border_1()
                         .border_color(theme.border)
                         .text_color(theme.text)
-                        .cursor_pointer()
                         .hover(move |s| s.bg(theme.selected))
                         .child(retry_text)
                         .on_click(|_: &ClickEvent, _, cx| session::retry_recent(cx)),
@@ -2637,7 +2842,7 @@ impl Viewer {
                     } else {
                         divider
                     })
-                    .cursor_pointer()
+                    .map(crate::ui::navigation_cursor)
                     .hover(move |s| s.bg(theme.hover))
                     .child(name_cell);
 
@@ -2651,6 +2856,7 @@ impl Viewer {
                         );
                         let mut loc_btn = div()
                             .id(SharedString::from(format!("recent-reveal:{tip}")))
+                            .cursor_default()
                             .role(Role::Button)
                             .aria_label(loc_aria)
                             .app_tooltip_with(loc_tip, "", loc_detail, crate::ui::TOOLTIP_DELAY)
@@ -2679,7 +2885,6 @@ impl Viewer {
                             );
                         if let Some(reveal_path) = reveal_target {
                             loc_btn = loc_btn
-                                .cursor_pointer()
                                 .hover(move |s| s.bg(theme.hover).text_color(theme.text))
                                 .on_click(move |_: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
@@ -2856,7 +3061,6 @@ impl Viewer {
                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.chrome)
-                        .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .child(
                             svg()
@@ -3233,6 +3437,10 @@ fn recent_reveal_presentation(
 }
 
 #[cfg(test)]
+#[path = "chrome_layout_tests.rs"]
+mod chrome_layout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3280,6 +3488,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_press_on_another_menu_button_switches_menus_at_once(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("menu-switch", cx);
+        cx.update(|window, _| window.resize(gpui::size(px(1440.), px(900.))));
+        cx.run_until_parked();
+        let button = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.read(|cx| {
+                let buttons = &view.read(cx).buttons;
+                buttons
+                    .iter()
+                    .find(|(key, _)| *key == id)
+                    .unwrap()
+                    .1
+                    .center()
+            })
+        };
+        let opened_by = |cx: &mut gpui::VisualTestContext, id: &str| {
+            cx.read(|cx| view.read(cx).menu_opened_by(id, cx))
+        };
+        let zoom_open = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| view.read(cx).controls.zoom_popover.is_some())
+        };
+        let none = gpui::Modifiers::none();
+        let (annotate, scan, zoom) = (
+            button(cx, "toolbar-annotate"),
+            button(cx, "toolbar-scan-ocr"),
+            button(cx, "actual-size"),
+        );
+
+        // The first menu opens on the click, as Stable's does.
+        cx.simulate_mouse_down(annotate, MouseButton::Left, none);
+        assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_mouse_up(annotate, MouseButton::Left, none);
+        assert!(opened_by(cx, "toolbar-annotate"));
+
+        cx.simulate_mouse_down(scan, MouseButton::Left, none);
+        assert!(opened_by(cx, "toolbar-scan-ocr"), "the press switches");
+        cx.simulate_mouse_up(scan, MouseButton::Left, none);
+        assert!(
+            opened_by(cx, "toolbar-scan-ocr"),
+            "the release changes nothing"
+        );
+
+        cx.simulate_mouse_down(zoom, MouseButton::Left, none);
+        assert!(zoom_open(cx) && !cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_mouse_up(zoom, MouseButton::Left, none);
+        assert!(zoom_open(cx));
+
+        cx.simulate_mouse_down(annotate, MouseButton::Left, none);
+        assert!(!zoom_open(cx) && opened_by(cx, "toolbar-annotate"));
+        cx.simulate_mouse_up(annotate, MouseButton::Left, none);
+
+        // A second press on the open menu's own button closes it for good.
+        cx.simulate_click(annotate, none);
+        assert!(!cx.read(|cx| view.read(cx).menu_open(cx)));
+        assert!(cx.update(|window, cx| view.read(cx).focus.is_focused(window)));
+        cx.simulate_click(annotate, none);
+        assert!(opened_by(cx, "toolbar-annotate"));
+
+        // "..." opens a sheet, not a menu; a second press on the button only closes it.
+        let more = button(cx, "menu");
+        let sheet = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| view.read(cx).controls.dialog_kind() == Some("more-tools"))
+        };
+        cx.simulate_mouse_down(more, MouseButton::Left, none);
+        assert!(sheet(cx) && !cx.read(|cx| view.read(cx).menu_open(cx)));
+        cx.simulate_mouse_up(more, MouseButton::Left, none);
+        assert!(sheet(cx), "the release changes nothing");
+        cx.simulate_click(more, none);
+        cx.run_until_parked();
+        assert!(!sheet(cx) && !cx.read(|cx| view.read(cx).menu_open(cx)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -3421,6 +3703,8 @@ mod tests {
 
     #[gpui::test]
     fn toolbar_icon_tooltip_paints_on_tab_focus(cx: &mut gpui::TestAppContext) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("toolbar-focus-tip", cx);
         let handle = cx.update(|window, _| window.window_handle());
         cx.simulate_window_resize(handle, gpui::size(px(1000.), px(820.)));
@@ -3892,7 +4176,7 @@ mod tests {
                 .zoom_popover_field()
                 .expect("zoom popover should be open")
                 .clone();
-            let expected = viewer.zoom_percent_text();
+            let expected = viewer.zoom_percent().to_string();
             assert_eq!(field.read(cx).text(), expected);
             let selected = field.update(cx, |f, cx| f.selected_text_range(false, window, cx));
             assert_eq!(selected.map(|s| s.range), Some(0..expected.len()));
@@ -3956,6 +4240,30 @@ mod tests {
             assert!(viewer.controls.zoom_popover_field().is_none());
             assert!(viewer.controls.zoom_button_focus.is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn the_custom_zoom_takes_a_decimal_comma(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-comma", cx);
+        for typed in ["125,5", "125.5 %"] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.open_zoom_popover(window, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let field = view.read(cx).controls.zoom_popover_field().unwrap().clone();
+                field.update(cx, |f, cx| f.replace_text_in_range(None, typed, window, cx));
+                window.dispatch_action(Box::new(crate::field::CommitZoom), cx);
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.controls.zoom_popover_field().is_none(), "{typed}");
+                assert!((viewer.scale(viewer.viewport) - 1.255).abs() < 1e-9);
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

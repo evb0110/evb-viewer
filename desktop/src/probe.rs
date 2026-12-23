@@ -237,7 +237,6 @@ impl Probe {
             .border_1()
             .border_color(rgb(0x5a5a5a))
             .bg(rgb(0xe8e8e8))
-            .cursor_pointer()
             .child(label)
     }
 }
@@ -403,7 +402,6 @@ impl Render for Probe {
                                     .tab_stop(true)
                                     .px_2()
                                     .py(px(3.0))
-                                    .cursor_pointer()
                                     .when(selected, |item| item.bg(rgb(0xcfe0f5)))
                                     .on_click(cx.listener(move |probe, _, window, cx| {
                                         probe.load_sample(index, window, cx)

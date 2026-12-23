@@ -1806,6 +1806,9 @@ pub(crate) fn align_deferred_spread_vertical_placements<T>(
             || !pair
                 .iter()
                 .any(|(_, output)| output.half == PageHalf::Right)
+            || pair
+                .iter()
+                .any(|(_, output)| output.options.placement_override_for(output.half).is_some())
         {
             continue;
         }

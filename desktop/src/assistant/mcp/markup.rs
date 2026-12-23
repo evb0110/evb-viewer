@@ -1,9 +1,11 @@
 //! The text a markup covers (`createTextMarkupFromText`): the n-th match of the asked text on a page's
 //! text layer, as the PDF quads a selection of it has. Read off the UI thread from the tab's revision;
 //! the markup itself is added on the UI thread, guarded by that revision.
-use crate::selection::Inventory;
+use crate::{
+    search::visual::{contains_unsegmented_script, word},
+    selection::Inventory,
+};
 use serde_json::Value;
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 pub struct Found {
     pub quads: Vec<[f64; 8]>,
@@ -36,14 +38,6 @@ struct RunGeo {
 
 fn is_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
-}
-
-/// Matches JavaScript's `/[\p{L}\p{N}_]/u`.
-fn is_word_char(c: char) -> bool {
-    matches!(
-        c.general_category_group(),
-        GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
-    ) || c == '_'
 }
 
 /// Case-folds one character at a time so each folded unit keeps its source span,
@@ -183,6 +177,7 @@ pub fn find(
     if needle.is_empty() {
         return Ok(None);
     }
+    let whole_word = whole_word && !contains_unsegmented_script(&needle);
     let geos = extract_run_geos(&data);
     let page = Inventory::from_data(data)?;
     let text = page.text();
@@ -253,8 +248,7 @@ pub fn find(
             || (end < haystack.len() && positions[end - 1] == positions[end]);
         let before = haystack[..start].chars().next_back();
         let after = haystack[end..].chars().next();
-        let boundary_ok =
-            !whole_word || (!before.is_some_and(is_word_char) && !after.is_some_and(is_word_char));
+        let boundary_ok = !whole_word || (!before.is_some_and(word) && !after.is_some_and(word));
         if !splits_source && boundary_ok {
             seen += 1;
             if seen == target_occurrence {
@@ -300,6 +294,7 @@ pub fn find(
 mod tests {
     use super::*;
     use serde_json::json;
+    use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
     fn page(name: &str) -> Value {
         let corpus: Value =
@@ -422,6 +417,25 @@ mod tests {
             .expect("standalone foo should match");
         assert_eq!(first_word.text, "foo");
         assert!(find(under, "foo", 2, false, true).unwrap().is_none());
+
+        // As in the search: an apostrophe or a mark joins a word, and Han has no word gaps.
+        for (text, query, before) in [
+            ("art\u{2019}s art", "art", "art\u{2019}s "),
+            ("art's art", "art", "art's "),
+            ("e\u{301}a e", "e", "e\u{301}a "),
+            ("\u{65e5}\u{672c}\u{8a9e}", "\u{672c}", "\u{65e5}"),
+        ] {
+            let page = synthetic_page(vec![ltr_item(text, 40.0, 700.0, 90.0, false)]);
+            let found = find(page.clone(), query, 1, false, true).unwrap().unwrap();
+            let start = before.encode_utf16().count();
+            let expected = Inventory::from_data(page.clone()).unwrap();
+            let expected = expected.select(start, start + 1).unwrap().quads[0][0];
+            assert_eq!(found.quads[0][0], expected, "{text}");
+            assert!(
+                find(page, query, 2, false, true).unwrap().is_none(),
+                "{text}"
+            );
+        }
 
         // Final sigma, expanding fold (İ -> i + U+0307), and non-BMP offsets.
         let greek = synthetic_page(vec![ltr_item(

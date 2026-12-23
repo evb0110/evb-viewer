@@ -8,7 +8,7 @@ use super::{
     models::State,
     registry::{self, LANGUAGES, MAX_LANGUAGES_PER_PAGE, NAME_ORDER},
 };
-use crate::shell::catalog::Strings;
+use crate::{page_range, shell::catalog::Strings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageRange {
@@ -210,45 +210,13 @@ impl Pages {
     }
 }
 
-fn parse_part(part: &str) -> Option<(u64, u64)> {
-    let number = |text: &str| {
-        let text = text.trim();
-        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| text.parse::<u64>().unwrap_or(u64::MAX))
-    };
-    match part.split_once('-') {
-        Some((a, b)) if !b.contains('-') => Some((number(a)?, number(b)?)),
-        None => number(part).map(|n| (n, n)),
-        _ => None,
-    }
-}
-
-/// `findOcrCustomRangeProblem`: every part a page or an ascending span within the document.
-pub fn custom_problem(custom: &str, total: u32) -> bool {
-    let parts: Vec<_> = custom.split(',').map(str::trim).collect();
-    if total == 0 || parts.iter().all(|part| part.is_empty()) {
-        return true;
-    }
-    parts.iter().any(|part| match parse_part(part) {
-        Some((first, last)) => last < first || first < 1 || last > u64::from(total),
-        None => true,
-    })
-}
-
-/// Shared range normalization for OCR, exports and printing. Callers accepting typed
-/// ranges strictly check `custom_problem` before expanding these merged intervals.
+/// A typed comma list as merged ranges, `None` unless every part is a page or an ascending span
+/// within the document (`findOcrCustomRangeProblem`).
 pub fn custom_pages(text: &str, total: u32) -> Option<Pages> {
     let mut ranges = text
-        .replace('–', "-")
         .split(',')
-        .filter_map(|part| parse_part(part.trim()))
-        .filter(|(first, last)| first <= last)
-        .filter_map(|(first, last)| {
-            let first = first.max(1);
-            let last = last.min(u64::from(total));
-            (first <= last).then_some((first as u32, last as u32))
-        })
-        .collect::<Vec<_>>();
+        .map(|part| page_range::ends(part, total).filter(|(first, last)| first <= last))
+        .collect::<Option<Vec<_>>>()?;
     ranges.sort_unstable();
     let mut merged: Vec<(u32, u32)> = Vec::new();
     for (first, last) in ranges {
@@ -259,12 +227,11 @@ pub fn custom_pages(text: &str, total: u32) -> Option<Pages> {
             _ => merged.push((first, last)),
         }
     }
-    (!merged.is_empty()).then_some(Pages::Ranges(merged))
+    Some(Pages::Ranges(merged))
 }
 
 impl Settings {
-    /// `parseOcrPageSelection`'s lenient reading: parts outside the document are dropped or clamped.
-    /// D28: custom pages go to the engine as merged ranges, not a page list; the pages read are the same.
+    /// D28: custom pages go to the engine as merged ranges, not a page list.
     pub fn pages(&self, current: u32, total: u32) -> Option<Pages> {
         if total == 0 {
             return None;
@@ -598,21 +565,20 @@ mod tests {
     }
 
     #[test]
-    fn pages_follow_the_lenient_reading_and_the_strict_check() {
+    fn custom_pages_are_a_list_of_ascending_spans_within_the_document() {
         let mut settings = Settings::default();
         assert_eq!(settings.pages(3, 10), Some(Pages::All { count: 10 }));
         settings.page_range = PageRange::Current;
         assert_eq!(settings.pages(3, 10), Some(Pages::Ranges(vec![(3, 3)])));
         settings.page_range = PageRange::Custom;
-        settings.custom = "8, 1-3, 2–5, 12, x, 9-20".into();
+        settings.custom = "8, 1-3, 2–5, 4..5, 9 — 10".into();
         assert_eq!(
             settings.pages(1, 10),
             Some(Pages::Ranges(vec![(1, 5), (8, 10)]))
         );
-        assert!(custom_problem("8, 1-3, 12", 10));
-        assert!(custom_problem("5-2", 10));
-        assert!(custom_problem(" , ", 10));
-        assert!(!custom_problem("1-3, 8", 10));
+        for refused in ["8, 1-3, 12", "5-2", " , ", "1,", "x", "9-20"] {
+            assert_eq!(custom_pages(refused, 10), None, "{refused}");
+        }
         settings.custom = "11".into();
         assert_eq!(settings.pages(1, 10), None);
     }

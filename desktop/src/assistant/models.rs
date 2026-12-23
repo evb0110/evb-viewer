@@ -59,6 +59,10 @@ pub struct Preferences {
     pub version: u32,
     pub choices: HashMap<String, Choice>,
     pub favorites: HashMap<String, Vec<String>>,
+    /// False when an existing file could not be read, parsed, or recognized, so later choices
+    /// stay in memory only and never overwrite it.
+    #[serde(skip)]
+    writable: bool,
 }
 
 impl Default for Preferences {
@@ -67,6 +71,7 @@ impl Default for Preferences {
             version: 1,
             choices: HashMap::new(),
             favorites: HashMap::new(),
+            writable: true,
         }
     }
 }
@@ -76,24 +81,49 @@ impl Preferences {
         profile.join("assistant").join("preferences.json")
     }
 
+    pub fn writable(&self) -> bool {
+        self.writable
+    }
+
     pub fn load(profile: &Path) -> Self {
         let path = Self::path(profile);
-        let Ok(bytes) = std::fs::read(path) else {
-            return Self::default();
+        let read = |path: &Path| -> std::io::Result<Self> {
+            let meta = path.symlink_metadata()?;
+            if !meta.is_file() {
+                return Err(crate::store::fsio::invalid("invalid assistant preferences"));
+            }
+            let bytes = std::fs::read(path)?;
+            let mut prefs = serde_json::from_slice::<Self>(&bytes)
+                .map_err(|error| crate::store::fsio::invalid(error.to_string()))?;
+            if prefs.version != 1 {
+                return Err(crate::store::fsio::invalid(
+                    "unsupported assistant preferences version",
+                ));
+            }
+            for list in prefs.favorites.values_mut() {
+                list.retain(|id| !id.trim().is_empty());
+            }
+            Ok(prefs)
         };
-        let Ok(mut prefs) = serde_json::from_slice::<Self>(&bytes) else {
-            return Self::default();
-        };
-        if prefs.version != 1 {
-            return Self::default();
+        match read(&path) {
+            Ok(prefs) => prefs,
+            Err(error) if crate::store::fsio::is_missing(&error) => Self::default(),
+            Err(error) => {
+                stderr_line!("evb-viewer-next: cannot read assistant preferences: {error}");
+                Self {
+                    writable: false,
+                    ..Self::default()
+                }
+            }
         }
-        for list in prefs.favorites.values_mut() {
-            list.retain(|id| !id.trim().is_empty());
-        }
-        prefs
     }
 
     pub fn save(&self, profile: &Path) -> std::io::Result<()> {
+        if !self.writable {
+            return Err(std::io::Error::other(
+                "assistant preferences cannot be saved after a load error",
+            ));
+        }
         let dir = profile.join("assistant");
         crate::store::fsio::ensure_dir(&dir)?;
         let bytes = serde_json::to_vec_pretty(self)
@@ -793,5 +823,30 @@ mod tests {
             "codex",
             "gpt-6.1-sol"
         ));
+    }
+
+    #[test]
+    fn missing_preferences_start_writable_while_damaged_and_newer_stay_read_only() {
+        let missing = tempfile::tempdir().unwrap();
+        let loaded = Preferences::load(missing.path());
+        assert!(loaded.writable());
+        assert!(loaded.choices.is_empty() && loaded.favorites.is_empty());
+
+        for (label, bytes) in [
+            ("damaged", b"{broken".as_slice()),
+            (
+                "newer",
+                br#"{"version":2,"choices":{},"favorites":{"codex":["future"]}}"#.as_slice(),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = Preferences::path(dir.path());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            let loaded = Preferences::load(dir.path());
+            assert!(!loaded.writable(), "{label} preferences must be read-only");
+            assert!(loaded.save(dir.path()).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 }

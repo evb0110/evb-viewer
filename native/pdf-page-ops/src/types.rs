@@ -304,6 +304,11 @@ pub(crate) struct SplitPagesFile {
 pub(crate) struct SplitPageInstruction {
     pub(crate) source_page_index: usize,
     pub(crate) rotation_quarter_turns: i64,
+    /// The one output stands for the whole source page, cropped or not. A note in
+    /// a margin the crop took off then stays with it; without this the caller may
+    /// have left a part of the page out on purpose, together with its notes.
+    #[serde(default)]
+    pub(crate) whole_page: bool,
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) outputs: Vec<SplitPageOutput>,
 }

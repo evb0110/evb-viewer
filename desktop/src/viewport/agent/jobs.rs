@@ -451,15 +451,6 @@ impl Viewer {
             return refuse(self, REPLACE_ALL_UNACKNOWLEDGED.into(), cx);
         }
         let total = self.pages().len() as u32;
-        if settings.page_range == PageRange::Custom
-            && crate::ocr::chooser::custom_problem(&settings.custom, total)
-        {
-            return refuse(
-                self,
-                strings(cx).text("errors.ocr.noValidPages").to_owned(),
-                cx,
-            );
-        }
         let Some(pages) = settings.pages(self.page as u32, total) else {
             return refuse(
                 self,

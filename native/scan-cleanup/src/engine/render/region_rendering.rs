@@ -1654,6 +1654,7 @@ fn process_region_output(
 
 pub(crate) struct TransformPreparationInput<'a, 'b> {
     pub analysis_working: Cow<'b, GrayImage>,
+    pub color_source: Option<&'a RgbImage>,
     pub analysis_acquisition_working: Option<BinaryImage>,
     pub analysis_picture_working: Option<BinaryImage>,
     pub deskew_picture_working: Option<BinaryImage>,
@@ -1689,6 +1690,7 @@ fn prepare_region_transforms<'b>(
 ) -> Result<TransformPreparationOutput<'b>, super::AnalysisError> {
     let TransformPreparationInput {
         analysis_working,
+        color_source,
         analysis_acquisition_working,
         analysis_picture_working,
         deskew_picture_working,
@@ -1763,6 +1765,39 @@ fn prepare_region_transforms<'b>(
             calibration.effective_dpi,
             options.experimental.auto_dewarp_depth,
         );
+        if let Some(model) = detected.model.as_ref() {
+            let covers_without_acquisition =
+                |mask: &BinaryImage, min_area: usize| match analysis_acquisition_working.as_ref() {
+                    Some(acq) if acq.width() == mask.width() && acq.height() == mask.height() => {
+                        crate::auto_dewarp::model_covers_mask(model, &mask.subtract(acq), min_area)
+                    }
+                    _ => crate::auto_dewarp::model_covers_mask(model, mask, min_area),
+                };
+            let manual_picture_covered = manual_picture_crop_authority
+                .as_ref()
+                .is_none_or(|mask| crate::auto_dewarp::model_covers_mask(model, mask, 1));
+            let detected_picture_covered = analysis_picture_working
+                .as_ref()
+                .is_none_or(|mask| covers_without_acquisition(mask, 16));
+            let chroma_covered = if manual_picture_covered && detected_picture_covered {
+                color_source.is_none_or(|rgb| {
+                    let cropped = crop_rgb(rgb, region);
+                    let analysis_color = crate::engine::output_geometry::resample_rgb_if_needed(
+                        &cropped,
+                        analysis_working.width(),
+                        analysis_working.height(),
+                    );
+                    independent_chroma_mask(&analysis_working, Some(&analysis_color), 0)
+                        .is_none_or(|chroma| covers_without_acquisition(&chroma, 16))
+                })
+            } else {
+                false
+            };
+            if !manual_picture_covered || !detected_picture_covered || !chroma_covered {
+                detected.model = None;
+                detected.confidence = 0.0;
+            }
+        }
         detected.model = detected.model.map(|model| {
             transform_dewarp_options(
                 &model,
@@ -5480,6 +5515,7 @@ pub(crate) fn run(input: Input<'_, '_>) -> Result<RegionSemanticOutput, super::A
         effective_dewarp,
     } = prepare_region_transforms(TransformPreparationInput {
         analysis_working,
+        color_source,
         analysis_acquisition_working,
         analysis_picture_working,
         deskew_picture_working,

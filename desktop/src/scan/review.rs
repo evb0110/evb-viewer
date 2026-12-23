@@ -8,11 +8,12 @@
 //! dropped, and its records are never shown or used. Detection never writes a choice, so a crop, a
 //! cut or a turn the reader set stays as set whatever detection finishes later (SC06).
 //!
-//! The review's undo is its own while the workspace is open, as the text review's is (D28: Electron
-//! records these edits in the document's ledger as the `scan-cleanup` source and resets them when the
-//! workspace closes; nobody reaches an annotation's undo from the cleanup workspace).
+//! The review's undo belongs to the open document so leaving and reopening the Scan Cleanup screen
+//! while the file stays open in its tab keeps both hand changes and Undo; closing the document
+//! drops them. Nobody reaches an annotation's undo from the cleanup workspace.
 use super::{
-    job::{Basis, Records, Summary},
+    findings::{SizeWarnings, size_outlier_key},
+    job::{Basis, MatchedSizeReview, Records, Summary, matched_size_signature},
     preferences,
     settings::{Options, PageOverride},
 };
@@ -28,6 +29,10 @@ use std::{
 
 /// Review edits kept for undo, as the text review keeps 100.
 const UNDO_LIMIT: usize = 100;
+/// Settled matched-size reviews kept across recent option signatures (matching Stable).
+const MATCHED_SIZE_REVIEWS_KEPT: usize = 8;
+/// Deleted-page scan overrides kept per page-operation checkpoint for Undo/Redo.
+const DELETED_OVERRIDES_KEPT: usize = 32;
 
 /// A detection that runs.
 pub struct Detecting {
@@ -55,6 +60,9 @@ pub struct Running {
     pub total: u32,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
+    /// Frozen settings snapshot captured when this cleanup run was requested.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub options: Options,
 }
 
 /// Per-page status shown in the scan-cleanup thumbnail rail (PR-S14).
@@ -81,7 +89,8 @@ pub struct QueuedRun {
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
     pub generation: u64,
-    pub detection: String,
+    /// Frozen settings snapshot captured when Run was requested.
+    pub options: Options,
     pub page_boxes: Arc<[crate::layout::PageBox]>,
 }
 
@@ -159,6 +168,17 @@ impl EditDelta {
         }
     }
 
+    fn remap(&mut self, map: &PageMap) -> bool {
+        self.pages.retain_mut(|(page, _, _)| {
+            let Some(next) = map.map(page.saturating_sub(1)) else {
+                return false;
+            };
+            *page = next + 1;
+            true
+        });
+        self.document.is_some() || !self.pages.is_empty()
+    }
+
     fn rebase_on_loaded(&mut self, loaded: &Options) {
         if let Some((before, after)) = &mut self.document {
             let mut loaded_doc = loaded.clone();
@@ -209,8 +229,6 @@ pub struct Review {
     pub options: Options,
     undo: Vec<EditDelta>,
     redo: Vec<EditDelta>,
-    /// Open scan-cleanup views attached to this document; history clears only when the last closes.
-    open_views: BTreeSet<gpui::EntityId>,
     /// The last finished detection. Read it through `current`.
     records: Option<Arc<Records>>,
     pub detecting: Option<Detecting>,
@@ -223,22 +241,31 @@ pub struct Review {
     /// A cleanup run waiting for detection to finish before starting (PR-S04).
     pub queued_run: Option<QueuedRun>,
     pub ran: Option<RunEnd>,
-    /// Pages whose matched-size finding was explicitly acknowledged ("Keep this size", PR-S05).
-    pub acknowledged_size_pages: BTreeSet<u32>,
+    /// Document generation that `matched_size_reviews` and `size_warnings` were built for.
+    size_review_generation: u64,
+    /// Settled matched-size reviews from detection and base previews, keyed by signature.
+    matched_size_reviews: Vec<(String, MatchedSizeReview)>,
+    /// Measured outlier keys explicitly acknowledged ("Keep this size").
+    pub acknowledged_size_keys: BTreeSet<String>,
+    /// Cached page-indexed size warnings for the current options, reviews, and acknowledgments.
+    size_warnings: Arc<SizeWarnings>,
+    /// Explicit per-page scan overrides dropped by a page deletion, keyed by file-checkpoint id so
+    /// undoing that deletion restores them while a genuinely inserted page still inherits defaults.
+    deleted_page_overrides: Vec<(u64, BTreeMap<u32, PageOverride>)>,
     /// A finished cleanup's output, until a view of this document hands it to its window.
     pub output: Option<PendingOutput>,
     /// This document is a cleanup's output: what the run reported, until the reader dismisses it.
     pub made: Option<Summary>,
+    /// Whether `made` came from a selected-pages partial cleanup run.
+    pub made_partial: bool,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
-    /// The key of this document's saved choices: the SHA-256 of the bytes they were read for.
-    pub sha256: Option<String>,
-    /// Saved page numbers to working page numbers, until the document is published.
-    pub pending_page_map: Option<PageMap>,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
     pub saves: u64,
     /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
     pub prefs_dirty: u64,
+    /// Only the document-wide preference fields changed since the last write.
+    pub pending_prefs_patch: preferences::GeneralPatch,
     /// Highest `prefs_dirty` generation confirmed written to disk.
     pub prefs_saved: u64,
     /// Whether a background preference write is currently in flight.
@@ -250,6 +277,15 @@ pub struct Review {
 }
 
 impl Review {
+    fn note_general_prefs_change(&mut self, before: &Options) {
+        let patch = preferences::GeneralPatch::diff(before, &self.options);
+        if !patch.is_empty() {
+            self.pending_prefs_patch.merge_from(&patch);
+            self.prefs_dirty += 1;
+            self.prefs_retries = 0;
+        }
+    }
+
     /// Changes the choices as one undoable edit. Returns whether anything changed.
     pub fn edit(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
         let before = self.options.clone();
@@ -257,15 +293,19 @@ impl Review {
         let Some(delta) = EditDelta::from_pair(&before, &self.options) else {
             return false;
         };
-        if before.match_page_size != self.options.match_page_size {
-            self.acknowledged_size_pages.clear();
+        if before.match_page_size != self.options.match_page_size
+            || before.crop != self.options.crop
+        {
+            self.acknowledged_size_keys.clear();
         }
+        self.note_general_prefs_change(&before);
         self.processed_pages.clear();
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
         }
         self.redo.clear();
+        self.rebuild_size_warnings();
         true
     }
 
@@ -281,9 +321,12 @@ impl Review {
         let Some(delta) = self.undo.pop() else {
             return false;
         };
+        let before = self.options.clone();
         delta.undo(&mut self.options);
+        self.note_general_prefs_change(&before);
         self.processed_pages.clear();
         self.redo.push(delta);
+        self.rebuild_size_warnings();
         true
     }
 
@@ -291,63 +334,92 @@ impl Review {
         let Some(delta) = self.redo.pop() else {
             return false;
         };
+        let before = self.options.clone();
         delta.redo(&mut self.options);
+        self.note_general_prefs_change(&before);
         self.processed_pages.clear();
         self.undo.push(delta);
+        self.rebuild_size_warnings();
         true
     }
 
-    /// Records a view opening scan cleanup on this shared document.
-    pub fn attach_view(&mut self, view: gpui::EntityId) {
-        self.open_views.insert(view);
-    }
-
-    /// Records a view closing scan cleanup; clears undo/redo only when no other view still has
-    /// scan cleanup open on this document.
-    pub fn detach_view(&mut self, view: gpui::EntityId) -> bool {
-        self.open_views.remove(&view);
-        if self.open_views.is_empty() {
-            self.forget_history();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// The workspace closed: its edits stay, their undo goes.
+    /// Clears in-memory undo/redo history while keeping the current choices.
+    #[cfg(test)]
     pub fn forget_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
     }
 
-    pub fn moved(&mut self, map: &PageMap) {
-        Self::remap_options(&mut self.options, map);
-        self.forget_history();
-        self.acknowledged_size_pages.clear();
-        let composed = match self.pending_page_map.take() {
-            Some(previous) => previous.then(map),
-            None => map.clone(),
-        };
-        self.pending_page_map = (!composed.is_identity()).then_some(composed);
-    }
-
-    fn remap_options(options: &mut Options, map: &PageMap) {
-        let mut previous = std::mem::take(&mut options.page_overrides);
-        options.page_overrides = (1..)
-            .zip(map.slots())
-            .filter_map(|(page, slot)| match slot {
-                Slot::From(old) => previous.remove(&(old + 1)).map(|choice| (page, choice)),
-                Slot::Inserted => None,
-            })
-            .collect();
-    }
-
-    /// Merges the stored choices that finished loading with any edits made meanwhile, and rebases
-    /// the in-memory undo/redo deltas so Undo returns to the loaded choices instead of defaults.
-    pub fn apply_loaded(&mut self, mut loaded: Options) {
-        if let Some(map) = &self.pending_page_map {
-            Self::remap_options(&mut loaded, map);
+    pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) {
+        let mut restored = checkpoint.and_then(|key| {
+            let idx = self
+                .deleted_page_overrides
+                .iter()
+                .position(|(k, _)| *k == key)?;
+            Some(self.deleted_page_overrides.remove(idx).1)
+        });
+        let dropped = Self::remap_options(&mut self.options, map, restored.as_mut());
+        if let Some(key) = checkpoint
+            && !dropped.is_empty()
+        {
+            self.deleted_page_overrides.push((key, dropped));
+            while self.deleted_page_overrides.len() > DELETED_OVERRIDES_KEPT {
+                self.deleted_page_overrides.remove(0);
+            }
         }
+        self.undo.retain_mut(|delta| delta.remap(map));
+        self.redo.retain_mut(|delta| delta.remap(map));
+        self.processed_pages.clear();
+        self.matched_size_reviews.clear();
+        self.acknowledged_size_keys.clear();
+        self.rebuild_size_warnings();
+    }
+
+    fn remap_options(
+        options: &mut Options,
+        map: &PageMap,
+        mut restored: Option<&mut BTreeMap<u32, PageOverride>>,
+    ) -> BTreeMap<u32, PageOverride> {
+        let mut previous = std::mem::take(&mut options.page_overrides);
+        let mut survived = vec![false; map.previous_count() as usize];
+        let mut next = BTreeMap::new();
+        for (page, slot) in (1u32..).zip(map.slots()) {
+            match slot {
+                Slot::From(old) => {
+                    if let Some(flag) = survived.get_mut(*old as usize) {
+                        *flag = true;
+                    }
+                    if let Some(choice) = previous.remove(&(old + 1)) {
+                        next.insert(page, choice);
+                    }
+                }
+                Slot::Inserted => {
+                    if let Some(choice) = restored.as_mut().and_then(|r| r.remove(&page))
+                        && choice != options.page_override_defaults
+                    {
+                        next.insert(page, choice);
+                    }
+                }
+            }
+        }
+        let mut dropped = BTreeMap::new();
+        for (old_idx, &kept) in survived.iter().enumerate() {
+            if !kept {
+                let old_page = old_idx as u32 + 1;
+                let effective = previous
+                    .remove(&old_page)
+                    .unwrap_or_else(|| options.page_override_defaults.clone());
+                dropped.insert(old_page, effective);
+            }
+        }
+        options.page_overrides = next;
+        dropped
+    }
+
+    /// Merges the stored preferences that finished loading with any edits made meanwhile, and
+    /// rebases the in-memory undo/redo deltas so Undo returns to the loaded choices instead of
+    /// defaults.
+    pub fn apply_loaded(&mut self, loaded: Options) {
         self.options = preferences::merge_edits(&loaded, &self.options);
         for delta in &mut self.undo {
             delta.rebase_on_loaded(&loaded);
@@ -355,13 +427,12 @@ impl Review {
         for delta in &mut self.redo {
             delta.rebase_on_loaded(&loaded);
         }
+        self.rebuild_size_warnings();
     }
 
     /// Whether there are edits that have not reached disk yet and the store loaded cleanly.
     pub fn has_pending_prefs(&self) -> bool {
-        self.pending_page_map.is_none()
-            && self.load_state == LoadState::Loaded
-            && self.prefs_dirty > self.prefs_saved
+        self.load_state == LoadState::Loaded && self.prefs_dirty > self.prefs_saved
     }
 
     pub fn settle_prefs_flushes(&mut self, written: bool) {
@@ -370,12 +441,26 @@ impl Review {
         }
     }
 
+    /// The records measured on the document's bytes of `generation` for `options`, if any.
+    pub fn records_for(&self, generation: u64, options: &Options) -> Option<&Arc<Records>> {
+        let signature = options.detection_signature();
+        self.records.as_ref().filter(|records| {
+            records.basis.generation == generation && records.detection == signature
+        })
+    }
+
     /// The records measured on the document's bytes of `generation` for the current choices, if any.
     pub fn current(&self, generation: u64) -> Option<&Arc<Records>> {
-        self.records.as_ref().filter(|records| {
-            records.basis.generation == generation
-                && records.detection == self.options.detection_signature()
-        })
+        self.records_for(generation, &self.options)
+    }
+
+    /// The options detection should measure for `generation`: a queued run's frozen settings while
+    /// one is waiting, otherwise the live review options.
+    pub fn detection_options(&self, generation: u64) -> &Options {
+        self.queued_run
+            .as_ref()
+            .filter(|queued| queued.generation == generation)
+            .map_or(&self.options, |queued| &queued.options)
     }
 
     /// How detection for `generation` and the current choices ended without records, if it did.
@@ -391,24 +476,31 @@ impl Review {
     /// Whether detection should start for `generation`: no records fit, none runs for it, and it did
     /// not end for it already. A detection for anything else is stopped by `begin`.
     pub fn wants_detection(&self, generation: u64) -> bool {
-        let signature = self.options.detection_signature();
-        self.current(generation).is_none()
-            && self.ended(generation).is_none()
+        let signature = self.detection_options(generation).detection_signature();
+        self.records.as_ref().is_none_or(|records| {
+            records.basis.generation != generation || records.detection != signature
+        }) && self
+            .ended
+            .as_ref()
+            .is_none_or(|(basis, sig, _)| basis.generation != generation || *sig != signature)
             && !self
                 .detecting
                 .as_ref()
                 .is_some_and(|d| d.basis.generation == generation && d.detection == signature)
     }
 
-    /// Starts tracking a detection of `basis` for the current choices; a running one is stopped.
+    /// Starts tracking a detection of `basis` for the target choices; a running one is stopped.
     pub fn begin(&mut self, basis: Basis, total: u32) -> &Detecting {
         self.stop();
         self.serial += 1;
         self.ended = None;
+        let detection = self
+            .detection_options(basis.generation)
+            .detection_signature();
         self.detecting.insert(Detecting {
             serial: self.serial,
             basis,
-            detection: self.options.detection_signature(),
+            detection,
             stop: Stop::default(),
             done: 0,
             total,
@@ -434,12 +526,90 @@ impl Review {
         let detecting = self.detecting.take().expect("checked above");
         match result {
             Ok(records) => {
+                if let Some(review) = records.matched_size_review.clone().filter(|r| r.settled) {
+                    self.insert_matched_size_review(
+                        records.basis.generation,
+                        records.matched_size_signature.clone(),
+                        review,
+                    );
+                }
                 self.records = Some(Arc::new(records));
-                self.acknowledged_size_pages.clear();
+                self.rebuild_size_warnings();
             }
             Err(ended) => self.ended = Some((detecting.basis, detecting.detection, ended)),
         }
         true
+    }
+
+    fn insert_matched_size_review(
+        &mut self,
+        generation: u64,
+        signature: String,
+        review: MatchedSizeReview,
+    ) {
+        if !review.settled {
+            return;
+        }
+        if self.size_review_generation != generation {
+            self.size_review_generation = generation;
+            self.matched_size_reviews.clear();
+        }
+        if let Some(idx) = self
+            .matched_size_reviews
+            .iter()
+            .position(|(sig, _)| *sig == signature)
+        {
+            self.matched_size_reviews.remove(idx);
+        }
+        self.matched_size_reviews.push((signature, review));
+        while self.matched_size_reviews.len() > MATCHED_SIZE_REVIEWS_KEPT {
+            self.matched_size_reviews.remove(0);
+        }
+    }
+
+    fn rebuild_size_warnings(&mut self) {
+        if !self.options.match_page_size {
+            self.size_warnings = Arc::new(SizeWarnings::default());
+            return;
+        }
+        let sig = matched_size_signature(&self.options);
+        let review = self
+            .matched_size_reviews
+            .iter()
+            .rev()
+            .find(|(s, _)| *s == sig)
+            .map(|(_, review)| review)
+            .filter(|review| review.settled);
+        self.size_warnings = Arc::new(SizeWarnings::build(
+            review,
+            &self.options,
+            &self.acknowledged_size_keys,
+        ));
+    }
+
+    /// Records a settled matched-size review from a fresh base preview for `generation` and
+    /// `signature`, refreshing the shared warning projection once.
+    pub fn record_matched_size_review(
+        &mut self,
+        generation: u64,
+        signature: String,
+        review: MatchedSizeReview,
+    ) -> bool {
+        if !review.settled {
+            return false;
+        }
+        self.insert_matched_size_review(generation, signature, review);
+        self.rebuild_size_warnings();
+        true
+    }
+
+    /// Cached page-indexed size warnings for `generation` and the current options.
+    pub fn size_warnings(&self, generation: u64) -> Arc<SizeWarnings> {
+        if self.size_review_generation == generation {
+            self.size_warnings.clone()
+        } else {
+            Arc::new(SizeWarnings::default())
+        }
     }
 
     pub fn queue_run(&mut self, queued: QueuedRun) {
@@ -455,8 +625,22 @@ impl Review {
         self.queued_run.take().is_some()
     }
 
-    pub fn acknowledge_size_page(&mut self, page: u32) -> bool {
-        self.acknowledged_size_pages.insert(page)
+    /// Acknowledges `page`'s current measured matched-size outlier(s) ("Keep this size").
+    pub fn acknowledge_size_page(&mut self, generation: u64, page: u32) -> bool {
+        let warnings = self.size_warnings(generation);
+        let Some(review) = warnings.review.as_ref() else {
+            return false;
+        };
+        let mut changed = false;
+        for entry in review.entries.iter().filter(|e| e.page == page) {
+            changed |= self
+                .acknowledged_size_keys
+                .insert(size_outlier_key(entry, review));
+        }
+        if changed {
+            self.rebuild_size_warnings();
+        }
+        changed
     }
 
     /// Stops the running detection. It settles as stopped, so it waits to be asked again.
@@ -472,8 +656,8 @@ impl Review {
         self.stop_run();
     }
 
-    /// Starts tracking a cleanup of `pages`; it needs the records of the current choices.
-    pub fn begin_run(&mut self, pages: Vec<u32>) -> &Running {
+    /// Starts tracking a cleanup of `pages` with its frozen `options`.
+    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
         self.serial += 1;
         self.queued_run = None;
         self.ran = None;
@@ -485,6 +669,7 @@ impl Review {
             done: 0,
             total,
             pages,
+            options,
         })
     }
 
@@ -501,12 +686,18 @@ impl Review {
         }
     }
 
-    /// Cleanup `serial` ended; only the one running settles.
+    /// Cleanup `serial` ended; only the one running settles. A stop requested before the
+    /// UI accepted the completion wins over an `Opened` outcome.
     pub fn end_run(&mut self, serial: u64, end: RunEnd) -> bool {
         if self.run.as_ref().is_none_or(|run| run.serial != serial) {
             return false;
         }
         let run = self.run.take().expect("checked above");
+        let end = if run.stop.stopped() && matches!(end, RunEnd::Opened(_)) {
+            RunEnd::Stopped
+        } else {
+            end
+        };
         if matches!(end, RunEnd::Opened(_)) {
             self.processed_pages.extend(run.pages);
         } else {
@@ -546,9 +737,13 @@ impl Review {
         }
     }
 
-    /// Asks detection to run again for the current choices after it was stopped or failed.
+    /// Asks detection to run again for the current choices after it was stopped or failed,
+    /// detaching any still-exiting cancelled detection so a new request starts fresh.
     pub fn retry(&mut self) {
         self.ended = None;
+        if self.detecting.as_ref().is_some_and(|d| d.stop.stopped()) {
+            self.detecting = None;
+        }
     }
 }
 
@@ -676,7 +871,7 @@ mod tests {
         assert_eq!(review.page_run_state(3, true), PageRunState::Idle);
 
         // Cleanup of a subset of pages [2, 4].
-        let run_serial = review.begin_run(vec![2, 4]).serial;
+        let run_serial = review.begin_run(vec![2, 4], Options::default()).serial;
         assert_eq!(review.page_run_state(2, false), PageRunState::Processing);
         assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
         assert!(review.run_progress(run_serial, 1, 2));
@@ -694,21 +889,330 @@ mod tests {
     }
 
     #[test]
-    fn closing_one_linked_view_preserves_undo_until_last_view_closes() {
+    fn size_warnings_are_cached_unified_keyed_by_measurement_and_survive_manual_crop() {
+        use crate::scan::{
+            findings,
+            job::{Layout, MatchedSizeEntry, PageRecord, SizeReviewAxes, SizeReviewRole},
+            settings::Half,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_record = |page: u32| PageRecord {
+            page,
+            layout: Layout::Single,
+            confidence: 0.95,
+            recommended: None,
+            reason: None,
+            rotation: 0,
+            content: Default::default(),
+            cut: None,
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+        };
+        let make_entry = |page: u32, role: SizeReviewRole, w: f64, h: f64| MatchedSizeEntry {
+            page,
+            half: Half::Full,
+            axes: SizeReviewAxes::Width,
+            role,
+            width_points: w,
+            height_points: h,
+        };
+
         let mut review = Review::default();
-        let view_a = gpui::EntityId::from(1u64);
-        let view_b = gpui::EntityId::from(2u64);
-        review.attach_view(view_a);
-        review.attach_view(view_b);
-        assert!(review.edit(|o| o.crop = !o.crop));
-        assert!(review.can_undo());
+        review.edit(|o| o.layout_mode = LayoutMode::ForceSingle);
 
-        // Closing view A while view B still shows scan cleanup keeps Undo intact.
-        assert!(!review.detach_view(view_a));
-        assert!(review.can_undo());
+        // Initial settled detection flags pages 1 and 20 at target 111.8 x 133.9 pt.
+        let initial_size_review = MatchedSizeReview {
+            settled: true,
+            total_count: 2,
+            target_width_points: Some(111.7506),
+            target_height_points: Some(133.92),
+            entries: vec![
+                make_entry(1, SizeReviewRole::SetsSize, 111.7506, 133.92),
+                make_entry(20, SizeReviewRole::FittedToCanvas, 224.0221, 94.08),
+            ],
+            ..Default::default()
+        };
+        let det_serial = review.begin(basis(1), 20).serial;
+        let records = Records::for_test(
+            dir.path(),
+            basis(1),
+            review.options.detection_signature(),
+            (1..=20).map(make_record).collect(),
+        )
+        .with_matched_size_review(&review.options, initial_size_review);
+        assert!(review.settle(det_serial, Ok(records)));
 
-        // Closing the last open view clears the workspace history.
-        assert!(review.detach_view(view_b));
+        // R6.4: repeated reads return the exact same cached Arc without recomputing.
+        let w1 = review.size_warnings(1);
+        let w2 = review.size_warnings(1);
+        assert!(Arc::ptr_eq(&w1, &w2));
+        assert_eq!(
+            findings::flagged_pages(20, review.current(1).map(Arc::as_ref), &review.options, &w1),
+            vec![1, 20]
+        );
+        assert_eq!(w1.jump().map(|j| j.page), Some(1));
+
+        // R6.2: "Keep this size" acknowledges page 20 for target 111.8 x 133.9 pt.
+        assert!(review.acknowledge_size_page(1, 20));
+        let w_acked = review.size_warnings(1);
+        assert!(w_acked.entry_for(20).is_none());
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_acked
+            ),
+            vec![1]
+        );
+
+        // Exclude page 1: old detection review no longer matches signature (empty warnings).
+        assert!(review.edit(|o| o.edit_page(1, |p| p.excluded = true)));
+        assert!(review.size_warnings(1).by_page.is_empty());
+
+        // R6.1 + R6.2: fresh base preview settles with a NEW target (100 x 99 pt) -> page 20
+        // asks again consistently across badge, count, jump banner, and Page tab.
+        let excluded_sig = matched_size_signature(&review.options);
+        let excluded_review = MatchedSizeReview {
+            settled: true,
+            total_count: 1,
+            target_width_points: Some(100.0),
+            target_height_points: Some(99.0),
+            entries: vec![make_entry(
+                20,
+                SizeReviewRole::FittedToCanvas,
+                224.0221,
+                94.08,
+            )],
+            ..Default::default()
+        };
+        assert!(review.record_matched_size_review(1, excluded_sig, excluded_review));
+        let w_new = review.size_warnings(1);
+        assert!(w_new.entry_for(20).is_some());
+        assert_eq!(w_new.jump().map(|j| j.page), Some(20));
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_new
+            ),
+            vec![20]
+        );
+
+        // Control: undoing back to target 111.8 x 133.9 retains page 20's original acknowledgment.
+        assert!(review.undo());
+        let w_revisited = review.size_warnings(1);
+        assert!(w_revisited.entry_for(20).is_none());
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_revisited
+            ),
+            vec![1]
+        );
+
+        // Redo back to excluded page 1, then draw a manual crop on page 20 that is STILL too wide.
+        assert!(review.redo());
+        assert!(review.edit(|o| {
+            o.edit_page(20, |p| {
+                p.manual_content_boxes.full = Some(Rect {
+                    rotation_degrees: 0,
+                    x_normalized: 0.05,
+                    y_normalized: 0.1,
+                    width_normalized: 0.85,
+                    height_normalized: 0.5,
+                });
+            });
+        }));
+        // Stale pre-crop warning drops immediately.
+        assert!(review.size_warnings(1).by_page.is_empty());
+
+        // R6.3: fresh settled base preview for the cropped page is NOT hidden by the manual box.
+        let cropped_sig = matched_size_signature(&review.options);
+        let cropped_review = MatchedSizeReview {
+            settled: true,
+            total_count: 1,
+            target_width_points: Some(100.0),
+            target_height_points: Some(99.0),
+            entries: vec![make_entry(20, SizeReviewRole::FittedToCanvas, 205.4, 108.0)],
+            ..Default::default()
+        };
+        assert!(review.record_matched_size_review(1, cropped_sig, cropped_review));
+        let w_cropped = review.size_warnings(1);
+        assert!(w_cropped.entry_for(20).is_some());
+        assert_eq!(w_cropped.jump().map(|j| j.page), Some(20));
+        assert_eq!(
+            findings::flagged_pages(
+                20,
+                review.current(1).map(Arc::as_ref),
+                &review.options,
+                &w_cropped
+            ),
+            vec![20]
+        );
+    }
+
+    #[test]
+    fn page_move_clears_finished_badges_and_delete_undo_restores_page_choices() {
+        let mut review = Review::default();
+        // Finish a cleanup run of page 1 -> processed_pages = {1}.
+        let serial = review.begin_run(vec![1], Options::default()).serial;
+        assert!(review.end_run(serial, RunEnd::Opened(Summary::default())));
+        assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
+
+        // Moving page 1 to the end clears historical finished badges (R3.4).
+        let move_map = PageMap::move_pages(3, &[0], 3).unwrap();
+        review.moved(&move_map, Some(10));
+        assert!(review.processed_pages.is_empty());
+        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+        assert_eq!(review.page_run_state(3, false), PageRunState::Idle);
+
+        // Set per-page choices on page 2 (excluded + 90 deg rotation + manual crop), then delete page 2.
+        let crop = Rect {
+            rotation_degrees: 90,
+            x_normalized: 0.1,
+            y_normalized: 0.15,
+            width_normalized: 0.6,
+            height_normalized: 0.7,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(2, |p| {
+                p.excluded = true;
+                p.rotate_to(90);
+                p.manual_content_boxes.full = Some(crop);
+            });
+        }));
+        let delete_map = PageMap::delete(3, &[1]).unwrap();
+        review.moved(&delete_map, Some(11));
+        assert!(!review.options.page(1).excluded);
+        assert!(!review.options.page(2).excluded);
+
+        // Undoing the deletion brings back page 2's own exclusion, rotation, and manual crop (R3.2).
+        review.moved(&delete_map.invert(), Some(11));
+        let restored = review.options.page(2);
+        assert!(restored.excluded);
+        assert_eq!(restored.rotation_degrees, 90);
+        assert_eq!(restored.manual_content_boxes.full, Some(crop));
+
+        // Redoing the deletion drops it again, and a second undo restores it again.
+        review.moved(&delete_map, Some(11));
+        assert!(!review.options.page(2).excluded);
+        review.moved(&delete_map.invert(), Some(11));
+        assert!(review.options.page(2).excluded);
+        assert_eq!(review.options.page(2).rotation_degrees, 90);
+
+        // A genuinely new inserted page under a different checkpoint still inherits defaults.
+        review.moved(&delete_map, Some(11));
+        let insert_map = PageMap::insert(2, 1, 1).unwrap();
+        review.moved(&insert_map, Some(12));
+        assert!(!review.options.page(2).excluded);
+        assert_eq!(review.options.page(2).rotation_degrees, 0);
+        assert_eq!(review.options.page(2).manual_content_boxes.full, None);
+    }
+
+    #[test]
+    fn delete_undo_restores_effective_inherited_choices_after_apply_to_all() {
+        use crate::scan::settings::CopyScope;
+
+        let mut review = Review::default();
+        let crop_90 = Rect {
+            rotation_degrees: 90,
+            x_normalized: 0.1,
+            y_normalized: 0.1,
+            width_normalized: 0.8,
+            height_normalized: 0.8,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.rotate_to(90);
+                p.manual_content_boxes.full = Some(crop_90);
+            });
+            o.copy_page_to_scope(1, 3, &[1], CopyScope::All);
+        }));
+        assert!(review.options.page_overrides.is_empty());
+        assert_eq!(review.options.page(2).rotation_degrees, 90);
+
+        // Delete page 2, then apply 180 deg to all surviving pages.
+        let delete_p2 = PageMap::delete(3, &[1]).unwrap();
+        review.moved(&delete_p2, Some(42));
+        assert!(review.edit(|o| {
+            o.edit_page(1, |p| {
+                p.rotate_to(180);
+                p.manual_content_boxes.full = None;
+            });
+            o.copy_page_to_scope(1, 2, &[1], CopyScope::All);
+        }));
+        assert_eq!(review.options.page(1).rotation_degrees, 180);
+        assert_eq!(review.options.page(2).rotation_degrees, 180);
+
+        // Undoing the deletion must restore page 2's effective 90 deg rotation and crop.
+        review.moved(&delete_p2.invert(), Some(42));
+        assert_eq!(review.options.page(1).rotation_degrees, 180);
+        assert_eq!(review.options.page(2).rotation_degrees, 90);
+        assert_eq!(
+            review.options.page(2).manual_content_boxes.full,
+            Some(crop_90)
+        );
+        assert_eq!(review.options.page(3).rotation_degrees, 180);
+    }
+
+    #[test]
+    fn undo_and_redo_survive_page_reorder_and_drop_deleted_page_entries() {
+        use crate::scan::settings::Margins;
+
+        let mut review = Review::default();
+        let crop = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.05,
+            y_normalized: 0.1,
+            width_normalized: 0.85,
+            height_normalized: 0.75,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(2, |p| p.manual_content_boxes.full = Some(crop));
+        }));
+        assert!(review.edit(|o| {
+            o.edit_page(3, |p| p.rotate_to(90));
+        }));
+        assert!(review.edit(|o| o.margins_mm = Margins::all(12.0)));
+
+        // Reorder: move page 3 (0-based 2) to position 0 -> [old3, old1, old2].
+        let reorder = PageMap::move_pages(3, &[2], 0).unwrap();
+        review.moved(&reorder, Some(50));
+        assert!(review.can_undo());
+        assert_eq!(review.options.page(1).rotation_degrees, 90);
+        assert_eq!(review.options.page(3).manual_content_boxes.full, Some(crop));
+
+        // Undo document edit, then rotation (now on page 1), then crop (now on page 3).
+        assert!(review.undo());
+        assert_eq!(review.options.margins_mm, Margins::default());
+        assert!(review.undo());
+        assert_eq!(review.options.page(1).rotation_degrees, 0);
+        assert_eq!(review.options.page(3).manual_content_boxes.full, Some(crop));
+        assert!(review.undo());
+        assert_eq!(review.options.page(3).manual_content_boxes.full, None);
+
+        // Redo restores them at their remapped positions.
+        assert!(review.redo() && review.redo() && review.redo());
+        assert_eq!(review.options.page(3).manual_content_boxes.full, Some(crop));
+        assert_eq!(review.options.page(1).rotation_degrees, 90);
+        assert_eq!(review.options.margins_mm, Margins::all(12.0));
+
+        // Deleting page 1 drops the rotation delta while keeping surviving page 3's crop delta
+        // (now at page 2) and the document margin delta.
+        let delete_p1 = PageMap::delete(3, &[0]).unwrap();
+        review.moved(&delete_p1, Some(51));
+        assert!(review.undo()); // margin
+        assert_eq!(review.options.margins_mm, Margins::default());
+        assert!(review.undo()); // crop on surviving page 2 (deleted page 1's rotation delta was dropped)
+        assert_eq!(review.options.page(2).manual_content_boxes.full, None);
         assert!(!review.can_undo());
     }
 }

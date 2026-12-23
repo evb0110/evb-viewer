@@ -61,23 +61,102 @@ fn is_automatic_spread(
     finding_classification(record, size_review) == Some(Layout::Spread)
 }
 
+/// Stable key identifying one measured matched-size outlier decision (`sizeOutlierKey`).
+/// "Keep this size" stores these keys so a changed crop, role, or target size asks again while
+/// revisiting the same measured size retains the acknowledgment.
+pub fn size_outlier_key(entry: &MatchedSizeEntry, review: &MatchedSizeReview) -> String {
+    let target_w = review.target_width_points.unwrap_or(0.0);
+    let target_h = review.target_height_points.unwrap_or(0.0);
+    format!(
+        "{}:{}:{:?}:{:?}:{:.1}:{:.1}:{:.1}:{:.1}",
+        entry.page,
+        entry.half.id(),
+        entry.role,
+        entry.axes,
+        entry.width_points,
+        entry.height_points,
+        target_w,
+        target_h,
+    )
+}
+
+/// One current, page-indexed projection of open matched-size warnings for the document's active
+/// options, computed once per change and shared by the rail badge, count, banner, and Page tab.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SizeWarnings {
+    pub review: Option<MatchedSizeReview>,
+    pub by_page: BTreeMap<u32, MatchedSizeEntry>,
+}
+
+impl SizeWarnings {
+    pub fn build(
+        review: Option<&MatchedSizeReview>,
+        options: &Options,
+        acknowledged: &BTreeSet<String>,
+    ) -> Self {
+        let Some(review) = review.filter(|r| r.settled && options.match_page_size) else {
+            return Self::default();
+        };
+        let mut by_page: BTreeMap<u32, MatchedSizeEntry> = BTreeMap::new();
+        for entry in &review.entries {
+            if options.page(entry.page).excluded
+                || acknowledged.contains(&size_outlier_key(entry, review))
+            {
+                continue;
+            }
+            match by_page.get(&entry.page) {
+                Some(existing) if existing.role.rank() <= entry.role.rank() => {}
+                _ => {
+                    by_page.insert(entry.page, entry.clone());
+                }
+            }
+        }
+        Self {
+            review: Some(review.clone()),
+            by_page,
+        }
+    }
+
+    pub fn entry_for(&self, page: u32) -> Option<&MatchedSizeEntry> {
+        self.by_page.get(&page)
+    }
+
+    /// Resolves the preview banner's size-review jump target from this projection.
+    pub fn jump(&self) -> Option<SizeReviewJump> {
+        if self.by_page.is_empty() {
+            return None;
+        }
+        let drivers: Vec<u32> = self
+            .by_page
+            .iter()
+            .filter_map(|(&page, entry)| (entry.role == SizeReviewRole::SetsSize).then_some(page))
+            .collect();
+        let page = drivers
+            .first()
+            .copied()
+            .or_else(|| self.by_page.keys().next().copied())?;
+        let entry = self.by_page.get(&page)?.clone();
+        Some(SizeReviewJump {
+            page,
+            entry,
+            count: self.by_page.len(),
+            unique_driver: drivers.len() == 1,
+        })
+    }
+}
+
 /// The single source of truth for whether a page needs review and why (`scanCleanupPageFindings`).
+/// `size_review` must come from the current [`SizeWarnings`] projection (which already filters
+/// stale signatures, excluded pages, and acknowledged measurements).
 pub fn page_findings(
     record: Option<&PageRecord>,
     page_override: &PageOverride,
     size_review: Option<&MatchedSizeEntry>,
-    size_acknowledged: bool,
 ) -> Vec<Finding> {
     let layout_chosen = page_override.layout_override != PageLayout::Auto;
     let rotated = page_override.rotation_degrees != 0;
     let mut findings = Vec::new();
-    let manual_crop_edited = size_review
-        .is_some_and(|entry| page_override.manual_content_boxes.get(entry.half).is_some());
-    let effective_size = if page_override.excluded || size_acknowledged || manual_crop_edited {
-        None
-    } else {
-        size_review
-    };
+    let effective_size = (!page_override.excluded).then_some(size_review).flatten();
 
     let layout_finding = if !layout_chosen {
         if record.is_some_and(|r| r.cohort_conflict.is_some()) {
@@ -117,9 +196,8 @@ pub fn is_page_flagged(
     record: Option<&PageRecord>,
     page_override: &PageOverride,
     size_review: Option<&MatchedSizeEntry>,
-    size_acknowledged: bool,
 ) -> bool {
-    !page_findings(record, page_override, size_review, size_acknowledged).is_empty()
+    !page_findings(record, page_override, size_review).is_empty()
 }
 
 /// All 1-based page numbers that currently have at least one open finding.
@@ -127,48 +205,19 @@ pub fn flagged_pages(
     total_pages: u32,
     records: Option<&Records>,
     options: &Options,
-    acknowledged_sizes: &BTreeSet<u32>,
+    size_warnings: &SizeWarnings,
 ) -> Vec<u32> {
-    let Some(records) = records else {
+    if records.is_none() && size_warnings.by_page.is_empty() {
         return Vec::new();
-    };
-    let size_enabled = options.match_page_size;
+    }
     (1..=total_pages)
         .filter(|&page| {
-            let record = records.page(page);
-            let size_review = size_enabled
-                .then(|| records.size_review_for(page, options))
-                .flatten();
+            let record = records.and_then(|r| r.page(page));
+            let size_review = size_warnings.entry_for(page);
             let page_override = options.page(page);
-            is_page_flagged(
-                record,
-                &page_override,
-                size_review,
-                acknowledged_sizes.contains(&page),
-            )
+            is_page_flagged(record, &page_override, size_review)
         })
         .collect()
-}
-
-/// Steps from `current` to the next or previous flagged page, wrapping around.
-pub fn step_flagged_page(current: u32, flagged: &[u32], forward: bool) -> Option<u32> {
-    if flagged.is_empty() {
-        return None;
-    }
-    if forward {
-        flagged
-            .iter()
-            .copied()
-            .find(|&page| page > current)
-            .or_else(|| flagged.first().copied())
-    } else {
-        flagged
-            .iter()
-            .rev()
-            .copied()
-            .find(|&page| page < current)
-            .or_else(|| flagged.last().copied())
-    }
 }
 
 pub fn summary_key(finding: Finding, size_review: Option<&MatchedSizeEntry>) -> &'static str {
@@ -427,48 +476,6 @@ pub struct SizeReviewJump {
     pub unique_driver: bool,
 }
 
-/// Resolves the preview banner's size-review jump target from a settled `MatchedSizeReview`,
-/// skipping excluded or acknowledged pages (`resolveScanCleanupSizeReviewJump`).
-pub fn resolve_size_review_jump(
-    review: &MatchedSizeReview,
-    options: &Options,
-    acknowledged_sizes: &BTreeSet<u32>,
-) -> Option<SizeReviewJump> {
-    if !review.settled || !options.match_page_size {
-        return None;
-    }
-    let mut by_page: BTreeMap<u32, MatchedSizeEntry> = BTreeMap::new();
-    for entry in &review.entries {
-        if acknowledged_sizes.contains(&entry.page) || options.page(entry.page).excluded {
-            continue;
-        }
-        match by_page.get(&entry.page) {
-            Some(existing) if existing.role.rank() <= entry.role.rank() => {}
-            _ => {
-                by_page.insert(entry.page, entry.clone());
-            }
-        }
-    }
-    if by_page.is_empty() {
-        return None;
-    }
-    let drivers: Vec<u32> = by_page
-        .iter()
-        .filter_map(|(&page, entry)| (entry.role == SizeReviewRole::SetsSize).then_some(page))
-        .collect();
-    let page = drivers
-        .first()
-        .copied()
-        .or_else(|| by_page.keys().next().copied())?;
-    let entry = by_page.get(&page)?.clone();
-    Some(SizeReviewJump {
-        page,
-        entry,
-        count: by_page.len(),
-        unique_driver: drivers.len() == 1,
-    })
-}
-
 /// The preview's one-line explanation of the matched size and its review action
 /// (`scanCleanupSizeReviewJumpText` in `describeScanCleanupPage.ts`).
 pub fn size_review_jump_text(jump: &SizeReviewJump, strings: &Strings) -> (String, String) {
@@ -549,7 +556,7 @@ mod tests {
         });
         let mut page = PageOverride::default();
 
-        let findings = page_findings(Some(&record), &page, None, false);
+        let findings = page_findings(Some(&record), &page, None);
         assert_eq!(findings, vec![Finding::CohortConflict]);
         let offered = answers(Finding::CohortConflict, Some(&record), None);
         assert_eq!(
@@ -573,7 +580,7 @@ mod tests {
                 rotation_degrees: 0
             })
         );
-        assert!(page_findings(Some(&record), &page, None, false).is_empty());
+        assert!(page_findings(Some(&record), &page, None).is_empty());
     }
 
     #[test]
@@ -590,7 +597,7 @@ mod tests {
         };
         let mut page = PageOverride::default();
         assert_eq!(
-            page_findings(Some(&record), &page, Some(&size), false),
+            page_findings(Some(&record), &page, Some(&size)),
             vec![Finding::LayoutSize, Finding::SidewaysText]
         );
 
@@ -598,7 +605,7 @@ mod tests {
         apply_override_answer(FindingAnswer::RotateRight, Some(&record), &mut page);
         apply_override_answer(FindingAnswer::Single, Some(&record), &mut page);
         assert_eq!(
-            page_findings(Some(&record), &page, Some(&size), false),
+            page_findings(Some(&record), &page, Some(&size)),
             vec![Finding::MatchedSize]
         );
         assert_eq!(
@@ -608,8 +615,19 @@ mod tests {
                 FindingAnswer::KeepThisSize
             ]
         );
-        // "Keep this size" acknowledges the matched-size finding.
-        assert!(page_findings(Some(&record), &page, Some(&size), true).is_empty());
+        // Once acknowledged, `SizeWarnings` omits the entry so `page_findings` clears.
+        let review = MatchedSizeReview {
+            settled: true,
+            total_count: 1,
+            target_width_points: Some(700.0),
+            target_height_points: Some(800.0),
+            entries: vec![size.clone()],
+            ..Default::default()
+        };
+        let ack = BTreeSet::from([size_outlier_key(&size, &review)]);
+        let warnings = SizeWarnings::build(Some(&review), &Options::default(), &ack);
+        assert!(warnings.entry_for(2).is_none());
+        assert!(page_findings(Some(&record), &page, warnings.entry_for(2)).is_empty());
     }
 
     #[test]
@@ -619,7 +637,7 @@ mod tests {
         record.confidence = 0.42;
         let page = PageOverride::default();
         assert_eq!(
-            page_findings(Some(&record), &page, None, false),
+            page_findings(Some(&record), &page, None),
             vec![Finding::LowConfidenceLayout]
         );
         let text = hint_text(Finding::LowConfidenceLayout, Some(&record), None, &strings);
@@ -627,24 +645,13 @@ mod tests {
 
         record.decision_basis = Some("abstention-fallback".to_owned());
         assert_eq!(
-            page_findings(Some(&record), &page, None, false),
+            page_findings(Some(&record), &page, None),
             vec![Finding::LayoutFallback]
         );
         assert_eq!(
             hint_text(Finding::LayoutFallback, Some(&record), None, &strings),
             strings.text("scanCleanup.pages.layoutFallbackHint")
         );
-    }
-
-    #[test]
-    fn step_flagged_page_wraps_both_directions() {
-        let flagged = vec![2, 5, 9];
-        assert_eq!(step_flagged_page(1, &flagged, true), Some(2));
-        assert_eq!(step_flagged_page(2, &flagged, true), Some(5));
-        assert_eq!(step_flagged_page(9, &flagged, true), Some(2));
-        assert_eq!(step_flagged_page(9, &flagged, false), Some(5));
-        assert_eq!(step_flagged_page(2, &flagged, false), Some(9));
-        assert_eq!(step_flagged_page(5, &[], true), None);
     }
 
     #[test]
@@ -656,93 +663,40 @@ mod tests {
     }
 
     #[test]
-    fn manual_crop_edit_and_exclusion_clear_stale_sets_width_finding() {
-        let mut record = sample_record(2);
+    fn fresh_size_warning_is_not_hidden_by_manual_crop_and_exclusion_clears_it() {
+        let mut record = sample_record(20);
         record.text_axis_sideways = true;
-        let size = MatchedSizeEntry {
-            page: 2,
+        let fresh_entry = MatchedSizeEntry {
+            page: 20,
             half: Half::Full,
             axes: SizeReviewAxes::Width,
-            role: SizeReviewRole::SetsSize,
-            width_points: 720.0,
-            height_points: 800.0,
+            role: SizeReviewRole::FittedToCanvas,
+            width_points: 205.4,
+            height_points: 108.0,
         };
-        let mut page = PageOverride::default();
-        assert_eq!(
-            page_findings(Some(&record), &page, Some(&size), false),
-            vec![Finding::LayoutSize, Finding::SidewaysText]
-        );
-
-        // Editing the manual content box on the flagged half clears the stale width finding
-        // while keeping unrelated findings (such as sideways text).
+        let mut page = PageOverride {
+            layout_override: PageLayout::Single,
+            ..Default::default()
+        };
         page.manual_content_boxes.full = Some(crate::scan::settings::Rect {
             rotation_degrees: 0,
-            x_normalized: 0.1,
+            x_normalized: 0.05,
             y_normalized: 0.1,
-            width_normalized: 0.6,
-            height_normalized: 0.8,
+            width_normalized: 0.85,
+            height_normalized: 0.5,
         });
         assert_eq!(
-            page_findings(Some(&record), &page, Some(&size), false),
-            vec![Finding::SidewaysText]
+            page_findings(Some(&record), &page, Some(&fresh_entry)),
+            vec![Finding::MatchedSize, Finding::SidewaysText]
         );
 
-        // Excluding the page also suppresses the matched-size finding.
         let excluded_page = PageOverride {
             excluded: true,
             ..Default::default()
         };
         assert_eq!(
-            page_findings(Some(&record), &excluded_page, Some(&size), false),
+            page_findings(Some(&record), &excluded_page, Some(&fresh_entry)),
             vec![Finding::SidewaysText]
         );
-
-        // `flagged_pages` also drops the page once a manual crop invalidates the detection-time
-        // matched-size review.
-        let dir = std::env::temp_dir().join(format!("evb-scan-findings-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let clean_record = sample_record(2);
-        let base_options = Options::default();
-        let records = Records::for_test(
-            &dir,
-            crate::scan::job::Basis {
-                input: dir.join("sample.pdf"),
-                generation: 1,
-                file_revision: None,
-            },
-            base_options.detection_signature(),
-            vec![sample_record(1), clean_record],
-        )
-        .with_matched_size_review(
-            &base_options,
-            MatchedSizeReview {
-                settled: true,
-                total_count: 1,
-                entries: vec![size],
-                ..Default::default()
-            },
-        );
-        let ack = BTreeSet::new();
-        assert_eq!(
-            flagged_pages(2, Some(&records), &base_options, &ack),
-            vec![2]
-        );
-
-        let mut cropped_options = base_options.clone();
-        cropped_options.edit_page(2, |p| {
-            p.manual_content_boxes.full = Some(crate::scan::settings::Rect {
-                rotation_degrees: 0,
-                x_normalized: 0.1,
-                y_normalized: 0.1,
-                width_normalized: 0.55,
-                height_normalized: 0.75,
-            });
-        });
-        assert!(flagged_pages(2, Some(&records), &cropped_options, &ack).is_empty());
-
-        let mut excluded_options = base_options.clone();
-        excluded_options.edit_page(2, |p| p.excluded = true);
-        assert!(flagged_pages(2, Some(&records), &excluded_options, &ack).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

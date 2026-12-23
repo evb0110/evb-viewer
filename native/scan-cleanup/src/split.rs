@@ -613,6 +613,21 @@ impl SplitResult {
         self.pages = leaf_polygons(width, height, cutter, self.diagnostics.fold_band);
     }
 
+    /// No cut certifies for a kept half: the middle of the sheet, as before any measuring.
+    pub(crate) fn fallback_keep_half_to_middle(&mut self, width: usize, height: usize) {
+        let mut fallback = split_at(
+            width,
+            height,
+            width as f64 * 0.5,
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
+            LayoutClassification::PageWithOffcut,
+            1.0,
+            SplitDiagnostics::default(),
+        );
+        fallback.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+        *self = fallback;
+    }
+
     /// No automatic cut certifies: the sheet stays whole and unresolved, and a
     /// page in a spread cohort names the conflict.
     pub(crate) fn withdraw_uncertified_cut(
@@ -903,7 +918,11 @@ fn detect_split_impl(
         return result;
     }
     let forced_two_page = matches!(mode, LayoutMode::TwoPage);
-    if !matches!(mode, LayoutMode::Auto | LayoutMode::TwoPage) {
+    let keep_half = matches!(mode, LayoutMode::KeepLeft | LayoutMode::KeepRight);
+    if !matches!(
+        mode,
+        LayoutMode::Auto | LayoutMode::TwoPage | LayoutMode::KeepLeft | LayoutMode::KeepRight
+    ) {
         let mut result = if matches!(mode, LayoutMode::Single) {
             single(
                 gray.width(),
@@ -926,9 +945,28 @@ fn detect_split_impl(
         return result;
     }
 
+    let keep_half_result =
+        |cutter: f64, fold_band: FoldBand, diagnostics: SplitDiagnostics| -> SplitResult {
+            let mut result = split_at(
+                gray.width(),
+                gray.height(),
+                cutter,
+                fold_band,
+                LayoutClassification::PageWithOffcut,
+                1.0,
+                diagnostics,
+            );
+            result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
+            result
+        };
+
     let analysis = prepare_analysis(gray, dpi, already_bounded, threshold);
     if facing_pair {
         if let Some(mut result) = facing_pair_decision(gray, &analysis) {
+            if keep_half {
+                let cutter = result.cutter_x.unwrap_or(gray.width() as f64 * 0.5);
+                return keep_half_result(cutter, result.diagnostics.fold_band, result.diagnostics);
+            }
             if forced_two_page {
                 result.confidence = 1.0;
                 result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
@@ -936,7 +974,8 @@ fn detect_split_impl(
             return result;
         }
     }
-    let prior_ratio = candidate_prior_ratio(document_prior);
+    let sheet_prior = if keep_half { None } else { document_prior };
+    let prior_ratio = candidate_prior_ratio(sheet_prior);
     let aspect_ratio = analysis.gray.width() as f64 / analysis.gray.height().max(1) as f64;
     let spine_gray: Cow<'_, GrayImage> = match raw_gray.filter(|raw| {
         raw.width() == analysis.gray.width() && raw.height() == analysis.gray.height()
@@ -988,15 +1027,26 @@ fn detect_split_impl(
             fold,
             physical_spine,
             bed_footprint,
-            document_prior,
+            sheet_prior,
             &mut diagnostics,
         ) {
+            if keep_half {
+                let cutter = result.cutter_x.unwrap_or(gray.width() as f64 * 0.5);
+                return keep_half_result(cutter, result.diagnostics.fold_band, result.diagnostics);
+            }
             if forced_two_page {
                 result.confidence = 1.0;
                 result.decision_basis = LayoutDecisionBasis::ExplicitOverride;
             }
             return result;
         }
+    }
+    if keep_half {
+        return keep_half_result(
+            gray.width() as f64 * 0.5,
+            FoldBand::unmeasured(FoldBandUnmeasuredReason::NoFoldEvidence),
+            SplitDiagnostics::default(),
+        );
     }
     if forced_two_page {
         return forced_two_page::forced_two_page_fallback(

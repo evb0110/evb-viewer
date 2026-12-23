@@ -584,7 +584,6 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 })
                 .when(!is_table, |el| el.rounded(s(tokens::RADIUS_2XL)))
                 .when(item_disabled, |el| el.opacity(tokens::OPACITY_DISABLED))
-                .when(!item_disabled, |el| el.cursor_pointer())
                 .when(!item_disabled && !is_selected, |el| {
                     let hover_border = if is_table {
                         field_border
@@ -880,7 +879,6 @@ impl ChoiceRow {
             })
             .flex_none()
             .min_w_0()
-            .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| (self.press)(window, cx))
     }

@@ -15,8 +15,8 @@ use crate::{
     ui::{mono_font, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, FocusHandle, KeyDownEvent, MouseButton, Role, SharedString,
-    Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, FocusHandle, MouseButton, Role, SharedString, Window, div,
+    prelude::*, px, svg,
 };
 use std::rc::Rc;
 
@@ -242,20 +242,14 @@ impl RenderOnce for WorkGroupTrigger {
         let group_id = self.group_id;
         let open = self.open;
         let theme = self.theme;
-        let caret_icon = if open {
-            "ph:caret-down"
-        } else {
-            "ph:caret-right"
-        };
         let focus_handle: FocusHandle = window
             .use_keyed_state(("assistant-work-focus", group_id), cx, |_, cx| {
-                cx.focus_handle()
+                cx.focus_handle().tab_stop(true)
             })
             .read(cx)
             .clone();
         let click_focus = focus_handle.clone();
         let click_toggle = self.on_toggle.clone();
-        let key_toggle = self.on_toggle;
         let hover_fg = theme.text;
 
         div()
@@ -277,20 +271,11 @@ impl RenderOnce for WorkGroupTrigger {
             .rounded(px(tokens::RADIUS_MD))
             .text_size(px(tokens::TEXT_SIZE_BODY_SM))
             .text_color(theme.muted)
-            .cursor_pointer()
             .hover(move |s| s.text_color(hover_fg))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_: &ClickEvent, window, cx| {
                 window.focus(&click_focus, cx);
                 click_toggle(!open, window, cx);
-            })
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    cx.stop_propagation();
-                    key_toggle(!open, window, cx);
-                }
             })
             .child(
                 div()
@@ -300,13 +285,11 @@ impl RenderOnce for WorkGroupTrigger {
                     .items_center()
                     .justify_center()
                     .size(px(tokens::ICON_SIZE_XS))
-                    .child(
-                        svg()
-                            .path(self.summary_icon)
-                            .size(px(tokens::ICON_SIZE_XS))
-                            .flex_none()
-                            .text_color(self.summary_icon_color),
-                    ),
+                    .child(crate::ui::motion::icon(
+                        self.summary_icon,
+                        px(tokens::ICON_SIZE_XS),
+                        self.summary_icon_color,
+                    )),
             )
             .child(
                 div()
@@ -338,13 +321,13 @@ impl RenderOnce for WorkGroupTrigger {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .child(
+                    .child(crate::ui::motion::caret(
                         svg()
-                            .path(caret_icon)
                             .size(px(tokens::ICON_SIZE_XS))
                             .flex_none()
                             .text_color(theme.dimmed),
-                    ),
+                        open,
+                    )),
             )
     }
 }
@@ -408,13 +391,11 @@ pub(super) fn render_work_group(
                         .min_w_0()
                         .min_h(px(tokens::SPACE_16XL))
                         .gap(px(tokens::SPACE_LG))
-                        .child(
-                            svg()
-                                .path(desc.state.icon())
-                                .size(px(tokens::ICON_SIZE_XS))
-                                .flex_none()
-                                .text_color(icon_color),
-                        )
+                        .child(crate::ui::motion::icon(
+                            desc.state.icon(),
+                            px(tokens::ICON_SIZE_XS),
+                            icon_color,
+                        ))
                         .child(
                             div()
                                 .min_w_0()
@@ -830,7 +811,17 @@ mod tests {
         }
 
         // Keyboard Enter collapses without shifting trigger.
-        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+            window.draw(cx).clear(cx);
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                cx,
+            );
+        });
         cx.run_until_parked();
         assert!(!view.read_with(&cx, |h, _| h.open));
         cx.update(|window, cx| window.draw(cx).clear(cx));

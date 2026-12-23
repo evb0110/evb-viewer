@@ -1179,13 +1179,17 @@ impl CleanupOptions {
         Ok((width, height))
     }
 
-    pub fn placement_for(&self, half: PageHalf) -> PageAlignment {
-        let override_value = match half {
+    pub fn placement_override_for(&self, half: PageHalf) -> Option<PageAlignment> {
+        match half {
             PageHalf::Full => self.placement_overrides.full,
             PageHalf::Left => self.placement_overrides.left,
             PageHalf::Right => self.placement_overrides.right,
-        };
-        override_value.unwrap_or(self.page_alignment)
+        }
+    }
+
+    pub fn placement_for(&self, half: PageHalf) -> PageAlignment {
+        self.placement_override_for(half)
+            .unwrap_or(self.page_alignment)
     }
 
     pub fn placement_anchor_for(&self, half: PageHalf) -> Option<PlacementAnchor> {

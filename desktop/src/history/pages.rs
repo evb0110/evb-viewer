@@ -141,14 +141,8 @@ impl PageMap {
         })
     }
 
-    pub fn is_identity(&self) -> bool {
-        self.previous == self.next_count()
-            && self.touched.is_empty()
-            && self
-                .pages
-                .iter()
-                .zip(0..)
-                .all(|(&slot, page)| slot == Slot::From(page))
+    pub fn previous_count(&self) -> u32 {
+        self.previous
     }
 
     pub fn next_count(&self) -> u32 {

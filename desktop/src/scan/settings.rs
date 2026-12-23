@@ -33,6 +33,7 @@ macro_rules! choice {
         }
 
         impl $name {
+            #[allow(dead_code)]
             pub const ALL: &[Self] = &[$(Self::$variant),+];
         }
     };
@@ -88,6 +89,8 @@ pub enum Half {
 }
 
 impl Half {
+    pub const ALL: [Self; 3] = [Self::Full, Self::Left, Self::Right];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Full => "full",
@@ -562,6 +565,40 @@ impl Options {
                     self.set_page(page, source.clone());
                 }
             }
+        }
+    }
+
+    /// Sets document layout mode, clearing any inherited all-pages layout default and pruning
+    /// explicit page overrides that now match the document mode while preserving distinct
+    /// per-page exceptions (matching Stable's `updateScopeLayout`).
+    pub fn set_document_layout(&mut self, layout_mode: LayoutMode) {
+        self.layout_mode = layout_mode;
+        self.page_override_defaults.layout_override = PageLayout::Auto;
+        let matching_override = match layout_mode {
+            LayoutMode::ForceSingle => PageLayout::Single,
+            LayoutMode::ForceTwoPage => PageLayout::Spread,
+            LayoutMode::Auto => PageLayout::Auto,
+        };
+        let pages: Vec<u32> = self.page_overrides.keys().copied().collect();
+        for page in pages {
+            let mut value = self.page(page);
+            if value.layout_override == matching_override {
+                value.layout_override = PageLayout::Auto;
+            }
+            self.set_page(page, value);
+        }
+    }
+
+    /// Sets document margins, clearing any inherited all-pages margin default and normalizing
+    /// explicit page overrides that now equal the document margins (matching Stable's
+    /// `updateScopeMargins` / `updateMargin`).
+    pub fn set_document_margins(&mut self, margins: Margins) {
+        self.margins_mm = margins.clamped();
+        self.page_override_defaults.margins_mm = None;
+        let pages: Vec<u32> = self.page_overrides.keys().copied().collect();
+        for page in pages {
+            let value = self.page(page);
+            self.set_page(page, value);
         }
     }
 

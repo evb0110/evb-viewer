@@ -1,7 +1,7 @@
 //! Scan cleanup thumbnail rail: virtualization, filtering, badges, and page selection.
 
 use super::super::{Placed, Viewer, thumbnails};
-use super::{Act, EditScope, SettingsTab, controls::short_mode_key};
+use super::{EditScope, SettingsTab, controls::short_mode_key};
 use crate::{
     ocr::session::fill,
     scan::{
@@ -83,6 +83,45 @@ impl ScanRailBar {
     }
 }
 
+/// Neutral inactive / soft-accent active colours for the "Needs review" filter button,
+/// matching Stable's `ScanCleanupThumbnailRail.vue`.
+pub(super) fn needs_review_button_colors(
+    theme: &Theme,
+    filtered: bool,
+) -> (gpui::Hsla, gpui::Hsla) {
+    if filtered {
+        (theme.accent_soft, theme.primary)
+    } else {
+        (gpui::transparent_black(), theme.muted)
+    }
+}
+
+/// Splits a localized `"Needs review · N"` label around the final count token so a narrow
+/// rail truncates the words while keeping the count whole (`needsReviewParts` in Stable).
+pub(super) fn needs_review_parts(label: &str, count: usize) -> (String, String, String) {
+    let count_str = count.to_string();
+    match label.rfind(&count_str) {
+        Some(idx) => (
+            label[..idx].to_owned(),
+            count_str,
+            label[idx + count.to_string().len()..].to_owned(),
+        ),
+        None => (label.to_owned(), String::new(), String::new()),
+    }
+}
+
+/// Card outline colour in the scan thumbnail rail: only selected cards carry a border
+/// (`ScanCleanupThumbnailRail.vue` ~910); flagged pages are marked solely by the warning icon.
+pub(super) fn scan_rail_outline_color(theme: &Theme, is_selected: bool) -> Option<gpui::Hsla> {
+    is_selected.then_some(theme.primary)
+}
+
+/// Caption colour under a scan thumbnail card: always muted, matching Stable's
+/// `.scan-thumbnail-status`.
+pub(super) fn scan_rail_caption_color(theme: &Theme) -> gpui::Hsla {
+    theme.muted
+}
+
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
 #[derive(Default)]
 pub(super) struct ScanRail {
@@ -98,6 +137,10 @@ pub(super) struct ScanRail {
     pub(super) tops: Vec<(u32, f64, f64)>,
     pub(super) content_height: f64,
     pub(super) thumb_drag: Option<f64>,
+    /// Last laid-out inner width in quarter-pixels, for width-only scroll anchoring (A4/Q97).
+    pub(super) inner_quarter_px: u32,
+    /// Displayed page sequence for the last layout, so width-only anchoring only runs when unchanged.
+    pub(super) displayed_pages: Vec<u32>,
 }
 
 impl ScanRail {
@@ -249,20 +292,19 @@ impl Viewer {
 
     pub(super) fn scan_rail_displayed(&self, cx: &App) -> (Vec<u32>, Vec<u32>) {
         let total = self.scan_page_count();
-        let (records, options, acknowledged_sizes, detecting) = self
+        let (records, options, size_warnings, detecting) = self
             .shared()
             .map(|shared| {
                 let document = shared.read(cx);
                 (
                     document.scan.current(document.generation).cloned(),
                     document.scan.options.clone(),
-                    document.scan.acknowledged_size_pages.clone(),
+                    document.scan.size_warnings(document.generation),
                     document.scan.detecting.is_some(),
                 )
             })
             .unwrap_or_default();
-        let flagged =
-            findings::flagged_pages(total, records.as_deref(), &options, &acknowledged_sizes);
+        let flagged = findings::flagged_pages(total, records.as_deref(), &options, &size_warnings);
         let filtered = self.scan.rail.needs_review_only && (!flagged.is_empty() || detecting);
         let displayed = scan_rail_displayed_pages(total, &flagged, filtered, self.scan.page);
         (displayed, flagged)
@@ -343,6 +385,42 @@ impl Viewer {
             self.scan.rail.needs_review_only = false;
         }
 
+        let visible = f64::from(f32::from(bounds.size.height));
+        let inner_quarter_px = (inner * 4.0).round().max(1.0) as u32;
+        // Width-only relayout keeps the current page in view, or the first visible row without it
+        // (same anchor rule as the reader's Page List in Q97).
+        let scroll_anchor = (self.scan.rail.inner_quarter_px != 0
+            && self.scan.rail.inner_quarter_px != inner_quarter_px
+            && self.scan.rail.displayed_pages == displayed
+            && !self.scan.rail.tops.is_empty()
+            && self.scan.rail.followed_page == self.scan.page)
+            .then(|| {
+                let scroll = f64::from(self.scan.rail.scroll);
+                if let Some(&(page, top, thumb_h)) = self
+                    .scan
+                    .rail
+                    .tops
+                    .iter()
+                    .find(|&&(p, _, _)| p == self.scan.page)
+                {
+                    let row_h = ScanRail::row_total_height(thumb_h);
+                    let rel_top = top - scroll;
+                    if rel_top < visible && rel_top + row_h > 0.0 {
+                        return Some((page, rel_top, row_h));
+                    }
+                }
+                self.scan
+                    .rail
+                    .tops
+                    .iter()
+                    .find(|&&(_, top, thumb_h)| top + ScanRail::row_total_height(thumb_h) > scroll)
+                    .or_else(|| self.scan.rail.tops.last())
+                    .map(|&(page, top, thumb_h)| {
+                        (page, top - scroll, ScanRail::row_total_height(thumb_h))
+                    })
+            })
+            .flatten();
+
         let mut y = f64::from(SCAN_RAIL_TOP);
         let mut tops = Vec::with_capacity(displayed.len());
         for &page in &displayed {
@@ -366,9 +444,24 @@ impl Viewer {
             top + ScanRail::row_total_height(height) + f64::from(SCAN_RAIL_TOP)
         });
         self.scan.rail.tops = tops;
+        self.scan.rail.inner_quarter_px = inner_quarter_px;
+        self.scan.rail.displayed_pages = displayed;
+
+        if let Some((anchor_page, rel_top, old_row_h)) = scroll_anchor
+            && let Some(&(_, new_top, new_thumb_h)) = self
+                .scan
+                .rail
+                .tops
+                .iter()
+                .find(|&&(p, _, _)| p == anchor_page)
+        {
+            let new_row_h = ScanRail::row_total_height(new_thumb_h);
+            let adjusted_top =
+                thumbnails::adjust_resize_anchor_top(rel_top, old_row_h, new_row_h, visible);
+            self.scan.rail.scroll = (new_top - adjusted_top) as f32;
+        }
 
         let content = self.scan.rail.content_height;
-        let visible = f64::from(f32::from(bounds.size.height));
         if self.scan.rail.followed_page != self.scan.page {
             if let Some(&(_, top, height)) = self
                 .scan
@@ -505,6 +598,7 @@ impl Viewer {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
+        self.scan_commit_active_numbers(cx);
         let total = self.scan_page_count();
         let page = page.clamp(1, total);
         let toggle = modifiers.control || modifiers.platform;
@@ -590,16 +684,16 @@ impl Viewer {
         } else {
             tokens::LIGHT
         };
-        let s = |v: f32| px(v * scale);
+        let s = move |v: f32| px(v * scale);
 
-        let (records, options, acknowledged_sizes, detecting, running) = self
+        let (records, options, size_warnings, detecting, running) = self
             .shared()
             .map(|shared| {
                 let document = shared.read(cx);
                 (
                     document.scan.current(document.generation).cloned(),
                     document.scan.options.clone(),
-                    document.scan.acknowledged_size_pages.clone(),
+                    document.scan.size_warnings(document.generation),
                     document.scan.detecting.is_some(),
                     document.scan.run.is_some() || document.scan.has_queued_run(),
                 )
@@ -633,88 +727,103 @@ impl Viewer {
         .size(s(tokens::CONTROL_HEIGHT_XS))
         .icon_size(s(tokens::ICON_SIZE_XS))
         .disabled(!can_redetect)
-        .on_click(move |_, window, cx| {
+        .on_click(move |_, _, cx| {
             redetect_entity.update(cx, |viewer, cx| {
-                viewer.scan_apply(Act::Detection, 0, window, cx);
+                viewer.scan_toggle_detection(cx);
             });
         });
 
         let mut header_actions = div()
             .flex()
             .items_center()
-            .flex_none()
-            .gap(s(tokens::SPACE_3XS));
+            .justify_end()
+            .min_w_0()
+            .max_w_full()
+            .gap(s(tokens::SPACE_SM));
         if show_needs_review {
+            let (nr_bg, nr_fg) = needs_review_button_colors(theme, filtered);
             let hover_bg = theme.hover;
-            header_actions = header_actions.child(
-                div()
-                    .id("scan-needs-review-toggle")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(needs_review_label.clone()))
-                    .aria_toggled(if filtered {
-                        accesskit::Toggled::True
-                    } else {
-                        accesskit::Toggled::False
+            let hover_fg = if filtered { theme.primary } else { theme.text };
+            let (nr_lead, nr_count, nr_trail) =
+                needs_review_parts(&needs_review_label, flagged_count);
+            let mut nr_btn = div()
+                .id("scan-needs-review-toggle")
+                .role(Role::Button)
+                .aria_label(SharedString::from(needs_review_label.clone()))
+                .aria_toggled(if filtered {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+                .app_tooltip(needs_review_label, "")
+                .flex()
+                .items_center()
+                .min_w_0()
+                .max_w_full()
+                .overflow_hidden()
+                .h(s(tokens::CONTROL_HEIGHT_XS))
+                .px(s(tokens::SPACE_LG))
+                .rounded(s(tokens::CONTROL_RADIUS))
+                .bg(nr_bg)
+                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(nr_fg)
+                .cursor_default()
+                .when(!busy, |el| {
+                    el.when(!filtered, |el| {
+                        el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
                     })
-                    .app_tooltip(needs_review_label.clone(), "")
-                    .flex()
-                    .items_center()
-                    .h(s(tokens::CONTROL_HEIGHT_XS))
-                    .px(s(tokens::SPACE_LG))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(if filtered {
-                        warning_color.opacity(0.40)
-                    } else {
-                        gpui::transparent_black()
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
                     })
-                    .bg(if filtered {
-                        warning_color.opacity(0.14)
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(warning_color)
-                    .whitespace_nowrap()
-                    .when(!busy, |el| {
-                        el.cursor_pointer()
-                            .hover(move |st| st.bg(hover_bg))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan.rail.needs_review_only =
-                                    !viewer.scan.rail.needs_review_only;
-                                viewer.scan.rail.followed_page = 0;
-                                viewer.record(json!({
-                                    "event": "scan-rail-filter",
-                                    "needsReviewOnly": viewer.scan.rail.needs_review_only
-                                }));
-                                cx.notify();
-                            }))
-                    })
-                    .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
-                    .child(needs_review_label),
-            );
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.scan.rail.needs_review_only = !viewer.scan.rail.needs_review_only;
+                        viewer.scan.rail.followed_page = 0;
+                        viewer.record(json!({
+                            "event": "scan-rail-filter",
+                            "needsReviewOnly": viewer.scan.rail.needs_review_only
+                        }));
+                        cx.notify();
+                    }))
+                })
+                .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
+                .child(div().min_w_0().truncate().child(nr_lead));
+            if !nr_count.is_empty() {
+                nr_btn = nr_btn.child(div().flex_none().whitespace_nowrap().child(nr_count));
+            }
+            if !nr_trail.is_empty() {
+                nr_btn = nr_btn.child(div().min_w_0().truncate().child(nr_trail));
+            }
+            header_actions = header_actions.child(nr_btn);
         }
-        header_actions = header_actions.child(redetect_btn);
+        header_actions = header_actions.child(div().flex_none().child(redetect_btn));
 
+        let narrow_rail = self.scan_narrow() || self.scan.page_list_width <= 160.0;
         let mut header = div()
+            .id("scan-pages-header")
+            .debug_selector(|| "scan-pages-header".into())
             .flex()
             .flex_col()
-            .gap(s(tokens::SPACE_SM))
-            .px(s(tokens::SPACE_6XL))
-            .py(s(tokens::SPACE_3XL))
+            .justify_center()
+            .min_h(s(tokens::SCAN_HEADER_HEIGHT))
+            .gap(s(tokens::SPACE_XS))
+            .px(s(if narrow_rail {
+                tokens::SPACE_LG
+            } else {
+                tokens::SPACE_5XL
+            }))
+            .py(s(tokens::SPACE_XS))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.chrome)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(s(tokens::SPACE_SM))
+                    .gap_x(s(tokens::SPACE_SM))
+                    .gap_y(s(tokens::SPACE_3XS))
                     .min_h(s(tokens::CONTROL_HEIGHT_XS))
                     .child(
                         div()
@@ -723,14 +832,14 @@ impl Viewer {
                             .aria_label(SharedString::from(count_aria))
                             .flex()
                             .items_center()
-                            .min_w_0()
+                            .flex_none()
                             .gap(s(tokens::SPACE_SM))
                             .child(
                                 div()
                                     .text_size(s(tokens::TEXT_SIZE_KICKER))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.strong)
-                                    .truncate()
+                                    .whitespace_nowrap()
                                     .child(strings.text("sidebar.pages").to_owned()),
                             )
                             .child(
@@ -760,386 +869,377 @@ impl Viewer {
             );
         }
 
-        let rows: Vec<_> = self
-            .scan
-            .rail
-            .items
-            .iter()
-            .map(|item| {
-                let page = item.page;
-                let record = records.as_ref().and_then(|r| r.page(page));
-                let size_review = options
-                    .match_page_size
-                    .then(|| records.as_ref().and_then(|r| r.size_review(page)))
-                    .flatten();
-                let own = options.page(page);
-                let run_state = self
-                    .shared()
-                    .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
-                    .unwrap_or(PageRunState::Idle);
-                let page_findings = findings::page_findings(
-                    record,
-                    &own,
-                    size_review,
-                    acknowledged_sizes.contains(&page),
-                );
-                let flagged = !page_findings.is_empty();
-                let customized = options.page_overrides.contains_key(&page);
-                let is_leader = page == self.scan.page;
-                let is_selected = is_leader || self.scan.selected.contains(&page);
-                let summary = scan_rail_row_summary(&options, &own, record, run_state, &strings);
-                let attention_text = page_findings.first().map(|&f| {
-                    strings
-                        .text(findings::summary_key(f, size_review))
-                        .to_owned()
-                });
-                let run_label = match run_state {
-                    PageRunState::Detecting => Some(fill(
-                        strings.text("scanCleanup.pages.detectionPending"),
-                        &[("page", page.to_string())],
-                    )),
-                    PageRunState::Processing => Some(fill(
-                        strings.text("scanCleanup.pages.processing"),
-                        &[("page", page.to_string())],
-                    )),
-                    PageRunState::Processed => {
-                        Some(strings.text("scanCleanup.pages.processed").to_owned())
-                    }
-                    PageRunState::Idle => None,
-                };
-                let mut aria_parts = vec![page.to_string()];
-                if !summary.is_empty() {
-                    aria_parts.push(summary.clone());
-                }
-                if let Some(status) = &run_label {
-                    aria_parts.push(status.clone());
-                }
-                if let Some(attention) = &attention_text {
-                    aria_parts.push(attention.clone());
-                }
-                if customized {
-                    aria_parts.push(
+        let title = strings.text("scanCleanup.pages.title").to_owned();
+        let row_entity = entity.clone();
+        // Built once the list has its bounds, so the rows are in the frame it changes in.
+        let rows = move |viewer: &Viewer, cx: &mut Context<Viewer>| -> Vec<AnyElement> {
+            let (theme, entity) = (&theme_copy, &row_entity);
+            viewer
+                .scan
+                .rail
+                .items
+                .iter()
+                .map(|item| {
+                    let page = item.page;
+                    let record = records.as_ref().and_then(|r| r.page(page));
+                    let size_review = size_warnings.entry_for(page);
+                    let own = options.page(page);
+                    let run_state = viewer
+                        .shared()
+                        .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
+                        .unwrap_or(PageRunState::Idle);
+                    let page_findings = findings::page_findings(record, &own, size_review);
+                    let customized = options.page_overrides.contains_key(&page);
+                    let is_leader = page == viewer.scan.page;
+                    let is_selected = is_leader || viewer.scan.selected.contains(&page);
+                    let summary =
+                        scan_rail_row_summary(&options, &own, record, run_state, &strings);
+                    let attention_text = page_findings.first().map(|&f| {
                         strings
+                            .text(findings::summary_key(f, size_review))
+                            .to_owned()
+                    });
+                    let run_label = match run_state {
+                        PageRunState::Detecting => Some(fill(
+                            strings.text("scanCleanup.pages.detectionPending"),
+                            &[("page", page.to_string())],
+                        )),
+                        PageRunState::Processing => Some(fill(
+                            strings.text("scanCleanup.pages.processing"),
+                            &[("page", page.to_string())],
+                        )),
+                        PageRunState::Processed => {
+                            Some(strings.text("scanCleanup.pages.processed").to_owned())
+                        }
+                        PageRunState::Idle => None,
+                    };
+                    let mut aria_parts = vec![page.to_string()];
+                    if !summary.is_empty() {
+                        aria_parts.push(summary.clone());
+                    }
+                    if let Some(status) = &run_label {
+                        aria_parts.push(status.clone());
+                    }
+                    if let Some(attention) = &attention_text {
+                        aria_parts.push(attention.clone());
+                    }
+                    if customized {
+                        aria_parts.push(
+                            strings
+                                .text("scanCleanup.settings.scope.pageCustomized")
+                                .to_owned(),
+                        );
+                    }
+
+                    let eye_targets_sel =
+                        selected_count >= 2 && viewer.scan.selected.contains(&page);
+                    let exclude_label = if eye_targets_sel {
+                        fill(
+                            strings.text(if own.excluded {
+                                "scanCleanup.pages.includeSelectedInOutput"
+                            } else {
+                                "scanCleanup.pages.excludeSelectedInOutput"
+                            }),
+                            &[("count", selected_count.to_string())],
+                        )
+                    } else {
+                        strings
+                            .text(if own.excluded {
+                                "scanCleanup.pages.excludedFromOutput"
+                            } else {
+                                "scanCleanup.pages.includeInOutput"
+                            })
+                            .to_owned()
+                    };
+                    let failed = item.key.as_ref().is_some_and(|key| {
+                        viewer
+                            .document
+                            .as_ref()
+                            .is_some_and(|doc| doc.tiles.thumbnail_failed(key))
+                    });
+                    let at = item.bounds.origin - viewer.scan.rail.origin;
+
+                    let mut markers = div().flex().items_center().gap(s(tokens::SPACE_SM));
+                    if customized {
+                        let custom_label = strings
                             .text("scanCleanup.settings.scope.pageCustomized")
-                            .to_owned(),
-                    );
-                }
-
-                let eye_targets_sel = selected_count >= 2 && self.scan.selected.contains(&page);
-                let exclude_label = if eye_targets_sel {
-                    fill(
-                        strings.text(if own.excluded {
-                            "scanCleanup.pages.includeSelectedInOutput"
-                        } else {
-                            "scanCleanup.pages.excludeSelectedInOutput"
-                        }),
-                        &[("count", selected_count.to_string())],
-                    )
-                } else {
-                    strings
-                        .text(if own.excluded {
-                            "scanCleanup.pages.excludedFromOutput"
-                        } else {
-                            "scanCleanup.pages.includeInOutput"
-                        })
-                        .to_owned()
-                };
-                let failed = item.key.as_ref().is_some_and(|key| {
-                    self.document
-                        .as_ref()
-                        .is_some_and(|doc| doc.tiles.thumbnail_failed(key))
-                });
-                let at = item.bounds.origin - self.scan.rail.origin;
-
-                let mut markers = div().flex().items_center().gap(s(tokens::SPACE_SM));
-                if customized {
-                    let custom_label = strings
-                        .text("scanCleanup.settings.scope.pageCustomized")
-                        .to_owned();
-                    markers = markers.child(
-                        div()
-                            .id(("scan-page-customized", page as usize))
-                            .role(Role::Image)
-                            .aria_label(SharedString::from(custom_label.clone()))
-                            .app_tooltip(custom_label, "")
-                            .size(s(6.0))
-                            .rounded_full()
-                            .bg(theme.primary)
-                            .flex_none(),
-                    );
-                }
-                match run_state {
-                    PageRunState::Detecting | PageRunState::Processing => {
-                        if let Some(active_label) = run_label.clone() {
+                            .to_owned();
+                        markers = markers.child(
+                            div()
+                                .id(("scan-page-customized", page as usize))
+                                .role(Role::Image)
+                                .aria_label(SharedString::from(custom_label.clone()))
+                                .app_tooltip(custom_label, "")
+                                .size(s(6.0))
+                                .rounded_full()
+                                .bg(theme.primary)
+                                .flex_none(),
+                        );
+                    }
+                    match run_state {
+                        PageRunState::Detecting | PageRunState::Processing => {
+                            if let Some(active_label) = run_label.clone() {
+                                markers = markers.child(
+                                    div()
+                                        .id(("scan-page-active", page as usize))
+                                        .aria_label(SharedString::from(active_label))
+                                        .flex()
+                                        .items_center()
+                                        .child(crate::ui::motion::icon(
+                                            "ph:circle-notch",
+                                            s(tokens::ICON_SIZE_XS),
+                                            theme.primary,
+                                        )),
+                                );
+                            }
+                        }
+                        PageRunState::Processed => {
                             markers = markers.child(
                                 div()
-                                    .id(("scan-page-active", page as usize))
-                                    .aria_label(SharedString::from(active_label))
+                                    .id(("scan-page-processed", page as usize))
+                                    .aria_label(SharedString::from(
+                                        strings.text("scanCleanup.pages.processed").to_owned(),
+                                    ))
                                     .flex()
                                     .items_center()
                                     .child(
                                         svg()
-                                            .path("ph:circle-notch")
+                                            .path("ph:check-circle")
                                             .size(s(tokens::ICON_SIZE_XS))
-                                            .text_color(theme.primary)
+                                            .text_color(theme.success)
                                             .flex_none(),
                                     ),
                             );
                         }
-                    }
-                    PageRunState::Processed => {
-                        markers = markers.child(
-                            div()
-                                .id(("scan-page-processed", page as usize))
-                                .aria_label(SharedString::from(
-                                    strings.text("scanCleanup.pages.processed").to_owned(),
-                                ))
-                                .flex()
-                                .items_center()
-                                .child(
-                                    svg()
-                                        .path("ph:check-circle")
-                                        .size(s(tokens::ICON_SIZE_XS))
-                                        .text_color(theme.success)
-                                        .flex_none(),
-                                ),
-                        );
-                    }
-                    PageRunState::Idle => {
-                        if let Some(attention) = attention_text.clone() {
-                            let inspect_entity = entity.clone();
-                            markers = markers.child(
-                                div()
-                                    .id(("scan-page-attention-wrap", page as usize))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        |_: &MouseDownEvent, _, cx| cx.stop_propagation(),
-                                    )
-                                    .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
-                                    .child(
-                                        ui::IconButton::new(
-                                            ("scan-page-attention", page as usize),
-                                            "ph:warning",
-                                            SharedString::from(attention),
-                                        )
-                                        .size(s(20.0))
-                                        .icon_size(s(tokens::ICON_SIZE_XS))
-                                        .icon_color(warning_color)
-                                        .disabled(busy)
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                inspect_entity.update(cx, |viewer, cx| {
-                                                    viewer.scan_select_page(
-                                                        page,
-                                                        Modifiers::default(),
-                                                        cx,
-                                                    );
-                                                    viewer.scan.settings_tab = SettingsTab::Page;
-                                                    cx.notify();
-                                                });
-                                            },
-                                        ),
-                                    ),
-                            );
+                        PageRunState::Idle => {
+                            if let Some(attention) = attention_text.clone() {
+                                let inspect_entity = entity.clone();
+                                markers =
+                                    markers.child(
+                                        div()
+                                            .id(("scan-page-attention-wrap", page as usize))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                |_: &MouseDownEvent, _, cx| cx.stop_propagation(),
+                                            )
+                                            .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
+                                            .child(
+                                                ui::IconButton::new(
+                                                    ("scan-page-attention", page as usize),
+                                                    "ph:warning",
+                                                    SharedString::from(attention),
+                                                )
+                                                .size(s(20.0))
+                                                .icon_size(s(tokens::ICON_SIZE_XS))
+                                                .icon_color(warning_color)
+                                                .disabled(busy)
+                                                .on_click(move |_, _, cx| {
+                                                    inspect_entity.update(cx, |viewer, cx| {
+                                                        viewer.scan_select_page(
+                                                            page,
+                                                            Modifiers::default(),
+                                                            cx,
+                                                        );
+                                                        viewer.scan.settings_tab =
+                                                            SettingsTab::Page;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                            ),
+                                    );
+                            }
                         }
                     }
-                }
 
-                let row_group = SharedString::from(format!("scan-page-{page}"));
-                let exclude_entity = entity.clone();
-                let exclude_ink = if own.excluded {
-                    warning_color
-                } else {
-                    theme.strong
-                };
-                let exclude_btn = div()
-                    .id(("scan-page-exclude", page as usize))
-                    .role(Role::Switch)
-                    .aria_label(SharedString::from(exclude_label.clone()))
-                    .aria_toggled(if own.excluded {
-                        gpui::Toggled::False
+                    let row_group = SharedString::from(format!("scan-page-{page}"));
+                    let exclude_entity = entity.clone();
+                    let exclude_ink = if own.excluded {
+                        warning_color
                     } else {
-                        gpui::Toggled::True
-                    })
-                    .app_tooltip(exclude_label, "")
-                    .absolute()
-                    .top(px(4.0))
-                    .right(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(s(24.0))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .border_1()
-                    .border_color(if own.excluded {
-                        warning_color.opacity(0.6)
-                    } else {
-                        theme.border
-                    })
-                    .bg(theme.chrome.opacity(0.92))
-                    .when(!is_selected && !own.excluded, |el| {
-                        el.opacity(0.0)
-                            .group_hover(row_group.clone(), |st| st.opacity(1.0))
-                    })
-                    .when(busy, |el| {
-                        el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
-                    })
-                    .when(!busy, |el| {
-                        el.focusable()
-                            .tab_stop(true)
-                            .focus_visible(move |st| {
-                                st.opacity(1.0).border_color(theme_copy.primary)
-                            })
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                exclude_entity.update(cx, |viewer, cx| {
-                                    viewer.scan_toggle_excluded(page, cx);
-                                });
-                            })
-                    })
-                    .child(
-                        svg()
-                            .path(if own.excluded {
-                                "ph:eye-slash"
-                            } else {
-                                "ph:eye"
-                            })
-                            .size(s(tokens::ICON_SIZE_XS))
-                            .text_color(exclude_ink),
-                    );
-
-                div()
-                    .id(("scan-page", page as usize))
-                    .role(Role::ListItem)
-                    .group(row_group)
-                    .aria_label(SharedString::from(aria_parts.join(" · ")))
-                    .aria_selected(is_selected)
-                    .aria_position_in_set(item.position)
-                    .when(is_leader, |el| el.aria_active_descendant())
-                    .absolute()
-                    .left(at.x)
-                    .top(at.y)
-                    .w(item.bounds.size.width)
-                    .h(item.bounds.size.height + px(SCAN_RAIL_LABEL_HEIGHT))
-                    .flex()
-                    .flex_col()
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                        window.prevent_default()
-                    })
-                    .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
-                        viewer.scan_select_page(page, event.modifiers(), cx)
-                    }))
-                    .child(
-                        div()
-                            .relative()
-                            .w(item.bounds.size.width)
-                            .h(item.bounds.size.height)
-                            .when(own.excluded, |el| el.bg(theme.chrome.opacity(0.55)))
-                            .child(exclude_btn)
-                            .when(failed, |el| {
-                                el.child(
-                                    div()
-                                        .id(("scan-thumb-retry", page as usize))
-                                        .role(Role::Button)
-                                        .aria_label(SharedString::from(retry_word.clone()))
-                                        .absolute()
-                                        .bottom(px(4.0))
-                                        .right(px(4.0))
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(theme.elevated)
-                                        .border_1()
-                                        .border_color(theme.error)
-                                        .text_xs()
-                                        .text_color(theme.error)
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .on_click(cx.listener(
-                                            move |viewer, _: &ClickEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(doc) = viewer.document.as_mut() {
-                                                    doc.tiles.retry_failed_thumbnail(page);
-                                                }
-                                                cx.notify();
-                                            },
-                                        ))
-                                        .child(retry_word.clone()),
+                        theme.strong
+                    };
+                    let exclude_btn = div()
+                        .id(("scan-page-exclude", page as usize))
+                        .role(Role::Switch)
+                        .aria_label(SharedString::from(exclude_label.clone()))
+                        .aria_toggled(if own.excluded {
+                            gpui::Toggled::False
+                        } else {
+                            gpui::Toggled::True
+                        })
+                        .app_tooltip(exclude_label, "")
+                        .absolute()
+                        .top(px(4.0))
+                        .right(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(s(24.0))
+                        .rounded(s(tokens::CONTROL_RADIUS))
+                        .border_1()
+                        .border_color(if own.excluded {
+                            warning_color.opacity(0.6)
+                        } else {
+                            theme.border
+                        })
+                        .bg(theme.chrome.opacity(0.92))
+                        .when(!is_selected && !own.excluded, |el| {
+                            el.opacity(0.0)
+                                .group_hover(row_group.clone(), |st| st.opacity(1.0))
+                        })
+                        .when(busy, |el| {
+                            el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        })
+                        .when(!busy, |el| {
+                            el.focusable()
+                                .tab_stop(true)
+                                .focus_visible(move |st| {
+                                    st.opacity(1.0).border_color(theme_copy.primary)
+                                })
+                                .cursor_default()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    |_: &MouseDownEvent, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    },
                                 )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(SCAN_RAIL_LABEL_HEIGHT))
-                            .pt_1()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_start()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .font(font(tokens::FONT_MONO[0]))
-                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
-                                            .text_color(if own.excluded {
-                                                theme.muted
-                                            } else if is_leader {
-                                                theme.strong
-                                            } else {
-                                                theme.text
-                                            })
-                                            .when(is_leader, |el| {
-                                                el.font_weight(gpui::FontWeight::SEMIBOLD)
-                                            })
-                                            .child(page.to_string()),
-                                    )
-                                    .child(markers),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_center()
-                                    .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                                    .text_color(
-                                        if own.excluded || run_state == PageRunState::Detecting {
-                                            theme.muted
-                                        } else if flagged {
-                                            warning_color
-                                        } else {
-                                            theme.muted
-                                        },
-                                    )
-                                    .truncate()
-                                    .child(summary),
-                            ),
-                    )
-            })
-            .collect();
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    exclude_entity.update(cx, |viewer, cx| {
+                                        viewer.scan_toggle_excluded(page, cx);
+                                    });
+                                })
+                        })
+                        .child(
+                            svg()
+                                .path(if own.excluded {
+                                    "ph:eye-slash"
+                                } else {
+                                    "ph:eye"
+                                })
+                                .size(s(tokens::ICON_SIZE_XS))
+                                .text_color(exclude_ink),
+                        );
 
-        let flagged_set: BTreeSet<u32> = flagged.into_iter().collect();
+                    div()
+                        .id(("scan-page", page as usize))
+                        .role(Role::ListItem)
+                        .group(row_group)
+                        .aria_label(SharedString::from(aria_parts.join(" · ")))
+                        .aria_selected(is_selected)
+                        .aria_position_in_set(item.position)
+                        .when(is_leader, |el| el.aria_active_descendant())
+                        .absolute()
+                        .left(at.x)
+                        .top(at.y)
+                        .w(item.bounds.size.width)
+                        .h(item.bounds.size.height + px(SCAN_RAIL_LABEL_HEIGHT))
+                        .flex()
+                        .flex_col()
+                        .map(crate::ui::navigation_cursor)
+                        .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                            window.prevent_default()
+                        })
+                        .on_click(cx.listener(move |viewer, event: &ClickEvent, _, cx| {
+                            viewer.scan_select_page(page, event.modifiers(), cx)
+                        }))
+                        .child(
+                            div()
+                                .relative()
+                                .w(item.bounds.size.width)
+                                .h(item.bounds.size.height)
+                                .when(own.excluded, |el| el.bg(theme.chrome.opacity(0.55)))
+                                .child(exclude_btn)
+                                .when(failed, |el| {
+                                    el.child(
+                                        div()
+                                            .id(("scan-thumb-retry", page as usize))
+                                            .role(Role::Button)
+                                            .aria_label(SharedString::from(retry_word.clone()))
+                                            .absolute()
+                                            .bottom(px(4.0))
+                                            .right(px(4.0))
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(theme.elevated)
+                                            .border_1()
+                                            .border_color(theme.error)
+                                            .text_xs()
+                                            .text_color(theme.error)
+                                            .cursor_default()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                }),
+                                            )
+                                            .on_click(cx.listener(
+                                                move |viewer, _: &ClickEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(doc) = viewer.document.as_mut() {
+                                                        doc.tiles.retry_failed_thumbnail(page);
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .child(retry_word.clone()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(SCAN_RAIL_LABEL_HEIGHT))
+                                .pt_1()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_start()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .font(font(tokens::FONT_MONO[0]))
+                                                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                                .text_color(if own.excluded {
+                                                    theme.muted
+                                                } else if is_leader {
+                                                    theme.strong
+                                                } else {
+                                                    theme.text
+                                                })
+                                                .when(is_leader, |el| {
+                                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                                })
+                                                .child(page.to_string()),
+                                        )
+                                        .child(markers),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_center()
+                                        .text_size(s(tokens::TEXT_SIZE_CAPTION))
+                                        .text_color(scan_rail_caption_color(theme))
+                                        .truncate()
+                                        .child(summary),
+                                ),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+
         let list = div()
             .id("scan-pages")
             .role(Role::List)
-            .aria_label(SharedString::from(
-                strings.text("scanCleanup.pages.title").to_owned(),
-            ))
+            .aria_label(SharedString::from(title))
             .aria_size_of_set(displayed.len())
             .relative()
             .flex_1()
@@ -1208,9 +1308,11 @@ impl Viewer {
                                     cx.notify();
                                 }
                             });
+                            let rows = entity.update(cx, |viewer, cx| rows(viewer, cx));
+                            thumbnails::rows_layer(rows, bounds, window, cx)
                         }
                     },
-                    move |bounds, (), window, cx| {
+                    move |bounds, mut rows, window, cx| {
                         let mut painted = Vec::new();
                         {
                             let viewer = entity.read(cx);
@@ -1222,7 +1324,6 @@ impl Viewer {
                                     let is_leader = item.page == viewer.scan.page;
                                     let is_selected =
                                         is_leader || viewer.scan.selected.contains(&item.page);
-                                    let is_flagged = flagged_set.contains(&item.page);
                                     if is_selected {
                                         let card = Bounds::new(
                                             item.bounds.origin - point(px(6.0), px(6.0)),
@@ -1265,17 +1366,15 @@ impl Viewer {
                                     {
                                         painted.push(painted_key.clone());
                                     }
-                                    if is_selected || is_flagged {
+                                    if let Some(outline) =
+                                        scan_rail_outline_color(&theme_copy, is_selected)
+                                    {
                                         window.paint_quad(gpui::PaintQuad {
                                             bounds: item.bounds.dilate(px(2.0)),
                                             corner_radii: gpui::Corners::all(px(tokens::RADIUS_XS)),
                                             background: gpui::transparent_black().into(),
                                             border_widths: gpui::Edges::all(px(2.0)),
-                                            border_color: if is_selected {
-                                                theme_copy.primary
-                                            } else {
-                                                theme_copy.warning
-                                            },
+                                            border_color: outline,
                                             border_style: Default::default(),
                                         });
                                     }
@@ -1306,27 +1405,18 @@ impl Viewer {
                                 }
                             }
                         }
-                        if !painted.is_empty() {
-                            let dropped = entity.update(cx, |viewer, _| {
-                                let mut dropped = Vec::new();
-                                if let Some(document) = viewer.document.as_mut() {
-                                    for key in &painted {
-                                        document.tiles.painted(key, &mut viewer.ledger);
-                                    }
-                                    dropped
-                                        .extend(document.tiles.frame_painted(&mut viewer.ledger));
-                                }
-                                dropped
-                            });
+                        if !painted.is_empty() || !entity.read(cx).closing.is_empty() {
+                            let dropped = entity
+                                .update(cx, |viewer, cx| viewer.retire_painted_tiles(&painted, cx));
                             for image in dropped {
                                 let _ = window.drop_image(image);
                             }
                         }
+                        rows.paint(window, cx);
                     },
                 )
                 .size_full(),
-            )
-            .children(rows);
+            );
 
         div()
             .id("scan-pages-rail")
@@ -1334,7 +1424,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(if self.scan.narrow {
+            .w(px(if self.scan_narrow() {
                 NARROW_PAGE_LIST
             } else {
                 self.scan.page_list_width
@@ -1342,7 +1432,7 @@ impl Viewer {
             .h_full()
             .min_h_0()
             .bg(theme.chrome)
-            .when(self.scan.narrow, |el| {
+            .when(self.scan_narrow(), |el| {
                 el.border_r_1().border_color(theme.border)
             })
             .child(header)

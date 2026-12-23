@@ -289,7 +289,14 @@ impl ChromeViewerHost {
 impl Render for ChromeViewerHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zen = crate::shell::fullscreen(window);
-        let theme = Theme::new(cx.global::<Settings>().active.dark);
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let mut pane = crate::ui::content_size(window);
+        if !zen {
+            let row = |height: f32| px((height * active.scale()).round());
+            pane.height -= row(tokens::TOOLBAR_ROW_HEIGHT) + row(tokens::STATUSBAR_HEIGHT);
+        }
+        self.viewer.update(cx, |viewer, _| viewer.set_pane(pane));
         div()
             .size_full()
             .flex()

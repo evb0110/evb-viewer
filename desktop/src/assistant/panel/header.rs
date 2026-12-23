@@ -302,13 +302,11 @@ pub(super) fn render_provider_banner(
                     .py(px(tokens::SPACE_SM))
                     .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.muted)
-                    .child(
-                        svg()
-                            .path("ph:circle-notch")
-                            .size(px(tokens::ICON_SIZE_XS))
-                            .flex_none()
-                            .text_color(theme.muted),
-                    )
+                    .child(crate::ui::motion::icon(
+                        "ph:circle-notch",
+                        px(tokens::ICON_SIZE_XS),
+                        theme.muted,
+                    ))
                     .child(checking_text)
                     .child(
                         IconButton::new(
@@ -394,7 +392,6 @@ pub(super) fn render_provider_banner(
                                 .px(px(tokens::SPACE_3XL))
                                 .py(px(tokens::SPACE_SM))
                                 .rounded(px(tokens::RADIUS_SM))
-                                .cursor_pointer()
                                 .text_size(px(tokens::TEXT_SIZE_KICKER))
                                 .text_color(theme.text)
                                 .hover(move |s| s.bg(theme.hover))

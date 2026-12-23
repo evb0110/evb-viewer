@@ -1213,6 +1213,7 @@ pub(crate) fn evb_ocr_strip_increment_json_from_source<S: ByteSource>(
     source: S,
     len: u64,
     page_numbers: &[u32],
+    strip_mode: crate::ocr_layer_contents::StripHiddenText,
 ) -> Result<Vec<u8>> {
     let mut source = SourcePdf::open(source, len)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?;
@@ -1233,6 +1234,7 @@ pub(crate) fn evb_ocr_strip_increment_json_from_source<S: ByteSource>(
             &mut incremental,
             Some(&source as StructuralSource),
             page_id,
+            strip_mode,
         )?;
     }
     let increment = if !seen.is_empty() {
@@ -1668,7 +1670,12 @@ pub(crate) fn dispatch_ocr_text_visibility<S: ByteSource>(
         ));
     }
     if tail == b"strip-evb-ocr-increment" {
-        return evb_ocr_strip_increment_json_from_source(source, len, pages);
+        return evb_ocr_strip_increment_json_from_source(
+            source,
+            len,
+            pages,
+            crate::ocr_layer_contents::StripHiddenText::All,
+        );
     }
     if tail == b"evb-ocr-text-only" {
         return evb_ocr_text_only_json_from_source(source, len, pages);
@@ -2080,6 +2087,7 @@ mod tests {
                 original.as_slice(),
                 original.len() as u64,
                 &[1],
+                crate::ocr_layer_contents::StripHiddenText::All,
             )
             .unwrap(),
         )
@@ -2227,6 +2235,7 @@ mod tests {
             dup_bytes.as_slice(),
             dup_bytes.len() as u64,
             &[1],
+            crate::ocr_layer_contents::StripHiddenText::All,
         )
         .is_err());
     }

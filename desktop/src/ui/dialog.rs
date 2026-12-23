@@ -478,11 +478,8 @@ impl RenderOnce for Dialog {
                 && selected.is_none()
                 && self.focus.is_focused(window)
                 && (self.autofocus_close || window.last_input_was_keyboard());
-            let icon = if self.on_back.is_some() {
-                "ph:arrow-left"
-            } else {
-                "ph:x"
-            };
+            let back = self.on_back.is_some();
+            let icon = if back { "ph:arrow-left" } else { "ph:x" };
             let close = self.on_back.unwrap_or(dismiss);
             header = header.child(
                 div()
@@ -514,7 +511,7 @@ impl RenderOnce for Dialog {
                             .spread_radius(pad(tokens::FOCUS_RING_WIDTH)),
                         ])
                     })
-                    .cursor_pointer()
+                    .when(back, crate::ui::navigation_cursor)
                     .hover(move |s| s.bg(theme.hover))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_: &ClickEvent, window, cx| close(window, cx))
@@ -659,8 +656,7 @@ impl RenderOnce for Dialog {
                         .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
                 .when(!button.disabled, move |s| {
-                    s.cursor_pointer()
-                        .hover(move |s| s.bg(hover))
+                    s.hover(move |s| s.bg(hover))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |_: &ClickEvent, window, cx| press(window, cx))
                 })
@@ -795,7 +791,7 @@ impl RenderOnce for Dialog {
         }
         let dismiss = self.on_dismiss;
         let on_bounds = self.on_bounds;
-        div()
+        let layer = div()
             .absolute()
             .inset_0()
             .overflow_hidden()
@@ -820,7 +816,9 @@ impl RenderOnce for Dialog {
                         on_bounds(*surface, cx)
                     }
                 })
-            })
+            });
+        // A dialog that replaces another has its own focus, so it fades in too.
+        super::motion::overlay_in(layer, &self.focus)
     }
 }
 
@@ -917,6 +915,8 @@ mod tests {
 
     #[gpui::test]
     fn focus_outline_leaves_the_surface_visible_inside_close_and_ghost(cx: &mut TestAppContext) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (_, cx) = setup(cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let close = cx.debug_bounds("dialog-close").unwrap();
@@ -1107,6 +1107,8 @@ mod tests {
     fn dialog_fits_inset_container_short_window_and_split_pane_and_scrolls_body(
         cx: &mut TestAppContext,
     ) {
+        // Judges the finished surface, not its fade.
+        cx.update(|cx| cx.set_reduce_motion(true));
         struct InsetHost {
             focus: FocusHandle,
             body_height: f32,

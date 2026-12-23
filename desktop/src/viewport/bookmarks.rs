@@ -559,10 +559,11 @@ fn page_y_ratio(item: &Value) -> Option<f64> {
 }
 
 fn read_action_dict_entry<'a>(dict: &'a [Value], key: &str) -> Option<&'a Value> {
-    dict.iter().find_map(|entry| {
-        let pair = entry.as_array()?;
-        (pair.len() == 2 && pair[0].as_str() == Some(key)).then_some(&pair[1])
-    })
+    dict.iter()
+        .find_map(|entry| match entry.as_array()?.as_slice() {
+            [name, value] if name.as_str() == Some(key) => Some(value),
+            _ => None,
+        })
 }
 
 fn read_action_name(value: &Value) -> Option<&str> {
@@ -1897,14 +1898,16 @@ impl Viewer {
         let Some(outline) = self.outline() else {
             return;
         };
-        let (list_top, scroll_y) = {
+        let content_y = {
             let state = outline.scroll.0.borrow();
-            (
-                f32::from(state.base_handle.bounds().origin.y),
-                -f32::from(state.base_handle.offset().y),
+            let handle = &state.base_handle;
+            super::thumbnails::drag_content_y(
+                pointer_y,
+                handle.bounds().origin.y.into(),
+                -f32::from(handle.offset().y),
+                handle.max_offset().y.into(),
             )
         };
-        let content_y = (pointer_y - list_top) + scroll_y;
         let row_height = BOOKMARK_ROW_HEIGHT * scale;
         if let Some(drag) = outline.drag.as_mut() {
             drag.pointer_y = Some(pointer_y);
@@ -2335,6 +2338,13 @@ impl Viewer {
 
     /// The Bookmarks tab's body.
     pub(super) fn bookmarks_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(y) = self
+            .outline()
+            .and_then(|o| o.drag.as_ref().filter(|d| d.active)?.pointer_y)
+        {
+            self.refresh_bookmark_drag_target(y, cx);
+            self.sync_bookmark_auto_expand(cx);
+        }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
@@ -2412,9 +2422,7 @@ impl Viewer {
                 .border_1()
                 .border_color(theme.border)
                 .when(!enabled, |b| b.opacity(0.45))
-                .when(enabled, |b| {
-                    b.cursor_pointer().hover(move |s| s.bg(theme.selected))
-                })
+                .when(enabled, |b| b.hover(move |s| s.bg(theme.selected)))
                 .child(strings.text(key).to_owned())
         };
         let has_selection = !chosen.is_empty();
@@ -2567,7 +2575,8 @@ impl Viewer {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                cx.listener(|viewer, event: &MouseUpEvent, _, cx| {
+                    viewer.refresh_bookmark_drag_target(event.position.y.into(), cx);
                     viewer.bookmark_drag_finish(cx);
                 }),
             )
@@ -2717,7 +2726,7 @@ impl Viewer {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
@@ -2762,7 +2771,7 @@ impl Viewer {
                                 .text_size(gpui::rems(0.8125))
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .when(drag_source.is_some(), |d| d.cursor_grabbing())
-                                .when(drag_source.is_none(), |d| d.cursor_pointer())
+                                .when(drag_source.is_none(), crate::ui::navigation_cursor)
                                 // A chosen row keeps its fill under the pointer.
                                 .when(!(on && edit_mode), |d| d.hover(move |s| s.bg(theme.hover)))
                                 .when(is_dragging, |d| d.opacity(0.55))
@@ -2929,7 +2938,7 @@ impl Viewer {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .when(!always_visible, |d| {
                                         d.opacity(0.0)
                                             .group_hover(row_group.clone(), |s| s.opacity(1.0))

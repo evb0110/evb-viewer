@@ -762,7 +762,6 @@ impl Viewer {
             .flex()
             .items_center()
             .gap(s(6.0))
-            .cursor_pointer()
             .hover(move |st| st.bg(theme.hover))
             .child(svg().path("ph:trash").size(s(14.0)).text_color(theme.muted))
             .child(free_label)
@@ -788,7 +787,6 @@ impl Viewer {
             .flex()
             .items_center()
             .gap(s(6.0))
-            .cursor_pointer()
             .hover(move |st| st.bg(primary_hover).border_color(primary_hover))
             .child(svg().path("ph:copy").size(s(14.0)).text_color(primary_fg))
             .child(copy_label)
@@ -864,7 +862,6 @@ impl Viewer {
                 .gap(s(4.0))
                 .rounded(s(3.0))
                 .px(s(2.0))
-                .cursor_pointer()
                 .hover(move |st| st.text_color(theme.strong))
                 .child(label)
                 .when_some(caret, |el, icon| {
@@ -1056,7 +1053,7 @@ impl Viewer {
                             .items_center()
                             .justify_center()
                             .when(enabled, |b| {
-                                b.cursor_pointer().hover(move |st| {
+                                b.hover(move |st| {
                                     if is_restart {
                                         st.bg(theme.hover).border_color(theme.primary)
                                     } else {
@@ -1423,7 +1420,6 @@ impl Viewer {
             .keyboard_control(theme)
             .text_size(s(tokens::FONT_SIZE_XS))
             .text_color(theme.primary)
-            .cursor_pointer()
             .px(s(4.0))
             .rounded(s(3.0))
             .hover(move |st| st.bg(theme.hover))

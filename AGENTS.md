@@ -8,6 +8,7 @@
 - Hosted `CI` (`gates_ok`) is the default merge gate; keep local verification fast and targeted:
   - Always run the fast local preflight `pnpm verify` before pushing: it scopes linting, formatting, typechecking, unit tests, and `--cargo-profile test-fast` Rust checks to changed areas, caches `fixture-codec` across worktrees, and leaves heavy WASM/browser/Electron/Windows/Android lanes to hosted `CI`. Pass `--full` for exhaustive local verification or `--no-tests` for lint/typecheck-only runs.
   - Push ready-for-review PRs and let hosted `CI` (`gates_ok`) gate merges with auto-merge enabled (draft PRs intentionally skip `CI`).
+  - Collect small fixes on a draft batch PR and test each one locally. Run full `CI`, the platform breakpoint and the signed drill once per finished batch, not per fix, and let a running `CI` finish instead of restarting it for a small push.
   - Reserve `pnpm run prepush` (`fleet-preland --prepush`, running wave-parallel Linux/Android/Windows/macOS lanes with receipt reuse) for explicit pre-push local reproduction or debugging; skip it by default before pushing.
   - Use `pnpm run ci:offload` (`.github/workflows/offload.yml`, strictly EVB Viewer SDLC lanes on pushed topic branches, read-only caches, conservative Pro offload ceiling of <= 20/40 total jobs and <= 2/5 macOS jobs) when you need missing toolchains (`win-arm64`, `linux-arm64`) or prebuilt artifacts (`evb-viewer-next` for BGK/`bgk-win11`, Android APKs).
   - Keep microbenchmarks, BGK GPU/Vulkan X11 probes (`bgk-visible-run`), hidden real-app visual proofs, clean Win10 smoke, and private fixtures strictly on the local fleet. Never use GitHub Actions for non-EVB-Viewer compute, private-repo work, or interactive shells.
@@ -17,6 +18,7 @@
 - In Vue code, re-read objects through a `reactive()` container after insertion, prefer explicit `watch()` sources over `watchEffect()` around mutating helpers, bind composable/async waits and timers to `onScopeDispose`, and key `v-for` on stable IDs rather than translated strings.
 - Prioritize OCR quality and robustness.
 - Native desktop code lives in `desktop/` and follows `docs/gpui-migration.md`.
+  Before adding state, a control or an operation there, find its owner in `desktop/ARCHITECTURE.md` and use it.
 - Run release tooling from an up-to-date `origin/main` checkout, and follow the two-phase release freeze (`APP MERGES OK` / `FREEZE OVER` + `--assert-no-live-release-in-flight`; hold `.github/` merges until publish finishes) (`docs/release-channels.md`; `scripts/release/cut-next.mjs`, `tests/unit/scripts/releasePolicy.test.ts`).
 - Per-push CI runs the fastest platform lanes and defers slower platforms to breakpoints, nightlies, and releases (`scripts/ci/lanes.ts`, `tests/unit/scripts/changedAreaClassifier.test.ts`, `tests/unit/scripts/waitForExactShaCi.test.ts`; details in `docs/release-channels.md`).
 - Any script run from a sparse checkout or helper archive must ship every relative module it imports (`tests/unit/scripts/workflowSubsetClosure.test.ts`, `tests/unit/scripts/releasePolicy.test.ts`; details in `docs/release-channels.md`).

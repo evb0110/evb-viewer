@@ -10,6 +10,7 @@ pub mod disclosure;
 pub mod icon_button;
 pub mod markdown;
 pub mod menu;
+pub mod motion;
 pub mod number_field;
 pub mod popover;
 pub mod progress_bar;
@@ -80,19 +81,32 @@ use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
 use gpui_component::theme::{Theme, ThemeMode};
 use std::borrow::Cow;
 
+/// Give a control the hand cursor when it navigates to a destination.
+pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {
+    element.cursor_pointer()
+}
+
 /// The library's window root. Its overlays (dialogs, popovers, toasts) need
 /// it as each window's root view.
 pub type Root = gpui_component::Root;
 
 /// The window as the app sees it: Stable's `100vw` by `100vh`. A
-/// client-decorated Linux window is larger than this by the shadow margin the
-/// root draws around the frame, and `viewport_size` includes that margin.
+/// client-decorated Linux window is larger than this by the shadow margin and
+/// the 1 px border the root draws on every side that is not tiled, and
+/// `viewport_size` includes both.
 pub fn content_size(window: &Window) -> gpui::Size<gpui::Pixels> {
     let margin = gpui_component::window_paddings(window);
     let viewport = window.viewport_size();
+    let gpui::Decorations::Client { tiling } = window.window_decorations() else {
+        return viewport;
+    };
+    let snap = |margin, tiled: bool| {
+        let border = if tiled { px(0.) } else { px(1.) };
+        window.pixel_snap(margin) + window.pixel_snap(border)
+    };
     gpui::size(
-        viewport.width - margin.left - margin.right,
-        viewport.height - margin.top - margin.bottom,
+        viewport.width - snap(margin.left, tiling.left) - snap(margin.right, tiling.right),
+        viewport.height - snap(margin.top, tiling.top) - snap(margin.bottom, tiling.bottom),
     )
 }
 
@@ -407,6 +421,44 @@ mod tests {
             let svg = Assets.load(&name).unwrap();
             assert!(svg.is_some_and(|svg| svg.starts_with(b"<svg")), "{name}");
         }
+    }
+
+    #[test]
+    fn only_navigation_helper_sets_the_pointer_cursor() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![root.clone()];
+        let mut found = Vec::new();
+        let pointer_call = concat!("cursor_pointer", "(");
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let name = path.strip_prefix(&root).unwrap();
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    let helper_call = concat!(
+                        "fn navigation_cursor<E: gpui::Styled>(element: E) -> E {\n",
+                        "    element.cursor_pointer",
+                        "()"
+                    );
+                    let source = if name == std::path::Path::new("ui/mod.rs") {
+                        source.replacen(helper_call, "\n", 1)
+                    } else {
+                        source
+                    };
+                    for (line, text) in source.lines().enumerate() {
+                        if text.contains(pointer_call) {
+                            found.push(format!("{}:{}", name.display(), line + 1));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "pointer cursors outside the navigation helper: {found:?}"
+        );
     }
 
     /// accesskit offers no Invoke for a button with a selected state, so Narrator and Voice

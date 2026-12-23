@@ -28,7 +28,8 @@ use evb_native_support::{NativeError, NativeErrorCode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Alternate views one document batch may analyze.
+/// Alternate views one analysis step returns, bounding work at one time while
+/// still analyzing every eligible candidate in successive batches.
 pub(crate) const MAX_ALTERNATE_VIEW_PAGES: usize = 16;
 /// A side this much longer than the other makes a view landscape or portrait.
 const ORIENTATION_RATIO: f64 = 1.1;
@@ -317,11 +318,13 @@ pub(crate) fn next_analysis_step(
                 .is_some_and(|view| view.worth_analyzing(metadata))
         })
         .map(|(index, _)| (index, None))
-        .take(MAX_ALTERNATE_VIEW_PAGES)
         .collect::<Vec<_>>();
     if !alternate_pages.is_empty() {
         match run_pass(&recorded, &alternate_pages, AnalysisView::Alternate)? {
-            Pass::Missing(jobs) => return Ok(AnalysisStep::Analyze(jobs)),
+            Pass::Missing(mut jobs) => {
+                jobs.truncate(MAX_ALTERNATE_VIEW_PAGES);
+                return Ok(AnalysisStep::Analyze(jobs));
+            }
             Pass::Done(alternates) => {
                 for (&(index, _), alternate) in alternate_pages.iter().zip(alternates) {
                     if let Some(mut alternate) = alternate.filter(proves_spread) {

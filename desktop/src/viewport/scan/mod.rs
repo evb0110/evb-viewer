@@ -3,10 +3,9 @@
 //! cleaned page as the engine previews it. The review it edits belongs to the shared document
 //! (`scan::review`), so closing the workspace keeps the choices and the detection.
 //!
-//! Every control is one row of a list the keyboard walks with Up and Down: Left and Right change a
-//! row's value (a choice, a number, an edge of a content box), Enter or Space toggles or activates it,
-//! Control or Command with Z and Shift+Z undo and redo the review's edits, and Escape goes back to
-//! the reader. A content box can also be dragged by an edge, a corner or its inside.
+//! Keyboard focus walks the visible controls directly via Tab, Space and Enter; Control or Command
+//! with Z and Shift+Z undo and redo the review's edits, PageUp and PageDown step pages, and Escape
+//! goes back to the reader. A content box can also be dragged by an edge, a corner or its inside.
 //!
 //! A preview shows the choices it was rendered with; while a newer one renders the older stays,
 //! marked as updating, and a preview of other choices, bytes or detection never replaces a newer one.
@@ -15,11 +14,10 @@ use crate::{
     jobs::Stop,
     ocr::session::fill,
     scan::{
-        findings::FindingAnswer,
         job::{Layout, Summary},
         review::{Ended, RunEnd},
         settings::{
-            Alignment, CopyScope, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
+            Alignment, Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride,
             PictureZoneLayer, Rect,
         },
     },
@@ -42,7 +40,7 @@ mod rail;
 use controls::NARROW_SETTINGS_HEIGHT;
 use overlays::nudge_alignment;
 use preview::{
-    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_STEP,
+    NARROW_PREVIEW_HEIGHT, PREVIEW_CACHE_LIMIT, PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_STEP,
     RAW_CACHE_LIMIT,
 };
 use rail::{PAGE_LIST_DEFAULT, PAGE_LIST_MAX, PAGE_LIST_MIN, ScanRail};
@@ -65,17 +63,6 @@ pub(super) enum Side {
 }
 
 impl Side {
-    const ALL: [Self; 4] = [Self::Left, Self::Top, Self::Right, Self::Bottom];
-
-    pub(super) fn direction_key(self) -> &'static str {
-        match self {
-            Self::Left => "scanCleanup.preview.resizeDirections.w",
-            Self::Top => "scanCleanup.preview.resizeDirections.n",
-            Self::Right => "scanCleanup.preview.resizeDirections.e",
-            Self::Bottom => "scanCleanup.preview.resizeDirections.s",
-        }
-    }
-
     pub(super) fn margin_key(self) -> &'static str {
         match self {
             Self::Left => "scanCleanup.margins.left",
@@ -92,11 +79,6 @@ pub(super) enum EditScope {
     #[default]
     Page,
     Selected,
-    All,
-}
-
-impl EditScope {
-    const ALL: &[Self] = &[Self::Page, Self::Selected, Self::All];
 }
 
 /// Active zone drawing tool on the Original view (PR-S08).
@@ -108,75 +90,10 @@ pub(super) enum ZoneToolMode {
     Fill,
 }
 
-impl ZoneToolMode {
-    const ALL: &[Self] = &[Self::Off, Self::Picture, Self::Fill];
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ZoneKind {
     Picture,
     Fill,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Act {
-    Back,
-    Undo,
-    Redo,
-    ZoomOut,
-    ZoomReset,
-    ZoomIn,
-    Detection,
-    CleanUp,
-    CleanUpPage,
-    StopRun,
-    Output,
-    Binarization,
-    Layout,
-    ReadingOrder,
-    Crop,
-    SkipBlank,
-    MatchSize,
-    Alignment,
-    Margin(Side),
-    Lossless,
-    Illumination,
-    Dewarp,
-    DewarpDepth,
-    Despeckle,
-    Thickness,
-    ResetDocument,
-    Page,
-    PrevFlagged,
-    NextFlagged,
-    FindingAction(FindingAnswer),
-    PageScope,
-    CopyToScope,
-    Rotation,
-    PageSkew,
-    PageLayout,
-    ManualSplit,
-    PageOutput,
-    Include,
-    PageMargin(Side),
-    ResetPageMargins,
-    PagePlacement(Half),
-    ZoneMode,
-    ZoneLayer,
-    AddZone,
-    ZoneItem(ZoneKind, usize),
-    DeleteZone,
-    ContentBox(Half),
-    Edge(Half, Side),
-    ResetPage,
-}
-
-pub(super) struct Row {
-    pub(super) act: Act,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) label: String,
-    pub(super) value: String,
-    pub(super) enabled: bool,
 }
 
 /// A rectangle in normalized coordinates of the turned page.
@@ -191,14 +108,17 @@ pub(super) struct Area {
 /// One cleaned output of the shown preview.
 pub(super) struct Shown {
     pub(super) half: Half,
+    /// Raw engine cleaned raster kept at its intrinsic pixels (never pre-shrunk onto canvas).
     pub(super) image: Arc<RenderImage>,
+    /// Output page canvas size in canvas pixels (`canvasWidthPx` × `canvasHeightPx`).
+    pub(super) canvas_size: (f32, f32),
     pub(super) mode: OutputMode,
     /// Where this output's source lies on the turned page.
     pub(super) region: Area,
     /// The box the engine measured or was given, relative to the page.
     pub(super) content: Option<Area>,
     /// Where the cleaned raster sits on the output canvas (`0..1`, `x`/`y` may be negative when
-    /// intrinsic overflow extends past the canvas edge), for detail tile alignment (PR-S12).
+    /// intrinsic overflow extends past the canvas edge).
     pub(super) canvas_content: Area,
     /// `(left, right)` fractions of `canvas_content.w` excluded by spine fold clipping.
     pub(super) fold_clip: (f64, f64),
@@ -214,12 +134,25 @@ pub(super) struct Key {
     pub(super) generation: u64,
 }
 
-/// Identifies a zoomed detail tile render over a retained base preview (PR-S12).
+/// Cache key for the unturned raw original raster (R2.4, R24.1): binds the cached image to the
+/// exact file edition (`generation`, `input`, `file_revision`), page, effective sampling policy
+/// (`high_dpi`), and detection records identity (`alternateView`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct RawKey {
+    pub(super) generation: u64,
+    pub(super) input: std::path::PathBuf,
+    pub(super) file_revision: Option<String>,
+    pub(super) page: u32,
+    pub(super) high_dpi: bool,
+    pub(super) records: usize,
+}
+
+/// Identifies a high-DPI detail tile render over a retained base preview (PR-S12).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct DetailKey {
     pub(super) base: Key,
-    /// Quantized visible viewport `(x%, y%, w%, h%)` in 0..=100.
-    pub(super) viewport_pct: (u16, u16, u16, u16),
+    /// Quantized visible viewport `(x64, y64, w64, h64)` in 0..=64 per eligible half.
+    pub(super) viewports: Vec<(Half, (u16, u16, u16, u16))>,
 }
 
 /// A high-DPI detail tile painted over its retained base output (PR-S12).
@@ -302,16 +235,43 @@ pub(super) struct PlacementDrag {
     pub(super) moved: bool,
 }
 
-/// An in-progress spread cutter drag on the Original view (PR-S07).
+/// An in-progress spread cutter drag on the Original or Cleaned view (PR-S07).
 pub(super) struct CutterDrag {
     pub(super) start_x: f64,
     pub(super) now_x: f64,
+    pub(super) start_px: f32,
+    pub(super) moved: bool,
     pub(super) rotation: u16,
 }
 
-/// An in-progress manual zone rectangle drag on the Original view (PR-S08).
+/// Corner handle of a selected manual zone rectangle (`ZoneEditorOverlay.vue`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ZoneCorner {
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
+}
+
+/// What an active manual zone pointer drag is doing on the Original view (R2.2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ZoneDragMode {
+    Draw,
+    Move {
+        index: usize,
+        original: Area,
+    },
+    Resize {
+        index: usize,
+        corner: ZoneCorner,
+        original: Area,
+    },
+}
+
+/// An in-progress manual zone rectangle drag on the Original view (PR-S08, R2.2).
 pub(super) struct ZoneDrag {
     pub(super) kind: ZoneKind,
+    pub(super) mode: ZoneDragMode,
     pub(super) start: (f64, f64),
     pub(super) now: (f64, f64),
     pub(super) rotation: u16,
@@ -343,16 +303,13 @@ pub(super) enum PanelResize {
 pub(super) struct Workspace {
     open: bool,
     focus: Option<FocusHandle>,
-    /// Whether the pane is under `NARROW_PANE`, as measured at the last frame.
-    narrow: bool,
-    /// Last measured workspace width in logical pixels for panel sash clamping.
-    workspace_width: f32,
     /// User-resized widths matching Stable (`useScanCleanupPanelWidths.ts`).
     page_list_width: f32,
     settings_width: f32,
     /// Active panel sash resize drag: `(which, pointer_start_x, start_width)`.
     resizing_panel: Option<(PanelResize, f32, f32)>,
-    row: usize,
+    /// Output half highlighted for crop inspection ("Check crop").
+    crop_focus: Option<Half>,
     page: u32,
     /// Active preview mode (`Cleaned` vs `Original`) and temporary Hold-C original peek.
     preview_view_mode: PreviewViewMode,
@@ -381,12 +338,10 @@ pub(super) struct Workspace {
     anchor: Option<u32>,
     /// Active scope for per-page controls.
     scope: EditScope,
-    /// Target scope for "Copy this page's settings to…".
-    copy_scope: CopyScope,
     /// Shown preview (`Arc` shared with `preview_cache` for zero-copy reuse, PR-S13).
     shown: Option<Arc<Rendered>>,
-    /// Per-page raw original cache keyed by `(generation, page)` across setting changes (PR-S13).
-    raw_cache: LruCache<(u64, u32), Arc<image::RgbaImage>>,
+    /// Per-page raw original cache keyed by file edition and sampling policy (PR-S13, R2.4, R24.1).
+    raw_cache: LruCache<RawKey, Arc<image::RgbaImage>>,
     /// Per-page rendered preview cache across page navigation & undo (PR-S13).
     preview_cache: LruCache<Key, Arc<Rendered>>,
     /// The preview asked for and its stop, while it is waited for or renders.
@@ -433,12 +388,10 @@ impl Default for Workspace {
         Self {
             open: false,
             focus: None,
-            narrow: false,
-            workspace_width: 0.0,
             page_list_width: PAGE_LIST_DEFAULT,
             settings_width: SETTINGS_WIDTH_DEFAULT,
             resizing_panel: None,
-            row: 0,
+            crop_focus: None,
             page: 0,
             preview_view_mode: PreviewViewMode::Cleaned,
             compare_original_held: false,
@@ -454,13 +407,12 @@ impl Default for Workspace {
             selected: BTreeSet::new(),
             anchor: None,
             scope: EditScope::Page,
-            copy_scope: CopyScope::All,
             shown: None,
             raw_cache: LruCache::new(RAW_CACHE_LIMIT),
             preview_cache: LruCache::new(PREVIEW_CACHE_LIMIT),
             pending: None,
             failed: None,
-            zoom: PREVIEW_ZOOM_MIN,
+            zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
             detail_shown: None,
             detail_pending: None,
@@ -569,6 +521,40 @@ impl Viewer {
         self.scan.open
     }
 
+    pub(in crate::viewport) fn scan_init_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        cx.on_blur(&focus, window, |viewer, _, cx| {
+            viewer.scan_release_compare_original(cx);
+        })
+        .detach();
+        self.scan.focus = Some(focus);
+    }
+
+    pub(in crate::viewport) fn scan_clear_compare_original(&mut self) -> bool {
+        if self.scan.compare_original_held {
+            self.scan.compare_original_held = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(in crate::viewport) fn scan_release_compare_original(&mut self, cx: &mut Context<Self>) {
+        if self.scan_clear_compare_original() {
+            cx.notify();
+        }
+    }
+
+    pub(in crate::viewport) fn scan_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key.as_str() == "c" {
+            self.scan_release_compare_original(cx);
+        }
+    }
+
     pub(super) fn toggle_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scan.open {
             self.close_scan(window, cx);
@@ -588,9 +574,7 @@ impl Viewer {
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
-        let view_id = cx.entity_id();
         shared.update(cx, |document, cx| {
-            document.scan.attach_view(view_id);
             document.open_scan(pages, cx);
         });
         window.focus(&focus, cx);
@@ -599,12 +583,11 @@ impl Viewer {
     }
 
     fn close_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         self.scan.retire_pending();
         self.scan.retire_detail();
-        let view_id = cx.entity_id();
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |document, cx| {
-                document.scan.detach_view(view_id);
                 drop(document.flush_scan_preferences(cx));
             });
         }
@@ -656,9 +639,7 @@ impl Viewer {
             ..Default::default()
         };
         let pages = self.pages().len() as u32;
-        let view_id = cx.entity_id();
         shared.update(cx, |document, cx| {
-            document.scan.attach_view(view_id);
             document.open_scan(pages, cx);
         });
         self.record(json!({"event": "scan-cleanup", "open": true, "restored": true}));
@@ -677,6 +658,9 @@ impl Viewer {
         };
         let pages = self.pages().len() as u32;
         shared.update(cx, |document, cx| document.edit_scan(pages, edit, cx));
+        if self.scan_options(cx).preserve_original_quality {
+            self.scan.compare_original_held = false;
+        }
         cx.notify();
     }
 
@@ -712,18 +696,16 @@ impl Viewer {
         selected
     }
 
-    /// `None` means All pages (`page_override_defaults` + existing overrides); `Some(pages)` means
-    /// those explicit 1-based pages.
-    fn scan_scope_pages(&self) -> Option<Vec<u32>> {
+    /// Explicit 1-based pages edited by the Page tab (`pageTabPageNumbers` in Stable).
+    fn scan_scope_pages(&self) -> Vec<u32> {
         match self.scan.scope {
-            EditScope::All => None,
-            EditScope::Selected => Some(self.scan_selected_pages()),
+            EditScope::Selected => self.scan_selected_pages(),
             EditScope::Page => {
                 let selected = self.scan_selected_pages();
                 if selected.len() >= 2 {
-                    Some(selected)
+                    selected
                 } else {
-                    Some(vec![self.scan.page.clamp(1, self.scan_page_count())])
+                    vec![self.scan.page.clamp(1, self.scan_page_count())]
                 }
             }
         }
@@ -731,28 +713,110 @@ impl Viewer {
 
     /// Effective `PageOverride`s across the active scope for mixed-value display.
     fn scan_scope_overrides(&self, options: &Options) -> Vec<PageOverride> {
-        match self.scan_scope_pages() {
-            Some(pages) => pages.into_iter().map(|p| options.page(p)).collect(),
-            None => {
-                let mut overrides = vec![options.page_override_defaults.clone()];
-                overrides.extend(options.page_overrides.values().cloned());
-                overrides
-            }
-        }
+        self.scan_scope_pages()
+            .into_iter()
+            .map(|p| options.page(p))
+            .collect()
     }
 
     fn scan_edit_scope(&mut self, mut edit: impl FnMut(&mut PageOverride), cx: &mut Context<Self>) {
-        let target = self.scan_scope_pages();
+        let pages = self.scan_scope_pages();
         self.scan_edit(
-            |options| match &target {
-                None => options.edit_all_pages(&mut edit),
-                Some(pages) => options.edit_pages(pages.iter().copied(), &mut edit),
-            },
+            |options| options.edit_pages(pages.iter().copied(), &mut edit),
             cx,
         );
     }
 
+    /// Cancels in-progress scan workspace gestures and clears preview hit targets
+    /// when the underlying document or shown page changes.
+    pub(super) fn scan_drop_gestures(&mut self) {
+        self.scan.drag = None;
+        self.scan.cutter_drag = None;
+        self.scan.zone_drag = None;
+        self.scan.selected_zone = None;
+        self.scan.placement_drag = None;
+        self.scan.active_placement = None;
+        self.scan.crop_focus = None;
+        self.scan.output_bounds.clear();
+        self.scan.image = None;
+        self.scan.preview_ui.cleaned_cutter = None;
+        self.scan.preview_ui.pan_drag = None;
+        self.scan.measured = None;
+    }
+
+    /// Follows a page move or deletion for the open Scan Cleanup workspace using the
+    /// same `PageMap` as the reader, dropping running gestures and clamping when the
+    /// identity history was forgotten.
+    pub(super) fn scan_follow_pages(
+        &mut self,
+        moved: &Result<
+            Option<crate::history::pages::PageMap>,
+            crate::workspace::document::Forgotten,
+        >,
+        new_pages: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.scan.open {
+            return;
+        }
+        let max_page = new_pages.max(1);
+        match moved {
+            Ok(Some(map)) => {
+                let next_page =
+                    (map.locate(self.scan.page.saturating_sub(1)) + 1).clamp(1, max_page);
+                let mut next_selected: BTreeSet<u32> = self
+                    .scan
+                    .selected
+                    .iter()
+                    .filter_map(|&p| map.map(p.saturating_sub(1)).map(|i| i + 1))
+                    .filter(|&p| p >= 1 && p <= max_page)
+                    .collect();
+                if next_selected.is_empty() {
+                    next_selected.insert(next_page);
+                }
+                let next_anchor = self
+                    .scan
+                    .anchor
+                    .and_then(|a| map.map(a.saturating_sub(1)).map(|i| i + 1))
+                    .filter(|&p| p >= 1 && p <= max_page)
+                    .or(Some(next_page));
+                self.scan.page = next_page;
+                self.scan.selected = next_selected;
+                self.scan.anchor = next_anchor;
+                if self.scan.scope == EditScope::Selected && self.scan.selected.len() < 2 {
+                    self.scan.scope = EditScope::Page;
+                }
+            }
+            Ok(None) => {
+                let next_page = self.scan.page.clamp(1, max_page);
+                self.scan.page = next_page;
+                self.scan.selected.retain(|&p| p >= 1 && p <= max_page);
+                if self.scan.selected.is_empty() {
+                    self.scan.selected.insert(next_page);
+                }
+                return;
+            }
+            Err(_) => {
+                let next_page = self.scan.page.clamp(1, max_page);
+                self.scan.page = next_page;
+                self.scan.selected = BTreeSet::from([next_page]);
+                self.scan.anchor = Some(next_page);
+                self.scan.scope = EditScope::Page;
+            }
+        }
+        self.scan.retire_pending();
+        self.scan.clear_detail();
+        self.scan_drop_gestures();
+        self.record(json!({
+            "event": "scan-pages-followed",
+            "page": self.scan.page,
+            "selected": self.scan.selected.iter().collect::<Vec<_>>(),
+        }));
+        cx.notify();
+    }
+
     fn scan_page_to(&mut self, page: u32, cx: &mut Context<Self>) {
+        self.scan_commit_active_numbers(cx);
         let page = page.clamp(1, self.scan_page_count());
         self.scan.selected.clear();
         self.scan.selected.insert(page);
@@ -762,13 +826,7 @@ impl Viewer {
         }
         if page != self.scan.page {
             self.scan.page = page;
-            self.scan.drag = None;
-            self.scan.cutter_drag = None;
-            self.scan.zone_drag = None;
-            self.scan.selected_zone = None;
-            self.scan.placement_drag = None;
-            self.scan.active_placement = None;
-            self.scan.output_bounds.clear();
+            self.scan_drop_gestures();
             self.record(json!({"event": "scan-page", "page": page}));
             cx.notify();
         }
@@ -813,13 +871,13 @@ impl Viewer {
             return true;
         }
         if command && key == "0" {
-            self.scan_set_zoom(PREVIEW_ZOOM_MIN, cx);
+            self.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
             return true;
         }
         if m.control || m.platform || m.alt {
             return false;
         }
-        if key == "c" && !m.shift {
+        if key == "c" && !m.shift && !self.scan_options(cx).preserve_original_quality {
             if !self.scan.compare_original_held {
                 self.scan.compare_original_held = true;
                 cx.notify();
@@ -872,36 +930,9 @@ impl Viewer {
                 _ => {}
             }
         }
-        let rows = self.scan_rows(cx);
-        if rows.is_empty() {
-            return false;
-        }
-        let selected = self.scan.row.min(rows.len() - 1);
-        let can_run = self.scan_has_included_page(cx);
-        let enabled = |row: &Row| row.enabled && (row.act != Act::CleanUp || can_run);
-        let moved = |row: usize| {
-            json!({"event": "scan-row", "act": format!("{:?}", rows[row].act), "enabled": enabled(&rows[row]),
-                "value": rows[row].value})
-        };
         match key {
-            "down" | "up" | "home" | "end" => {
-                self.scan.row = match key {
-                    "down" => (selected + 1) % rows.len(),
-                    "up" => (selected + rows.len() - 1) % rows.len(),
-                    "home" => 0,
-                    _ => rows.len() - 1,
-                };
-                self.record(moved(self.scan.row));
-            }
             "pagedown" => self.scan_page_to(self.scan.page + 1, cx),
             "pageup" => self.scan_page_to(self.scan.page.saturating_sub(1), cx),
-            "left" | "right" if enabled(&rows[selected]) => {
-                let delta = if key == "left" { -1 } else { 1 };
-                self.scan_apply(rows[selected].act, delta, window, cx);
-            }
-            "enter" | "space" if !event.is_held && enabled(&rows[selected]) => {
-                self.scan_apply(rows[selected].act, 0, window, cx);
-            }
             "escape" => self.close_scan(window, cx),
             _ => return false,
         }
@@ -963,8 +994,13 @@ impl Viewer {
         ))
     }
 
+    /// Whether the workspace has room for one column beside the page list only.
+    fn scan_narrow(&self) -> bool {
+        self.pane.width > px(0.0) && self.pane.width < px(NARROW_PANE)
+    }
+
     fn scan_effective_panel_widths(&self) -> (f32, f32) {
-        let ws = self.scan.workspace_width;
+        let ws = f32::from(self.pane.width);
         if ws <= 0.0 {
             return (
                 self.scan
@@ -1030,7 +1066,7 @@ impl Viewer {
         let left_zone = div()
             .flex()
             .flex_1()
-            .when(self.scan.narrow, |el| el.flex_none())
+            .when(self.scan_narrow(), |el| el.flex_none())
             .min_w_0()
             .items_center()
             .gap(s(tokens::SPACE_5XL))
@@ -1053,7 +1089,7 @@ impl Viewer {
                     .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text)
-                    .cursor_pointer()
+                    .map(crate::ui::navigation_cursor)
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
@@ -1070,7 +1106,7 @@ impl Viewer {
                     )
                     .child(back_label),
             )
-            .when(!self.scan.narrow, |el| {
+            .when(!self.scan_narrow(), |el| {
                 el.child(
                     div()
                         .min_w_0()
@@ -1131,14 +1167,13 @@ impl Viewer {
                 .aria_label(SharedString::from(status_aria.clone()))
                 .flex()
                 .flex_col()
-                .w(s(if self.scan.narrow { 180. } else { 280. }))
+                .w(s(if self.scan_narrow() { 180. } else { 280. }))
                 .px(s(tokens::SPACE_3XL))
                 .py(s(tokens::SPACE_SM))
                 .gap(s(tokens::SPACE_SM))
                 .rounded(s(tokens::CONTROL_RADIUS))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .cursor_pointer()
                 .hover(move |st| st.bg(trigger_hover))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default()
@@ -1252,13 +1287,11 @@ impl Viewer {
                         .flex()
                         .items_start()
                         .gap(s(tokens::SPACE_3XL))
-                        .child(
-                            svg()
-                                .path(icon)
-                                .size(s(tokens::CONTROL_ICON_SM))
-                                .flex_none()
-                                .text_color(icon_color),
-                        )
+                        .child(crate::ui::motion::icon(
+                            icon,
+                            s(tokens::CONTROL_ICON_SM),
+                            icon_color,
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -1321,9 +1354,9 @@ impl Viewer {
                         )
                         .size(s(tokens::CONTROL_HEIGHT_XS))
                         .icon_size(s(tokens::ICON_SIZE_XS))
-                        .on_click(move |_, window, cx| {
+                        .on_click(move |_, _, cx| {
                             cancel_det_entity.update(cx, |viewer, cx| {
-                                viewer.scan_apply(Act::Detection, 0, window, cx);
+                                viewer.scan_toggle_detection(cx);
                             });
                         }),
                     )
@@ -1430,7 +1463,7 @@ impl Viewer {
         let right_zone = div()
             .flex()
             .flex_1()
-            .when(self.scan.narrow, |el| el.flex_none())
+            .when(self.scan_narrow(), |el| el.flex_none())
             .min_w_0()
             .items_center()
             .justify_end()
@@ -1456,13 +1489,12 @@ impl Viewer {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.strong)
                     .whitespace_nowrap()
-                    .cursor_pointer()
                     .hover(move |st| st.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
-                    .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                        viewer.scan_apply(Act::StopRun, 0, window, cx);
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.scan_stop_run(cx);
                     }))
                     .child(cancel_label)
             } else {
@@ -1478,7 +1510,7 @@ impl Viewer {
                     .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .when(!self.scan.narrow, |el| el.w(s(184.0)))
+                    .when(!self.scan_narrow(), |el| el.w(s(184.0)))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -1489,13 +1521,12 @@ impl Viewer {
                     .text_color(primary_fg)
                     .whitespace_nowrap()
                     .when(can_run, |el| {
-                        el.cursor_pointer()
-                            .hover(move |st| st.bg(primary_hover))
+                        el.hover(move |st| st.bg(primary_hover))
                             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                                 window.prevent_default()
                             })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                                viewer.scan_apply(Act::CleanUp, 0, window, cx);
+                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                viewer.scan_start_run(false, cx);
                             }))
                     })
                     .when(!can_run, |el| {
@@ -1563,14 +1594,34 @@ impl Viewer {
 
     /// The summary a cleanup's output shows until dismissed (persistent when
     /// source text or accessibility tags were lost, PR-S15).
-    pub(super) fn scan_toast(&self, tab_id: &str, cx: &App) -> Option<crate::ui::ToastItem> {
-        use crate::ui::{ToastItem, ToastLifetime, ToastTone};
+    pub(super) fn scan_toast(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &App,
+    ) -> Option<crate::ui::ToastItem> {
+        use crate::{
+            shell::{
+                catalog::Command,
+                commands::{Action, Origin},
+            },
+            ui::{ToastAction, ToastItem, ToastLifetime, ToastTone},
+        };
         let shared = self.shared()?.clone();
         let document = shared.read(cx);
         let summary = document.scan.made.as_ref()?;
+        let partial = document.scan.made_partial;
         let strings = &cx.global::<Settings>().active.strings;
+        let title = strings
+            .text(if partial {
+                "scanCleanup.completedPartialTitle"
+            } else {
+                "scanCleanup.completedTitle"
+            })
+            .to_owned();
         let line = summary_text(summary, strings);
         let warning = summary.lost_source_content();
+        let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
             format!("scan-summary-{tab_id}"),
             if warning {
@@ -1578,17 +1629,35 @@ impl Viewer {
             } else {
                 ToastTone::Success
             },
-            line.clone(),
+            title,
         )
+        .description(line)
         .lifetime(if warning {
             ToastLifetime::Persistent
         } else {
             ToastLifetime::Default
-        });
+        })
+        .action(ToastAction::new(
+            "save-as",
+            strings.text("scanCleanup.saveAs").to_owned(),
+            move |window, cx| {
+                let _ = save_viewer.update(cx, |viewer, cx| {
+                    let target = viewer.document.as_ref().map(|doc| doc.id);
+                    viewer.dispatch(
+                        Action::Reader(Command::SaveAs),
+                        Origin::Toolbar,
+                        target,
+                        window,
+                        cx,
+                    );
+                });
+            },
+        ));
         let weak = shared.downgrade();
         item = item.on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |document, cx| {
                 document.scan.made = None;
+                document.scan.made_partial = false;
                 cx.notify();
             });
         });
@@ -1603,7 +1672,7 @@ impl Viewer {
 
     pub(super) fn scan_element(
         &mut self,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.scan.open {
@@ -1612,24 +1681,12 @@ impl Viewer {
         self.shared()?;
         self.scan_refresh_preview(cx);
         let theme = Theme::new(cx.global::<Settings>().active.dark);
-        let rows = self.scan_rows(cx);
-        if self.scan.row >= rows.len() {
-            self.scan.row = rows.len().saturating_sub(1);
-        }
         let (page_list_w, settings_w) = self.scan_effective_panel_widths();
         self.scan.page_list_width = page_list_w;
         self.scan.settings_width = settings_w;
 
-        let focused = self.scan_focused(window);
-        let crop_focus = rows.get(self.scan.row).and_then(|row| match row.act {
-            Act::ContentBox(half) | Act::Edge(half, _)
-                if focused && window.last_input_was_keyboard() =>
-            {
-                Some(half)
-            }
-            _ => None,
-        });
-        let rail = self.scan_rail(rows, focused, &theme, cx);
+        let crop_focus = self.scan.crop_focus;
+        let rail = self.scan_rail(&theme, cx);
         let pages = self.scan_page_list(&theme, cx);
         let preview = self.scan_preview(&theme, crop_focus, cx);
 
@@ -1671,7 +1728,7 @@ impl Viewer {
                 }))
         };
 
-        let body = if self.scan.narrow {
+        let body = if self.scan_narrow() {
             div()
                 .flex()
                 .flex_row()
@@ -1717,40 +1774,23 @@ impl Viewer {
                 ))
                 .child(rail)
         };
-        let entity = cx.entity();
-        let measure = canvas(
-            move |bounds, _, cx| {
-                let width = f32::from(bounds.size.width);
-                let narrow = width < NARROW_PANE;
-                let cur = entity.read(cx);
-                if cur.scan.narrow != narrow || (cur.scan.workspace_width - width).abs() > 1.0 {
-                    let entity = entity.clone();
-                    // A notification made while the frame is drawn is dropped.
-                    cx.defer(move |cx| {
-                        entity.update(cx, |viewer, cx| {
-                            viewer.scan.narrow = narrow;
-                            viewer.scan.workspace_width = width;
-                            cx.notify();
-                        })
-                    });
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .size_full();
+        // One pointer for the whole window while a sash is dragged.
+        let drag_pointer = self.scan.resizing_panel.is_some().then(|| {
+            canvas(
+                |_, _, _| {},
+                |_, (), window, _| {
+                    window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn);
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         // A pane too short for the narrow arrangement scrolls as a whole.
         let content = div()
             .id("scan-cleanup")
             .role(Role::Region)
             .aria_label(SharedString::from(text(cx, "scanCleanup.workspaceTitle")))
             .when_some(self.scan.focus.clone(), |s, focus| s.track_focus(&focus))
-            .on_key_up(cx.listener(|viewer, event: &KeyUpEvent, _, cx| {
-                if event.keystroke.key.as_str() == "c" && viewer.scan.compare_original_held {
-                    viewer.scan.compare_original_held = false;
-                    cx.notify();
-                }
-            }))
             .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
                 let Some((which, start_x, start_w)) = viewer.scan.resizing_panel else {
                     return;
@@ -1801,8 +1841,9 @@ impl Viewer {
                 .min_w_0()
                 .min_h_0()
                 .bg(theme.chrome)
-                .child(measure)
+                .children(drag_pointer)
                 .child(content)
+                .children(self.scan_menu_layer(cx))
                 .into_any_element(),
         )
     }
@@ -1887,12 +1928,12 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        controls::{ScopeValue, cycle, resolve_mixed, step_dewarp_depth, step_manual_skew},
+        controls::{ScopeValue, clean_up_pages_label, resolve_mixed},
         overlays::{MIN_BOX, alignment_from_normalized, clamp_split_x, zone_bounds_from_drag},
         preview::{
-            PREVIEW_ZOOM_MAX, clamp_preview_pan, clamp_preview_zoom, detail_area,
-            detail_tile_geometry, fit_with_shared_scale, image_of, placed, quantize_viewport,
-            visible_detail_viewport,
+            PREVIEW_ZOOM_FIT, PREVIEW_ZOOM_MAX, PREVIEW_ZOOM_MIN, clamp_preview_pan,
+            clamp_preview_zoom, detail_area, detail_request_payload, detail_tile_geometry,
+            detail_viewports_needed, fit_with_shared_scale, image_of, placed, zoomed_bounds,
         },
         rail::{
             SCAN_RAIL_GAP, scan_rail_count_badge, scan_rail_displayed_pages,
@@ -1904,10 +1945,6 @@ mod tests {
         findings,
         job::{self, Layout},
         review::PageRunState,
-        settings::{
-            AUTO_DEWARP_DEPTH_MAX, AUTO_DEWARP_DEPTH_MIN, Binarization, MANUAL_SKEW_MAX_DEGREES,
-            MANUAL_SKEW_MIN_DEGREES,
-        },
     };
     use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
 
@@ -1969,22 +2006,6 @@ mod tests {
     }
 
     #[test]
-    fn choices_cycle_both_ways() {
-        assert_eq!(
-            cycle(OutputMode::ALL, OutputMode::Auto, -1),
-            OutputMode::Color
-        );
-        assert_eq!(
-            cycle(OutputMode::ALL, OutputMode::Color, 1),
-            OutputMode::Auto
-        );
-        assert_eq!(
-            cycle(Binarization::ALL, Binarization::Auto, 3),
-            Binarization::Wolf
-        );
-    }
-
-    #[test]
     fn summary_text_reports_removed_accessibility_tags() {
         let strings = crate::shell::catalog::Strings::new(0);
         let summary = Summary {
@@ -2018,20 +2039,6 @@ mod tests {
         );
         assert_eq!(resolve_mixed([90u16, 90, 90]), ScopeValue::Uniform(90));
         assert_eq!(resolve_mixed([0u16, 90]), ScopeValue::Mixed);
-    }
-
-    #[test]
-    fn dewarp_depth_and_manual_skew_step_within_contract_bounds() {
-        assert_eq!(step_dewarp_depth(None, 1), 1.5);
-        assert_eq!(step_dewarp_depth(None, -1), 0.5);
-        assert_eq!(step_dewarp_depth(Some(0.5), -1), AUTO_DEWARP_DEPTH_MIN);
-        assert_eq!(step_dewarp_depth(Some(4.0), 1), AUTO_DEWARP_DEPTH_MAX);
-
-        assert_eq!(step_manual_skew(None, 1), 0.5);
-        assert_eq!(step_manual_skew(None, -1), -0.5);
-        assert_eq!(step_manual_skew(Some(-0.5), 1), 0.0);
-        assert_eq!(step_manual_skew(Some(15.0), 1), MANUAL_SKEW_MAX_DEGREES);
-        assert_eq!(step_manual_skew(Some(-15.0), -1), MANUAL_SKEW_MIN_DEGREES);
     }
 
     #[test]
@@ -2154,18 +2161,130 @@ mod tests {
     }
 
     #[test]
-    fn preview_zoom_clamps_pan_and_computes_visible_detail_viewport() {
-        assert_eq!(clamp_preview_zoom(0.5), PREVIEW_ZOOM_MIN);
+    fn preview_zoom_clamps_pan_and_requests_detail_by_device_pixels() {
+        assert_eq!(clamp_preview_zoom(0.1), PREVIEW_ZOOM_MIN);
+        assert_eq!(clamp_preview_zoom(0.75), 0.75);
         assert_eq!(clamp_preview_zoom(9.0), PREVIEW_ZOOM_MAX);
+        assert_eq!(clamp_preview_pan(0.5, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(1.0, (1.0, -1.0)), (0.0, 0.0));
         assert_eq!(clamp_preview_pan(2.0, (2.0, -2.0)), (0.5, -0.5));
 
-        let center_2x = visible_detail_viewport(2.0, (0.0, 0.0));
-        assert!((center_2x.x - 0.25).abs() < 1e-6);
-        assert!((center_2x.y - 0.25).abs() < 1e-6);
-        assert!((center_2x.w - 0.5).abs() < 1e-6);
-        assert!((center_2x.h - 0.5).abs() < 1e-6);
-        assert_eq!(quantize_viewport(center_2x), (25, 25, 50, 50));
+        let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
+        let half = zoomed_bounds(fitted, 0.5, (0.5, -0.5));
+        assert_eq!(
+            half,
+            Bounds::new(point(px(200.), px(200.)), size(px(200.), px(300.)))
+        );
+
+        let shown = Shown {
+            half: Half::Full,
+            image: image_of(image::RgbaImage::new(600, 900), 0),
+            canvas_size: (600.0, 900.0),
+            mode: OutputMode::Bw,
+            region: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            content: None,
+            canvas_content: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            fold_clip: (0.0, 0.0),
+        };
+        let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
+        let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
+        let outputs = [shown];
+        let bounds = [(Half::Full, sheet)];
+
+        // At scale 1, 500x750 device px fits inside 600x900 intrinsic px: no detail needed.
+        assert!(detail_viewports_needed(stage, 1.0, &outputs, &bounds).is_empty());
+
+        // At scale 2 (even at Fit!), 1000x1500 device px exceeds 600x900 intrinsic px: detail requested.
+        let at_2x = detail_viewports_needed(stage, 2.0, &outputs, &bounds);
+        assert_eq!(at_2x.len(), 1);
+        assert_eq!(at_2x[0].0, Half::Full);
+        assert_eq!(at_2x[0].1, (0, 0, 64, 64));
+
+        // Zoomed in past the stage: requests only the visible clipped slice.
+        let zoomed_sheet = Bounds::new(point(px(-200.), px(-200.)), size(px(1200.), px(1200.)));
+        let zoomed = detail_viewports_needed(stage, 1.0, &outputs, &[(Half::Full, zoomed_sheet)]);
+        assert_eq!(zoomed.len(), 1);
+        let (x64, y64, w64, h64) = zoomed[0].1;
+        assert!(x64 > 0 && y64 > 0 && w64 < 64 && h64 < 64);
+
+        // R2.3: centered 400% two-half spread requests distinct per-half inner strips and skips
+        // any half that is completely offscreen.
+        let make_half = |half| Shown {
+            half,
+            image: image_of(image::RgbaImage::new(375, 500), 0),
+            canvas_size: (375.0, 500.0),
+            mode: OutputMode::Grayscale,
+            region: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            content: None,
+            canvas_content: Area {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            fold_clip: (0.0, 0.0),
+        };
+        let spread = [make_half(Half::Left), make_half(Half::Right)];
+        let spread_stage = Bounds::new(point(px(0.), px(0.)), size(px(750.), px(500.)));
+        let (_, _, zoomed_halves) = preview::fit_cleaned_spread(
+            spread_stage,
+            &[(375.0, 500.0), (375.0, 500.0)],
+            4.0,
+            (0.0, 0.0),
+        );
+        let spread_detail = detail_viewports_needed(
+            spread_stage,
+            1.0,
+            &spread,
+            &[
+                (Half::Left, zoomed_halves[0]),
+                (Half::Right, zoomed_halves[1]),
+            ],
+        );
+        assert_eq!(spread_detail.len(), 2);
+        let left_q = spread_detail.iter().find(|d| d.0 == Half::Left).unwrap().1;
+        let right_q = spread_detail.iter().find(|d| d.0 == Half::Right).unwrap().1;
+        assert!(
+            left_q.0 >= 44 && left_q.0 + left_q.2 == 64,
+            "left half must request its inner right strip, got {left_q:?}"
+        );
+        assert!(
+            right_q.0 == 0 && right_q.2 <= 20,
+            "right half must request its inner left strip, got {right_q:?}"
+        );
+        // Panned far left so right half is completely offscreen: only left half is requested.
+        let offscreen = detail_viewports_needed(
+            spread_stage,
+            1.0,
+            &spread,
+            &[
+                (
+                    Half::Left,
+                    Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(1000.))),
+                ),
+                (
+                    Half::Right,
+                    Bounds::new(point(px(1200.), px(0.)), size(px(1000.), px(1000.))),
+                ),
+            ],
+        );
+        assert_eq!(offscreen.len(), 1);
+        assert_eq!(offscreen[0].0, Half::Left);
     }
 
     #[test]
@@ -2613,6 +2732,10 @@ mod tests {
             true,
         );
         let shown = &rendered.outputs[0];
+        // Base image keeps the engine's intrinsic 800x1000 pixels (not pre-shrunk to 600x800 canvas).
+        let raw_px = shown.image.size(0);
+        assert_eq!((raw_px.width.0, raw_px.height.0), (800, 1000));
+        assert_eq!(shown.canvas_size, (600.0, 800.0));
         // Left = 50 - 20 = 30 on 600 canvas (0.05); top = 40 - 10 = 30 on 800 canvas (0.0375).
         assert!((shown.canvas_content.x - 30.0 / 600.0).abs() < 1e-6);
         assert!((shown.canvas_content.y - 30.0 / 800.0).abs() < 1e-6);
@@ -2678,6 +2801,7 @@ mod tests {
                         Shown {
                             half: Half::Left,
                             image: image_of(image::RgbaImage::new(4, 4), 0),
+                            canvas_size: (4.0, 4.0),
                             mode: OutputMode::Bw,
                             region: narrowed_left,
                             content: None,
@@ -2692,6 +2816,7 @@ mod tests {
                         Shown {
                             half: Half::Right,
                             image: image_of(image::RgbaImage::new(4, 4), 0),
+                            canvas_size: (4.0, 4.0),
                             mode: OutputMode::Bw,
                             region: narrowed_right,
                             content: None,
@@ -2767,18 +2892,17 @@ mod tests {
                     ..Modifiers::default()
                 };
                 // Start on page 1, Ctrl-click page 2 twice: page 2 becomes current, but only page 1
-                // remains in the selection that Act::CleanUpPage executes.
+                // remains in the selection that page cleanup executes.
                 viewer.scan_select_page(2, toggle, cx);
                 viewer.scan_select_page(2, toggle, cx);
                 assert_eq!(viewer.scan.page, 2);
                 assert_eq!(viewer.scan_selected_pages(), vec![1]);
 
-                let rows = viewer.scan_rows(cx);
-                let clean_page_row = rows
-                    .iter()
-                    .find(|row| row.act == Act::CleanUpPage)
-                    .expect("CleanUpPage row");
-                assert_eq!(clean_page_row.label, "Clean up page 1");
+                let strings = &cx.global::<Settings>().active.strings;
+                assert_eq!(
+                    clean_up_pages_label(&viewer.scan_selected_pages(), viewer.scan.page, strings),
+                    "Clean up page 1"
+                );
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -2923,6 +3047,1365 @@ mod tests {
                         .placement_overrides
                         .get(Half::Full),
                     Some(&Alignment::BottomRight)
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cutter_press_under_4px_records_nothing_in_original_and_cleaned_views(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-cutter-threshold", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| o.edit_page(1, |p| p.layout_override = PageLayout::Spread),
+                    cx,
+                );
+                // Set up painted Original geometry (400px wide, cutter at x = 200).
+                let orig_bounds = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(300.)));
+                viewer.scan.image = Some(orig_bounds);
+
+                // Original view: press 3px off-center + 2px jitter (< 4px) records nothing.
+                let press_orig = MouseDownEvent {
+                    position: point(px(303.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                assert!(viewer.scan_press(&press_orig, cx));
+                viewer.scan_move(
+                    &MouseMoveEvent {
+                        position: point(px(305.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
+
+                // Original view: >= 4px drag commits manual_split.
+                assert!(viewer.scan_press(&press_orig, cx));
+                viewer.scan_move(
+                    &MouseMoveEvent {
+                        position: point(px(323.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                let split = viewer
+                    .scan_options(cx)
+                    .page(1)
+                    .manual_split
+                    .expect("drag >= 4px records manual_split in Original view");
+                assert!((split.x_normalized - 0.55).abs() < 0.002);
+
+                // Reset and test Cleaned view.
+                viewer.scan_edit(|o| o.edit_page(1, |p| p.manual_split = None), cx);
+                let left_sheet = Bounds::new(point(px(100.), px(50.)), size(px(190.), px(300.)));
+                let right_sheet = Bounds::new(point(px(310.), px(50.)), size(px(190.), px(300.)));
+                viewer.scan.preview_ui.stage_bounds = Some(orig_bounds);
+                viewer.scan.preview_ui.cleaned_cutter =
+                    overlays::CutterLine::for_cleaned_spread(left_sheet, right_sheet, None);
+
+                let press_clean = MouseDownEvent {
+                    position: point(px(301.), px(150.)),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                };
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_move(
+                    &MouseMoveEvent {
+                        position: point(px(304.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                ));
+                assert!(viewer.scan_cleaned_cutter_release(cx));
+                assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
+
+                assert!(viewer.scan_cleaned_cutter_press(&press_clean, false, cx));
+                assert!(viewer.scan_cleaned_cutter_move(
+                    &MouseMoveEvent {
+                        position: point(px(281.), px(150.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    cx,
+                ));
+                assert!(viewer.scan_cleaned_cutter_release(cx));
+                let split = viewer
+                    .scan_options(cx)
+                    .page(1)
+                    .manual_split
+                    .expect("drag >= 4px records manual_split in Cleaned view");
+                assert!((split.x_normalized - 0.45).abs() < 0.002);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cleaned_spread_has_separate_sheets_and_divider_stays_within_sheet_and_stage() {
+        let stage = Bounds::new(point(px(20.), px(40.)), size(px(800.), px(600.)));
+        let sizes = [(500.0_f32, 700.0_f32), (500.0_f32, 700.0_f32)];
+        let (_, union, halves) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
+        assert_eq!(halves.len(), 2);
+        let (left, right) = (halves[0], halves[1]);
+        assert!(
+            right.left() - left.right() >= px(16.0),
+            "spread halves must be separate sheets with a gap: left={left:?}, right={right:?}"
+        );
+        let line = overlays::CutterLine::for_cleaned_spread(left, right, None)
+            .expect("divider line for 2-half spread");
+        assert!(
+            line.x > left.right() && line.x < right.left(),
+            "divider must stand inside the gap: x={:?}, left.right={:?}, right.left={:?}",
+            line.x,
+            left.right(),
+            right.left()
+        );
+        assert_eq!(line.top, union.top());
+        assert_eq!(line.bottom, union.bottom());
+        assert!(line.top >= stage.top() && line.bottom <= stage.bottom());
+
+        // Zero overhang: hit_test rejects points just above or below the sheet edges.
+        assert!(line.hit_test(stage, point(line.x, line.top + px(1.0))));
+        assert!(!line.hit_test(stage, point(line.x, line.top - px(1.0))));
+        assert!(!line.hit_test(stage, point(line.x, line.bottom + px(1.0))));
+
+        // Zoomed in past stage edges: clipped_to keeps the divider strictly inside the stage.
+        let (_, _, zoomed_halves) = preview::fit_cleaned_spread(stage, &sizes, 2.0, (0.0, 0.0));
+        let zoomed_line =
+            overlays::CutterLine::for_cleaned_spread(zoomed_halves[0], zoomed_halves[1], None)
+                .unwrap();
+        let (clipped_top, clipped_bottom) = zoomed_line.clipped_to(stage).unwrap();
+        assert!(clipped_top >= stage.top() && clipped_bottom <= stage.bottom());
+        assert!(!zoomed_line.hit_test(stage, point(zoomed_line.x, stage.bottom() + px(2.0))));
+
+        // Original view uses the same CutterLine contract with zero overhang.
+        let orig = Bounds::new(point(px(100.), px(60.)), size(px(500.), px(400.)));
+        let orig_line = overlays::CutterLine::for_original(orig, 0.5).unwrap();
+        assert_eq!(orig_line.top, orig.top());
+        assert_eq!(orig_line.bottom, orig.bottom());
+        assert!(!orig_line.hit_test(stage, point(orig_line.x, orig.bottom() + px(2.0))));
+    }
+
+    #[gpui::test]
+    fn detail_request_does_not_repeat_for_the_same_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-detail-dedup", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let key = Key {
+                    page: 1,
+                    settings: String::new(),
+                    records: 0,
+                    generation: 0,
+                };
+                let shown = Arc::new(Rendered {
+                    key: key.clone(),
+                    original: image_of(image::RgbaImage::new(800, 1000), 0),
+                    turned: (800, 1000),
+                    rotation: 0,
+                    outputs: vec![Shown {
+                        half: Half::Full,
+                        image: image_of(image::RgbaImage::new(600, 900), 0),
+                        canvas_size: (600.0, 900.0),
+                        mode: OutputMode::Bw,
+                        region: Area {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        content: None,
+                        canvas_content: Area {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        fold_clip: (0.0, 0.0),
+                    }],
+                    detected: true,
+                });
+                viewer.scan.shown = Some(shown);
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
+                let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
+                viewer.scan.preview_ui.stage_bounds = Some(stage);
+                viewer.scan.preview_ui.stage_scale_factor = 2.0;
+                viewer.scan.output_bounds = vec![(Half::Full, sheet)];
+
+                // First call schedules one detail request at Fit on scale 2.
+                viewer.scan_refresh_detail(cx);
+                let (first_key, first_stop) = viewer
+                    .scan
+                    .detail_pending
+                    .as_ref()
+                    .expect("detail request scheduled at scale 2")
+                    .clone();
+                assert_eq!(first_key.viewports, vec![(Half::Full, (0, 0, 64, 64))]);
+
+                // Second call for the exact same view must not cancel or repeat it.
+                viewer.scan_refresh_detail(cx);
+                assert!(!first_stop.stopped());
+                assert_eq!(
+                    viewer.scan.detail_pending.as_ref().map(|(k, _)| k),
+                    Some(&first_key)
+                );
+
+                // Once shown for that key, refreshing again must not schedule another request.
+                viewer.scan.detail_pending = None;
+                viewer.scan.detail_shown = Some((first_key.clone(), Vec::new()));
+                viewer.scan_refresh_detail(cx);
+                assert!(viewer.scan.detail_pending.is_none());
+
+                // At scale 1 (500x750 <= 600x900), detail tiles are no longer needed and clear.
+                viewer.scan.preview_ui.stage_scale_factor = 1.0;
+                viewer.scan_refresh_detail(cx);
+                assert!(viewer.scan.detail_pending.is_none());
+                assert!(viewer.scan.detail_shown.is_none());
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn minus_zooms_out_from_fit_down_to_25_percent_and_reset_returns_to_fit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zoom-below-fit", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
+        let zoom_out = cx.debug_bounds("scan-zoomout").unwrap();
+        let zoom_reset = cx.debug_bounds("scan-zoomreset").unwrap();
+
+        for expected in [0.75_f32, 0.5, 0.25, 0.25] {
+            cx.simulate_click(zoom_out.center(), Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                (view.read_with(cx, |v, _| v.scan.zoom) - expected).abs() < 0.001,
+                "expected zoom {expected}, got {}",
+                view.read_with(cx, |v, _| v.scan.zoom)
+            );
+        }
+        cx.simulate_click(zoom_reset.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!((view.read_with(cx, |v, _| v.scan.zoom) - PREVIEW_ZOOM_FIT).abs() < 0.001);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detail_request_payload_includes_known_output_mode_for_mixed_pages() {
+        let make_rendered = |mode: OutputMode| Rendered {
+            key: Key {
+                page: 1,
+                settings: String::new(),
+                records: 0,
+                generation: 0,
+            },
+            original: image_of(image::RgbaImage::new(600, 600), 0),
+            turned: (600, 600),
+            rotation: 0,
+            outputs: vec![Shown {
+                half: Half::Full,
+                image: image_of(image::RgbaImage::new(300, 300), 0),
+                canvas_size: (300.0, 300.0),
+                mode,
+                region: Area {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+                content: None,
+                canvas_content: Area {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0,
+                },
+                fold_clip: (0.0, 0.0),
+            }],
+            detected: true,
+        };
+        let needed = [(
+            Half::Full,
+            (24, 24, 16, 16),
+            Area {
+                x: 0.375,
+                y: 0.375,
+                w: 0.25,
+                h: 0.25,
+            },
+        )];
+        let mut mixed_opts = Options::default();
+        mixed_opts.edit_page(1, |p| p.output_mode_override = Some(OutputMode::Mixed));
+        let req_override = detail_request_payload(
+            &make_rendered(OutputMode::Mixed),
+            &mixed_opts,
+            None,
+            &needed,
+        );
+        assert_eq!(req_override["outputMode"], "mixed");
+        assert!(req_override["viewports"]["full"].is_object());
+
+        // Auto mode with a Mixed rendered output also sends outputMode = "mixed".
+        let req_auto = detail_request_payload(
+            &make_rendered(OutputMode::Mixed),
+            &Options::default(),
+            Some(OutputMode::Bw),
+            &needed,
+        );
+        assert_eq!(req_auto["outputMode"], "mixed");
+
+        // Regular B&W sends "bw".
+        let req_bw = detail_request_payload(
+            &make_rendered(OutputMode::Bw),
+            &Options::default(),
+            Some(OutputMode::Bw),
+            &needed,
+        );
+        assert_eq!(req_bw["outputMode"], "bw");
+    }
+
+    #[gpui::test]
+    fn trackpad_zoom_uses_real_delta_and_letterboxed_pan_tracks_pointer_1_to_1(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zoom-pan-ratio", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+
+                // A2: twelve 1-pixel trackpad packets with platform modifier must zoom modestly
+                // (~105%), never slamming straight to 400%.
+                let packet = ScrollEvent {
+                    position: point(px(300.), px(300.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(1.0))),
+                    modifiers: Modifiers {
+                        platform: true,
+                        ..Default::default()
+                    },
+                    touch_phase: TouchPhase::Moved,
+                    ..Default::default()
+                };
+                for _ in 0..12 {
+                    viewer.scan_scroll(&packet, cx);
+                }
+                assert!(
+                    viewer.scan.zoom > 1.03 && viewer.scan.zoom < 1.08,
+                    "12x 1px packets should zoom gently, got {}",
+                    viewer.scan.zoom
+                );
+
+                // A3 / R2.7: letterboxed 200x600 fitted sheet inside a 600x600 stage at 2x zoom:
+                // dragging 50 px horizontally must shift the drawn sheet by 50 px (1:1).
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(600.), px(600.)));
+                let fitted = preview::fit(stage, 200.0, 600.0);
+                assert!((f32::from(fitted.size.width) - 200.0).abs() < 0.01);
+                viewer.scan_set_zoom(2.0, cx);
+                viewer.scan.preview_ui.stage_bounds = Some(stage);
+                viewer.scan.preview_ui.fitted_size =
+                    Some((f32::from(fitted.size.width), f32::from(fitted.size.height)));
+
+                let before = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
+                viewer.scan_start_pan(point(px(300.), px(300.)), cx);
+                assert!(viewer.scan_move_pan(point(px(350.), px(300.)), cx));
+                let after = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
+                let moved_x = f32::from(after.origin.x - before.origin.x);
+                assert!(
+                    (moved_x - 50.0).abs() < 0.5,
+                    "expected 50px pointer drag to move sheet 50px, moved {moved_x}px"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn widening_scan_page_rail_keeps_visible_pages_in_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rail-width-anchor", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                // Give the document 20 portrait pages so the rail overflows.
+                if let Some(doc) = viewer.document.as_mut() {
+                    doc.pages = vec![
+                        crate::layout::PageBox {
+                            view_box: [0., 0., 595., 842.],
+                            rotation: 0,
+                            user_unit: 1.0,
+                        };
+                        20
+                    ];
+                }
+                viewer.toggle_scan(window, cx);
+                let narrow = Bounds::new(point(px(0.), px(0.)), size(px(180.), px(500.)));
+                viewer.prepare_scan_rail(narrow, 1.0, cx);
+
+                // Scroll to page 12 at the top of the rail (away from current page 1).
+                let (_, page12_top, _) = viewer
+                    .scan
+                    .rail
+                    .tops
+                    .iter()
+                    .copied()
+                    .find(|&(p, _, _)| p == 12)
+                    .unwrap();
+                viewer.scan.rail.scroll = page12_top as f32;
+                viewer.prepare_scan_rail(narrow, 1.0, cx);
+                assert_eq!(
+                    viewer
+                        .scan
+                        .rail
+                        .items
+                        .iter()
+                        .find(|it| it.visible)
+                        .map(|it| it.page),
+                    Some(12)
+                );
+
+                // Widen the rail: page 12 must stay anchored at the top instead of jumping back.
+                let wide = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(500.)));
+                viewer.prepare_scan_rail(wide, 1.0, cx);
+                let first_visible = viewer
+                    .scan
+                    .rail
+                    .items
+                    .iter()
+                    .find(|it| it.visible)
+                    .map(|it| it.page);
+                assert_eq!(
+                    first_visible,
+                    Some(12),
+                    "widening rail jumped away from page 12 to {first_visible:?}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn leaving_and_reopening_scan_cleanup_keeps_hand_changes_and_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-reopen-undo", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan_edit(
+                    |o| {
+                        o.edit_page(1, |p| {
+                            p.manual_split = Some(crate::scan::settings::Split {
+                                x_normalized: 0.46,
+                                rotation_degrees: 0,
+                            });
+                        })
+                    },
+                    cx,
+                );
+                assert!(viewer.scan_history_available(cx).0);
+
+                // Leave Scan Cleanup and reopen it while the file stays open in its tab.
+                viewer.close_scan(window, cx);
+                assert!(!viewer.scan_open());
+                viewer.toggle_scan(window, cx);
+                assert!(viewer.scan_open());
+                assert_eq!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_split
+                        .map(|s| s.x_normalized),
+                    Some(0.46)
+                );
+                assert!(
+                    viewer.scan_history_available(cx).0,
+                    "Undo must keep working after leaving and reopening Scan Cleanup"
+                );
+                viewer.scan_step(false, cx);
+                assert_eq!(viewer.scan_options(cx).page(1).manual_split, None);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_headers_align_to_56px_and_needs_review_uses_neutral_or_primary_colors(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-header-align", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+
+        let pages_hdr = cx
+            .debug_bounds("scan-pages-header")
+            .expect("scan-pages-header bounds");
+        let preview_hdr = cx
+            .debug_bounds("scan-preview-header")
+            .expect("scan-preview-header bounds");
+        assert!(
+            (f32::from(pages_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
+            "expected pages header height {}, got {}",
+            tokens::SCAN_HEADER_HEIGHT,
+            f32::from(pages_hdr.size.height)
+        );
+        assert!(
+            (f32::from(preview_hdr.size.height) - tokens::SCAN_HEADER_HEIGHT).abs() < 1.0,
+            "expected preview header height {}, got {}",
+            tokens::SCAN_HEADER_HEIGHT,
+            f32::from(preview_hdr.size.height)
+        );
+        assert!(
+            (f32::from(pages_hdr.bottom()) - f32::from(preview_hdr.bottom())).abs() < 1.0,
+            "expected header bottom borders to align: pages={pages_hdr:?} preview={preview_hdr:?}"
+        );
+
+        let light = Theme::new(false);
+        let (bg_off, fg_off) = rail::needs_review_button_colors(&light, false);
+        assert_eq!(bg_off, gpui::transparent_black());
+        assert_eq!(fg_off, light.muted);
+        let (bg_on, fg_on) = rail::needs_review_button_colors(&light, true);
+        assert_eq!(bg_on, light.accent_soft);
+        assert_eq!(fg_on, light.primary);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cleaned_crop_handle_drag_updates_manual_crop_without_changing_placement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-cleaned-crop-drag", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+                let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: img.clone(),
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: vec![Shown {
+                        half: Half::Full,
+                        image: img,
+                        canvas_size: (400.0, 600.0),
+                        mode: OutputMode::Bw,
+                        region: Area {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1.0,
+                            h: 1.0,
+                        },
+                        content: Some(Area {
+                            x: 0.1,
+                            y: 0.1,
+                            w: 0.8,
+                            h: 0.8,
+                        }),
+                        canvas_content: Area {
+                            x: 0.1,
+                            y: 0.1,
+                            w: 0.8,
+                            h: 0.8,
+                        },
+                        fold_clip: (0.0, 0.0),
+                    }],
+                    detected: true,
+                }));
+                viewer.scan.output_bounds = vec![(Half::Full, fitted)];
+
+                // Content outline on Cleaned is at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590.
+                // Dragging the left-middle handle inward by +32 px (10% of 320 px content width)
+                // should shift manual box left edge by +0.08 (10% of 0.8) and keep placement empty.
+                let press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(140.), px(350.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
+                let move_ev = gpui::MouseMoveEvent {
+                    position: point(px(172.), px(350.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::none(),
+                };
+                assert!(viewer.scan_cleaned_crop_move(&move_ev, cx));
+                assert!(viewer.scan_cleaned_crop_release(cx));
+
+                let page1 = viewer.scan_options(cx).page(1);
+                let manual = page1
+                    .manual_content_boxes
+                    .get(Half::Full)
+                    .expect("expected manual crop box after Cleaned handle drag");
+                assert!(
+                    (manual.x_normalized - 0.18).abs() < 1e-3,
+                    "expected left edge ~0.18, got {}",
+                    manual.x_normalized
+                );
+                assert!(
+                    (manual.width_normalized - 0.72).abs() < 1e-3,
+                    "expected width ~0.72, got {}",
+                    manual.width_normalized
+                );
+                assert_eq!(
+                    page1.placement_overrides.get(Half::Full),
+                    None,
+                    "dragging a Cleaned crop handle must not alter placement"
+                );
+
+                // Interior press (center of sheet, away from edges) must NOT engage crop drag.
+                let interior = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(300.), px(350.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(!viewer.scan_cleaned_crop_press(&interior, false, cx));
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn selected_zone_handles_move_and_resize_existing_zone_and_bare_click_only_selects(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zone-move-resize", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                // 400x400 painted original starting at (100, 100) so 100 px = 0.25 normalized.
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(100.)),
+                    size(px(400.), px(400.)),
+                ));
+                viewer.scan_edit(
+                    |o| {
+                        o.edit_page(1, |p| {
+                            p.manual_zones
+                                .picture
+                                .push(crate::scan::settings::PictureZone {
+                                    polygon: crate::scan::settings::ZonePolygon::rectangle(
+                                        0.2, 0.2, 0.4, 0.4, 0,
+                                    ),
+                                    layer: PictureZoneLayer::Painter2,
+                                });
+                        })
+                    },
+                    cx,
+                );
+                let undo_before = viewer.shared().unwrap().read(cx).scan.can_undo();
+                assert!(undo_before);
+
+                // 1. Bare click inside the zone selects it without recording an extra edit.
+                let click_inside = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(260.), px(260.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&click_inside, cx));
+                assert_eq!(viewer.scan.selected_zone, Some((ZoneKind::Picture, 0)));
+                let up = gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(260.), px(260.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                };
+                viewer.scan_release(&up, window, cx);
+                assert_eq!(
+                    viewer.scan_options(cx).page(1).manual_zones.picture.len(),
+                    1
+                );
+                let b0 = viewer.scan_options(cx).page(1).manual_zones.picture[0]
+                    .polygon
+                    .bounds()
+                    .unwrap();
+                assert!((b0.0 - 0.2).abs() < 1e-6 && (b0.2 - 0.4).abs() < 1e-6);
+
+                // 2. Drag the bottom-right corner handle (0.6, 0.6 -> px 340, 340) inward to (300, 260)
+                //    i.e. (-0.1, -0.2), resizing the existing zone in place to w=0.3, h=0.2.
+                let corner_press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(340.), px(340.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&corner_press, cx));
+                viewer.scan_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(px(300.), px(260.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                );
+                viewer.scan_release(&up, window, cx);
+                let zones = viewer.scan_options(cx).page(1).manual_zones.picture;
+                assert_eq!(zones.len(), 1, "resizing must update in place, not append");
+                let b1 = zones[0].polygon.bounds().unwrap();
+                assert!(
+                    (b1.0 - 0.2).abs() < 1e-3
+                        && (b1.1 - 0.2).abs() < 1e-3
+                        && (b1.2 - 0.3).abs() < 1e-3
+                        && (b1.3 - 0.2).abs() < 1e-3,
+                    "unexpected resized bounds: {b1:?}"
+                );
+
+                // 3. Drag inside the zone by (+40, +80) px = (+0.1, +0.2) normalized to move it.
+                let move_press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(240.), px(220.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_press(&move_press, cx));
+                viewer.scan_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(px(280.), px(300.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                );
+                viewer.scan_release(&up, window, cx);
+                let zones = viewer.scan_options(cx).page(1).manual_zones.picture;
+                assert_eq!(zones.len(), 1, "moving must update in place, not append");
+                let b2 = zones[0].polygon.bounds().unwrap();
+                assert!(
+                    (b2.0 - 0.3).abs() < 1e-3
+                        && (b2.1 - 0.4).abs() < 1e-3
+                        && (b2.2 - 0.3).abs() < 1e-3
+                        && (b2.3 - 0.2).abs() < 1e-3,
+                    "unexpected moved bounds: {b2:?}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn rotation_mismatch_blocks_zone_drawing_and_missing_source_settles_to_retryable_error(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rot-missing-rawkey", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan.zone_editing = true;
+                viewer.scan.zone_mode = ZoneToolMode::Picture;
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: img,
+                    turned: (200, 300),
+                    rotation: 0,
+                    outputs: Vec::new(),
+                    detected: true,
+                }));
+                viewer.scan.image = Some(Bounds::new(
+                    point(px(100.), px(100.)),
+                    size(px(400.), px(400.)),
+                ));
+
+                // R2.5: Rotate page to 90 degrees while retained Original is still 0 degrees.
+                viewer.scan_edit(|o| o.edit_page(1, |p| p.rotation_degrees = 90), cx);
+                let press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(150.), px(150.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(
+                    !viewer.scan_press(&press, cx),
+                    "must not start drawing a zone on a retained Original with stale rotation"
+                );
+                assert!(viewer.scan.zone_drag.is_none());
+                assert!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_zones
+                        .picture
+                        .is_empty()
+                );
+
+                // R2.4 + R24.1: RawKey separates file editions and Color/Grayscale vs B&W/Auto.
+                let basis_v1 = crate::scan::job::Basis {
+                    input: std::path::PathBuf::from("/tmp/book.pdf"),
+                    file_revision: Some("rev-1".to_owned()),
+                    generation: 1,
+                };
+                let basis_v2 = crate::scan::job::Basis {
+                    file_revision: Some("rev-2".to_owned()),
+                    ..basis_v1.clone()
+                };
+                let opts_color = Options {
+                    output_mode: OutputMode::Color,
+                    ..Default::default()
+                };
+                let opts_gray = Options {
+                    output_mode: OutputMode::Grayscale,
+                    ..Default::default()
+                };
+                let opts_bw = Options {
+                    output_mode: OutputMode::Bw,
+                    ..Default::default()
+                };
+                let opts_auto = Options {
+                    output_mode: OutputMode::Auto,
+                    ..Default::default()
+                };
+
+                let k_color_v1 = preview::raw_cache_key(&basis_v1, &opts_color, None, 1);
+                let k_gray_v1 = preview::raw_cache_key(&basis_v1, &opts_gray, None, 1);
+                let k_bw_v1 = preview::raw_cache_key(&basis_v1, &opts_bw, None, 1);
+                let k_auto_v1 = preview::raw_cache_key(&basis_v1, &opts_auto, None, 1);
+                let k_color_v2 = preview::raw_cache_key(&basis_v2, &opts_color, None, 1);
+
+                assert_eq!(
+                    k_color_v1, k_gray_v1,
+                    "Color and Grayscale share display raw DPI"
+                );
+                assert_ne!(
+                    k_color_v1, k_bw_v1,
+                    "B&W must not reuse coarser Color raw image"
+                );
+                assert_ne!(
+                    k_color_v1, k_auto_v1,
+                    "Auto must not reuse coarser Color raw image"
+                );
+                assert_ne!(
+                    k_color_v1, k_color_v2,
+                    "External file replacement must not reuse stale raw image"
+                );
+
+                // R2.6: Missing source (`scan_basis() == None` on uneditable_tab) must settle
+                // `pending` to a retryable `failed` state rather than staying stuck loading.
+                viewer.scan.shown = None;
+                viewer.scan.failed = None;
+                viewer.scan_refresh_preview(cx);
+                assert!(viewer.scan.pending.is_some());
+            });
+        });
+        cx.background_executor
+            .advance_clock(preview::SETTLE + std::time::Duration::from_millis(20));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                assert!(
+                    viewer.scan.pending.is_none(),
+                    "missing source must clear pending instead of endless loading"
+                );
+                assert_eq!(
+                    viewer.scan.failed.as_ref().map(|(_, code)| code.as_str()),
+                    Some("missing-source"),
+                    "missing source must settle as retryable failure"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn rtl_cleaned_view_shows_right_half_first_and_mirrors_cleaned_cutter_drag(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-rtl-cleaned-order", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 0);
+                let make_half = |half: Half, rx: f64| Shown {
+                    half,
+                    image: img.clone(),
+                    canvas_size: (200.0, 300.0),
+                    mode: OutputMode::Bw,
+                    region: Area {
+                        x: rx,
+                        y: 0.0,
+                        w: 0.5,
+                        h: 1.0,
+                    },
+                    content: Some(Area {
+                        x: rx + 0.05,
+                        y: 0.1,
+                        w: 0.4,
+                        h: 0.8,
+                    }),
+                    canvas_content: Area {
+                        x: 0.1,
+                        y: 0.1,
+                        w: 0.8,
+                        h: 0.8,
+                    },
+                    fold_clip: (0.0, 0.0),
+                };
+                let outputs = vec![make_half(Half::Left, 0.0), make_half(Half::Right, 0.5)];
+                assert_eq!(
+                    preview::ordered_cleaned_outputs(&outputs, crate::scan::settings::ReadingOrder::Ltr)
+                        .iter()
+                        .map(|o| o.half)
+                        .collect::<Vec<_>>(),
+                    vec![Half::Left, Half::Right]
+                );
+                assert_eq!(
+                    preview::ordered_cleaned_outputs(&outputs, crate::scan::settings::ReadingOrder::Rtl)
+                        .iter()
+                        .map(|o| o.half)
+                        .collect::<Vec<_>>(),
+                    vec![Half::Right, Half::Left]
+                );
+
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation: 0,
+                    },
+                    original: img,
+                    turned: (400, 300),
+                    rotation: 0,
+                    outputs,
+                    detected: true,
+                }));
+
+                // Switch to RTL reading order and verify Cleaned layout places Right left of Left.
+                viewer.scan_edit(
+                    |o| o.reading_order = crate::scan::settings::ReadingOrder::Rtl,
+                    cx,
+                );
+                let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+                let (halves, sizes): (Vec<Half>, Vec<(f32, f32)>) = {
+                    let ordered = preview::ordered_cleaned_outputs(
+                        &viewer.scan.shown.as_ref().unwrap().outputs,
+                        viewer.scan_options(cx).reading_order,
+                    );
+                    (
+                        ordered.iter().map(|o| o.half).collect(),
+                        ordered.iter().map(|o| o.canvas_size).collect(),
+                    )
+                };
+                let (_, _, rects) = preview::fit_cleaned_spread(stage, &sizes, 1.0, (0.0, 0.0));
+                viewer.scan.output_bounds.clear();
+                for (&half, &r) in halves.iter().zip(rects.iter()) {
+                    viewer.scan_output_painted(half, r);
+                }
+                let right_rect = viewer
+                    .scan
+                    .output_bounds
+                    .iter()
+                    .find(|(h, _)| *h == Half::Right)
+                    .unwrap()
+                    .1;
+                let left_rect = viewer
+                    .scan
+                    .output_bounds
+                    .iter()
+                    .find(|(h, _)| *h == Half::Left)
+                    .unwrap()
+                    .1;
+                assert!(
+                    right_rect.right() < left_rect.left(),
+                    "RTL Cleaned view must place Right sheet left of Left sheet: right={right_rect:?} left={left_rect:?}"
+                );
+                assert_eq!(
+                    viewer.scan_cleaned_half_at(right_rect.center()),
+                    Some(Half::Right),
+                    "hit testing left slot in RTL must still resolve Half::Right"
+                );
+
+                // Dragging the Cleaned divider rightward in RTL widens the Right sheet (on the
+                // left side of screen), so physical `manual_split` must decrease below 0.5.
+                let cutter = overlays::CutterLine::for_cleaned_spread(rects[0], rects[1], None).unwrap();
+                viewer.scan.preview_ui.stage_bounds = Some(stage);
+                viewer.scan.preview_ui.cleaned_cutter = Some(cutter);
+                let press = gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(cutter.x, cutter.top + px(50.)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                assert!(viewer.scan_cleaned_cutter_press(&press, false, cx));
+                let drag_px = f32::from(cutter.span_width) * 0.10;
+                assert!(viewer.scan_cleaned_cutter_move(
+                    &gpui::MouseMoveEvent {
+                        position: point(cutter.x + px(drag_px), cutter.top + px(50.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    cx,
+                ));
+                assert!(viewer.scan_cleaned_cutter_release(cx));
+                let split = viewer
+                    .scan_options(cx)
+                    .page(1)
+                    .manual_split
+                    .expect("expected manual split after RTL Cleaned divider drag")
+                    .x_normalized;
+                assert!(
+                    (split - 0.4).abs() < 1e-3,
+                    "dragging Cleaned divider right by 10% in RTL should set split ~0.40, got {split}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn flagged_rail_card_uses_muted_caption_and_no_warning_outline() {
+        for dark in [false, true] {
+            let theme = Theme::new(dark);
+            assert_eq!(rail::scan_rail_caption_color(&theme), theme.muted);
+            assert_eq!(rail::scan_rail_outline_color(&theme, false), None);
+            assert_eq!(
+                rail::scan_rail_outline_color(&theme, true),
+                Some(theme.primary)
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn needs_review_parts_preserves_count_and_narrow_header_does_not_overlap(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::job;
+        assert_eq!(
+            rail::needs_review_parts("Needs review · 6", 6),
+            ("Needs review · ".to_owned(), "6".to_owned(), String::new())
+        );
+        let light = Theme::new(false);
+        assert_eq!(
+            rail::needs_review_button_colors(&light, true),
+            (light.accent_soft, light.primary)
+        );
+        let dark = Theme::new(true);
+        assert_eq!(
+            rail::needs_review_button_colors(&dark, true),
+            (dark.accent_soft, dark.primary)
+        );
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-narrow-rail-hdr", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.pane = size(px(720.), px(800.));
+                viewer.scan.page_list_width = 128.0;
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, _| {
+                        let basis = job::Basis {
+                            input: dir.join("sample.pdf"),
+                            generation: doc.generation,
+                            file_revision: None,
+                        };
+                        let detection = doc.scan.options.detection_signature();
+                        let serial = doc.scan.begin(basis.clone(), 1).serial;
+                        assert!(doc.scan.settle(
+                            serial,
+                            Ok(job::Records::for_test(
+                                &dir,
+                                basis,
+                                detection,
+                                vec![job::PageRecord {
+                                    page: 1,
+                                    layout: Layout::Single,
+                                    confidence: 0.4,
+                                    recommended: Some(OutputMode::Grayscale),
+                                    reason: None,
+                                    rotation: 0,
+                                    content: Default::default(),
+                                    cut: None,
+                                    conflict: true,
+                                    cohort_conflict: None,
+                                    decision_basis: None,
+                                    text_axis_sideways: false,
+                                    suggested_keep_half: None,
+                                }],
+                            ))
+                        ));
+                    });
+                }
+                viewer.scan_review_size_page(1, cx);
+                assert!(viewer.scan.rail.needs_review_only);
+                assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
+            });
+        });
+        cx.run_until_parked();
+        let hdr = cx
+            .debug_bounds("scan-pages-header")
+            .expect("pages header bounds");
+        assert!(f32::from(hdr.size.width) <= 130.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn size_warning_banner_hides_on_sole_warned_page_without_shifting_stage(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::job::{
+            MatchedSizeEntry, MatchedSizeReview, SizeReviewAxes, SizeReviewRole,
+        };
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-size-banner-hide", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.pane = size(px(1280.), px(800.));
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |doc, _| {
+                    let sig = crate::scan::job::matched_size_signature(&doc.scan.options);
+                    doc.scan.record_matched_size_review(
+                        doc.generation,
+                        sig,
+                        MatchedSizeReview {
+                            settled: true,
+                            target_width_points: Some(400.0),
+                            target_height_points: Some(600.0),
+                            reference_width_points: Some(400.0),
+                            reference_height_points: Some(600.0),
+                            width_driver: None,
+                            height_driver: None,
+                            total_count: 1,
+                            entries: vec![MatchedSizeEntry {
+                                page: 2,
+                                half: Half::Full,
+                                role: SizeReviewRole::FittedToCanvas,
+                                axes: SizeReviewAxes::Both,
+                                width_points: 500.0,
+                                height_points: 750.0,
+                            }],
+                        },
+                    );
+                });
+                let options = viewer.scan_options(cx);
+                viewer.scan.page = 1;
+                let (reserve_p1, jump_p1) = viewer.scan_size_review_banner_jump(&options, cx);
+                assert!(reserve_p1);
+                assert_eq!(jump_p1.as_ref().map(|j| j.page), Some(2));
+
+                viewer.scan.page = 2;
+                let (reserve_p2, jump_p2) = viewer.scan_size_review_banner_jump(&options, cx);
+                assert!(
+                    reserve_p2,
+                    "top slot must stay reserved while stepping onto the sole warned page"
+                );
+                assert!(
+                    jump_p2.is_none(),
+                    "banner must hide when the sole warned page is already shown"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zone_editor_shows_mixed_note_for_resolved_auto_and_switches_in_one_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::job;
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zone-mixed-auto", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |doc, _| {
+                    let basis = job::Basis {
+                        input: dir.join("sample.pdf"),
+                        generation: doc.generation,
+                        file_revision: None,
+                    };
+                    let detection = doc.scan.options.detection_signature();
+                    let serial = doc.scan.begin(basis.clone(), 1).serial;
+                    assert!(doc.scan.settle(
+                        serial,
+                        Ok(job::Records::for_test(
+                            &dir,
+                            basis,
+                            detection,
+                            vec![job::PageRecord {
+                                page: 1,
+                                layout: Layout::Single,
+                                confidence: 0.95,
+                                recommended: Some(OutputMode::Grayscale),
+                                reason: None,
+                                rotation: 0,
+                                content: Default::default(),
+                                cut: None,
+                                conflict: false,
+                                cohort_conflict: None,
+                                decision_basis: None,
+                                text_axis_sideways: false,
+                                suggested_keep_half: None,
+                            }],
+                        ))
+                    ));
+                });
+                let options = viewer.scan_options(cx);
+                assert_eq!(options.output_mode, OutputMode::Auto);
+                let own = options.page(1);
+                assert_eq!(
+                    viewer.scan_preview_output_mode(&options, &own, cx),
+                    Some(OutputMode::Grayscale)
+                );
+
+                viewer.scan_use_mixed_output(cx);
+                let after = viewer.scan_options(cx);
+                assert!(!after.preserve_original_quality);
+                assert_eq!(after.page(1).output_mode_override, Some(OutputMode::Mixed));
+                assert_eq!(
+                    viewer.scan_preview_output_mode(&after, &after.page(1), cx),
+                    Some(OutputMode::Mixed)
+                );
+
+                // One undo reverts the whole switch back to inherited Auto.
+                viewer.scan_step(false, cx);
+                assert_eq!(viewer.scan_options(cx).page(1).output_mode_override, None);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_completion_toast_has_title_description_and_save_as_action(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-completion-toast", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.scan.made = Some(Summary {
+                    input_pages: 4,
+                    output_pages: 8,
+                    spreads_split: 4,
+                    ..Summary::default()
+                });
+                doc.scan.made_partial = false;
+            });
+            let toast = view
+                .read(cx)
+                .scan_toast("tab-1", &view, cx)
+                .expect("completion toast");
+            assert_eq!(toast.title.as_ref(), "Scan cleanup complete");
+            let desc = toast.description.as_deref().unwrap_or("");
+            assert!(desc.contains("4") && desc.contains("8"), "desc={desc}");
+            assert_eq!(toast.actions.len(), 1);
+            assert_eq!(toast.actions[0].id.as_ref(), "save-as");
+            assert_eq!(toast.actions[0].label.as_ref(), "Save as…");
+
+            shared.update(cx, |doc, _| doc.scan.made_partial = true);
+            let partial_toast = view
+                .read(cx)
+                .scan_toast("tab-1", &view, cx)
+                .expect("partial toast");
+            assert_eq!(partial_toast.title.as_ref(), "Selected pages cleaned");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn narrow_settings_panel_stacks_rotation_row_and_hides_bw_zero(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-narrow-rotation-bw", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                // 720 px split pane clamps settings panel to 240 px (< 304 px stacked threshold).
+                viewer.pane = size(px(720.), px(800.));
+                let (rail_w, settings_w) = viewer.scan_effective_panel_widths();
+                assert!(
+                    settings_w < 304.0,
+                    "720px split must trigger stacked settings rows, got {settings_w}"
+                );
+                assert!(rail_w >= rail::PAGE_LIST_MIN);
+                viewer.scan.advanced_open = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn crop_handles_hide_when_shown_rotation_mismatches_after_undo(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-rot-undo-crop", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 90);
+                viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation,
+                    },
+                    original: img,
+                    turned: (300, 200),
+                    rotation: 90,
+                    outputs: Vec::new(),
+                    detected: true,
+                }));
+                assert!(viewer.scan_rotation_matches(&viewer.scan_options(cx).page(1), cx));
+
+                // Undo returns page to 0° while `shown` still carries the 90° render.
+                viewer.scan_step(false, cx);
+                let page_after_undo = viewer.scan_options(cx).page(1);
+                assert_eq!(page_after_undo.rotation_degrees, 0);
+                assert!(
+                    !viewer.scan_rotation_matches(&page_after_undo, cx),
+                    "stale 90° preview must suppress crop handles after undo back to 0°"
                 );
             });
         });

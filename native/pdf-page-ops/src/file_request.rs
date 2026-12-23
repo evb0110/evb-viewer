@@ -76,6 +76,21 @@ pub trait FileRequestIo: Clone {
         None
     }
 
+    /// Bytes the prepared pages may retain together. The newest page stays
+    /// even if it needs more, so the default keeps just that one.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn tile_pages_bytes(&self) -> usize {
+        0
+    }
+
+    /// Whether a picture too large for the page's cache stays decoded for the
+    /// next tile. Such a host calls [`release_held_tile_pictures`] when no
+    /// further tile follows.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    fn holds_tile_picture(&self) -> bool {
+        false
+    }
+
     /// Only a desktop host opts in to validating and drawing larger pictures in bands.
     #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
     fn tile_image_budget(&self) -> evb_pdf_tile::ImageBudget {
@@ -106,11 +121,36 @@ pub trait FileRequestIo: Clone {
     }
 }
 
-/// Drops this thread's prepared tile page.
+/// Drops this thread's prepared tile pages.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-pub fn release_prepared_tile_page() {
-    PREPARED_PAGE.take();
+pub fn release_prepared_tile_pages() {
+    PREPARED_PAGES.take();
 }
+
+/// Frees the oversized pictures kept for the next tile, but no page.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn release_held_tile_pictures() {
+    let pages = PREPARED_PAGES.take();
+    for (_, page) in &pages {
+        page.hold_oversized_picture(false);
+    }
+    PREPARED_PAGES.set(pages);
+}
+
+/// Bytes this thread's prepared tile pages retain, for tests of their limit.
+#[doc(hidden)]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+pub fn prepared_tile_page_bytes() -> usize {
+    let pages = PREPARED_PAGES.take();
+    let bytes = pages.iter().map(|(_, page)| page.retained_bytes()).sum();
+    PREPARED_PAGES.set(pages);
+    bytes
+}
+
+/// Fonts and raster scratch are not part of a page's retained bytes, so small
+/// pages need a limit of their own. It covers the pages in view and read ahead.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+const MAX_PREPARED_PAGES: usize = 8;
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 #[derive(PartialEq)]
@@ -124,8 +164,34 @@ struct TileKey {
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+impl TileKey {
+    /// Whether a page prepared for `self` is still current beside `next`:
+    /// the same document, and not the same page before or after an edit.
+    fn current_beside(&self, next: &Self) -> bool {
+        self.path == next.path
+            && self.modified == next.modified
+            && self.len == next.len
+            && self.revision == next.revision
+            && (self.page != next.page || self.options == next.options)
+    }
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+type PreparedPages = Vec<(TileKey, evb_pdf_tile::SinglePageSlice)>;
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 thread_local! {
-    static PREPARED_PAGE: Cell<Option<(TileKey, evb_pdf_tile::SinglePageSlice)>> = const { Cell::new(None) };
+    /// Least recently used first.
+    static PREPARED_PAGES: Cell<PreparedPages> = const { Cell::new(Vec::new()) };
+}
+
+/// Evicts the least recently used pages over `limit`, but keeps the last `kept`.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+fn trim_prepared_pages(pages: &mut PreparedPages, limit: usize, kept: usize) {
+    let mut bytes: usize = pages.iter().map(|(_, page)| page.retained_bytes()).sum();
+    while pages.len() > kept && (bytes > limit || pages.len() > MAX_PREPARED_PAGES) {
+        bytes -= pages.remove(0).1.retained_bytes();
+    }
 }
 
 struct HostSource<H> {
@@ -289,6 +355,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default, rename = "pixelRuns")]
                     pixel_runs: bool,
+                    /// A small picture of a page that needs no further tile. It
+                    /// never takes the place of a page kept for the viewer.
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    #[serde(default)]
+                    preview: bool,
                     #[serde(borrow)]
                     slice: &'a serde_json::value::RawValue,
                 }
@@ -344,11 +415,11 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 #[cfg(any(target_family = "wasm", target_os = "android"))]
                 let mut page = prepare()?;
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let limit = self.host.tile_pages_bytes();
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 let (key, mut page) = {
                     // A pan only changes the output matrix. Reuse the parsed PDF,
                     // compiled drawing and bounded raster scratch across requests.
-                    // Drop the previous page before opening another, including on
-                    // an unversioned request or a failed render.
                     let key = tile.revision.and_then(|revision| {
                         let (path, modified) = self.host.tile_source()?;
                         (!revision.is_empty()
@@ -362,20 +433,37 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                                 options: options.to_owned(),
                             })
                     });
-                    let cached = PREPARED_PAGE
-                        .take()
-                        .filter(|(old, _)| Some(old) == key.as_ref())
-                        .and_then(|(_, mut page)| {
-                            page.reuse_with_image_budget(&images).then_some(page)
-                        });
+                    // Drop outdated pages before opening another, and every page
+                    // on an unversioned request. A failed render drops its own.
+                    let mut pages = PREPARED_PAGES.take();
+                    pages
+                        .retain(|(old, _)| key.as_ref().is_some_and(|key| old.current_beside(key)));
+                    let cached = pages
+                        .iter()
+                        .position(|(old, _)| Some(old) == key.as_ref())
+                        .map(|index| pages.remove(index).1)
+                        .and_then(|mut page| page.reuse_with_image_budget(&images).then_some(page));
+                    // Only one oversized picture is ever decoded at a time.
+                    for (_, page) in &pages {
+                        page.hold_oversized_picture(false);
+                    }
+                    if cached.is_none() {
+                        trim_prepared_pages(&mut pages, limit, 0);
+                    }
+                    PREPARED_PAGES.set(pages);
                     (
-                        key,
+                        // A preview only returns a page that was already kept.
+                        key.filter(|_| !tile.preview || cached.is_some()),
                         match cached {
                             Some(raster) => raster,
                             None => prepare()?,
                         },
                     )
                 };
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                if self.host.holds_tile_picture() && key.is_some() {
+                    page.hold_oversized_picture(true);
+                }
                 let background = if tile.opaque {
                     TileBackground::OpaqueWhite
                 } else {
@@ -423,7 +511,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 {
-                    PREPARED_PAGE.set(key.map(|key| (key, page)));
+                    if let Some(key) = key {
+                        let mut pages = PREPARED_PAGES.take();
+                        pages.push((key, page));
+                        trim_prepared_pages(&mut pages, limit, 1);
+                        PREPARED_PAGES.set(pages);
+                    }
                     if runs {
                         return Ok(FileReport {
                             page_count: 1,

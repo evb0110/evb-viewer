@@ -486,10 +486,23 @@ impl NumberField {
     /// and emits [`NumberCommitted`] only when the committed value changed.
     /// Invalid non-empty text reverts to the last committed baseline.
     pub fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hold_task = None;
-        self.pending_step_commit = false;
-        self.active_stepper = None;
-        self.consumed_click = None;
+        let _ = self.commit_with(Some(window), cx, true);
+    }
+
+    /// Synchronously commits any pending input text or stepper edit without queuing a
+    /// deferred [`NumberCommitted`] event, returning `Some(value)` only when the committed
+    /// value changed. Callers that must apply the value before changing scope or starting
+    /// an action use this single commit entry instead of duplicating parsing or clamping.
+    pub fn commit_value(&mut self, cx: &mut Context<Self>) -> Option<Option<f64>> {
+        self.commit_with(None, cx, false)
+    }
+
+    fn commit_with(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+        emit: bool,
+    ) -> Option<Option<f64>> {
         let raw = self.field.read(cx).text().to_owned();
         let next = if raw.trim().is_empty() {
             if self.config.allow_empty {
@@ -508,19 +521,33 @@ impl NumberField {
             .unwrap_or_default();
         let value_changed = self.value != next;
         let committed_changed = self.committed != next;
+        if !value_changed
+            && !committed_changed
+            && raw == formatted
+            && !self.pending_step_commit
+            && self.hold_task.is_none()
+            && self.active_stepper.is_none()
+        {
+            return None;
+        }
+        self.hold_task = None;
+        self.pending_step_commit = false;
+        self.active_stepper = None;
+        self.consumed_click = None;
         self.committed = next;
         self.value = next;
         self.last_text = formatted.clone();
         self.field.update(cx, |field, cx| {
-            field.sync_text(&formatted, false, Some(window), cx);
+            field.sync_text(&formatted, false, window, cx);
         });
         if value_changed {
             cx.emit(NumberChanged(next));
         }
-        if committed_changed {
+        if emit && committed_changed {
             cx.emit(NumberCommitted(next));
         }
         cx.notify();
+        committed_changed.then_some(next)
     }
 
     /// Reverts uncommitted edits back to the last committed baseline.
@@ -802,8 +829,7 @@ impl RenderOnce for NumberFieldElement {
                 .text_color(icon_color)
                 .when(btn_disabled, |el| el.opacity(OPACITY_DISABLED))
                 .when(!btn_disabled, |el| {
-                    el.cursor_pointer()
-                        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                    el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
                 })
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.prevent_default();

@@ -383,7 +383,7 @@ impl Viewer {
             plain(reader(Command::Settings), "toolbar.settings"),
         ]);
         if focus.assistant_enabled {
-            workspace.extend(check(Action::ToggleAssistant, "toolbar.assistant"));
+            workspace.extend(check(Action::ToggleAssistant, "menu.assistant"));
         }
         let workspace_label = text(cx, "mobile.workspace");
         if focus.document.is_none() {
@@ -650,7 +650,7 @@ impl Viewer {
                     .replace("{size}", &format_bytes(bytes, strings)),
             );
         }
-        let zoom_pct = (self.scale(self.viewport) * 100.0).round() as i32;
+        let zoom_pct = self.zoom_percent();
         if zoom_pct > 0 {
             parts.push(format!("{zoom_pct}%"));
         }
@@ -1246,8 +1246,7 @@ impl Viewer {
                                 .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                         })
                         .when(!disabled, |s| {
-                            s.cursor_pointer()
-                                .hover(move |s| s.bg(theme.selected).text_color(theme.primary))
+                            s.hover(move |s| s.bg(theme.selected).text_color(theme.primary))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, _| {
@@ -1344,6 +1343,23 @@ mod tests {
             Panel::MoreTools(sheet) => sheet,
             _ => panic!("expected MoreTools"),
         }
+    }
+
+    #[gpui::test]
+    fn every_surface_shows_the_same_zoom_percent(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("zoom-percent", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.zoom = crate::viewport::Zoom::Manual(1.125);
+                assert_eq!(viewer.zoom_label(), "113%");
+                let (_, details) = viewer.more_tools_document_summary(cx);
+                assert!(details.unwrap().ends_with("113%"));
+                viewer.open_zoom_popover(window, cx);
+                let field = viewer.controls.zoom_popover_field().unwrap();
+                assert_eq!(field.read(cx).text(), "113");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

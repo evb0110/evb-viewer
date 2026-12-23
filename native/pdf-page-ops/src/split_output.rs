@@ -117,6 +117,8 @@ pub(crate) struct SplitOutputPage {
     pub(crate) facing_clip: Option<PdfRect>,
     /// Zero-based index of this output within its source page's outputs.
     pub(crate) source_output_index: usize,
+    /// The outputs of the source page leave no part of it out but crop margins.
+    pub(crate) whole_page: bool,
     pub(crate) transform: Option<SplitContentTransform>,
 }
 
@@ -201,6 +203,7 @@ pub(crate) fn build_split_output(
                 source_clip: clips[index],
                 facing_clip: clips.get(1 - index).copied().flatten(),
                 source_output_index: index,
+                whole_page: instruction.whole_page || instruction.outputs.len() == 2,
                 transform: output_instruction.content_transform,
             });
         }
@@ -296,16 +299,15 @@ pub(crate) fn write_split_pages_full<S: ByteSource, W: Write>(
             }
         }
     }
-    let unread: HashSet<ObjectId> = source
-        .stream_ids()
-        .into_iter()
-        .filter(|id| {
-            matches!(
-                source_doc.objects.get(id),
-                Some(Object::Stream(stream)) if stream.content.is_empty()
-            )
-        })
-        .collect();
+    let mut unread = HashSet::new();
+    for id in source.stream_ids() {
+        if let Some(Object::Stream(stream)) = source_doc.objects.get_mut(&id) {
+            if stream.content.is_empty() {
+                stream.start_position = Some(0);
+                unread.insert(id);
+            }
+        }
+    }
     let mut target = Document::with_version(source_doc.version.clone());
     target.max_id = source_doc.max_id;
     target.trailer = source_doc.trailer.clone();
@@ -374,7 +376,8 @@ pub(crate) fn allocate_split_annotations(
     let mut copies = SplitAnnotationMap::new();
     let mut pending = Vec::new();
     let mut listed_by_page: HashMap<ObjectId, (HashSet<ObjectId>, PdfRect, i64)> = HashMap::new();
-    for (index, output) in pages.iter_mut().enumerate() {
+    for index in 0..pages.len() {
+        let output = &pages[index];
         let entries = source_annotation_entries(source, output.source_id);
         let mut kept = Vec::with_capacity(entries.len());
         let page_context = if entries.is_empty() {
@@ -406,7 +409,8 @@ pub(crate) fn allocate_split_annotations(
             let (listed, source_view, source_rotation) = page_context.expect("non-empty entries");
             if !crate::annotation_threads::keep_split_annotation(
                 source,
-                output,
+                pages,
+                index,
                 &annotation,
                 listed,
                 *source_view,
@@ -433,8 +437,9 @@ pub(crate) fn allocate_split_annotations(
             kept.push(Object::Reference(copy_id));
             pending.push((index, copy_id, annotation));
         }
-        if output.page.has(b"Annots") {
-            output.page.set("Annots", kept);
+        let page = &mut pages[index].page;
+        if page.has(b"Annots") {
+            page.set("Annots", kept);
         }
     }
     Ok((copies, pending))

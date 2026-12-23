@@ -19,7 +19,7 @@ use crate::{
 };
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px, svg,
+    MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -44,6 +44,7 @@ pub struct IconButton {
     content: Content,
     role: Role,
     disabled: bool,
+    navigates: bool,
     selected: Option<bool>,
     pressed: Option<bool>,
     width: Option<Pixels>,
@@ -84,6 +85,11 @@ impl IconButton {
         Self::with_content(id, label, Content::Custom(content.into_any_element()))
     }
 
+    pub(crate) fn navigates(mut self) -> Self {
+        self.navigates = true;
+        self
+    }
+
     fn with_content(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
@@ -99,6 +105,7 @@ impl IconButton {
             content,
             role: Role::Button,
             disabled: false,
+            navigates: false,
             selected: None,
             pressed: None,
             width: None,
@@ -315,9 +322,19 @@ impl RenderOnce for IconButton {
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
 
-        let mut button = div()
+        #[cfg(test)]
+        let selector = format!("icon-button:{}", self.id);
+        let button = div();
+        #[cfg(test)]
+        let button = button.debug_selector(|| selector);
+        let mut button = button
             .id(self.id)
             .role(self.role)
+            .when_else(
+                self.navigates && !self.disabled,
+                super::navigation_cursor,
+                |el| el.cursor_default(),
+            )
             .aria_label(label.clone())
             .when_some(self.description.clone(), |el, desc| {
                 el.aria_description(desc)
@@ -386,7 +403,6 @@ impl RenderOnce for IconButton {
         } else {
             button = button
                 .keyboard_control(theme)
-                .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
@@ -399,12 +415,7 @@ impl RenderOnce for IconButton {
         }
 
         let visual = match self.content {
-            Content::Icon(icon) => svg()
-                .path(icon)
-                .size(icon_size)
-                .flex_none()
-                .text_color(ink)
-                .into_any_element(),
+            Content::Icon(icon) => super::motion::icon(icon, icon_size, ink).into_any_element(),
             Content::Custom(element) => element,
         };
         button = button.child(visual);
@@ -419,7 +430,7 @@ impl RenderOnce for IconButton {
                     gpui::anchored()
                         .anchor(Anchor::TopLeft)
                         .snap_to_window_with_margin(gpui::Edges::all(px(8.)))
-                        .child(
+                        .child(super::motion::menu_in(
                             div()
                                 .mt(height + px(4.))
                                 .px_2p5()
@@ -437,7 +448,8 @@ impl RenderOnce for IconButton {
                                     tip_detail,
                                     cx,
                                 )),
-                        ),
+                            "focus-tooltip-in",
+                        )),
                 )
                 .with_priority(95),
             );

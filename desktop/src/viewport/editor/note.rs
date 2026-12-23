@@ -795,9 +795,21 @@ impl Viewer {
             div()
                 .size_full()
                 .relative()
-                .when(moving, |s| s.occlude().cursor(CursorStyle::ClosedHand))
-                .when(resizing, |s| {
-                    s.occlude().cursor(CursorStyle::ResizeUpLeftDownRight)
+                .when(moving || resizing, |overlay| {
+                    overlay.occlude().child(
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                window.set_window_cursor_style(if resizing {
+                                    CursorStyle::ResizeUpLeftDownRight
+                                } else {
+                                    CursorStyle::ClosedHand
+                                });
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
                 })
                 .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
                     viewer.drag_note_window(frame, event.position, event.dragging(), cx);
@@ -1947,6 +1959,48 @@ mod tests {
             "tooltip must never appear while that note is open"
         );
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sticky_note_drag_owns_the_cursor_over_the_toolbar_until_release(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("note-drag-cursor", cx);
+        cx.simulate_resize(size(px(1200.), px(820.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().unwrap().pages[0];
+                let draft = NoteDraft::sticky(0, page, [80., 680.], "#f59e0b");
+                viewer.open_sticky_draft(draft, window, cx);
+            });
+        });
+        let cursor = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.read(|cx| cx.debug_state()["windows"][0]["cursor_style"].clone())
+        };
+        cursor(cx);
+        let toolbar = cx.debug_bounds("reader-toolbar").unwrap();
+        let over = point(toolbar.left() + px(100.), toolbar.center().y);
+        let idle = {
+            cx.simulate_mouse_move(over, None, Modifiers::none());
+            cursor(cx)
+        };
+        for expected in ["ResizeUpLeftDownRight", "ClosedHand"] {
+            let from = if expected == "ClosedHand" {
+                let card = cx.debug_bounds("note-window").unwrap();
+                point(card.left() + px(12.), card.top() + px(12.))
+            } else {
+                cx.debug_bounds("note-resize-grip").unwrap().center()
+            };
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(over, MouseButton::Left, Modifiers::none());
+            assert_eq!(cursor(cx), expected);
+            cx.simulate_mouse_up(over, MouseButton::Left, Modifiers::none());
+            assert_eq!(cursor(cx), idle);
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

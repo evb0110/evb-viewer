@@ -781,7 +781,6 @@ pub(super) fn render_picker_control(
         .px(px(tokens::SPACE_3XL))
         .py(px(tokens::SPACE_SM))
         .rounded(px(tokens::RADIUS_2XL))
-        .cursor_pointer()
         .text_size(px(tokens::TEXT_SIZE_BODY))
         .text_color(theme.text)
         .when(is_open, |el| el.bg(theme.hover))
@@ -987,7 +986,6 @@ fn render_picker_content(
                             .items_center()
                             .justify_center()
                             .rounded(px(tokens::RADIUS_MD))
-                            .cursor_pointer()
                             .hover(move |s| s.bg(theme.hover))
                             .child(
                                 svg()
@@ -1058,7 +1056,6 @@ fn render_picker_content(
                             .when_some(focus.filter(|_| has_models), |el, fh| el.track_focus(&fh))
                             .when(has_models, |el| {
                                 el.keyboard_control(theme)
-                                    .cursor_pointer()
                                     .hover(move |s| s.bg(theme.hover))
                                     .on_click(move |_: &ClickEvent, window, cx| {
                                         select_tab(&click_owner, click_id.clone(), window, cx);
@@ -1352,7 +1349,6 @@ fn render_picker_content(
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_3XL))
-                        .cursor_pointer()
                         .text_size(px(tokens::TEXT_SIZE_BODY))
                         .text_color(theme.text)
                         .when(is_highlighted, |el| el.bg(bg_row_hi))
@@ -1408,7 +1404,6 @@ fn render_picker_content(
                                         .keyboard_control(theme)
                                         .p(px(tokens::SPACE_3XS))
                                         .rounded(px(tokens::RADIUS_XS))
-                                        .cursor_pointer()
                                         .when(!show_star, |el| el.opacity(0.0))
                                         .hover(|s| s.opacity(1.0))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1474,7 +1469,6 @@ fn render_picker_content(
                         .rounded(px(tokens::RADIUS_XS))
                         .flex()
                         .items_center()
-                        .cursor_pointer()
                         .text_size(px(tokens::TEXT_SIZE_BODY))
                         .text_color(if is_highlighted {
                             theme.text
@@ -1523,12 +1517,11 @@ fn render_picker_content(
                         .p(px(tokens::SPACE_3XL))
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
-                        .child(
-                            svg()
-                                .path("ph:circle-notch")
-                                .size(px(tokens::ICON_SIZE_XS))
-                                .text_color(theme.muted),
-                        )
+                        .child(crate::ui::motion::icon(
+                            "ph:circle-notch",
+                            px(tokens::ICON_SIZE_XS),
+                            theme.muted,
+                        ))
                         .child(text(cx, "assistant.statusChecking")),
                 );
             }
@@ -1596,7 +1589,6 @@ fn render_picker_content(
                                         .bg(theme.chrome)
                                         .text_size(px(tokens::TEXT_SIZE_KICKER))
                                         .text_color(theme.text)
-                                        .cursor_pointer()
                                         .hover(move |s| s.bg(theme.hover))
                                         .on_click(move |_: &ClickEvent, _, cx| {
                                             runtime::probe(&inst, cx);
@@ -1761,7 +1753,6 @@ fn render_picker_content(
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_3XL))
-                    .cursor_pointer()
                     .text_size(px(tokens::TEXT_SIZE_BODY))
                     .text_color(theme.text)
                     .hover(move |s| s.bg(bg_row_hi))
@@ -1937,7 +1928,6 @@ fn render_picker_content(
                             .rounded_l(px(tokens::RADIUS_MD))
                             .flex()
                             .items_center()
-                            .cursor_pointer()
                             .text_size(px(tokens::TEXT_SIZE_CAPTION))
                             .text_color(if !is_fast { theme.text } else { theme.muted })
                             .when(!is_fast, |d| d.bg(bg_speed_active))
@@ -1965,7 +1955,6 @@ fn render_picker_content(
                             .flex()
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
-                            .cursor_pointer()
                             .text_size(px(tokens::TEXT_SIZE_CAPTION))
                             .text_color(if is_fast { theme.text } else { theme.muted })
                             .when(is_fast, |d| d.bg(bg_speed_active))

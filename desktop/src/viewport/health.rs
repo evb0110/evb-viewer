@@ -160,6 +160,7 @@ impl Viewer {
             let retry = settings.strings.text("common.retry").to_owned();
             let mut notice = div()
                 .id(("retry-page", page as usize))
+                .cursor_default()
                 .role(Role::Button)
                 .aria_label(format!("{message}. {retry}"))
                 .keyboard_control(theme)
@@ -177,7 +178,6 @@ impl Viewer {
                 .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.strong)
-                .cursor_pointer()
                 .child(message)
                 .child(div().text_color(theme.primary).child(retry))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
@@ -352,6 +352,7 @@ impl Viewer {
             return;
         }
         self.clear_page_turn_hold();
+        self.clear_quiet();
         let Some(document) = self.document.as_mut() else {
             return;
         };
@@ -365,7 +366,6 @@ impl Viewer {
         let before = self.ledger.cpu();
         document.rotated_stand_ins.clear();
         document.dropped_stand_ins.clear();
-        document.thumbnail_stand_in_pages.clear();
         let images = document.tiles.release_hidden(&mut self.ledger);
         // Off screen, the view takes no share until it renders again.
         self.ledger.set_hidden(true);
@@ -403,7 +403,7 @@ impl Viewer {
         let tiles = &document.tiles;
         let waiting = tiles.wanted_in_flight() > 0;
         let limit = if waiting { ENGINE_AFTER } else { STUCK_AFTER };
-        if since.elapsed() < limit || self.zoom_settles.is_some() {
+        if since.elapsed() < limit || self.zoom_settles.is_some() || self.quiet.on {
             return false;
         }
         let (reason, detail) = if let Some(error) = &self.health.paint_error {
@@ -534,12 +534,16 @@ mod tests {
         tab::tests::with_reader(cx, |viewer, _, cx| {
             let frame = HeldFrame {
                 document_id: viewer.document.as_ref().unwrap().id,
+                zoom: 1.0,
+                places: Vec::new(),
                 pages: Vec::new(),
                 images: Vec::new(),
             };
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
+                zoom: false,
+                pressed: false,
                 deadline: None,
             });
 
@@ -558,6 +562,8 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
+                zoom: false,
+                pressed: false,
                 deadline: None,
             });
             viewer.close_session_cold(cx);

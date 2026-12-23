@@ -2,7 +2,7 @@ use super::*;
 use crate::{field, shell::settings::Settings};
 use gpui::AppContext;
 
-fn test_session(cx: &mut App) -> Options {
+pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));
     crate::ui::install(cx);
@@ -3446,12 +3446,9 @@ fn the_shown_tab_stays_in_view_when_cycled_to_or_the_window_narrows(cx: &mut gpu
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
     view.run_until_parked();
 
-    // A resize or a selection reaches the strip on the frame after its layout.
     let settle = |view: &mut gpui::VisualTestContext| {
-        for _ in 0..3 {
-            view.update(|window, cx| window.draw(cx).clear(cx));
-            view.run_until_parked();
-        }
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        view.run_until_parked();
     };
     let assert_shown_in_view = |view: &mut gpui::VisualTestContext, step: &str| {
         let (tab, pane) = handle
@@ -5093,6 +5090,23 @@ fn show_in_folder_says_once_that_a_moved_file_could_not_be_shown(cx: &mut gpui::
         .update(&mut view, |w, _, _| w.notice_texts())
         .unwrap();
     assert_eq!(notices, [expected]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_moved_export_shows_its_filename_in_a_notice(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("open-moved", &["moved.pdf"], cx);
+    let path = root.join("moved.pdf");
+    std::fs::rename(&path, root.join("elsewhere.pdf")).unwrap();
+    view.update(|_, cx| {
+        let _ = crate::shell::reveal::open_saved_file(&path, cx);
+    });
+    view.run_until_parked();
+    let notices = handle
+        .update(&mut view, |w, _, _| w.notice_texts())
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].ends_with("moved.pdf"));
     std::fs::remove_dir_all(root).unwrap();
 }
 

@@ -55,6 +55,7 @@ mod local_time;
 mod ocr;
 mod output;
 mod page_labels;
+mod page_range;
 mod pilot_edit;
 #[cfg(test)]
 #[path = "../tests/pilot_edit/process.rs"]
@@ -85,6 +86,12 @@ mod workspace;
 
 use evb_desktop::version;
 use std::path::PathBuf;
+
+/// Whether a panic at `file` comes from the `markdown` crate, whose panics gpui-base catches.
+fn in_markdown_parser(file: &str) -> bool {
+    file.split(['/', '\\'])
+        .any(|part| part.starts_with("markdown-1."))
+}
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -276,6 +283,14 @@ fn main() {
     // the viewer exits instead, as the probe does.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // This hook runs before gpui-base can catch a panic of its Markdown
+        // parser and show the text plain, so it must let that one through.
+        if info
+            .location()
+            .is_some_and(|place| in_markdown_parser(place.file()))
+        {
+            return;
+        }
         application::record_panic();
         default_hook(info);
         std::process::exit(70);
@@ -284,5 +299,23 @@ fn main() {
     if let Err(failure) = application::run(options, window_size, paths, reader_teardown) {
         failure.report(log.as_deref());
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_markdown_parser;
+
+    #[test]
+    fn only_a_panic_of_the_markdown_crate_is_left_to_its_catcher() {
+        for file in [
+            "/opt/r/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/markdown-1.0.0/src/to_mdast.rs",
+            r"C:\r\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\markdown-1.0.0\src\to_mdast.rs",
+        ] {
+            assert!(in_markdown_parser(file), "{file}");
+        }
+        for file in ["src/ui/markdown.rs", "desktop/src/viewport.rs"] {
+            assert!(!in_markdown_parser(file), "{file}");
+        }
     }
 }

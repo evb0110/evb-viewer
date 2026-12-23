@@ -7,7 +7,10 @@ use crate::{
     layout::PageBox,
     shell::{catalog::Strings, settings::Settings, theme::Theme},
     ui::tokens,
-    viewport::capture::{self, Capture},
+    viewport::{
+        capture::{self, Capture},
+        unit::Unit,
+    },
 };
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, KeyDownEvent, MouseButton,
@@ -19,9 +22,6 @@ use serde_json::json;
 use std::path::Path;
 
 type Rect = Bounds<Pixels>;
-
-const PDF_POINTS_PER_INCH: f64 = 72.0;
-const PDF_POINTS_PER_MM: f64 = 72.0 / 25.4;
 
 pub(super) enum Stage {
     Select(Capture),
@@ -38,45 +38,13 @@ impl Stage {
     }
 }
 
-/// Display unit for crop margins and live dimensions, matching Stable's `TCropUnit`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Unit {
-    #[default]
-    Pt,
-    Mm,
-    In,
-}
-
 impl Unit {
     pub(super) const ALL: [Self; 3] = [Self::Pt, Self::Mm, Self::In];
-
-    pub(super) fn points_to_unit(self, pts: f64) -> f64 {
-        match self {
-            Self::Pt => pts,
-            Self::Mm => pts / PDF_POINTS_PER_MM,
-            Self::In => pts / PDF_POINTS_PER_INCH,
-        }
-    }
-
-    pub(super) fn unit_to_points(self, value: f64) -> f64 {
-        match self {
-            Self::Pt => value,
-            Self::Mm => value * PDF_POINTS_PER_MM,
-            Self::In => value * PDF_POINTS_PER_INCH,
-        }
-    }
 
     pub(super) fn step(self) -> f64 {
         match self {
             Self::Pt | Self::Mm => 1.0,
             Self::In => 0.01,
-        }
-    }
-
-    pub(super) fn max_fraction_digits(self) -> usize {
-        match self {
-            Self::Pt | Self::Mm => 1,
-            Self::In => 2,
         }
     }
 
@@ -89,7 +57,7 @@ impl Unit {
     }
 
     pub(super) fn format_points(self, pts: f64, strings: &Strings) -> String {
-        strings.format_decimal(self.points_to_unit(pts), self.max_fraction_digits())
+        strings.format_decimal(self.points_to_unit(pts), self.max_fraction_digits().into())
     }
 }
 
@@ -456,10 +424,7 @@ impl Viewer {
         };
         let dx = (last[0] - first[0]).abs() * user_unit;
         let dy = (last[1] - first[1]).abs() * user_unit;
-        if matches!(
-            normalize_crop_rotation(i32::from(page_box.rotation)),
-            90 | 270
-        ) {
+        if (page_box.rotation + self.rotation) % 180 == 90 {
             Some((dy, dx))
         } else {
             Some((dx, dy))
@@ -597,7 +562,7 @@ impl Viewer {
                 )
             })
             .when(area.is_none(), |el| {
-                el.child(
+                el.child(crate::ui::motion::overlay_in(
                     div()
                         .id("crop-hint")
                         .debug_selector(|| "crop-hint".into())
@@ -619,10 +584,10 @@ impl Viewer {
                         .child(
                             div()
                                 .id("cancel-crop")
+                                .cursor_default()
                                 .debug_selector(|| "cancel-crop".into())
                                 .role(Role::Button)
                                 .aria_label(SharedString::from(cancel.clone()))
-                                .cursor_pointer()
                                 .rounded(pad(tokens::CONTROL_RADIUS))
                                 .border_1()
                                 .border_color(theme.strong_border)
@@ -640,7 +605,8 @@ impl Viewer {
                                     viewer.dismiss(window, cx)
                                 })),
                         ),
-                )
+                    "crop-hint-in",
+                ))
             })
             .into_any_element()
     }
@@ -735,6 +701,30 @@ mod tests {
         for band in &bands {
             assert!(band.intersect(&inner).is_empty());
         }
+    }
+
+    #[gpui::test]
+    fn the_drag_readout_is_as_wide_as_the_drag_on_a_turned_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("crop-turned", cx);
+        for (page, turned) in [(0, 0), (0, 90), (90, 0), (90, 90), (180, 90)] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let doc = viewer.document.as_mut().unwrap();
+                    doc.pages[0].rotation = page;
+                    doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                    viewer.rotation = turned;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                let viewer = view.read(cx);
+                let origin = viewer.document.as_ref().unwrap().text.placement(1);
+                let origin = origin.unwrap().bounds.origin + point(px(16.), px(16.));
+                let area = Bounds::new(origin, size(px(80.), px(40.)));
+                let (width, height) = viewer.crop_selection_dimensions(1, area).unwrap();
+                assert!((width / height - 2.0).abs() < 0.01, "{page} {turned}");
+            });
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
