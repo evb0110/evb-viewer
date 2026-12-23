@@ -300,6 +300,13 @@ impl Settings {
             .count()
     }
 
+    /// A required pack is locally unavailable rather than downloadable.
+    pub fn has_unreadable_model(&self, state: &dyn Fn(&'static str) -> State) -> bool {
+        self.languages
+            .iter()
+            .any(|code| language_state(code, state) == State::Unreadable)
+    }
+
     /// The Languages row: two names, or the primary and how many more.
     pub fn summary(&self, strings: &Strings) -> String {
         let names: Vec<_> = self
@@ -437,6 +444,7 @@ pub fn items(
                             State::Installed => Display::Ready,
                             State::Downloading => Display::Downloading,
                             State::Missing => Display::Missing,
+                            State::Unreadable => Display::Error,
                         }
                     },
                 },

@@ -353,7 +353,7 @@ fn the_header_check_follows_validate_traineddata_file() {
     let path = dir.path().join("x.traineddata");
     let check = |bytes: &[u8]| {
         fs::write(&path, bytes).unwrap();
-        valid_traineddata(&path)
+        valid_traineddata(&path).expect("readable test fixture")
     };
     assert!(check(&traineddata(0)));
     assert!(!check(&[0; 2048]), "no components");
@@ -496,4 +496,50 @@ fn pinned_models_download_from_evb_ocr_models() {
     assert!(heard > 0);
     assert_eq!(store.state("heb"), State::Installed);
     assert_eq!(store.state("grc"), State::Installed);
+}
+
+#[cfg(unix)]
+#[test]
+fn ocr_p10_unreadable_cache_is_not_offered_as_a_download() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(2);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let cache = dir.path().join("models");
+    fs::create_dir(&cache).unwrap();
+    let store = models(&cache, &server.url, &body);
+    assert_eq!(store.state("eng"), State::Missing);
+    fs::write(store.path("eng"), body).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o0)).unwrap();
+    let actual = store.state("eng");
+    let inaccessible = fs::File::open(store.path("eng"))
+        .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+    if inaccessible {
+        assert_ne!(
+            actual,
+            State::Missing,
+            "a locally unreadable cache must not offer Download"
+        );
+    }
+    assert_eq!(store.state("eng"), State::Installed);
+    assert_eq!(server.gets.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn ocr_p10_review_directory_at_model_path_is_not_a_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = traineddata(2);
+    let server = serve(200, vec![Reply::Body(body.clone())]);
+    let store = models(dir.path(), &server.url, &body);
+    let path = store.path("eng");
+    assert_eq!(store.state("eng"), State::Missing);
+    fs::create_dir(&path).unwrap();
+    assert_eq!(store.state("eng"), State::Unreadable);
+    assert!(ensure(&store, "eng").0.is_err());
+    assert_eq!(server.gets.load(Ordering::SeqCst), 0);
+    fs::remove_dir(&path).unwrap();
+    assert!(ensure(&store, "eng").0.is_ok());
+    assert_eq!(store.state("eng"), State::Installed);
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
 }

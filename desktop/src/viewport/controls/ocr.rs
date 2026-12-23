@@ -495,7 +495,11 @@ impl Viewer {
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
                     && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
-                if states.is_some() && valid && !document.saving {
+                if states.is_some()
+                    && valid
+                    && !document.saving
+                    && !form.has_unreadable_model(&state)
+                {
                     targets.push(Act::Start);
                 }
             }
@@ -729,6 +733,24 @@ impl Viewer {
             return;
         };
         let custom = dialog.custom.read(cx).text().to_owned();
+        let unavailable = document
+            .read(cx)
+            .ocr
+            .settings
+            .has_unreadable_model(&|code| {
+                dialog
+                    .states
+                    .shown()
+                    .and_then(|states| states.get(code).copied())
+                    .unwrap_or(State::Missing)
+            });
+        if unavailable {
+            if let Some(dialog) = self.ocr_dialog_mut() {
+                dialog.refusal = Some("errors.ocr.errorCode.modelDownloadFailed");
+            }
+            cx.notify();
+            return;
+        }
         let total = self.pages().len() as u32;
         let current = self.page as u32;
         let shown = self.shown_generation();
@@ -1567,8 +1589,12 @@ impl Viewer {
                     t("common.cancel"),
                 ));
                 footer_buttons.push(
-                    FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key))
-                        .enabled(states.is_some() && valid && !document.saving),
+                    FooterAction::new(Act::Start, ButtonKind::Primary, t(start_key)).enabled(
+                        states.is_some()
+                            && valid
+                            && !document.saving
+                            && !form.has_unreadable_model(&state),
+                    ),
                 );
             }
             (_, Page::Languages) => {
@@ -2517,6 +2543,56 @@ mod tests {
             frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
             "expected OCR language picker rows present on first and last frame: {frames:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_review_unreadable_required_pack_disables_start_not_unrelated_packs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-review-start-unavailable", cx);
+        open(&view, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let required = viewer
+                    .ocr_document()
+                    .unwrap()
+                    .read(cx)
+                    .ocr
+                    .settings
+                    .languages[0];
+                assert_ne!(required, "syr");
+                let key = *viewer.ocr_dialog().unwrap().states.shown_key().unwrap();
+                let mut rows = viewer.ocr_dialog().unwrap().states.shown().unwrap().clone();
+                rows.insert("syr", State::Unreadable);
+                rows.insert("ita_old", State::Unreadable);
+                viewer
+                    .ocr_dialog_mut()
+                    .unwrap()
+                    .states
+                    .set_ready(key, rows.clone());
+                assert!(
+                    viewer.ocr_targets(cx).contains(&Act::Start),
+                    "unselected unreadable pack affected this job"
+                );
+                rows.insert(required, State::Unreadable);
+                viewer.ocr_dialog_mut().unwrap().states.set_ready(key, rows);
+                assert!(
+                    !viewer.ocr_targets(cx).contains(&Act::Start),
+                    "Start must not offer an OCR job whose required model is unavailable"
+                );
+                viewer.start_ocr(window, cx);
+                assert_eq!(
+                    viewer.ocr_dialog().unwrap().refusal,
+                    Some("errors.ocr.errorCode.modelDownloadFailed")
+                );
+                assert_eq!(
+                    viewer.ocr_document().unwrap().read(cx).ocr.status,
+                    Status::Idle
+                );
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 }
