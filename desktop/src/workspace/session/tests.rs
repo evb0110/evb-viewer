@@ -7660,3 +7660,250 @@ fn ordinary_quit_holds_on_failed_checkpoint_and_allows_explicit_quit_preserving_
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui::test]
+fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_enters_recent(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::store::directory::{Change, Init, Mutation, MutationResult, Name};
+    use crate::store::drill::{Forced, testing as hooks};
+    use crate::workspace::document::FailedSave;
+
+    cx.executor().allow_parking();
+    const ORIG: &[u8] = b"%PDF-1.7\n% original\n%%EOF\n";
+    const EDIT: &[u8] = b"\n% first edit\n%%EOF\n";
+    const EDIT2: &[u8] = b"\n% second edit\n%%EOF\n";
+
+    let root = std::fs::canonicalize(crate::store::testing::scratch("save-as-unadopted")).unwrap();
+    let store = Store::open(&root.join("document-store")).unwrap();
+    let make_doc = |name: &str, dir_id: &str, cx: &mut gpui::TestAppContext| {
+        let source = root.join(name);
+        std::fs::write(&source, ORIG).unwrap();
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File(name),
+            Some(dir_id.into()),
+            Init::Destination(&source),
+        )
+        .unwrap();
+        assert!(matches!(
+            dir.mutate(None, Mutation::new(Change::Append(EDIT)))
+                .unwrap(),
+            MutationResult::Committed(_)
+        ));
+        drop(dir);
+        let dir = DocumentDirectory::open(&store, dir_id).unwrap();
+        let (edits, _) = PilotEdit::recover(source.clone(), &store, dir, "tab", |_| None).unwrap();
+        let doc =
+            cx.update(|cx| document::recovered(source.clone(), edits, Default::default(), cx));
+        (source, doc)
+    };
+
+    cx.update(|cx| {
+        let _ = test_session(cx);
+        cx.global_mut::<Session>().profile = Some(root.join("profile"));
+    });
+
+    // 1. Final manifest refusal after B appears on disk: B is written, message says the tab still
+    // uses the original, Recent does not record B, and a follow-up Save still targets A.
+    let (source_a, doc_a) = make_doc("source-a.pdf", "doc-a", cx);
+    let copy_b = root.join("copy-b.pdf");
+    let watch_b = copy_b.clone();
+    hooks::on("commit", move || {
+        if watch_b.exists() {
+            Err(std::io::Error::other(Forced))
+        } else {
+            Ok(())
+        }
+    });
+    let ticket = cx
+        .update(|cx| {
+            doc_a.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: copy_b.clone(),
+                        fact: None,
+                    },
+                    "",
+                    std::sync::Arc::from([]),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+        .unwrap();
+    let done = ticket.run();
+    hooks::clear();
+    let message = cx
+        .update(|cx| doc_a.update(cx, |doc, cx| doc.finish_save(done, cx)))
+        .expect("published Save As copy must settle as success with unadopted notice");
+    assert!(
+        message.contains("still uses the original"),
+        "expected unadopted message, got: {message}"
+    );
+    assert_eq!(std::fs::read(&copy_b).unwrap(), [ORIG, EDIT].concat());
+    assert_eq!(cx.read(|cx| doc_a.read(cx).destination()), source_a);
+    // Let the Recent worker drain any queued opens.
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        !cx.read(recent_files).iter().any(|(_, p)| p == &copy_b),
+        "unadopted Save As target must not enter Recent as opened"
+    );
+    // Next ordinary Save on the live directory (without cold recovery) still targets A and leaves B untouched.
+    {
+        let source_live = root.join("source-live.pdf");
+        let copy_live_b = root.join("copy-live-b.pdf");
+        std::fs::write(&source_live, ORIG).unwrap();
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("source-live.pdf"),
+            Some("doc-live".into()),
+            Init::Destination(&source_live),
+        )
+        .unwrap();
+        assert!(matches!(
+            dir.mutate(None, Mutation::new(Change::Append(EDIT)))
+                .unwrap(),
+            MutationResult::Committed(_)
+        ));
+        let expected = dir.state().current.map(|r| r.id);
+        let watch_live_b = copy_live_b.clone();
+        hooks::on("commit", move || {
+            if watch_live_b.exists() {
+                Err(std::io::Error::other(Forced))
+            } else {
+                Ok(())
+            }
+        });
+        let saved = dir.save(crate::store::directory::SaveOptions {
+            expected,
+            save_as: Some(&copy_live_b),
+            ..Default::default()
+        });
+        hooks::clear();
+        assert!(saved.is_err());
+        assert_eq!(
+            dir.state().destination.as_deref(),
+            Some(source_live.to_string_lossy().as_ref()),
+            "live manifest must still target original A after unadopted Save As"
+        );
+        let expected = dir.state().current.map(|r| r.id);
+        assert!(matches!(
+            dir.mutate(expected, Mutation::new(Change::Append(EDIT2)))
+                .unwrap(),
+            MutationResult::Committed(_)
+        ));
+        let expected = dir.state().current.map(|r| r.id);
+        assert!(matches!(
+            dir.save(crate::store::directory::SaveOptions {
+                expected,
+                ..Default::default()
+            })
+            .unwrap(),
+            crate::store::directory::SaveResult::Saved { .. }
+        ));
+        assert_eq!(
+            std::fs::read(&source_live).unwrap(),
+            [ORIG, EDIT, EDIT2].concat(),
+            "next ordinary Save after unadopted Save As must write to original A"
+        );
+        assert_eq!(
+            std::fs::read(&copy_live_b).unwrap(),
+            [ORIG, EDIT].concat(),
+            "previously published copy B must remain unchanged"
+        );
+    }
+
+    // 2. Post-commit warning after B2's manifest landed: B2 IS adopted and enters Recent.
+    let (_source_c, doc_c) = make_doc("source-c.pdf", "doc-c", cx);
+    let copy_b2 = root.join("copy-b2.pdf");
+    let watch_b2 = copy_b2.clone();
+    hooks::on("s6-before-release", move || {
+        if watch_b2.exists() {
+            Err(std::io::Error::other(Forced))
+        } else {
+            Ok(())
+        }
+    });
+    let ticket2 = cx
+        .update(|cx| {
+            doc_c.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: copy_b2.clone(),
+                        fact: None,
+                    },
+                    "",
+                    std::sync::Arc::from([]),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+        .unwrap();
+    let done2 = ticket2.run();
+    hooks::clear();
+    let message2 = cx
+        .update(|cx| doc_c.update(cx, |doc, cx| doc.finish_save(done2, cx)))
+        .expect("landed Save As with post-commit warning must succeed");
+    assert!(
+        message2.contains("Recording the save failed"),
+        "landed warning must keep Unacknowledged wording, got: {message2}"
+    );
+    assert_eq!(std::fs::read(&copy_b2).unwrap(), [ORIG, EDIT].concat());
+    assert_eq!(cx.read(|cx| doc_c.read(cx).destination()), copy_b2);
+    for _ in 0..30 {
+        cx.run_until_parked();
+        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        cx.read(recent_files).iter().any(|(_, p)| p == &copy_b2),
+        "adopted Save As with post-commit warning must still enter Recent"
+    );
+
+    // 3. Positive control: ordinary successful Save As adopts B3 and enters Recent.
+    let (_source_d, doc_d) = make_doc("source-d.pdf", "doc-d", cx);
+    let copy_b3 = root.join("copy-b3.pdf");
+    let ticket3 = cx
+        .update(|cx| {
+            doc_d.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: copy_b3.clone(),
+                        fact: None,
+                    },
+                    "",
+                    std::sync::Arc::from([]),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+        .unwrap();
+    let done3 = ticket3.run();
+    let message3 = cx
+        .update(|cx| doc_d.update(cx, |doc, cx| doc.finish_save(done3, cx)))
+        .expect("ordinary Save As must succeed");
+    assert_eq!(message3, "Saved");
+    assert_eq!(std::fs::read(&copy_b3).unwrap(), [ORIG, EDIT].concat());
+    assert_eq!(cx.read(|cx| doc_d.read(cx).destination()), copy_b3);
+    for _ in 0..30 {
+        cx.run_until_parked();
+        if cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        cx.read(recent_files).iter().any(|(_, p)| p == &copy_b3),
+        "ordinary successful Save As must enter Recent"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -693,9 +693,9 @@ impl SharedDocument {
         let changed_bytes = result.is_ok() || (working.is_some() && !same_working);
         self.working = working.map(std::sync::Arc::new);
         self.requires_save_as = edits.needs_save_as();
-        if result.is_ok() {
+        if let Ok(saved) = &result {
             self.grant = None;
-            if save_as {
+            if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 session::opened_file(&self.destination, cx);
             }
         }
@@ -725,6 +725,10 @@ impl SharedDocument {
             ),
             crate::pilot_edit::Saved::Unacknowledged => {
                 "Saved. Recording the save failed; it is checked again on the next start."
+                    .to_owned()
+            }
+            crate::pilot_edit::Saved::Unadopted => {
+                "Saved the copy, but could not switch this tab to it; this tab still uses the original file."
                     .to_owned()
             }
         })
