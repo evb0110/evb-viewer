@@ -359,12 +359,22 @@ impl Viewer {
             return None;
         }
         if let Some((active, done, total)) = &self.export.running {
-            let label = strings.text(match active {
+            let (done, total, phase) = if matches!(active, Running::Engine(_, output::Format::MultipageTiff)) {
+                let pages = total / 2;
+                if *done > pages {
+                    (*done - pages, pages, Some("export.combiningTiff"))
+                } else {
+                    (*done, pages, Some("export.renderingTiff"))
+                }
+            } else {
+                (*done, *total, None)
+            };
+            let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
-            });
+            }));
             let line = if matches!(active, Running::SystemPrint(_)) {
                 label.to_owned()
             } else {
@@ -948,7 +958,8 @@ impl Viewer {
             .readers
             .clone();
         let owner = source.owner;
-        self.export.running = Some((Running::Engine(stop.clone(), format), 0, count));
+        let progress_total = if format == output::Format::MultipageTiff { count * 2 } else { count };
+        self.export.running = Some((Running::Engine(stop.clone(), format), 0, progress_total));
         self.record(
             serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
         );
@@ -1246,6 +1257,22 @@ mod tests {
     use crate::ui::ToastTone;
     use crate::viewport::tab::tests::editable_tab;
     use std::{fs, time::Duration};
+
+    #[gpui::test]
+    fn multipage_tiff_shows_the_page_count_and_the_current_phase(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let title = |viewer: &mut Viewer, done, cx: &mut Context<Viewer>| {
+                viewer.export.running = Some((Running::Engine(Stop::default(), output::Format::MultipageTiff), done, 52));
+                viewer.export_toast("t", &cx.entity(), cx).unwrap().title.to_string()
+            };
+            let rendering = title(viewer, 3, cx);
+            let combining = title(viewer, 29, cx);
+            assert!(rendering.contains("3/26"), "{rendering}");
+            assert!(combining.contains("3/26"), "{combining}");
+            assert_ne!(rendering, combining);
+            assert!(title(viewer, 52, cx).contains("26/26"));
+        });
+    }
 
     #[gpui::test]
     fn only_a_print_job_still_drawing_sheets_offers_cancel(cx: &mut gpui::TestAppContext) {

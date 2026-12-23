@@ -2635,6 +2635,8 @@ export default {
         summaryRangeHint: 'Voer PDF-paginanummers of bereiken in, gescheiden door komma’s.',
         statusImages: 'Afbeeldingen exporteren...',
         statusTiff: 'TIFF exporteren...',
+        renderingTiff: 'TIFF-pagina’s renderen…',
+        combiningTiff: 'TIFF-pagina’s samenvoegen…',
         statusDocx: 'DOCX exporteren...',
         savingBeforeExport: 'Opslaan vóór export…',
         canceling: 'Annuleren…',

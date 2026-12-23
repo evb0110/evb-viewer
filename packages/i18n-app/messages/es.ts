@@ -2625,6 +2625,8 @@ export default {
         summaryRangeHint: 'Introduzca números de página del PDF o rangos separados por comas.',
         statusImages: 'Exportando imágenes...',
         statusTiff: 'Exportando TIFF...',
+        renderingTiff: 'Renderizando páginas TIFF…',
+        combiningTiff: 'Combinando páginas TIFF…',
         statusDocx: 'Exportando DOCX...',
         savingBeforeExport: 'Guardando antes de exportar…',
         canceling: 'Cancelando…',

@@ -2666,6 +2666,8 @@ export default {
         summaryRangeHint: 'PDF-Seitenzahlen oder Bereiche durch Kommas trennen.',
         statusImages: 'Bilder werden exportiert...',
         statusTiff: 'TIFF wird exportiert...',
+        renderingTiff: 'TIFF-Seiten rendern…',
+        combiningTiff: 'TIFF-Seiten zusammenführen…',
         statusDocx: 'DOCX wird exportiert...',
         savingBeforeExport: 'Vor dem Export wird gespeichert…',
         canceling: 'Wird abgebrochen…',

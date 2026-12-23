@@ -2591,6 +2591,8 @@ export default {
         summaryRangeHint: 'Enter PDF page numbers or ranges, separated by commas.',
         statusImages: 'Exporting images...',
         statusTiff: 'Exporting TIFF...',
+        renderingTiff: 'Rendering TIFF pages…',
+        combiningTiff: 'Combining TIFF pages…',
         statusDocx: 'Exporting DOCX...',
         savingBeforeExport: 'Saving before export…',
         canceling: 'Canceling…',

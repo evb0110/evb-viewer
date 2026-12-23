@@ -2653,6 +2653,8 @@ export default {
         summaryRangeHint: 'Séparez les numéros de page ou les plages du PDF par des virgules.',
         statusImages: 'Export des images...',
         statusTiff: 'Export du TIFF...',
+        renderingTiff: 'Rendu des pages TIFF…',
+        combiningTiff: 'Assemblage des pages TIFF…',
         statusDocx: 'Export du DOCX...',
         savingBeforeExport: 'Enregistrement avant l’export…',
         canceling: 'Annulation…',

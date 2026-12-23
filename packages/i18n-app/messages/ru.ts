@@ -2687,6 +2687,8 @@ export default {
         summaryRangeHint: 'Введите номера страниц PDF или диапазоны через запятую.',
         statusImages: 'Идет экспорт изображений...',
         statusTiff: 'Идет экспорт TIFF...',
+        renderingTiff: 'Отрисовка страниц TIFF…',
+        combiningTiff: 'Объединение страниц TIFF…',
         statusDocx: 'Идет экспорт DOCX...',
         savingBeforeExport: 'Сохранение перед экспортом…',
         canceling: 'Отмена…',

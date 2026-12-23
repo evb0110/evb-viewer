@@ -2641,6 +2641,8 @@ export default {
         summaryRangeHint: 'Introduza números de página do PDF ou intervalos separados por vírgulas.',
         statusImages: 'A exportar imagens...',
         statusTiff: 'A exportar TIFF...',
+        renderingTiff: 'A renderizar páginas TIFF…',
+        combiningTiff: 'A combinar páginas TIFF…',
         statusDocx: 'A exportar DOCX...',
         savingBeforeExport: 'A guardar antes de exportar…',
         canceling: 'A cancelar…',

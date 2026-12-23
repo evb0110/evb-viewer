@@ -2630,6 +2630,8 @@ export default {
         summaryRangeHint: 'Inserisci numeri di pagina del PDF o intervalli separati da virgole.',
         statusImages: 'Esportazione immagini...',
         statusTiff: 'Esportazione TIFF...',
+        renderingTiff: 'Rendering delle pagine TIFF…',
+        combiningTiff: 'Unione delle pagine TIFF…',
         statusDocx: 'Esportazione DOCX...',
         savingBeforeExport: 'Salvataggio prima dell’esportazione…',
         canceling: 'Annullamento…',
