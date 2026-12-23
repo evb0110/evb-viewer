@@ -115,6 +115,7 @@ pub struct Assistant {
     /// Windows that show the External MCP setup guide.
     pub(crate) guides: HashMap<u64, super::panel::OpenGuide>,
     pub guide: Guide,
+    pub(crate) checking_delay: crate::ui::motion::DelayedLoading,
     shell: Arc<ShellEnvironment>,
 }
 
@@ -314,6 +315,7 @@ pub fn install_with(
         pending: None,
         guides: Default::default(),
         guide: Guide::default(),
+        checking_delay: crate::ui::motion::DelayedLoading::default(),
         shell: Arc::new(ShellEnvironment::new(env)),
     });
     apply(cx);
@@ -1051,6 +1053,7 @@ pub fn probe(instance: &Instance, cx: &mut App) {
     assistant.probes.insert(instance.id.clone(), run);
     let shell = assistant.shell.clone();
     let jobs = assistant.jobs.clone();
+    sync_checking_delay(cx);
     let instance = instance.clone();
     let strings = cx.global::<Settings>().active.strings.clone();
     std::thread::spawn(move || {
@@ -1202,6 +1205,36 @@ fn schedule_usage(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Synchronizes the shared 300 ms loading delay across assistant catalog probes
+/// and MCP setup checks so fast local checks never flash a spinner.
+pub(crate) fn sync_checking_delay(cx: &mut App) {
+    if !cx.has_global::<Assistant>() {
+        return;
+    }
+    let (active, needs_sync) = {
+        let assistant = cx.global::<Assistant>();
+        let active = assistant
+            .catalogs
+            .values()
+            .any(|c| matches!(c, Catalog::Checking))
+            || assistant.guide.busy
+            || (assistant.guide.codex.is_some() && assistant.guide.registration.is_none());
+        (active, assistant.checking_delay.needs_sync(active))
+    };
+    if !needs_sync {
+        return;
+    }
+    let mut delay = std::mem::take(&mut cx.global_mut::<Assistant>().checking_delay);
+    delay.active_windows(active, cx);
+    cx.global_mut::<Assistant>().checking_delay = delay;
+}
+
+/// True only once an assistant/MCP check has lasted at least `LOADING_REVEAL_DELAY` (300 ms).
+pub(crate) fn checking_indicator_shown(cx: &App) -> bool {
+    cx.try_global::<Assistant>()
+        .is_some_and(|assistant| assistant.checking_delay.is_shown())
 }
 
 #[cfg(test)]

@@ -426,6 +426,8 @@ pub fn any_open(cx: &App) -> bool {
 enum OpenContent<T: 'static> {
     Popup {
         popup: Entity<PopupMenu>,
+        focus: FocusHandle,
+        submenus: Vec<FocusHandle>,
         pending_select_first: std::rc::Rc<std::cell::Cell<bool>>,
         _dismiss: Subscription,
     },
@@ -1148,6 +1150,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         let owner = self.owner.clone();
         let max_height = menu_max_height(window);
         let popup = PopupMenu::build(window, cx, move |sub, window, cx| {
+            let mut submenus = Vec::new();
             fill(
                 sub.accessibility_label(label)
                     .min_w(px(tokens::MENU_MIN_WIDTH))
@@ -1157,6 +1160,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                 &owner,
                 "rich-sub",
                 max_height,
+                &mut submenus,
                 window,
                 cx,
             )
@@ -2065,6 +2069,7 @@ impl<T: Clone + 'static> Menu<T> {
         }
 
         let max_height = menu_max_height(window);
+        let mut submenus = Vec::new();
         let popup = PopupMenu::build(window, cx, |menu, window, cx| {
             let menu = menu
                 .accessibility_label(label)
@@ -2074,32 +2079,36 @@ impl<T: Clone + 'static> Menu<T> {
                 .when_some(previous.clone(), |menu, previous| {
                     menu.action_context(previous)
                 });
-            fill(menu, entries, &this, "root", max_height, window, cx)
+            fill(
+                menu,
+                entries,
+                &this,
+                "root",
+                max_height,
+                &mut submenus,
+                window,
+                cx,
+            )
         });
         let dismiss = cx.subscribe_in(
             &popup,
             window,
             |menu, popup, _: &DismissEvent, window, cx| {
                 if menu.open.as_ref().is_some_and(
-                |open| matches!(&open.content, OpenContent::Popup { popup: p, .. } if p == popup),
-            ) {
-                let open = menu.open.take().unwrap();
-                menu.values.clear();
-                if popup.focus_handle(cx).contains_focused(window, cx)
-                    && let Some(previous) = &open.previous
-                {
-                    window.focus(previous, cx);
+                    |open| matches!(&open.content, OpenContent::Popup { popup: p, .. } if p == popup),
+                ) {
+                    menu.close(window, cx);
                 }
-                cx.emit(MenuClosed);
-                cx.notify();
-            }
             },
         );
-        popup.focus_handle(cx).focus(window, cx);
+        let focus = popup.focus_handle(cx);
+        focus.focus(window, cx);
         self.open = Some(Open {
             _shown: Shown::menu(window, cx),
             content: OpenContent::Popup {
                 popup,
+                focus,
+                submenus,
                 pending_select_first: std::rc::Rc::new(std::cell::Cell::new(false)),
                 _dismiss: dismiss,
             },
@@ -2148,18 +2157,24 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         };
         self.values.clear();
-        let was_focused = match &open.content {
-            OpenContent::Popup { popup, .. } => popup.focus_handle(cx).contains_focused(window, cx),
-            OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
-            OpenContent::Rich { panel, focus } => {
-                focus.contains_focused(window, cx)
-                    || panel
-                        .read(cx)
-                        .submenu
-                        .as_ref()
-                        .is_some_and(|sub| sub.popup.focus_handle(cx).contains_focused(window, cx))
-            }
-        };
+        let was_focused =
+            match &open.content {
+                OpenContent::Popup {
+                    focus, submenus, ..
+                } => {
+                    focus.contains_focused(window, cx)
+                        || submenus
+                            .iter()
+                            .any(|focus| focus.contains_focused(window, cx))
+                }
+                OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
+                OpenContent::Rich { panel, focus } => {
+                    focus.contains_focused(window, cx)
+                        || panel.read(cx).submenu.as_ref().is_some_and(|sub| {
+                            sub.popup.focus_handle(cx).contains_focused(window, cx)
+                        })
+                }
+            };
         if was_focused && let Some(previous) = &open.previous {
             window.focus(previous, cx);
         }
@@ -2294,12 +2309,14 @@ fn menu_max_height(window: &Window) -> gpui::Pixels {
     (window.viewport_size().height - edges * 2.).max(px(160.))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill<T: Clone + 'static>(
     mut menu: PopupMenu,
     entries: Vec<MenuEntry<T>>,
     owner: &gpui::WeakEntity<Menu<T>>,
     prefix: &str,
     max_height: gpui::Pixels,
+    submenus: &mut Vec<FocusHandle>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -2347,7 +2364,7 @@ fn fill<T: Clone + 'static>(
             } => {
                 let owner = owner.clone();
                 let sub_prefix = format!("{prefix}-{ix}");
-                let sub = PopupMenu::build(window, cx, move |sub, window, cx| {
+                let sub = PopupMenu::build(window, cx, |sub, window, cx| {
                     fill(
                         sub.min_w(px(crate::ui::tokens::MENU_MIN_WIDTH))
                             .max_h(max_height)
@@ -2356,10 +2373,12 @@ fn fill<T: Clone + 'static>(
                         &owner,
                         &sub_prefix,
                         max_height,
+                        submenus,
                         window,
                         cx,
                     )
                 });
+                submenus.push(sub.focus_handle(cx));
                 menu.item(
                     PopupMenuItem::submenu(label, sub)
                         .disabled(disabled)
@@ -2458,9 +2477,12 @@ fn row<T: Clone + 'static>(
     })
     .accessibility_label(name)
     .disabled(disabled)
-    .on_click(move |_, _, cx| {
+    .on_click(move |_, window, cx| {
         let value = value.clone();
-        let _ = owner.update(cx, |_, cx| cx.emit(MenuChosen(value)));
+        let _ = owner.update(cx, |menu, cx| {
+            cx.emit(MenuChosen(value));
+            menu.close(window, cx);
+        });
     })
 }
 

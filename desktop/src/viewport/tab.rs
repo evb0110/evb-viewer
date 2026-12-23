@@ -1321,6 +1321,11 @@ impl Viewer {
     }
 
     #[cfg(test)]
+    pub(super) fn begin_reopen_for_test(&mut self) {
+        self.tab.reopening = true;
+    }
+
+    #[cfg(test)]
     pub(super) fn finish_reopen_for_test(&mut self, generation: u64) {
         self.tab.reopening = false;
         self.tab.generation = generation;
@@ -1628,6 +1633,9 @@ impl Viewer {
             return;
         };
         self.wheel.fence();
+        if target.page != self.page {
+            self.hold_picture(false);
+        }
         self.page = target.page;
         let geometry = self.layout(self.viewport, self.scale_factor);
         let anchor = Anchor {
@@ -1833,6 +1841,7 @@ impl Viewer {
         }
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
+        let scale = active.scale();
         let strings = active.strings.clone();
         let opening_page = doc
             .edits
@@ -1930,15 +1939,15 @@ impl Viewer {
                             .flex_col()
                             .min_h_0()
                             .child(
-                                div()
-                                    .id("sidebar-number-pages-body")
-                                    .flex()
-                                    .flex_col()
-                                    .min_h_0()
-                                    .px_1()
-                                    .overflow_y_scroll()
+                                crate::ui::focus_ring_scroll_y("sidebar-number-pages-body", scale)
+                                    .debug_selector(|| "sidebar-number-pages-body".into())
+                                    .pt(crate::ui::focus_ring_bleed(scale))
                                     .track_scroll(&scroll)
-                                    .child(form),
+                                    .child(
+                                        div()
+                                            .debug_selector(|| "sidebar-number-pages-form".into())
+                                            .child(form),
+                                    ),
                             )
                             .child(scroll_hint(scroll.clone(), theme.muted)),
                     )
@@ -4453,7 +4462,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn sidebar_resize_drag_persists_only_on_release_and_clamps_w34_bounds(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("sidebar-resize", cx);
-        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
+        cx.simulate_resize(gpui::size(px(1600.0), px(700.0)));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
@@ -4490,7 +4499,7 @@ pub(super) mod tests {
             assert!(ui::Sash::live_size(sash_id.clone(), cx).is_none());
         });
 
-        // Oversized drag clamps to SIDEBAR_WIDTH_MAX (520).
+        // Oversized drag clamps to SIDEBAR_WIDTH_MAX.
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let center = cx
             .read(|cx| crate::ui::sash::painted_sash(sash_id, cx).unwrap())
@@ -4498,11 +4507,11 @@ pub(super) mod tests {
             .center();
         cx.simulate_mouse_down(center, MouseButton::Left, none);
         cx.simulate_mouse_move(
-            gpui::point(px(1200.0), center.y),
+            gpui::point(px(1500.0), center.y),
             Some(MouseButton::Left),
             none,
         );
-        cx.simulate_mouse_up(gpui::point(px(1200.0), center.y), MouseButton::Left, none);
+        cx.simulate_mouse_up(gpui::point(px(1500.0), center.y), MouseButton::Left, none);
         cx.read(|cx| {
             assert_eq!(
                 cx.global::<Settings>().active.sidebar_width,
@@ -4532,8 +4541,9 @@ pub(super) mod tests {
         use gpui::size;
 
         let (dir, view, cx) = editable_tab("docked-sidebar-min-page", cx);
+        let saved_wide = 520.0;
         cx.update(|window, cx| {
-            Settings::set_preference(PreferenceEdit::SidebarWidth(SIDEBAR_WIDTH_MAX), cx);
+            Settings::set_preference(PreferenceEdit::SidebarWidth(saved_wide), cx);
             view.update(cx, |viewer, cx| {
                 viewer.toggle_sidebar(window, cx);
             });
@@ -4549,10 +4559,7 @@ pub(super) mod tests {
                     && (page_w - (900.0 - 520.0 - f64::from(ui::Sash::GAP))).abs() <= 2.0,
                 "wide docked pane should keep full 520 px sidebar width, got page width {page_w}"
             );
-            assert_eq!(
-                cx.global::<Settings>().active.sidebar_width,
-                SIDEBAR_WIDTH_MAX
-            );
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, saved_wide);
         });
 
         // Narrower docked windows (600 px and 548 px threshold) clamp the rendered
@@ -4569,7 +4576,7 @@ pub(super) mod tests {
                 );
                 assert_eq!(
                     cx.global::<Settings>().active.sidebar_width,
-                    SIDEBAR_WIDTH_MAX,
+                    saved_wide,
                     "narrowing the window must not rewrite the saved sidebar width"
                 );
             });
@@ -4584,10 +4591,7 @@ pub(super) mod tests {
                 (page_w - (900.0 - 520.0 - f64::from(ui::Sash::GAP))).abs() <= 2.0,
                 "widening back to 900 px should restore saved 520 px sidebar, got page width {page_w}"
             );
-            assert_eq!(
-                cx.global::<Settings>().active.sidebar_width,
-                SIDEBAR_WIDTH_MAX
-            );
+            assert_eq!(cx.global::<Settings>().active.sidebar_width, saved_wide);
         });
 
         let _ = fs::remove_dir_all(&dir);

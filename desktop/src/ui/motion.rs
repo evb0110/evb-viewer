@@ -7,12 +7,111 @@
 
 use super::tokens::{DURATION_MENU, DURATION_OVERLAY, EASE_OUT};
 use gpui::{
-    Animation, AnimationElement, AnimationExt as _, App, Div, ElementId, Hsla,
+    Animation, AnimationElement, AnimationExt as _, App, Context, Div, ElementId, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SpringAnimation,
-    SpringAnimationElement, SpringConfig, Styled, Svg, TimedTransformation, Transformation, canvas,
-    div, fill, percentage, point, px, svg,
+    SpringAnimationElement, SpringConfig, Styled, Svg, Task, TimedTransformation, Transformation,
+    canvas, div, fill, percentage, point, px, svg,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// Shared reveal delay for loading indicators across the whole app. Fast
+/// operations finishing within 300 ms never flash a loading indicator.
+pub(crate) const LOADING_REVEAL_DELAY: Duration = Duration::from_millis(300);
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test whose readers send no tiles, so that a slow machine shows no indicator.
+    pub(crate) static NO_LOADING_INDICATORS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// One shared 300 ms reveal gate for any loading surface (entity or global).
+#[derive(Default)]
+pub(crate) struct DelayedLoading {
+    since: Option<Instant>,
+    _timer: Option<Task<()>>,
+}
+
+impl DelayedLoading {
+    /// Updates whether an entity's surface is loading and returns `true` once
+    /// it has been loading continuously for at least `LOADING_REVEAL_DELAY`.
+    pub(crate) fn active<T: 'static>(&mut self, loading: bool, cx: &mut Context<T>) -> bool {
+        if !loading {
+            self.clear();
+            return false;
+        }
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if self.is_shown() {
+            self._timer = None;
+            return true;
+        }
+        if self._timer.is_none() {
+            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
+            self._timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(remaining).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
+        false
+    }
+
+    /// Global-owner counterpart of [`Self::active`] that refreshes windows once
+    /// `LOADING_REVEAL_DELAY` elapses.
+    pub(crate) fn active_windows(&mut self, loading: bool, cx: &mut App) -> bool {
+        if !loading {
+            self.clear();
+            return false;
+        }
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if self.is_shown() {
+            self._timer = None;
+            return true;
+        }
+        if self._timer.is_none() {
+            let remaining = LOADING_REVEAL_DELAY.saturating_sub(since.elapsed());
+            self._timer = Some(cx.spawn(async move |cx| {
+                cx.background_executor().timer(remaining).await;
+                cx.update(|cx| cx.refresh_windows());
+            }));
+        }
+        false
+    }
+
+    /// Whether calling [`Self::active`] or [`Self::active_windows`] would mutate state,
+    /// allowing global owners to avoid spurious `global_mut` observer notifications during render.
+    pub(crate) fn needs_sync(&self, loading: bool) -> bool {
+        if !loading {
+            self.since.is_some() || self._timer.is_some()
+        } else if self.is_shown() {
+            self._timer.is_some()
+        } else {
+            self.since.is_none() || self._timer.is_none()
+        }
+    }
+
+    pub(crate) fn is_shown(&self) -> bool {
+        #[cfg(test)]
+        if NO_LOADING_INDICATORS.get() {
+            return false;
+        }
+        self.since
+            .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.since = None;
+        self._timer = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
+        self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
+        self._timer = None;
+    }
+}
 
 /// An icon of the set. The loading circle turns, as Stable's `app-spin`: GPUI moves it in the
 /// picture it already has, so no view renders again for it, and it keeps its angle whatever

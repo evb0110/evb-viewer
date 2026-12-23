@@ -72,6 +72,16 @@ pub fn bind(cx: &mut App) {
     ]);
 }
 
+/// How narrow and wide the panel can be in this window. The document keeps the same
+/// least width beside it as beside the sidebar.
+pub(crate) fn width_limits(window: &Window) -> std::ops::RangeInclusive<f32> {
+    let (min, max) = (ASSISTANT_WIDTH_MIN as f32, ASSISTANT_WIDTH_MAX as f32);
+    let room = f32::from(window.viewport_size().width)
+        - crate::viewport::SIDEBAR_MIN_DOCUMENT_WIDTH
+        - ui::Sash::GAP;
+    min..=room.clamp(min, max)
+}
+
 pub(crate) fn has_open_guide(window_id: u64, cx: &App) -> bool {
     cx.try_global::<Assistant>()
         .is_some_and(|assistant| assistant.guides.contains_key(&window_id))
@@ -461,7 +471,10 @@ fn mount_with_state(
 
     let persisted_width = cx.global::<Settings>().active.assistant_width as f32;
     let id = sash_id(window);
-    let panel_width = ui::Sash::live_size(id.clone(), cx).unwrap_or(persisted_width);
+    let limits = width_limits(window);
+    let panel_width = ui::Sash::live_size(id.clone(), cx)
+        .unwrap_or(persisted_width)
+        .min(*limits.end());
     composer::sync_composer_width(&field, panel_width, cx);
     let action_viewer = target.viewer.clone();
     let composer_el = composer::render_composer(
@@ -488,7 +501,7 @@ fn mount_with_state(
         ui::SashPanel::After,
         [ui::SashAdjacent::Scrollbar, ui::SashAdjacent::Panel],
         panel_width,
-        ASSISTANT_WIDTH_MIN as f32..=ASSISTANT_WIDTH_MAX as f32,
+        limits,
         ASSISTANT_WIDTH_DEFAULT as f32,
         move |next, change, _, cx| {
             if change == ui::SashChange::Finished {

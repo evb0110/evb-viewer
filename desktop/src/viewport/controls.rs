@@ -368,6 +368,14 @@ impl Controls {
         std::mem::take(&mut self.menu_stale)
     }
 
+    pub(super) fn dismiss_start_after_open(&mut self) {
+        if self.start_page_shown {
+            self.start_page_shown = false;
+            self.recent_search = None;
+            self.recent_scroll = gpui::ScrollHandle::new();
+        }
+    }
+
     /// The open menu's layer, above the view.
     pub(super) fn menu_layer(&self, cx: &App) -> Option<gpui::AnyElement> {
         ui::menu_layer(&self.menu.as_ref()?.0, cx)
@@ -522,8 +530,10 @@ impl Viewer {
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
-        self.controls.recent_search = None;
-        self.controls.recent_scroll = gpui::ScrollHandle::new();
+        if !self.controls.start_page_shown {
+            self.controls.recent_search = None;
+            self.controls.recent_scroll = gpui::ScrollHandle::new();
+        }
         self.defaults(cx);
         self.scroll = Default::default();
         self.rotation = 0;

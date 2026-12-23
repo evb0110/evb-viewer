@@ -77,10 +77,10 @@ const DRAG_START: f32 = 6.0;
 const DRAG_SOURCE_OPACITY: f32 = 0.35;
 /// Raster width quantization bucket (`DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET`, SB-T4).
 pub(super) const RASTER_WIDTH_BUCKET: u32 = 32;
-/// Maximum single-tile thumbnail raster width (covers `SIDEBAR_WIDTH_MAX` 520 px at 2x DPR).
-const MAX_THUMBNAIL_RASTER_PX: u32 = 1024;
+/// Maximum single-tile thumbnail raster width (covers wide sidebars up to `PANEL_WIDTH_MAX` at 2x DPR).
+pub(super) const MAX_THUMBNAIL_RASTER_PX: u32 = 2048;
 /// Maximum single-tile thumbnail raster height for tall aspect ratios.
-const MAX_THUMBNAIL_RASTER_HEIGHT_PX: u32 = 1536;
+pub(super) const MAX_THUMBNAIL_RASTER_HEIGHT_PX: u32 = 3072;
 /// Auto-follow timing constants (`documentThumbnailViewport.ts`, SB-T6).
 pub(super) const AUTO_FOLLOW_COOLDOWN: Duration = Duration::from_millis(700);
 pub(super) const PROGRAMMATIC_SCROLL_GUARD: Duration = Duration::from_millis(160);
@@ -222,6 +222,25 @@ pub(super) fn raster_width_bucket(css_width: f64, scale_factor: f64) -> u32 {
     let raw = (css_width * scale_factor).max(1.0);
     let bucket = f64::from(RASTER_WIDTH_BUCKET);
     ((raw / bucket).ceil() as u32).max(1) * RASTER_WIDTH_BUCKET
+}
+
+/// Shared stepped thumbnail raster width selection for resizable thumbnail rails:
+/// asks in 1.4× steps ahead of a widening sash and holds an adequate raster across small moves.
+pub(super) fn next_rail_raster_width(
+    held: Option<u32>,
+    live_bucket_w: u32,
+    max_w: u32,
+    resizing: bool,
+    widening: bool,
+) -> u32 {
+    match held {
+        Some(held) if resizing && (held < live_bucket_w || held == live_bucket_w && widening) => {
+            (live_bucket_w * 7 / 5 / RASTER_WIDTH_BUCKET * RASTER_WIDTH_BUCKET)
+                .clamp(live_bucket_w, max_w)
+        }
+        Some(held) if resizing || tiles::thumbnail_fits(held, live_bucket_w) => held,
+        _ => live_bucket_w,
+    }
 }
 
 /// Comfort padding inside the thumbnail viewport (`getDocumentThumbnailComfortPadding`, SB-T6).
@@ -857,17 +876,8 @@ impl Viewer {
         let widening = prev_layout_key
             .zip(self.rail.layout_key)
             .is_some_and(|(before, now)| before.preview_quarter_px < now.preview_quarter_px);
-        let request_bucket_w = match self.rail.raster_w {
-            // The moving edge asks in steps, each ahead of the shown width.
-            Some(held)
-                if resizing && (held < live_bucket_w || held == live_bucket_w && widening) =>
-            {
-                (live_bucket_w * 7 / 5 / RASTER_WIDTH_BUCKET * RASTER_WIDTH_BUCKET)
-                    .clamp(live_bucket_w, max_w)
-            }
-            Some(held) if resizing || tiles::thumbnail_fits(held, live_bucket_w) => held,
-            _ => live_bucket_w,
-        };
+        let request_bucket_w =
+            next_rail_raster_width(self.rail.raster_w, live_bucket_w, max_w, resizing, widening);
         let resized = self.rail.raster_w.replace(request_bucket_w) != Some(request_bucket_w);
         if resized || !resizing && prev_layout_key != self.rail.layout_key {
             self.rested = false;
@@ -1111,23 +1121,7 @@ impl Viewer {
         });
         let rows: HashMap<_, _> = rows.collect();
         let now = cx.background_executor().now();
-        let fading = self.rail.stretched.fade(now, |page, stretched| {
-            let Some((bounds, key, image, enlarged)) = rows.get(&page) else {
-                return false;
-            };
-            stretched.sharp |= !enlarged;
-            stretched.images[0].0 = *bounds;
-            stretched.sharp
-                && stretched.place.same_picture(key)
-                && !Arc::ptr_eq(&stretched.images[0].1, image)
-        });
-        for (page, (bounds, key, image, enlarged)) in rows {
-            if enlarged && self.rail.stretched.get_mut(page).is_none() {
-                let images = vec![(bounds, Arc::clone(image))];
-                self.rail.stretched.keep(page, key.clone(), images);
-            }
-        }
-        fading
+        self.rail.stretched.fade_thumbnails(rows, now)
     }
 
     fn schedule_rail_follow_settle(&mut self, cx: &mut Context<Self>) {

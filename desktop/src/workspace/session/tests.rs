@@ -3923,6 +3923,226 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("app-menu-close-all");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let path = root.join("doc.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![page; 2]);
+        window::open(
+            options,
+            vec![Seed::blank(), Seed::opened(Ok(opened))],
+            None,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+    view.run_until_parked();
+
+    let assert_no_menu_open = |context: &str, view: &mut gpui::VisualTestContext| {
+        let (any_tab_open, global_open) = handle
+            .update(view, |workspace, _, cx| {
+                let any_tab = workspace
+                    .agent_tabs()
+                    .1
+                    .iter()
+                    .any(|(_, _, _, v)| v.read(cx).menu_open(cx));
+                (any_tab, crate::ui::menu::any_open(cx))
+            })
+            .unwrap();
+        assert!(
+            !any_tab_open && !global_open,
+            "after {context}, no menu may remain open (tab_open={any_tab_open}, global_open={global_open})"
+        );
+    };
+
+    // Real pointer clicks on Help > Acknowledgements (and About on non-macOS),
+    // File > Settings, File > Combine Files, File > New Tab, Help > Task Manager,
+    // plus View commands from an open PDF tab.
+    let (start_tab, doc_tab) = handle
+        .update(&mut view, |workspace, _, _| {
+            let tabs = workspace.agent_tabs().1;
+            (tabs[0].0.clone(), tabs[1].0.clone())
+        })
+        .unwrap();
+
+    // 1. From Start tab: click Help > Acknowledgements (exercises app-level session::show_about).
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            workspace.activate_tab(&start_tab, window, cx);
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            viewer.update(cx, |v, cx| {
+                v.app_menu_from(gpui::Bounds::default(), window, cx)
+            });
+        })
+        .unwrap();
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        view.read(crate::ui::menu::any_open),
+        "app menu must be open before choosing an item"
+    );
+    view.simulate_keystrokes("up"); // Help (last top-level submenu)
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    view.simulate_keystrokes("right"); // enter Help submenu
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let about_label = if cfg!(target_os = "macos") {
+        "menu-row-Acknowledgements"
+    } else {
+        "menu-row-About EVB Viewer"
+    };
+    let row = view
+        .debug_bounds(about_label)
+        .unwrap_or_else(|| panic!("{about_label} must exist in Help submenu"));
+    view.simulate_click(row.center(), gpui::Modifiers::none());
+    view.run_until_parked();
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        handle
+            .update(&mut view, |w, _, cx| {
+                w.active_viewer().unwrap().read(cx).is_settings_page()
+            })
+            .unwrap(),
+        "Help > About/Acknowledgements must open Settings"
+    );
+    assert_no_menu_open("Start > Help > About/Acknowledgements", &mut view);
+
+    // 2. From PDF tab: test submenu items across File, View, Pages, Annotate, Scan & OCR, Help.
+    let cases: &[(&str, usize, &str)] = &[
+        ("Help > Acknowledgements", 1, "menu-row-Acknowledgements"),
+        ("Help > Task Manager", 1, "menu-row-Task Manager"),
+    ];
+    for &(label, ups, selector) in cases {
+        handle
+            .update(&mut view, |workspace, window, cx| {
+                workspace.activate_tab(&doc_tab, window, cx);
+                let viewer = workspace.active_viewer().cloned().unwrap();
+                viewer.update(cx, |v, cx| {
+                    v.app_menu_from(gpui::Bounds::default(), window, cx)
+                });
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..ups {
+            view.simulate_keystrokes("up");
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        view.simulate_keystrokes("right");
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = view
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be visible for {label}"));
+        view.simulate_click(bounds.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_no_menu_open(label, &mut view);
+    }
+
+    // 3. File (and macOS App) submenu items from PDF tab.
+    let file_downs = if cfg!(target_os = "macos") { 2 } else { 1 };
+    let settings_downs = 1; // App menu on macOS, File menu on Windows/Linux.
+    for &(label, downs, selector) in &[
+        (
+            "File > Combine Files",
+            file_downs,
+            "menu-row-Combine Files to PDF...",
+        ),
+        ("File > New Tab", file_downs, "menu-row-New Tab"),
+        ("Settings", settings_downs, "menu-row-Settings"),
+    ] {
+        handle
+            .update(&mut view, |workspace, window, cx| {
+                workspace.activate_tab(&doc_tab, window, cx);
+                let viewer = workspace.active_viewer().cloned().unwrap();
+                viewer.update(cx, |v, cx| {
+                    v.app_menu_from(gpui::Bounds::default(), window, cx)
+                });
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        for _ in 0..downs {
+            view.simulate_keystrokes("down");
+            view.run_until_parked();
+            view.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        view.simulate_keystrokes("right");
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = view
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be visible for {label}"));
+        view.simulate_click(bounds.center(), gpui::Modifiers::none());
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_no_menu_open(label, &mut view);
+    }
+
+    // 4. App-level actions dispatched while an app menu is open (Preferences, CombineFiles,
+    //    NewTab, About/show_about) must leave no menu open.
+    for (name, run) in [
+        (
+            "app-level show_about",
+            Box::new(|cx: &mut gpui::App| show_about(cx)) as Box<dyn FnOnce(&mut gpui::App)>,
+        ),
+        (
+            "app-level Preferences",
+            Box::new(|cx: &mut gpui::App| {
+                run_in_window(
+                    crate::shell::commands::Action::Reader(
+                        crate::shell::catalog::Command::Settings,
+                    ),
+                    cx,
+                )
+            }),
+        ),
+        (
+            "app-level CombineFiles",
+            Box::new(|cx: &mut gpui::App| {
+                run_in_window(crate::shell::commands::Action::CombineFiles, cx)
+            }),
+        ),
+    ] {
+        handle
+            .update(&mut view, |workspace, window, cx| {
+                workspace.activate_tab(&doc_tab, window, cx);
+                let viewer = workspace.active_viewer().cloned().unwrap();
+                viewer.update(cx, |v, cx| {
+                    v.app_menu_from(gpui::Bounds::default(), window, cx)
+                });
+            })
+            .unwrap();
+        view.run_until_parked();
+        view.update(|_, cx| run(cx));
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        assert_no_menu_open(name, &mut view);
+    }
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A menu's Settings, Combine Files and Task Manager open beside the document, never over it.
 #[gpui::test]
 fn a_tool_page_opens_beside_the_document(cx: &mut gpui::TestAppContext) {

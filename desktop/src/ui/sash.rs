@@ -899,7 +899,7 @@ mod tests {
                     (
                         id,
                         SIDEBAR_WIDTH_MIN as f32,
-                        SIDEBAR_WIDTH_MAX as f32,
+                        (SIDEBAR_WIDTH_MAX as f32).min(1400.0 - 320.0 - Sash::GAP),
                         SIDEBAR_WIDTH_DEFAULT as f32,
                         None,
                     )
@@ -965,7 +965,7 @@ mod tests {
                     (
                         id,
                         ASSISTANT_WIDTH_MIN as f32,
-                        ASSISTANT_WIDTH_MAX as f32,
+                        (ASSISTANT_WIDTH_MAX as f32).min(1400.0 - 320.0 - Sash::GAP),
                         ASSISTANT_WIDTH_DEFAULT as f32,
                         None,
                     )

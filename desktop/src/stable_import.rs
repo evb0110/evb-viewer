@@ -19,8 +19,9 @@ use crate::{
         settings::{
             ASSISTANT_WIDTH_DEFAULT, ASSISTANT_WIDTH_MAX, ASSISTANT_WIDTH_MIN, AnnotationStyles,
             DEFAULT_ANNOTATION_COLOR, PenPressure, PerformanceMode, SIDEBAR_WIDTH_DEFAULT,
-            SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, TabMemoryPolicy, ViewMode, ZOOMS,
-            clamp_panel_width, normalize_hex_color_opt, os_username,
+            SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, STROKE_WIDTH_MAX, STROKE_WIDTH_MIN,
+            TEXT_SIZE_MAX, TEXT_SIZE_MIN, TabMemoryPolicy, ViewMode, ZOOMS, clamp_panel_width,
+            normalize_hex_color_opt, os_username,
         },
     },
     store::{fsio, guard, installed, witness},
@@ -855,9 +856,19 @@ fn merge_annotation_styles(
         ("squigglyOpacity", defaults.squiggly_opacity, 0.0, 1.0),
         ("inkOpacity", defaults.ink_opacity, 0.0, 1.0),
         ("shapeOpacity", defaults.shape_opacity, 0.0, 1.0),
-        ("inkThickness", defaults.ink_thickness, 1.0, 24.0),
-        ("textSize", defaults.text_size, 8.0, 72.0),
-        ("shapeStrokeWidth", defaults.shape_stroke_width, 1.0, 10.0),
+        (
+            "inkThickness",
+            defaults.ink_thickness,
+            STROKE_WIDTH_MIN,
+            STROKE_WIDTH_MAX,
+        ),
+        ("textSize", defaults.text_size, TEXT_SIZE_MIN, TEXT_SIZE_MAX),
+        (
+            "shapeStrokeWidth",
+            defaults.shape_stroke_width,
+            STROKE_WIDTH_MIN,
+            STROKE_WIDTH_MAX,
+        ),
     ];
     for &(key, default_val, min, max) in numeric_keys {
         if existing.contains_key(key) {

@@ -17,7 +17,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const LIMIT: usize = 10;
+pub const LIMIT: usize = 50;
 /// Retain reading positions for up to 200 files while showing at most `LIMIT` in Recent Files.
 pub const RETAIN_LIMIT: usize = 200;
 const FILE: &str = "recentFiles.json";

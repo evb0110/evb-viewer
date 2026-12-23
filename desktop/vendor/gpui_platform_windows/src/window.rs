@@ -33,6 +33,11 @@ use crate::graphics::{GraphicsRenderer, GraphicsSession};
 use crate::*;
 use gpui::*;
 
+/// Sentinel stored in `KEYBDINPUT.dwExtraInfo` on the synthetic `VK_MENU` pair
+/// sent as a fallback when Windows refuses `SetForegroundWindow`, so the event
+/// loop drops it instead of turning window activation into a bare `Alt` tap.
+pub(crate) const SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO: usize = 0x4750_5549;
+
 pub(crate) struct WindowsWindow {
     inner: Rc<WindowsWindowInner>,
 }
@@ -841,6 +846,12 @@ impl PlatformWindow for WindowsWindow {
                 this.set_window_placement().log_err();
 
                 unsafe {
+                    // Already the foreground, non-minimized window: do not re-focus
+                    // or synthesize keyboard input.
+                    if GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() {
+                        return;
+                    }
+
                     // If the window is minimized, restore it.
                     if IsIconic(hwnd).as_bool() {
                         ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
@@ -848,6 +859,13 @@ impl PlatformWindow for WindowsWindow {
 
                     SetActiveWindow(hwnd).ok();
                     SetFocus(Some(hwnd)).ok();
+
+                    // Try foreground activation directly before falling back to
+                    // synthetic input, which is only needed when another process
+                    // holds the foreground lock.
+                    if SetForegroundWindow(hwnd).as_bool() {
+                        return;
+                    }
                 }
 
                 // premium ragebait by windows, this is needed because the window
@@ -862,6 +880,7 @@ impl PlatformWindow for WindowsWindow {
                             ki: KEYBDINPUT {
                                 wVk: VK_MENU,
                                 dwFlags: KEYBD_EVENT_FLAGS(0),
+                                dwExtraInfo: SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO,
                                 ..Default::default()
                             },
                         },
@@ -872,6 +891,7 @@ impl PlatformWindow for WindowsWindow {
                             ki: KEYBDINPUT {
                                 wVk: VK_MENU,
                                 dwFlags: KEYEVENTF_KEYUP,
+                                dwExtraInfo: SYNTHETIC_ACTIVATE_ALT_EXTRA_INFO,
                                 ..Default::default()
                             },
                         },

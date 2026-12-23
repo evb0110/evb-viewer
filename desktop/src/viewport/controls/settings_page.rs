@@ -587,6 +587,7 @@ impl Viewer {
         if self.combine_busy() {
             return;
         }
+        self.close_menu(window, cx);
         self.controls.dialog = None;
         self.controls.combine_page = None;
         self.controls.task_manager_page = None;
@@ -1073,6 +1074,7 @@ impl Viewer {
                     )
                 });
             let back_label = t("about.backToViewer");
+            let bleed = ui::focus_ring_bleed(scale);
             let main = div()
                 .id("settings-about-page")
                 .debug_selector(|| "settings-about-page".into())
@@ -1081,6 +1083,9 @@ impl Viewer {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .mx(-bleed)
+                .px(bleed)
+                .py(bleed)
                 .on_action(cx.listener(|viewer, _: &field::CancelSearch, _, cx| {
                     if let Some(page) = viewer.controls.settings_page.as_mut() {
                         page.about_open = false;
@@ -2193,19 +2198,9 @@ impl Viewer {
                     ),
             );
 
-        let ring_bleed = tokens::FOCUS_RING_WIDTH * scale + 1.0;
-        let mut bands = div()
-            .id("settings-grid")
+        let mut bands = ui::focus_ring_scroll_y("settings-grid", scale)
             .debug_selector(|| "settings-grid".into())
-            .flex()
-            .flex_col()
             .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .mx(px(-ring_bleed))
-            .px(px(ring_bleed))
-            .overflow_hidden()
-            .overflow_y_scroll()
             .track_scroll(&page.scroll);
 
         if sections.is_empty() {

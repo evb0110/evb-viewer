@@ -1630,10 +1630,13 @@ impl<I> Tiles<I> {
         rects_cover_box(&rotated_rects, [nx0, ny0, nx1, ny1])
     }
 
-    /// Largest-area complete whole-page prior raster group of the same
-    /// revision, rotation and appearance as `page`.
+    /// Best complete whole-page prior raster group for `page`, preferring
+    /// matching revision, rotation and appearance, and falling back to an older
+    /// whole-page base when a partial zoomed-in stand-in spans an edit, turn or
+    /// appearance switch so the page never shows a partial patch on white paper.
     fn whole_page_base_group<'a>(&'a self, page: &TileKey) -> Option<StandInGroup<'a>> {
-        let mut candidates: Vec<(StandInGroup<'a>, u64, u64)> = Vec::new();
+        type BaseRank = (bool, bool, bool, u64, u64);
+        let mut candidates: Vec<(StandInGroup<'a>, BaseRank)> = Vec::new();
         for (key, entry) in &self.entries {
             if entry.thumbnail
                 || !matches!(
@@ -1642,9 +1645,6 @@ impl<I> Tiles<I> {
                 )
                 || key.document != page.document
                 || key.page != page.page
-                || key.revision != page.revision
-                || key.rotation != page.rotation
-                || key.appearance != page.appearance
                 || key.same_raster(page)
             {
                 continue;
@@ -1657,17 +1657,24 @@ impl<I> Tiles<I> {
                 key.raster,
             );
             let area = u64::from(key.raster.0).saturating_mul(u64::from(key.raster.1));
-            if let Some(existing) = candidates.iter_mut().find(|(g, _, _)| *g == group) {
-                existing.2 = existing.2.max(entry.painted);
+            let rank: BaseRank = (
+                key.revision == page.revision,
+                key.rotation == page.rotation,
+                key.appearance == page.appearance,
+                area,
+                entry.painted,
+            );
+            if let Some(existing) = candidates.iter_mut().find(|(g, _)| *g == group) {
+                existing.1.4 = existing.1.4.max(entry.painted);
             } else {
-                candidates.push((group, area, entry.painted));
+                candidates.push((group, rank));
             }
         }
         candidates
             .into_iter()
-            .filter(|(group, _, _)| self.group_covers_whole_page(page.document, page.page, *group))
-            .max_by_key(|(_, area, painted)| (*area, *painted))
-            .map(|(group, _, _)| group)
+            .filter(|(group, _)| self.group_covers_whole_page(page.document, page.page, *group))
+            .max_by_key(|(_, rank)| *rank)
+            .map(|(group, _)| group)
     }
 
     /// Selects the single winning prior raster group for `page` (highest paint

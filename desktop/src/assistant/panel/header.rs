@@ -287,6 +287,9 @@ pub(super) fn render_provider_banner(
     let refresh_owner = owner.clone();
     match kind {
         BannerKind::Checking { label } => {
+            if !runtime::checking_indicator_shown(cx) {
+                return None;
+            }
             let checking_text = text(cx, "assistant.checkingInstance").replace("{label}", &label);
             Some(
                 div()

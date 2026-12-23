@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// `SCAN_CLEANUP_MARGIN_MAX_MM`.
-pub const MARGIN_MAX_MM: f64 = 25.0;
+/// Maximum scan-cleanup margin in millimetres (`native/scan-job` converts mm directly).
+pub const MARGIN_MAX_MM: f64 = 100.0;
 /// `SCAN_CLEANUP_MANUAL_SKEW_MIN_DEGREES` / `MAX_DEGREES`.
 pub const MANUAL_SKEW_MIN_DEGREES: f64 = -15.0;
 pub const MANUAL_SKEW_MAX_DEGREES: f64 = 15.0;

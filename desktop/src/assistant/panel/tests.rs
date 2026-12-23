@@ -515,7 +515,7 @@ fn composer_width_tracks_saved_and_resized_panel_width(cx: &mut gpui::TestAppCon
                 .field
                 .read(cx)
                 .layout_width(),
-            composer_field_width(ASSISTANT_WIDTH_MAX as f32)
+            composer_field_width(*width_limits(window).end())
         );
 
         Settings::set_preference(PreferenceEdit::AssistantWidth(400.0), cx);
@@ -1287,10 +1287,14 @@ fn provider_banner_dismisses_until_status_changes(cx: &mut gpui::TestAppContext)
         ensure(&owner, cx);
         let theme = Theme::new(false);
 
-        // Checking state renders compact status strip.
+        // Checking state stays hidden before 300 ms, then renders compact status strip.
         cx.global_mut::<Assistant>()
             .catalogs
             .insert("codex".into(), Catalog::Checking);
+        assert!(render_provider_banner(&owner, None, theme, cx).is_none());
+        cx.global_mut::<Assistant>()
+            .checking_delay
+            .force_elapsed_for_test(crate::ui::motion::LOADING_REVEAL_DELAY);
         assert!(render_provider_banner(&owner, None, theme, cx).is_some());
 
         // Failed state renders alert card until dismissed for that exact status key.

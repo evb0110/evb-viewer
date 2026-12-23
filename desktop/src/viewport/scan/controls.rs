@@ -5285,7 +5285,7 @@ mod tests {
                     image::Rgba([255, 255, 255, 255]),
                 ));
                 let img = Arc::new(gpui::RenderImage::new(vec![frame]));
-                v.scan.shown = Some(Arc::new(Rendered {
+                v.scan.set_shown_rendered(Arc::new(Rendered {
                     key: Key {
                         page: 2,
                         settings: String::new(),

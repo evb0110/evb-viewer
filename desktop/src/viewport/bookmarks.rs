@@ -2378,12 +2378,22 @@ impl Viewer {
             .filter(|d| d.active)
             .and_then(|d| d.target.clone());
 
+        let (doc_id, generation) = (
+            self.document.as_ref().map_or(0, |d| d.id),
+            self.shown_generation(),
+        );
         let Some((shown, active_paths, is_djvu)) = synced else {
             let unavailable = matches!(
                 self.outline_source(),
                 OutlineSource::Pdf { ready: true, .. } | OutlineSource::Djvu { items: None, .. }
             );
-            let show_loading = self.bookmarks_loading.active(!unavailable, cx);
+            if unavailable {
+                self.bookmarks_load
+                    .set_ready((doc_id, generation, false), ());
+            } else {
+                self.bookmarks_load.begin((doc_id, generation, true), cx);
+            }
+            let show_loading = self.bookmarks_load.waiting_shown();
             let message = if unavailable {
                 Some("bookmarks.unavailable")
             } else if show_loading {
@@ -2399,7 +2409,8 @@ impl Viewer {
                 .children(message.map(|key| strings.text(key).to_owned()))
                 .into_any_element();
         };
-        self.bookmarks_loading.active(false, cx);
+        self.bookmarks_load
+            .set_ready((doc_id, generation, false), ());
 
         let editable = !is_djvu && self.editable();
         let icon_button =
@@ -2469,6 +2480,7 @@ impl Viewer {
             );
         let mut controls = div()
             .id("bookmark-controls")
+            .debug_selector(|| "bookmark-controls".into())
             .role(Role::Toolbar)
             .aria_label(strings.text("bookmarks.controls").to_owned())
             .w_full()
@@ -4297,5 +4309,52 @@ mod tests {
         let inside = target(&[0, 0], DropPosition::After);
         assert!(edit::move_many(&mut items, &paths(&[&[0], &[2]]), &inside).is_none());
         assert_eq!(items, five());
+    }
+
+    #[gpui::test]
+    fn bookmarks_panel_controls_stay_stable_across_every_frame_on_page_turn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("bookmarks-every-frame", cx);
+        cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![
+                            json!({"title": "Chapter 1", "pageIndex": 0, "items": []}),
+                            json!({"title": "Chapter 2", "pageIndex": 1, "items": []}),
+                        ]),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let selectors = ["bookmark-controls"];
+        let frames = crate::ui::kept::assert_stable_across_frames(cx, &selectors, |cx| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.run_action(
+                        crate::shell::commands::Action::NextPage,
+                        crate::shell::commands::Origin::Toolbar,
+                        window,
+                        cx,
+                    );
+                });
+            });
+        });
+        assert!(
+            frames[0][0] && frames.last().unwrap()[0],
+            "expected Bookmarks controls present across every frame: {frames:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
