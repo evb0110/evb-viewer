@@ -50,14 +50,14 @@
 ; The types match fileAssociations in electron-builder.yml.
 !macro evbNextType ACTION EXT NAME
   !if "${ACTION}" == "add"
-    WriteRegStr HKCU "Software\Classes\EVBViewerNext.${EXT}" "" "${NAME}"
-    WriteRegStr HKCU "Software\Classes\EVBViewerNext.${EXT}\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
-    WriteRegStr HKCU "Software\Classes\EVBViewerNext.${EXT}\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
-    WriteRegNone HKCU "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
-    WriteRegStr HKCU "Software\${APP_ID}\Capabilities\FileAssociations" ".${EXT}" "EVBViewerNext.${EXT}"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}" "" "${NAME}"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+    WriteRegNone SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
+    WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities\FileAssociations" ".${EXT}" "EVBViewerNext.${EXT}"
   !else
-    DeleteRegKey HKCU "Software\Classes\EVBViewerNext.${EXT}"
-    DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\EVBViewerNext.${EXT}"
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "EVBViewerNext.${EXT}"
   !endif
 !macroend
 
@@ -70,15 +70,15 @@
 !macroend
 
 !macro customInstall
-  WriteRegStr HKCU "Software\${APP_ID}\Capabilities" "ApplicationName" "${PRODUCT_NAME}"
-  WriteRegStr HKCU "Software\${APP_ID}\Capabilities" "ApplicationDescription" "${PRODUCT_NAME}"
-  WriteRegStr HKCU "Software\RegisteredApplications" "${PRODUCT_NAME}" "Software\${APP_ID}\Capabilities"
+  WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationName" "${PRODUCT_NAME}"
+  WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationDescription" "${PRODUCT_NAME}"
+  WriteRegStr SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}" "Software\${APP_ID}\Capabilities"
   !insertmacro evbNextTypes add
 !macroend
 
 !macro customUnInstall
-  DeleteRegValue HKCU "Software\RegisteredApplications" "${PRODUCT_NAME}"
-  DeleteRegKey HKCU "Software\${APP_ID}"
+  DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}"
+  DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}"
   !insertmacro evbNextTypes remove
 !macroend
 !endif
