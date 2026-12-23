@@ -111,6 +111,9 @@ pub fn execute_sources<S: ByteSource>(
         Operation::LosslessRewrite | Operation::OptimizeRewrite { .. } => {
             execute_rewrite_modern(operation, inputs, output)
         }
+        Operation::Rotate { .. } | Operation::Rewrite => {
+            execute_classic_indexed(operation, inputs, output)
+        }
         _ => execute_mutating(operation, inputs, output),
     }
 }
@@ -468,6 +471,137 @@ fn assemble_sources<S: ByteSource>(
         page_count,
         warnings,
     })
+}
+
+/// Shared indexed modern writer used by `LosslessRewrite`, `OptimizeRewrite`,
+/// and desktop file-backed optimization without materializing whole-file copies.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_modern_document<S: ByteSource>(
+    doc: &mut Document,
+    reals: &Reals,
+    source: &S,
+    raw: impl Fn(ObjectId) -> Option<(u64, u64)>,
+    recompress_streams: bool,
+    output: &mut impl Write,
+) -> Result<u32> {
+    let tree = PageTreeResolver::validated(doc)?;
+    let pages = tree.validated_pages().ok_or("Missing page tree")?;
+    if pages.is_empty() {
+        return Err(no_pages_error());
+    }
+    check_page_count_ceiling(pages.len())?;
+    let page_count = u32::try_from(pages.len())?;
+    assert_plaintext_base(doc, "Cannot rewrite an encrypted PDF")?;
+    doc.prune_objects();
+    // A full save regenerates these containers. Their old numbers and
+    // those of pruned objects must not inflate the new trailer /Size.
+    doc.objects
+        .retain(|_, obj| !matches!(obj.type_name(), Ok(b"XRef" | b"ObjStm" | b"Linearized")));
+    doc.max_id = doc.objects.keys().next_back().ok_or("Empty PDF")?.0;
+    if doc.max_id == u32::MAX {
+        return Err("PDF object id overflow".into());
+    }
+    // Enforce the per-stream admission ceiling before writing any output bytes.
+    for (&id, obj) in &doc.objects {
+        if let Object::Stream(stream) = obj {
+            let raw_len = raw(id).map_or(stream.content.len() as u64, |(_, stream_len)| stream_len);
+            if raw_len > MAX_EAGER_BYTES {
+                return Err(too_large_stream(raw_len));
+            }
+        }
+    }
+    write::save_modern_indexed(doc, reals, source, raw, recompress_streams, output)?;
+    Ok(page_count)
+}
+
+fn execute_classic_indexed<S: ByteSource>(
+    operation: &Operation,
+    inputs: &[(S, u64)],
+    output: &mut impl Write,
+) -> Result<Report> {
+    if inputs.len() != 1 {
+        return Err("Expected one PDF input".into());
+    }
+    let (source, len) = &inputs[0];
+    #[cfg(target_family = "wasm")]
+    ensure_eager_len(*len)?;
+
+    let cached = RangeCacheSource::new(source);
+    match SourcePdf::open_plaintext(cached, *len) {
+        Ok(mut pdf) => {
+            if is_encrypted_trailer(&pdf.document.trailer) {
+                return Err(encrypted_error());
+            }
+            let tree = PageTreeResolver::validated(&pdf.document)?;
+            let pages = tree.validated_pages().ok_or("Missing page tree")?;
+            if pages.is_empty() {
+                return Err(no_pages_error());
+            }
+            check_page_count_ceiling(pages.len())?;
+            let pages = pages.to_vec();
+            let page_count = u32::try_from(pages.len())?;
+            assert_plaintext_base(&pdf.document, "Cannot rewrite an encrypted PDF")?;
+            if let Operation::Rotate { rotations } = operation {
+                pages::rotate(&mut pdf.document, &pages, rotations)?;
+            }
+            pdf.document.prune_objects();
+            pdf.document.objects.retain(|_, obj| {
+                !matches!(obj.type_name(), Ok(b"XRef" | b"ObjStm" | b"Linearized"))
+            });
+            pdf.document.max_id = pdf
+                .document
+                .objects
+                .keys()
+                .next_back()
+                .ok_or("Empty PDF")?
+                .0;
+            if pdf.document.max_id == u32::MAX {
+                return Err("PDF object id overflow".into());
+            }
+            // Enforce the per-stream admission ceiling before writing any output bytes.
+            for (&id, obj) in &pdf.document.objects {
+                if let Object::Stream(stream) = obj {
+                    let raw_len = pdf
+                        .stream_range(id)
+                        .map_or(stream.content.len() as u64, |(_, _, stream_len)| stream_len);
+                    if raw_len > MAX_EAGER_BYTES {
+                        return Err(too_large_stream(raw_len));
+                    }
+                }
+            }
+            write::save_with_streams(
+                &pdf.document,
+                pdf.reals(),
+                |id| {
+                    pdf.stream_range(id)
+                        .map(|(_, offset, stream_len)| (source, offset, stream_len))
+                },
+                output,
+            )?;
+            Ok(Report {
+                page_count,
+                warnings: Vec::new(),
+            })
+        }
+        Err(error) => {
+            if error.downcast_ref::<NativeError>().is_some_and(|e| {
+                matches!(
+                    e.code,
+                    NativeErrorCode::Encrypted | NativeErrorCode::NeedsPassword
+                )
+            }) || SourcePdf::trailer_encrypt_entry(&RangeCacheSource::new(source), *len)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                return Err(encrypted_error());
+            }
+            if is_terminal_native_error(error.as_ref()) || *len > MAX_EAGER_BYTES {
+                return Err(error);
+            }
+            execute_mutating(operation, inputs, output)
+        }
+    }
 }
 
 fn execute_rewrite_modern<S: ByteSource>(
@@ -1353,4 +1487,111 @@ fn inflate_from_source<S: ByteSource + ?Sized>(
 // corruption. Never certify or recompress a truncated Flate payload.
 fn inflate(data: &[u8], output: &mut impl Write) -> Result<()> {
     inflate_from_source(data, 0, data.len() as u64, output)
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn rotate_streams_without_eager_full_file_read() {
+    // A virtual ByteSource that wraps a real PDF with a 520 MiB zero-filled
+    // comment prefix so its apparent length exceeds MAX_EAGER_BYTES (512 MiB),
+    // and fails immediately if any caller attempts an eager whole-file read.
+    struct SparseLargePdf {
+        padding: u64,
+        tail: Vec<u8>,
+    }
+
+    impl ByteSource for SparseLargePdf {
+        fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            assert!(
+                buffer.len() <= 4 * 1024 * 1024,
+                "Rotate must stream instead of eagerly reading {} bytes",
+                buffer.len()
+            );
+            let total = self.padding + self.tail.len() as u64;
+            if offset
+                .checked_add(buffer.len() as u64)
+                .is_none_or(|end| end > total)
+            {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            for (i, byte) in buffer.iter_mut().enumerate() {
+                let pos = offset + i as u64;
+                *byte = if pos < self.padding {
+                    if pos < 9 {
+                        b"%PDF-1.7\n"[pos as usize]
+                    } else if pos == self.padding - 1 {
+                        b'\n'
+                    } else {
+                        b'%'
+                    }
+                } else {
+                    self.tail[(pos - self.padding) as usize]
+                };
+            }
+            Ok(())
+        }
+
+        fn copy_range(
+            &self,
+            mut offset: u64,
+            mut len: u64,
+            output: &mut impl Write,
+        ) -> io::Result<()> {
+            let mut buf = vec![0u8; len.min(64 * 1024) as usize];
+            while len > 0 {
+                let n = len.min(buf.len() as u64) as usize;
+                self.read_at(offset, &mut buf[..n])?;
+                output.write_all(&buf[..n])?;
+                offset += n as u64;
+                len -= n as u64;
+            }
+            Ok(())
+        }
+    }
+
+    // Build a minimal 1-page PDF whose xref offsets are shifted by `padding`.
+    let padding = MAX_EAGER_BYTES + 8 * 1024 * 1024;
+    let obj1 = b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    let obj2 = b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+    let obj3 = b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n";
+    let mut tail = Vec::new();
+    let off1 = padding + tail.len() as u64;
+    tail.extend_from_slice(obj1);
+    let off2 = padding + tail.len() as u64;
+    tail.extend_from_slice(obj2);
+    let off3 = padding + tail.len() as u64;
+    tail.extend_from_slice(obj3);
+    let xref_off = padding + tail.len() as u64;
+    tail.extend_from_slice(
+        format!(
+            "xref\n0 4\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \n{off3:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    let total_len = padding + tail.len() as u64;
+    let source = SparseLargePdf { padding, tail };
+
+    let mut out = Vec::new();
+    let report = execute_sources(
+        &Operation::Rotate {
+            rotations: vec![Rotation {
+                degrees: 90,
+                range: "1".into(),
+            }],
+        },
+        &[(source, total_len)],
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(report.page_count, 1);
+    let doc = Document::load_mem(&out).unwrap();
+    let (_, page_id) = doc.get_pages().into_iter().next().unwrap();
+    let rotate = doc
+        .get_dictionary(page_id)
+        .unwrap()
+        .get(b"Rotate")
+        .unwrap()
+        .as_i64()
+        .unwrap();
+    assert_eq!(rotate, 90);
 }

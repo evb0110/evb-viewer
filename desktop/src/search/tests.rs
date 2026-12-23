@@ -568,6 +568,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
         revision: "text-10:rev:parity".into(),
         scratch: crate::engine::Scratch::create().unwrap(),
         engine: engine.clone(),
+        next_output: std::sync::atomic::AtomicU64::new(0),
     };
     let work = Work {
         request: None,
@@ -578,19 +579,19 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
         index: &index,
         work: &work,
     };
-    let mut sidecar_a: Option<HashMap<u32, bool>> = None;
-    let mut sidecar_b: Option<HashMap<u32, bool>> = None;
+    let sidecar_a: std::sync::Mutex<Option<HashMap<u32, bool>>> = std::sync::Mutex::new(None);
+    let sidecar_b: std::sync::Mutex<Option<HashMap<u32, bool>>> = std::sync::Mutex::new(None);
     let fast_subs = probe_worker.ocr_substitutions_with_payload(
         &pdf_path,
         &pages,
         "evb-ocr-text-only",
-        &mut sidecar_a,
+        &sidecar_a,
     );
     let full_subs = probe_worker.ocr_substitutions_with_payload(
         &pdf_path,
         &pages,
         "with-evb-ocr-text",
-        &mut sidecar_b,
+        &sidecar_b,
     );
     assert_eq!(fast_subs, full_subs);
     assert_eq!(

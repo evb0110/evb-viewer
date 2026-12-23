@@ -511,6 +511,7 @@ version = "0.1.0"
 dependencies = [
  "evb-pdf-wasm-support",
  "libc",
+ "rayon",
  "serde",
  "serde_json",
 ]
@@ -557,7 +558,6 @@ dependencies = [
  "image-webp",
  "jbig2-codec",
  "jpeg-encoder",
- "rayon",
  "scan-primitives",
  "serde",
  "serde_json",

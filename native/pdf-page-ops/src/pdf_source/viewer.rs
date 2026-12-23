@@ -39,10 +39,10 @@ mod slice_tests;
 #[path = "viewer_packed_scan_tests.rs"]
 mod packed_scan_tests;
 
-pub(crate) use appearances::evb_read_viewer_slice_with_prefix;
+pub use appearances::evb_read_viewer_slice_with_prefix;
 #[cfg(test)]
 pub(crate) use appearances::read_viewer_slice;
-pub(crate) use data::evb_read_viewer_data;
+pub use data::evb_read_viewer_data;
 #[cfg(test)]
 pub(crate) use data::read_viewer_data;
 
