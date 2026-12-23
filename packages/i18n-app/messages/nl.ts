@@ -1274,6 +1274,7 @@ export default {
             preprocessingGeometryChanged:
                 'Pagina {page}: scan opschonen heeft de paginageometrie gewijzigd; de oorspronkelijke afbeelding is gebruikt.',
             sourceDpiLimited: 'Pagina {page}: de bronresolutie beperkte de effectieve OCR-DPI.',
+            rasterDpiLimited: 'Pagina {page}: de maximale grootte van het OCR-raster heeft de effectieve DPI verlaagd.',
             existingTextSkipped: 'Pagina {page}: bestaande tekst is behouden.',
             noTextRecognized: 'Pagina {page}: er is geen tekst herkend; de pagina is niet gewijzigd.',
         },

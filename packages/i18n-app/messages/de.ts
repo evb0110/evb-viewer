@@ -1281,6 +1281,7 @@ export default {
                 'Seite {page} sieht nach einem Frühdruck aus, aber die Frühdruck-Modelle waren nicht verfügbar, daher können langes s (ſ), æ und Ligaturen falsch gelesen werden.',
             preprocessingGeometryChanged: 'Seite {page}: Scanbereinigung hat die Seitengröße geändert; das Originalbild wurde verwendet.',
             sourceDpiLimited: 'Seite {page}: Die Quellauflösung hat die effektive OCR-DPI begrenzt.',
+            rasterDpiLimited: 'Seite {page}: Die Größenbegrenzung für OCR-Raster hat die effektive DPI reduziert.',
             existingTextSkipped: 'Seite {page}: Vorhandener Text wurde beibehalten.',
             noTextRecognized: 'Seite {page}: Es wurde kein Text erkannt; die Seite wurde nicht verändert.',
         },

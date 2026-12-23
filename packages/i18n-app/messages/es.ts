@@ -1270,6 +1270,7 @@ export default {
             preprocessingGeometryChanged:
                 'Página {page}: la limpieza del escaneo cambió la geometría de la página; se usó la imagen original.',
             sourceDpiLimited: 'Página {page}: la resolución de origen limitó los DPI efectivos del OCR.',
+            rasterDpiLimited: 'Página {page}: el límite de tamaño del ráster de OCR redujo los DPI efectivos.',
             existingTextSkipped: 'Página {page}: se conservó el texto existente.',
             noTextRecognized: 'Página {page}: no se reconoció texto; la página no se modificó.',
         },

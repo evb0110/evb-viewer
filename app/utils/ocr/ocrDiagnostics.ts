@@ -7,6 +7,7 @@ const ocrDiagnosticMessageKeys = {
     OCR_PREPROCESSING_FAILED: 'ocr.diagnostic.preprocessingFailed',
     OCR_PREPROCESSING_GEOMETRY_CHANGED: 'ocr.diagnostic.preprocessingGeometryChanged',
     OCR_SOURCE_DPI_LIMITED: 'ocr.diagnostic.sourceDpiLimited',
+    OCR_RASTER_DPI_LIMITED: 'ocr.diagnostic.rasterDpiLimited',
     OCR_EXISTING_TEXT_SKIPPED: 'ocr.diagnostic.existingTextSkipped',
     OCR_EARLY_PRINT_UNAVAILABLE: 'ocr.diagnostic.earlyPrintUnavailable',
     OCR_NO_TEXT_RECOGNIZED: 'ocr.diagnostic.noTextRecognized',

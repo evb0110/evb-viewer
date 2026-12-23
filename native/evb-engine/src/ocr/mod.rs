@@ -225,6 +225,8 @@ pub enum OcrDiagnosticCode {
     PreprocessingGeometryChanged,
     #[serde(rename = "OCR_SOURCE_DPI_LIMITED")]
     SourceDpiLimited,
+    #[serde(rename = "OCR_RASTER_DPI_LIMITED")]
+    RasterDpiLimited,
     #[serde(rename = "OCR_EXISTING_TEXT_SKIPPED")]
     ExistingTextSkipped,
     #[serde(rename = "OCR_EARLY_PRINT_UNAVAILABLE")]
@@ -473,7 +475,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
             let page_dpi = match pdf.bounded_page_dpi(page.page_number, requested_page_dpi) {
                 Ok(Some(bounded)) if bounded < requested_page_dpi => {
                     init_diags.push(OcrDiagnostic {
-                        code: OcrDiagnosticCode::SourceDpiLimited,
+                        code: OcrDiagnosticCode::RasterDpiLimited,
                         severity: OcrDiagnosticSeverity::Warning,
                         page_number: Some(page.page_number),
                         message: format!(
@@ -1306,11 +1308,20 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
     let Some(bytes) = host.scratch(&checkpoint_name(page_number))? else {
         return Ok(None);
     };
-    let Ok(checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
+    let Ok(mut checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
         return Ok(None);
     };
     if checkpoint.version != CHECKPOINT_VERSION || checkpoint.page_number != page_number {
         return Ok(None);
+    }
+    // Prior version-one checkpoints used a source-DPI warning for the raster
+    // budget. The real source-DPI limit has always been informational.
+    for diagnostic in &mut checkpoint.diagnostics {
+        if diagnostic.code == OcrDiagnosticCode::SourceDpiLimited
+            && diagnostic.severity == OcrDiagnosticSeverity::Warning
+        {
+            diagnostic.code = OcrDiagnosticCode::RasterDpiLimited;
+        }
     }
     Ok(Some(checkpoint))
 }
