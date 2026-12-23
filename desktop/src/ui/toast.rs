@@ -863,6 +863,7 @@ impl Render for ToastHost {
                             )))
                             .role(Role::Button)
                             .keyboard_control(theme)
+                            .cursor_default()
                             .aria_label(action_label.clone())
                             .flex()
                             .items_center()

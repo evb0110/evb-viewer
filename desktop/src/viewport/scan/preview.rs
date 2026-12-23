@@ -595,6 +595,93 @@ impl Viewer {
         })
     }
 
+    /// Effective output mode of the currently previewed page, mirroring Stable's
+    /// `previewOutputMode` (`ScanCleanupWorkspace.vue`). Returns `None` while `Auto`
+    /// has not yet resolved a concrete mode for this page or in lossless mode.
+    pub(super) fn scan_preview_output_mode(
+        &self,
+        options: &Options,
+        own: &PageOverride,
+        cx: &gpui::App,
+    ) -> Option<OutputMode> {
+        if options.preserve_original_quality {
+            return None;
+        }
+        if let Some(mode) = own
+            .output_mode_override
+            .filter(|&mode| mode != OutputMode::Auto)
+        {
+            return Some(mode);
+        }
+        if options.output_mode != OutputMode::Auto {
+            return Some(options.output_mode);
+        }
+        let detected = self.shared().and_then(|shared| {
+            let doc = shared.read(cx);
+            doc.scan
+                .current(doc.generation)
+                .and_then(|records| records.page(self.scan.page))
+                .and_then(|rec| rec.recommended)
+        });
+        detected
+            .filter(|&mode| mode != OutputMode::Auto)
+            .or_else(|| {
+                self.scan_current_preview(cx)
+                    .and_then(|shown| shown.outputs.first().map(|o| o.mode))
+                    .filter(|&mode| mode != OutputMode::Auto)
+            })
+    }
+
+    /// Switches the shown page to Mixed output in one undoable edit (Stable `useMixedOutput`).
+    pub(super) fn scan_use_mixed_output(&mut self, cx: &mut Context<Self>) {
+        let current_page = self.scan.page;
+        self.scan_edit(
+            |o| {
+                o.preserve_original_quality = false;
+                o.edit_page(current_page, |p| {
+                    p.output_mode_override = Some(OutputMode::Mixed);
+                });
+            },
+            cx,
+        );
+    }
+
+    /// Resolves whether any matched-size warning exists for the document and whether the
+    /// preview banner should show on the current page (Stable `sizeReviewJump`: hidden when
+    /// the sole warned page is already on screen).
+    pub(super) fn scan_size_review_banner_jump(
+        &self,
+        options: &Options,
+        cx: &gpui::App,
+    ) -> (bool, Option<findings::SizeReviewJump>) {
+        if !options.match_page_size {
+            return (false, None);
+        }
+        let Some(shared) = self.shared() else {
+            return (false, None);
+        };
+        let Some(jump) = ({
+            let doc = shared.read(cx);
+            doc.scan.size_warnings(doc.generation).jump()
+        }) else {
+            return (false, None);
+        };
+        let shown = !(jump.count == 1 && jump.page == self.scan.page);
+        (true, shown.then_some(jump))
+    }
+
+    /// Jumps from the size-warning banner to `page`, switches to the Page tab, and activates
+    /// the Needs review filter in the rail (Stable `reviewSizePage`).
+    pub(super) fn scan_review_size_page(&mut self, page: u32, cx: &mut Context<Self>) {
+        self.scan_select_page(page, gpui::Modifiers::default(), cx);
+        self.scan.settings_tab = super::SettingsTab::Page;
+        if !self.scan_rail_displayed(cx).1.is_empty() {
+            self.scan.rail.needs_review_only = true;
+            self.scan.rail.followed_page = 0;
+        }
+        cx.notify();
+    }
+
     pub(super) fn scan_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let next = clamp_preview_zoom(zoom);
         let next_pan = if next <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
@@ -1313,12 +1400,9 @@ impl Viewer {
             Some((ZoneKind::Picture, idx)) => own.manual_zones.picture.get(idx).map(|z| z.layer),
             _ => None,
         };
-        let show_layer_picker =
-            active_tool == ZoneToolMode::Picture || selected_picture_layer.is_some();
-        let active_layer = selected_picture_layer.unwrap_or(self.scan.zone_layer);
         let zone_count = own.manual_zones.picture.len() + own.manual_zones.fill.len();
-        let effective_output = own.output_mode_override.unwrap_or(options.output_mode);
-        let needs_mixed_note = !matches!(effective_output, OutputMode::Mixed | OutputMode::Auto);
+        let preview_output = self.scan_preview_output_mode(options, own, cx);
+        let needs_mixed_note = preview_output.is_some_and(|mode| mode != OutputMode::Mixed);
 
         let kind_entity = entity.clone();
         let kind_control = div().flex_none().child(
@@ -1347,30 +1431,20 @@ impl Viewer {
             }),
         );
 
-        let mut bar = div()
-            .id("scan-zone-controls")
-            .role(Role::Group)
-            .aria_label(SharedString::from(
-                strings.text("scanCleanup.zones.controlsLabel").to_owned(),
-            ))
+        let mut left_controls = div()
             .flex()
-            .flex_none()
             .flex_wrap()
             .items_center()
+            .min_w_0()
             .gap(px(tokens::SPACE_3XL * scale))
-            .px(px(tokens::SPACE_9XL * scale))
-            .py(px(tokens::SPACE_SM * scale))
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.chrome)
             .child(kind_control);
 
-        if show_layer_picker {
+        if let Some(active_layer) = selected_picture_layer {
             let layer_label = strings
                 .text("scanCleanup.zones.advanced.layerLabel")
                 .to_owned();
             let layer_value = strings.text(zone_layer_key(active_layer)).to_owned();
-            bar = bar.child(
+            left_controls = left_controls.child(
                 div()
                     .id("scan-zone-layer")
                     .role(Role::Button)
@@ -1387,6 +1461,7 @@ impl Viewer {
                     .bg(theme.chrome)
                     .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
                     .text_color(theme.text)
+                    .cursor_default()
                     .app_tooltip(layer_label, "")
                     .when(!running, |el| {
                         el.hover(move |s| s.bg(theme_copy.hover))
@@ -1426,64 +1501,14 @@ impl Viewer {
             );
         }
 
-        let mut message = div()
+        let mut right_controls = div()
             .flex()
-            .flex_1()
-            .min_w_0()
-            .flex_wrap()
+            .flex_none()
             .items_center()
-            .gap(px(tokens::SPACE_SM * scale))
-            .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-            .text_color(theme.muted);
-        if needs_mixed_note {
-            message = message
-                .child(strings.text("scanCleanup.zones.mixedNote").to_owned())
-                .child(
-                    div()
-                        .id("scan-zone-use-mixed")
-                        .role(Role::Button)
-                        .aria_label(SharedString::from(
-                            strings.text("scanCleanup.zones.useMixedOutput").to_owned(),
-                        ))
-                        .px(px(tokens::SPACE_SM * scale))
-                        .py(px(tokens::SPACE_3XS * scale))
-                        .rounded(px(tokens::RADIUS_XS))
-                        .text_color(theme.primary)
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(!running, |el| {
-                            el.hover(move |s| s.bg(theme_copy.hover))
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default();
-                                })
-                                .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                    let current_page = viewer.scan.page;
-                                    viewer.scan_edit(
-                                        |o| {
-                                            o.edit_page(current_page, |p| {
-                                                p.output_mode_override = Some(OutputMode::Mixed);
-                                            })
-                                        },
-                                        cx,
-                                    );
-                                }))
-                        })
-                        .child(strings.text("scanCleanup.zones.useMixedOutput").to_owned()),
-                );
-        } else if zone_count == 0 {
-            message = message.child(strings.text("scanCleanup.zones.emptyHint").to_owned());
-        } else {
-            message = message.child(
-                Badge::new(zone_count.to_string())
-                    .tone(BadgeTone::Neutral)
-                    .variant(BadgeVariant::Subtle)
-                    .size(BadgeSize::Xs),
-            );
-        }
-        bar = bar.child(message);
-
+            .gap(px(tokens::SPACE_SM * scale));
         if self.scan.selected_zone.is_some() {
             let del_entity = entity.clone();
-            bar = bar.child(
+            right_controls = right_controls.child(
                 IconButton::new(
                     "scan-zone-delete",
                     "ph:trash",
@@ -1522,7 +1547,7 @@ impl Viewer {
         }
 
         let close_entity = entity.clone();
-        bar = bar.child(
+        right_controls = right_controls.child(
             IconButton::new(
                 "scan-zone-close",
                 "ph:x",
@@ -1541,24 +1566,111 @@ impl Viewer {
             }),
         );
 
-        bar.into_any_element()
+        let top_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .min_w_0()
+            .gap(px(tokens::SPACE_3XL * scale))
+            .child(left_controls)
+            .child(right_controls);
+
+        let message_row: Option<AnyElement> = if needs_mixed_note {
+            Some(
+                div()
+                    .id("scan-zone-message")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap_x(px(tokens::SPACE_SM * scale))
+                    .gap_y(px(tokens::SPACE_3XS * scale))
+                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                    .text_color(theme.muted)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(strings.text("scanCleanup.zones.mixedNote").to_owned()),
+                    )
+                    .child(
+                        div()
+                            .id("scan-zone-use-mixed")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(
+                                strings.text("scanCleanup.zones.useMixedOutput").to_owned(),
+                            ))
+                            .flex_none()
+                            .px(px(tokens::SPACE_SM * scale))
+                            .py(px(tokens::SPACE_3XS * scale))
+                            .rounded(px(tokens::RADIUS_XS))
+                            .text_color(theme.primary)
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .cursor_default()
+                            .when(!running, |el| {
+                                el.hover(move |s| s.bg(theme_copy.hover))
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default();
+                                    })
+                                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                                        viewer.scan_use_mixed_output(cx);
+                                    }))
+                            })
+                            .when(running, |el| el.opacity(tokens::OPACITY_DISABLED))
+                            .child(strings.text("scanCleanup.zones.useMixedOutput").to_owned()),
+                    )
+                    .into_any_element(),
+            )
+        } else if zone_count == 0 {
+            Some(
+                div()
+                    .id("scan-zone-message")
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                    .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                    .text_color(theme.muted)
+                    .child(strings.text("scanCleanup.zones.emptyHint").to_owned())
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        div()
+            .id("scan-zone-controls")
+            .role(Role::Group)
+            .aria_label(SharedString::from(
+                strings.text("scanCleanup.zones.controlsLabel").to_owned(),
+            ))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .gap(px(tokens::SPACE_SM * scale))
+            .px(px(tokens::SPACE_9XL * scale))
+            .py(px(tokens::SPACE_SM * scale))
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.chrome)
+            .child(top_row)
+            .children(message_row)
+            .into_any_element()
     }
 
     fn scan_size_review_banner(
         &self,
         theme: &Theme,
-        options: &Options,
+        jump: findings::SizeReviewJump,
         running: bool,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !options.match_page_size {
-            return None;
-        }
-        let shared = self.shared()?;
-        let jump = {
-            let doc = shared.read(cx);
-            doc.scan.size_warnings(doc.generation).jump()?
-        };
+    ) -> AnyElement {
         let active = &cx.global::<Settings>().active;
         let dark = active.dark;
         let scale = active.scale();
@@ -1567,13 +1679,16 @@ impl Viewer {
         let amber: Hsla = rgba(palette.warning).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let (message, action_label) = findings::size_review_jump_text(&jump, strings);
-        let show_jump_button = jump.page != self.scan.page || jump.count > 1;
         let target_page = jump.page;
         let theme_copy = *theme;
 
-        let mut banner = div()
+        div()
             .id("scan-size-review-banner")
             .role(Role::Status)
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
             .flex()
             .flex_none()
             .flex_wrap()
@@ -1584,7 +1699,13 @@ impl Viewer {
             .py(px(tokens::SPACE_SM * scale))
             .border_b_1()
             .border_color(theme.border)
-            .bg(amber.opacity(if dark { 0.14 } else { 0.10 }))
+            .bg(theme.chrome)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(amber.opacity(if dark { 0.14 } else { 0.10 })),
+            )
             .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
             .text_color(theme.text)
             .child(
@@ -1594,10 +1715,8 @@ impl Viewer {
                     .flex_none()
                     .text_color(amber),
             )
-            .child(div().flex_1().min_w_0().child(message));
-
-        if show_jump_button {
-            banner = banner.child(
+            .child(div().flex_1().min_w_0().whitespace_normal().child(message))
+            .child(
                 div()
                     .id("scan-size-review-action")
                     .role(Role::Button)
@@ -1613,21 +1732,20 @@ impl Viewer {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text)
                     .whitespace_nowrap()
+                    .cursor_default()
                     .when(!running, |el| {
                         el.hover(move |s| s.bg(theme_copy.hover))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default();
                             })
                             .on_click(cx.listener(move |viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan_page_to(target_page, cx);
+                                viewer.scan_review_size_page(target_page, cx);
                             }))
                     })
                     .when(running, |el| el.opacity(tokens::OPACITY_DISABLED))
                     .child(action_label),
-            );
-        }
-
-        Some(banner.into_any_element())
+            )
+            .into_any_element()
     }
 
     pub(super) fn scan_preview(
@@ -1679,7 +1797,10 @@ impl Viewer {
         let header = self.scan_preview_header(theme, &options, running, cx);
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
             .then(|| self.scan_zone_editor_bar(theme, &options, &own, running, cx));
-        let size_banner = self.scan_size_review_banner(theme, &options, running, cx);
+        let (reserve_size_banner, size_banner_jump) =
+            self.scan_size_review_banner_jump(&options, cx);
+        let size_banner =
+            size_banner_jump.map(|jump| self.scan_size_review_banner(theme, jump, running, cx));
 
         let stage_body: AnyElement = if let Some(shown) = shown {
             let is_blank_skipped = !own.excluded
@@ -1744,7 +1865,7 @@ impl Viewer {
                         .and_then(|r| r.page(page))
                         .cloned()
                 });
-                let rotation_matches = shown.rotation == own.rotation_degrees;
+                let rotation_matches = self.scan_rotation_matches(&own, cx);
                 let cutter_paint = rotation_matches
                     .then(|| {
                         self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
@@ -1836,9 +1957,10 @@ impl Viewer {
                         });
                     }
                 }
-                let show_original_boxes = options.preserve_original_quality
-                    || self.scan.drag.is_some()
-                    || crop_focus.is_some();
+                let show_original_boxes = rotation_matches
+                    && (options.preserve_original_quality
+                        || self.scan.drag.is_some()
+                        || crop_focus.is_some());
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
                 let zoom = self.scan.zoom;
                 let pan = self.scan.pan;
@@ -2014,8 +2136,10 @@ impl Viewer {
                 }
 
                 let cleaned_label = labels.join(" / ");
-                let show_content_boxes =
-                    options.crop && !options.preserve_original_quality && !self.scan.zone_editing;
+                let show_content_boxes = self.scan_rotation_matches(&own, cx)
+                    && options.crop
+                    && !options.preserve_original_quality
+                    && !self.scan.zone_editing;
                 let margin_guide = self.scan.margin_boundary_visible;
                 let cutter_dragging = self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved);
                 let cutter_sign =
@@ -2536,6 +2660,11 @@ impl Viewer {
                 .into_any_element()
         };
 
+        let stage_top_pad = if reserve_size_banner {
+            (tokens::CONTROL_HEIGHT_SM + tokens::SPACE_SM * 2.0) * scale
+        } else {
+            0.0
+        };
         let stage = div()
             .id("scan-preview-stage")
             .relative()
@@ -2549,7 +2678,17 @@ impl Viewer {
             .on_scroll(
                 cx.listener(|viewer, event: &ScrollEvent, _, cx| viewer.scan_scroll(event, cx)),
             )
-            .child(stage_body);
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .pt(px(stage_top_pad))
+                    .child(stage_body),
+            )
+            .children(size_banner);
 
         div()
             .id("scan-preview")
@@ -2571,7 +2710,6 @@ impl Viewer {
             })
             .child(header)
             .children(zone_bar)
-            .children(size_banner)
             .child(stage)
             .into_any_element()
     }

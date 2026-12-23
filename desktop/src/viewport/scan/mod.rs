@@ -1594,14 +1594,34 @@ impl Viewer {
 
     /// The summary a cleanup's output shows until dismissed (persistent when
     /// source text or accessibility tags were lost, PR-S15).
-    pub(super) fn scan_toast(&self, tab_id: &str, cx: &App) -> Option<crate::ui::ToastItem> {
-        use crate::ui::{ToastItem, ToastLifetime, ToastTone};
+    pub(super) fn scan_toast(
+        &self,
+        tab_id: &str,
+        viewer: &gpui::Entity<Viewer>,
+        cx: &App,
+    ) -> Option<crate::ui::ToastItem> {
+        use crate::{
+            shell::{
+                catalog::Command,
+                commands::{Action, Origin},
+            },
+            ui::{ToastAction, ToastItem, ToastLifetime, ToastTone},
+        };
         let shared = self.shared()?.clone();
         let document = shared.read(cx);
         let summary = document.scan.made.as_ref()?;
+        let partial = document.scan.made_partial;
         let strings = &cx.global::<Settings>().active.strings;
+        let title = strings
+            .text(if partial {
+                "scanCleanup.completedPartialTitle"
+            } else {
+                "scanCleanup.completedTitle"
+            })
+            .to_owned();
         let line = summary_text(summary, strings);
         let warning = summary.lost_source_content();
+        let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
             format!("scan-summary-{tab_id}"),
             if warning {
@@ -1609,17 +1629,35 @@ impl Viewer {
             } else {
                 ToastTone::Success
             },
-            line.clone(),
+            title,
         )
+        .description(line)
         .lifetime(if warning {
             ToastLifetime::Persistent
         } else {
             ToastLifetime::Default
-        });
+        })
+        .action(ToastAction::new(
+            "save-as",
+            strings.text("scanCleanup.saveAs").to_owned(),
+            move |window, cx| {
+                let _ = save_viewer.update(cx, |viewer, cx| {
+                    let target = viewer.document.as_ref().map(|doc| doc.id);
+                    viewer.dispatch(
+                        Action::Reader(Command::SaveAs),
+                        Origin::Toolbar,
+                        target,
+                        window,
+                        cx,
+                    );
+                });
+            },
+        ));
         let weak = shared.downgrade();
         item = item.on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |document, cx| {
                 document.scan.made = None;
+                document.scan.made_partial = false;
                 cx.notify();
             });
         });
@@ -3547,7 +3585,7 @@ mod tests {
         assert_eq!(bg_off, gpui::transparent_black());
         assert_eq!(fg_off, light.muted);
         let (bg_on, fg_on) = rail::needs_review_button_colors(&light, true);
-        assert_eq!(bg_on, light.primary.opacity(0.14));
+        assert_eq!(bg_on, light.accent_soft);
         assert_eq!(fg_on, light.primary);
 
         let _ = std::fs::remove_dir_all(dir);
@@ -4055,6 +4093,277 @@ mod tests {
                 assert!(
                     (split - 0.4).abs() < 1e-3,
                     "dragging Cleaned divider right by 10% in RTL should set split ~0.40, got {split}"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn flagged_rail_card_uses_muted_caption_and_no_warning_outline() {
+        for dark in [false, true] {
+            let theme = Theme::new(dark);
+            assert_eq!(rail::scan_rail_caption_color(&theme), theme.muted);
+            assert_eq!(rail::scan_rail_outline_color(&theme, false), None);
+            assert_eq!(
+                rail::scan_rail_outline_color(&theme, true),
+                Some(theme.primary)
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn needs_review_parts_preserves_count_and_narrow_header_does_not_overlap(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        assert_eq!(
+            rail::needs_review_parts("Needs review · 6", 6),
+            ("Needs review · ".to_owned(), "6".to_owned(), String::new())
+        );
+        let light = Theme::new(false);
+        assert_eq!(
+            rail::needs_review_button_colors(&light, true),
+            (light.accent_soft, light.primary)
+        );
+        let dark = Theme::new(true);
+        assert_eq!(
+            rail::needs_review_button_colors(&dark, true),
+            (dark.accent_soft, dark.primary)
+        );
+
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-narrow-rail-hdr", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.pane = size(px(720.), px(800.));
+                viewer.scan.page_list_width = 128.0;
+                if let Some(shared) = viewer.shared().cloned() {
+                    shared.update(cx, |doc, _| {
+                        doc.scan.set_records_for_test(
+                            doc.generation,
+                            vec![crate::scan::job::PageRecord {
+                                page: 1,
+                                layout: Layout::Single,
+                                confidence: 0.4,
+                                rotation: 0,
+                                split: None,
+                                content: Default::default(),
+                                recommended: Some(OutputMode::Grayscale),
+                                reason: None,
+                                layout_review: Some(crate::scan::job::LayoutReview {
+                                    code: "weak-gutter".into(),
+                                    suggested_half: None,
+                                }),
+                            }],
+                        );
+                    });
+                }
+                viewer.scan_review_size_page(1, cx);
+                assert!(viewer.scan.rail.needs_review_only);
+                assert_eq!(viewer.scan.settings_tab, SettingsTab::Page);
+            });
+        });
+        cx.run_until_parked();
+        let hdr = cx
+            .debug_bounds("scan-pages-header")
+            .expect("pages header bounds");
+        assert!(f32::from(hdr.size.width) <= 130.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn size_warning_banner_hides_on_sole_warned_page_without_shifting_stage(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::scan::job::{MatchedSizeReview, MatchedSizeReviewEntry};
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-size-banner-hide", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                viewer.pane = size(px(1280.), px(800.));
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |doc, _| {
+                    let sig = crate::scan::job::matched_size_signature(&doc.scan.options);
+                    doc.scan.record_matched_size_review(
+                        doc.generation,
+                        sig,
+                        MatchedSizeReview {
+                            reference_width_pt: 400.0,
+                            reference_height_pt: 600.0,
+                            entries: vec![MatchedSizeReviewEntry {
+                                page: 2,
+                                kind: "scaled-down".into(),
+                                scale_percent: Some(80),
+                            }],
+                        },
+                    );
+                });
+                let options = viewer.scan_options(cx);
+                viewer.scan.page = 1;
+                let (reserve_p1, jump_p1) = viewer.scan_size_review_banner_jump(&options, cx);
+                assert!(reserve_p1);
+                assert_eq!(jump_p1.as_ref().map(|j| j.page), Some(2));
+
+                viewer.scan.page = 2;
+                let (reserve_p2, jump_p2) = viewer.scan_size_review_banner_jump(&options, cx);
+                assert!(
+                    reserve_p2,
+                    "top slot must stay reserved while stepping onto the sole warned page"
+                );
+                assert!(
+                    jump_p2.is_none(),
+                    "banner must hide when the sole warned page is already shown"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn zone_editor_shows_mixed_note_for_resolved_auto_and_switches_in_one_undo(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-zone-mixed-auto", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |doc, _| {
+                    doc.scan.set_records_for_test(
+                        doc.generation,
+                        vec![crate::scan::job::PageRecord {
+                            page: 1,
+                            layout: Layout::Single,
+                            confidence: 0.95,
+                            rotation: 0,
+                            split: None,
+                            content: Default::default(),
+                            recommended: Some(OutputMode::Grayscale),
+                            reason: None,
+                            layout_review: None,
+                        }],
+                    );
+                });
+                let options = viewer.scan_options(cx);
+                assert_eq!(options.output_mode, OutputMode::Auto);
+                let own = options.page(1);
+                assert_eq!(
+                    viewer.scan_preview_output_mode(&options, &own, cx),
+                    Some(OutputMode::Grayscale)
+                );
+
+                viewer.scan_use_mixed_output(cx);
+                let after = viewer.scan_options(cx);
+                assert!(!after.preserve_original_quality);
+                assert_eq!(after.page(1).output_mode_override, Some(OutputMode::Mixed));
+                assert_eq!(
+                    viewer.scan_preview_output_mode(&after, &after.page(1), cx),
+                    Some(OutputMode::Mixed)
+                );
+
+                // One undo reverts the whole switch back to inherited Auto.
+                viewer.scan_undo(false, cx);
+                assert_eq!(viewer.scan_options(cx).page(1).output_mode_override, None);
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_completion_toast_has_title_description_and_save_as_action(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-completion-toast", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.scan.made = Some(Summary {
+                    input_pages: 4,
+                    output_pages: 8,
+                    spreads_split: 4,
+                    ..Summary::default()
+                });
+                doc.scan.made_partial = false;
+            });
+            let toast = view
+                .read(cx)
+                .scan_toast("tab-1", &view, cx)
+                .expect("completion toast");
+            assert_eq!(toast.title.as_ref(), "Scan cleanup complete");
+            let desc = toast.description.as_deref().unwrap_or("");
+            assert!(desc.contains("4") && desc.contains("8"), "desc={desc}");
+            assert_eq!(toast.actions.len(), 1);
+            assert_eq!(toast.actions[0].id.as_ref(), "save-as");
+            assert_eq!(toast.actions[0].label.as_ref(), "Save as…");
+
+            shared.update(cx, |doc, _| doc.scan.made_partial = true);
+            let partial_toast = view
+                .read(cx)
+                .scan_toast("tab-1", &view, cx)
+                .expect("partial toast");
+            assert_eq!(partial_toast.title.as_ref(), "Selected pages cleaned");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn narrow_settings_panel_stacks_rotation_row_and_hides_bw_zero(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-narrow-rotation-bw", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                // 720 px split pane clamps settings panel to 240 px (< 304 px stacked threshold).
+                viewer.pane = size(px(720.), px(800.));
+                let (rail_w, settings_w) = viewer.scan_effective_panel_widths();
+                assert!(
+                    settings_w < 304.0,
+                    "720px split must trigger stacked settings rows, got {settings_w}"
+                );
+                assert!(rail_w >= rail::PAGE_LIST_MIN);
+                viewer.scan.advanced_open = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn crop_handles_hide_when_shown_rotation_mismatches_after_undo(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-rot-undo-crop", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let generation = viewer.shared().map(|s| s.read(cx).generation).unwrap_or(0);
+                let img = preview::image_of(image::RgbaImage::new(200, 300), 90);
+                viewer.scan_edit(|o| o.edit_page(1, |p| p.rotate_to(90)), cx);
+                viewer.scan.shown = Some(Arc::new(Rendered {
+                    key: Key {
+                        page: 1,
+                        settings: String::new(),
+                        records: 0,
+                        generation,
+                    },
+                    original: img,
+                    turned: (300, 200),
+                    rotation: 90,
+                    outputs: Vec::new(),
+                    detected: true,
+                }));
+                assert!(viewer.scan_rotation_matches(&viewer.scan_options(cx).page(1), cx));
+
+                // Undo returns page to 0° while `shown` still carries the 90° render.
+                viewer.scan_undo(false, cx);
+                let page_after_undo = viewer.scan_options(cx).page(1);
+                assert_eq!(page_after_undo.rotation_degrees, 0);
+                assert!(
+                    !viewer.scan_rotation_matches(&page_after_undo, cx),
+                    "stale 90° preview must suppress crop handles after undo back to 0°"
                 );
             });
         });

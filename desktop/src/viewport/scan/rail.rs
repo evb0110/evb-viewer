@@ -83,17 +83,43 @@ impl ScanRailBar {
     }
 }
 
-/// Neutral inactive / primary-tinted active colours for the "Needs review" filter button,
+/// Neutral inactive / soft-accent active colours for the "Needs review" filter button,
 /// matching Stable's `ScanCleanupThumbnailRail.vue`.
 pub(super) fn needs_review_button_colors(
     theme: &Theme,
     filtered: bool,
 ) -> (gpui::Hsla, gpui::Hsla) {
     if filtered {
-        (theme.primary.opacity(0.14), theme.primary)
+        (theme.accent_soft, theme.primary)
     } else {
         (gpui::transparent_black(), theme.muted)
     }
+}
+
+/// Splits a localized `"Needs review · N"` label around the final count token so a narrow
+/// rail truncates the words while keeping the count whole (`needsReviewParts` in Stable).
+pub(super) fn needs_review_parts(label: &str, count: usize) -> (String, String, String) {
+    let count_str = count.to_string();
+    match label.rfind(&count_str) {
+        Some(idx) => (
+            label[..idx].to_owned(),
+            count_str,
+            label[idx + count.to_string().len()..].to_owned(),
+        ),
+        None => (label.to_owned(), String::new(), String::new()),
+    }
+}
+
+/// Card outline colour in the scan thumbnail rail: only selected cards carry a border
+/// (`ScanCleanupThumbnailRail.vue` ~910); flagged pages are marked solely by the warning icon.
+pub(super) fn scan_rail_outline_color(theme: &Theme, is_selected: bool) -> Option<gpui::Hsla> {
+    is_selected.then_some(theme.primary)
+}
+
+/// Caption colour under a scan thumbnail card: always muted, matching Stable's
+/// `.scan-thumbnail-status`.
+pub(super) fn scan_rail_caption_color(theme: &Theme) -> gpui::Hsla {
+    theme.muted
 }
 
 /// Virtualized scan-cleanup thumbnail rail state (PR-S14).
@@ -710,55 +736,69 @@ impl Viewer {
         let mut header_actions = div()
             .flex()
             .items_center()
-            .flex_none()
-            .gap(s(tokens::SPACE_3XS));
+            .justify_end()
+            .min_w_0()
+            .max_w_full()
+            .gap(s(tokens::SPACE_SM));
         if show_needs_review {
             let (nr_bg, nr_fg) = needs_review_button_colors(theme, filtered);
             let hover_bg = theme.hover;
             let hover_fg = if filtered { theme.primary } else { theme.text };
-            header_actions = header_actions.child(
-                div()
-                    .id("scan-needs-review-toggle")
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(needs_review_label.clone()))
-                    .aria_toggled(if filtered {
-                        accesskit::Toggled::True
-                    } else {
-                        accesskit::Toggled::False
-                    })
-                    .app_tooltip(needs_review_label.clone(), "")
-                    .flex()
-                    .items_center()
-                    .h(s(tokens::CONTROL_HEIGHT_XS))
-                    .px(s(tokens::SPACE_LG))
-                    .rounded(s(tokens::CONTROL_RADIUS))
-                    .bg(nr_bg)
-                    .text_size(s(tokens::TEXT_SIZE_KICKER))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(nr_fg)
-                    .whitespace_nowrap()
-                    .when(!busy, |el| {
+            let (nr_lead, nr_count, nr_trail) =
+                needs_review_parts(&needs_review_label, flagged_count);
+            let mut nr_btn = div()
+                .id("scan-needs-review-toggle")
+                .role(Role::Button)
+                .aria_label(SharedString::from(needs_review_label.clone()))
+                .aria_toggled(if filtered {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+                .app_tooltip(needs_review_label.clone(), "")
+                .flex()
+                .items_center()
+                .min_w_0()
+                .max_w_full()
+                .overflow_hidden()
+                .h(s(tokens::CONTROL_HEIGHT_XS))
+                .px(s(tokens::SPACE_LG))
+                .rounded(s(tokens::CONTROL_RADIUS))
+                .bg(nr_bg)
+                .text_size(s(tokens::TEXT_SIZE_KICKER))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(nr_fg)
+                .cursor_default()
+                .when(!busy, |el| {
+                    el.when(!filtered, |el| {
                         el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-                            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                                viewer.scan.rail.needs_review_only =
-                                    !viewer.scan.rail.needs_review_only;
-                                viewer.scan.rail.followed_page = 0;
-                                viewer.record(json!({
-                                    "event": "scan-rail-filter",
-                                    "needsReviewOnly": viewer.scan.rail.needs_review_only
-                                }));
-                                cx.notify();
-                            }))
                     })
-                    .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
-                    .child(needs_review_label),
-            );
+                    .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
+                        window.prevent_default()
+                    })
+                    .on_click(cx.listener(|viewer, _: &ClickEvent, _, cx| {
+                        viewer.scan.rail.needs_review_only = !viewer.scan.rail.needs_review_only;
+                        viewer.scan.rail.followed_page = 0;
+                        viewer.record(json!({
+                            "event": "scan-rail-filter",
+                            "needsReviewOnly": viewer.scan.rail.needs_review_only
+                        }));
+                        cx.notify();
+                    }))
+                })
+                .when(busy, |el| el.opacity(tokens::OPACITY_DISABLED))
+                .child(div().min_w_0().truncate().child(nr_lead));
+            if !nr_count.is_empty() {
+                nr_btn = nr_btn.child(div().flex_none().whitespace_nowrap().child(nr_count));
+            }
+            if !nr_trail.is_empty() {
+                nr_btn = nr_btn.child(div().min_w_0().truncate().child(nr_trail));
+            }
+            header_actions = header_actions.child(nr_btn);
         }
-        header_actions = header_actions.child(redetect_btn);
+        header_actions = header_actions.child(div().flex_none().child(redetect_btn));
 
+        let narrow_rail = self.scan_narrow() || self.scan.page_list_width <= 160.0;
         let mut header = div()
             .id("scan-pages-header")
             .debug_selector(|| "scan-pages-header".into())
@@ -766,18 +806,24 @@ impl Viewer {
             .flex_col()
             .justify_center()
             .min_h(s(tokens::SCAN_HEADER_HEIGHT))
-            .gap(s(tokens::SPACE_SM))
-            .px(s(tokens::SPACE_6XL))
-            .py(s(tokens::SPACE_3XL))
+            .gap(s(tokens::SPACE_XS))
+            .px(s(if narrow_rail {
+                tokens::SPACE_LG
+            } else {
+                tokens::SPACE_5XL
+            }))
+            .py(s(tokens::SPACE_XS))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.chrome)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(s(tokens::SPACE_SM))
+                    .gap_x(s(tokens::SPACE_SM))
+                    .gap_y(s(tokens::SPACE_3XS))
                     .min_h(s(tokens::CONTROL_HEIGHT_XS))
                     .child(
                         div()
@@ -786,14 +832,14 @@ impl Viewer {
                             .aria_label(SharedString::from(count_aria))
                             .flex()
                             .items_center()
-                            .min_w_0()
+                            .flex_none()
                             .gap(s(tokens::SPACE_SM))
                             .child(
                                 div()
                                     .text_size(s(tokens::TEXT_SIZE_KICKER))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme.strong)
-                                    .truncate()
+                                    .whitespace_nowrap()
                                     .child(strings.text("sidebar.pages").to_owned()),
                             )
                             .child(
@@ -843,7 +889,6 @@ impl Viewer {
                         .map(|shared| shared.read(cx).scan.page_run_state(page, own.excluded))
                         .unwrap_or(PageRunState::Idle);
                     let page_findings = findings::page_findings(record, &own, size_review);
-                    let flagged = !page_findings.is_empty();
                     let customized = options.page_overrides.contains_key(&page);
                     let is_leader = page == viewer.scan.page;
                     let is_selected = is_leader || viewer.scan.selected.contains(&page);
@@ -1181,16 +1226,7 @@ impl Viewer {
                                         .w_full()
                                         .text_center()
                                         .text_size(s(tokens::TEXT_SIZE_CAPTION))
-                                        .text_color(
-                                            if own.excluded || run_state == PageRunState::Detecting
-                                            {
-                                                theme.muted
-                                            } else if flagged {
-                                                warning_color
-                                            } else {
-                                                theme.muted
-                                            },
-                                        )
+                                        .text_color(scan_rail_caption_color(theme))
                                         .truncate()
                                         .child(summary),
                                 ),
@@ -1200,7 +1236,6 @@ impl Viewer {
                 .collect()
         };
 
-        let flagged_set: BTreeSet<u32> = flagged.into_iter().collect();
         let list = div()
             .id("scan-pages")
             .role(Role::List)
@@ -1289,7 +1324,6 @@ impl Viewer {
                                     let is_leader = item.page == viewer.scan.page;
                                     let is_selected =
                                         is_leader || viewer.scan.selected.contains(&item.page);
-                                    let is_flagged = flagged_set.contains(&item.page);
                                     if is_selected {
                                         let card = Bounds::new(
                                             item.bounds.origin - point(px(6.0), px(6.0)),
@@ -1332,17 +1366,15 @@ impl Viewer {
                                     {
                                         painted.push(painted_key.clone());
                                     }
-                                    if is_selected || is_flagged {
+                                    if let Some(outline) =
+                                        scan_rail_outline_color(&theme_copy, is_selected)
+                                    {
                                         window.paint_quad(gpui::PaintQuad {
                                             bounds: item.bounds.dilate(px(2.0)),
                                             corner_radii: gpui::Corners::all(px(tokens::RADIUS_XS)),
                                             background: gpui::transparent_black().into(),
                                             border_widths: gpui::Edges::all(px(2.0)),
-                                            border_color: if is_selected {
-                                                theme_copy.primary
-                                            } else {
-                                                theme_copy.warning
-                                            },
+                                            border_color: outline,
                                             border_style: Default::default(),
                                         });
                                     }

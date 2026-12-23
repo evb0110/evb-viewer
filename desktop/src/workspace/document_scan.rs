@@ -129,13 +129,14 @@ impl SharedDocument {
                 .filter(|&p| !options.page(p).excluded)
                 .collect(),
         };
+        let partial = pages.is_some();
         let total = run_pages.len() as u32;
-        let name = output::path(&self.destination(), pages.is_some());
+        let name = output::path(&self.destination(), partial);
         let running = self.scan.begin_run(run_pages, options.clone());
         let (serial, stop) = (running.serial, running.stop.clone());
         let owner = self.key;
         session::log(
-            json!({"event": "scan-run-started", "pages": total, "partial": pages.is_some()}),
+            json!({"event": "scan-run-started", "pages": total, "partial": partial}),
             cx,
         );
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -187,7 +188,9 @@ impl SharedDocument {
                             cx.notify();
                         }
                     }
-                    Ran::Done(result) => document.end_scan_run(serial, *result, source.clone(), cx),
+                    Ran::Done(result) => {
+                        document.end_scan_run(serial, *result, partial, source.clone(), cx)
+                    }
                 });
                 if ended {
                     return;
@@ -202,6 +205,7 @@ impl SharedDocument {
         &mut self,
         serial: u64,
         result: Result<(PilotEdit, job::Summary, std::path::PathBuf), RunEnd>,
+        partial: bool,
         source: gpui::WeakEntity<crate::viewport::Viewer>,
         cx: &mut Context<Self>,
     ) {
@@ -246,7 +250,10 @@ impl SharedDocument {
         session::log(line, cx);
         if let Some((made, name)) = made {
             let document = super::recovered(name, made, Default::default(), cx);
-            document.update(cx, |document, _| document.scan.made = summary);
+            document.update(cx, |document, _| {
+                document.scan.made = summary;
+                document.scan.made_partial = partial;
+            });
             self.scan.output = Some(PendingOutput { source, document });
         }
         cx.notify();
@@ -1378,6 +1385,7 @@ mod tests {
                 doc.end_scan_run(
                     serial,
                     Ok((made, job::Summary::default(), target_name)),
+                    false,
                     gpui::WeakEntity::new_invalid(),
                     cx,
                 );
