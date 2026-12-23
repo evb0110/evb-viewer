@@ -82,7 +82,7 @@ fn converting_a_blank_scan_reports_no_output_pages() {
             pages: None,
         },
         &Stop::default(),
-        &mut |_, _| {},
+        &mut |_| {},
     );
     let Err(Some(error)) = result else {
         panic!("expected the engine to report no output pages");
@@ -275,7 +275,7 @@ fn cleanup(
             pages,
         },
         stop,
-        &mut |_, _| {},
+        &mut |_| {},
     )
 }
 
@@ -339,7 +339,7 @@ fn a_stopped_cleanup_leaves_nothing() {
             pages: None,
         },
         &stop,
-        &mut |_, _| stopping.stop(),
+        &mut |_| stopping.stop(),
     );
     assert!(matches!(result, Err(None)));
     assert_eq!(supervisor.running(), 0, "no engine is left");
@@ -1304,7 +1304,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
             pages: None,
         },
         &Stop::default(),
-        &mut |_, _| {},
+        &mut |_| {},
     )
     .unwrap();
     assert!(

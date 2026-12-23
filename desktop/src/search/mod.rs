@@ -587,7 +587,7 @@ impl Worker<'_> {
                 return Err(Error::new("cancelled", "search cancelled"));
             }
             match events.recv_timeout(Duration::from_millis(50)) {
-                Ok(RunEvent::Progress { completed, total }) => progress(completed, total),
+                Ok(RunEvent::Progress(update)) => progress(update.completed, update.total),
                 Ok(RunEvent::Finished(result)) => break result,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {

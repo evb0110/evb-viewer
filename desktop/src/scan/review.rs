@@ -60,6 +60,10 @@ pub struct Running {
     pub total: u32,
     /// Ordered 1-based source pages participating in this cleanup run (PR-S14).
     pub pages: Vec<u32>,
+    /// Analysis has its own counts and does not convert a page.
+    converting: bool,
+    /// Edits hide the frozen run's receipts until it next reports a conversion.
+    hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
     #[cfg_attr(not(test), allow(dead_code))]
     pub options: Options,
@@ -292,6 +296,14 @@ impl Review {
         }
     }
 
+    fn invalidate_processed(&mut self) {
+        if let Some(run) = &mut self.run {
+            run.hide_receipts = true;
+        } else {
+            self.processed_pages.clear();
+        }
+    }
+
     /// Changes the choices as one undoable edit. Returns whether anything changed.
     pub fn edit(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
         let before = self.options.clone();
@@ -305,7 +317,7 @@ impl Review {
             self.acknowledged_size_keys.clear();
         }
         self.note_general_prefs_change(&before);
-        self.processed_pages.clear();
+        self.invalidate_processed();
         self.undo.push(delta);
         if self.undo.len() > UNDO_LIMIT {
             self.undo.remove(0);
@@ -330,7 +342,7 @@ impl Review {
         let before = self.options.clone();
         delta.undo(&mut self.options);
         self.note_general_prefs_change(&before);
-        self.processed_pages.clear();
+        self.invalidate_processed();
         self.redo.push(delta);
         self.rebuild_size_warnings();
         true
@@ -343,7 +355,7 @@ impl Review {
         let before = self.options.clone();
         delta.redo(&mut self.options);
         self.note_general_prefs_change(&before);
-        self.processed_pages.clear();
+        self.invalidate_processed();
         self.undo.push(delta);
         self.rebuild_size_warnings();
         true
@@ -375,7 +387,7 @@ impl Review {
         }
         self.undo.retain_mut(|delta| delta.remap(map));
         self.redo.retain_mut(|delta| delta.remap(map));
-        self.processed_pages.clear();
+        self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
         self.rebuild_size_warnings();
@@ -691,27 +703,36 @@ impl Review {
             done: 0,
             total,
             pages,
+            converting: !options.preserve_original_quality,
+            hide_receipts: false,
             options,
         })
     }
 
-    pub fn run_progress(&mut self, serial: u64, done: u32, total: u32) -> bool {
-        match &mut self.run {
-            Some(run) if run.serial == serial => {
-                (run.done, run.total) = (done, total);
-                // Edits clear the marks. Resume at the number still visible, not the last report.
-                let marked = self.processed_pages.len();
-                for &page in run.pages.iter().take(done as usize).skip(marked) {
-                    #[cfg(test)]
-                    {
-                        self.mark_attempts += 1;
-                    }
-                    self.processed_pages.insert(page);
+    pub fn run_progress(&mut self, serial: u64, progress: &crate::engine::Progress) -> bool {
+        let Some(run) = self
+            .run
+            .as_mut()
+            .filter(|r| r.serial == serial && !r.stop.stopped())
+        else {
+            return false;
+        };
+        (run.done, run.total) = (progress.completed, progress.total);
+        run.converting = progress.phase.as_deref() == Some("converting");
+        if run.converting
+            && let Some(page) = progress.page
+            && run.pages.binary_search(&page).is_ok()
+        {
+            run.hide_receipts = false;
+            if !self.processed_pages.contains(&page) {
+                #[cfg(test)]
+                {
+                    self.mark_attempts += 1;
                 }
-                true
+                self.processed_pages.insert(page);
             }
-            _ => false,
         }
+        true
     }
 
     /// Cleanup `serial` ended; only the one running settles. A stop requested before the
@@ -726,9 +747,7 @@ impl Review {
         } else {
             end
         };
-        if matches!(end, RunEnd::Opened(_)) {
-            self.processed_pages.extend(run.pages);
-        } else {
+        if !matches!(end, RunEnd::Opened(_)) {
             self.processed_pages.clear();
         }
         self.ran = Some(end);
@@ -740,11 +759,13 @@ impl Review {
         if excluded {
             return PageRunState::Idle;
         }
-        if self.processed_pages.contains(&page) {
+        if self.run.as_ref().is_none_or(|run| !run.hide_receipts)
+            && self.processed_pages.contains(&page)
+        {
             return PageRunState::Processed;
         }
         if let Some(run) = &self.run {
-            if run.pages.get(run.done as usize) == Some(&page) {
+            if run.converting && run.pages.get(run.done as usize) == Some(&page) {
                 return PageRunState::Processing;
             }
             return PageRunState::Idle;
@@ -886,27 +907,72 @@ mod tests {
         );
     }
 
+    fn converted(completed: u32, total: u32, page: u32) -> crate::engine::Progress {
+        crate::engine::Progress {
+            completed,
+            total,
+            phase: Some("converting".into()),
+            page: Some(page),
+        }
+    }
+
     #[test]
     fn cleanup_progress_marks_only_new_pages_between_edits() {
         let mut review = Review::default();
         let pages: Vec<_> = (1..=64).map(|n| n * 2).collect();
         let serial = review.begin_run(pages.clone(), Options::default()).serial;
         for done in 1..=64 {
-            assert!(review.run_progress(serial, done, 64));
+            assert!(review.run_progress(serial, &converted(done, 64, done * 2)));
             assert_eq!(
                 review.page_run_state(done * 2, false),
                 PageRunState::Processed
             );
         }
-        assert!(review.run_progress(serial, 64, 64));
+        assert!(review.run_progress(serial, &converted(64, 64, 128)));
         assert_eq!(review.mark_attempts, 64);
         assert!(review.edit(|o| o.crop = !o.crop));
         assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
-        assert!(review.run_progress(serial, 64, 64));
+        assert!(review.run_progress(serial, &converted(64, 64, 128)));
         assert_eq!(review.processed_pages, pages.into_iter().collect());
-        assert_eq!(review.mark_attempts, 128);
+        assert_eq!(review.mark_attempts, 64);
         assert!(review.undo());
+        assert_eq!(review.page_run_state(2, false), PageRunState::Idle);
+    }
+
+    #[test]
+    fn old_or_unnamed_receipts_cannot_mark_pages_in_a_new_run() {
+        let mut review = Review::default();
+        let old = review.begin_run(vec![1, 3, 4], Options::default()).serial;
+        assert!(review.run_progress(old, &converted(2, 3, 3)));
+        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+        assert_eq!(review.page_run_state(3, false), PageRunState::Processed);
+        review.stop_run();
+        assert!(!review.run_progress(old, &converted(3, 3, 4)));
+        assert!(review.end_run(old, RunEnd::Opened(Summary::default())));
+        assert_eq!(review.ran, Some(RunEnd::Stopped));
+        let new = review.begin_run(vec![1], Options::default()).serial;
+        assert!(!review.run_progress(old, &converted(1, 1, 1)));
+        assert!(review.run_progress(
+            new,
+            &crate::engine::Progress {
+                completed: 1,
+                total: 1,
+                phase: Some("converting".into()),
+                page: None,
+            }
+        ));
         assert!(review.processed_pages.is_empty());
+        assert!(review.run_progress(new, &converted(1, 1, 1)));
+        assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
+        assert!(review.end_run(new, RunEnd::Failed("scanCleanup.errors.io")));
+        assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
+        assert!(!review.run_progress(new, &converted(1, 1, 1)));
+
+        let next = review.begin_run(vec![2, 4], Options::default()).serial;
+        assert!(review.run_progress(next, &converted(1, 2, 2)));
+        assert!(review.end_run(next, RunEnd::Opened(Summary::default())));
+        assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
+        assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
     }
 
     #[test]
@@ -925,9 +991,10 @@ mod tests {
         let run_serial = review.begin_run(vec![2, 4], Options::default()).serial;
         assert_eq!(review.page_run_state(2, false), PageRunState::Processing);
         assert_eq!(review.page_run_state(4, false), PageRunState::Idle);
-        assert!(review.run_progress(run_serial, 1, 2));
+        assert!(review.run_progress(run_serial, &converted(1, 2, 2)));
         assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
         assert_eq!(review.page_run_state(4, false), PageRunState::Processing);
+        assert!(review.run_progress(run_serial, &converted(2, 2, 4)));
         assert!(review.end_run(run_serial, RunEnd::Opened(Summary::default())));
         assert_eq!(review.page_run_state(2, false), PageRunState::Processed);
         assert_eq!(review.page_run_state(4, false), PageRunState::Processed);
@@ -1115,6 +1182,7 @@ mod tests {
         let mut review = Review::default();
         // Finish a cleanup run of page 1 -> processed_pages = {1}.
         let serial = review.begin_run(vec![1], Options::default()).serial;
+        assert!(review.run_progress(serial, &converted(1, 1, 1)));
         assert!(review.end_run(serial, RunEnd::Opened(Summary::default())));
         assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
 
