@@ -42,6 +42,21 @@ afterEach(async () => {
 });
 
 describe('OCR quality evb-engine helpers', () => {
+    it('rejects viewer-only damage even when raw OCR, printed text and all key tokens are correct', async () => {
+        const { legacyErrorLimitFailures } = await import(resolve('scripts/test-ocr-quality-corpus.mjs'));
+        const { measureOcrQuality } = await import('@scripts/ocrQualityMetrics.mjs');
+        const reference = 'Receipt for the full amount 145.90';
+        const good = measureOcrQuality(reference, reference);
+        const lost = measureOcrQuality(reference, '145.90');
+        const ceilings = { maxCer: 0.12, maxWer: 0.2 };
+        expect(legacyErrorLimitFailures(ceilings, good, good, good)).toEqual([]);
+        expect(legacyErrorLimitFailures(ceilings, good, lost, good)).toEqual([
+            expect.stringContaining('viewerText faithful CER'),
+            expect.stringContaining('viewerText faithful WER'),
+        ]);
+        expect(legacyErrorLimitFailures(ceilings, good, good, lost)).toHaveLength(2);
+    });
+
     it('resolves evb-engine binary from EVB_ENGINE_PATH or standard workspace paths', () => {
         const envHit = resolveEvbEngineBinary('/repo', {
             env: { EVB_ENGINE_PATH: '/custom/bin/evb-engine' },

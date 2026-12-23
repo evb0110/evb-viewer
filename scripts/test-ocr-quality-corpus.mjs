@@ -1136,6 +1136,19 @@ function assertCleanLanguageReport(report) {
     process.stdout.write(`${formatCleanLanguageSummary(report)}\n`);
 }
 
+export function legacyErrorLimitFailures(testCase, rawOcr, viewerText, popplerText) {
+    const failures = [];
+    for (const [name, { faithful }] of Object.entries({ rawOcr, viewerText, popplerText })) {
+        if (faithful.cer > testCase.maxCer) {
+            failures.push(`${name} faithful CER ${faithful.cer.toFixed(4)} > ${testCase.maxCer}`);
+        }
+        if (faithful.wer > testCase.maxWer) {
+            failures.push(`${name} faithful WER ${faithful.wer.toFixed(4)} > ${testCase.maxWer}`);
+        }
+    }
+    return failures;
+}
+
 function summarizeMetricPair(metrics) {
     return {
         faithfulCer: metrics.faithful.cer,
@@ -1538,19 +1551,7 @@ async function runSelectedOcrQualityCases({ selection, executables }) {
                     !retainsCriticalToken(viewerText, token) ||
                     !retainsCriticalToken(searchablePdfText, token),
             );
-            const caseFailures = [];
-            if (rawMetrics.faithful.cer > testCase.maxCer) {
-                caseFailures.push(`rawOcr faithful CER ${rawMetrics.faithful.cer.toFixed(4)} > ${testCase.maxCer}`);
-            }
-            if (rawMetrics.faithful.wer > testCase.maxWer) {
-                caseFailures.push(`rawOcr faithful WER ${rawMetrics.faithful.wer.toFixed(4)} > ${testCase.maxWer}`);
-            }
-            if (popplerMetrics.faithful.cer > testCase.maxCer) {
-                caseFailures.push(`popplerText faithful CER ${popplerMetrics.faithful.cer.toFixed(4)} > ${testCase.maxCer}`);
-            }
-            if (popplerMetrics.faithful.wer > testCase.maxWer) {
-                caseFailures.push(`popplerText faithful WER ${popplerMetrics.faithful.wer.toFixed(4)} > ${testCase.maxWer}`);
-            }
+            const caseFailures = legacyErrorLimitFailures(testCase, rawMetrics, viewerMetrics, popplerMetrics);
             if (result.wordCount === 0) {
                 caseFailures.push('recognized wordCount is 0');
             }
@@ -1901,10 +1902,7 @@ async function main() {
                                 `${testCase.id}: faithful CER=${metrics.faithful.cer.toFixed(4)} / ${metrics.faithful.denominator.cer} Unicode scalars, WER=${metrics.faithful.wer.toFixed(4)} / ${metrics.faithful.denominator.wer} tokens (NFC, ${metrics.faithful.tokenizer}); compatibility CER=${metrics.compatibility.cer.toFixed(4)} / ${metrics.compatibility.denominator.cer} Unicode scalars, WER=${metrics.compatibility.wer.toFixed(4)} / ${metrics.compatibility.denominator.wer} tokens (${metrics.compatibility.normalization}, ${metrics.compatibility.tokenizer}); viewer faithful CER=${viewerMetrics.faithful.cer.toFixed(4)}, WER=${viewerMetrics.faithful.wer.toFixed(4)}; searchable PDF faithful CER=${pdfMetrics.faithful.cer.toFixed(4)} / ${pdfMetrics.faithful.denominator.cer} Unicode scalars, WER=${pdfMetrics.faithful.wer.toFixed(4)} / ${pdfMetrics.faithful.denominator.wer} tokens (NFC, ${pdfMetrics.faithful.tokenizer}); searchable PDF compatibility CER=${pdfMetrics.compatibility.cer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.cer} Unicode scalars, WER=${pdfMetrics.compatibility.wer.toFixed(4)} / ${pdfMetrics.compatibility.denominator.wer} tokens (${pdfMetrics.compatibility.normalization}, ${pdfMetrics.compatibility.tokenizer}); words=${result.wordCount}; meanConf=${result.meanConfidence === null ? 'n/a' : result.meanConfidence.toFixed(1)}; empty reference=${metrics.faithful.referenceEmpty}\n`,
                             );
                             if (
-                                metrics.faithful.cer > testCase.maxCer ||
-                                metrics.faithful.wer > testCase.maxWer ||
-                                pdfMetrics.faithful.cer > testCase.maxCer ||
-                                pdfMetrics.faithful.wer > testCase.maxWer ||
+                                legacyErrorLimitFailures(testCase, metrics, viewerMetrics, pdfMetrics).length > 0 ||
                                 result.wordCount === 0 ||
                                 faithfulMissingTokens.length > 0 ||
                                 !result.checkpointQuality.passed
