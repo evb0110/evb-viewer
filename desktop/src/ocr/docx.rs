@@ -523,6 +523,7 @@ impl Body {
             .filter(|(_, region)| !self.suppress(region))
             .collect();
         let Some(&(first_index, first)) = regions.first() else {
+            self.flush_pending(&mut out);
             return out;
         };
         let mut merged_lead = false;

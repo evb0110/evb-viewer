@@ -130,3 +130,28 @@ fn structured_table_keeps_physical_columns_and_cell_directions() {
         );
     }
 }
+
+#[test]
+fn a_suppressed_divider_breaks_the_paragraph_continuation() {
+    let region = |number, text, kind| {
+        page(&serde_json::json!({
+            "text":text, "pageNumber":number, "layout":{"regions":[
+                {"direction":"ltr","columns":[[text]],"kind":kind}
+            ]}
+        }))
+    };
+    let first = region(1, "The first independent entry remains open", "prose");
+    let second = region(2, "iv", "footer");
+    let next = |number| region(number, "another independent entry.", "prose");
+    let write_pages = |pages: &[DocxPage]| {
+        let mut xml = DocumentXml::new(false);
+        let mut body: String = pages.iter().map(|p| xml.page(p)).collect();
+        body.push_str(&xml.end());
+        body
+    };
+    let joined = write_pages(&[first.clone(), next(2)]);
+    assert!(joined.contains("open another independent"));
+    let separated = write_pages(&[first.clone(), next(3)]);
+    assert!(separated.contains(PAGE_BREAK));
+    assert_eq!(write_pages(&[first, second, next(3)]), separated);
+}
