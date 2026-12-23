@@ -311,13 +311,17 @@ pub(super) struct WindowNotice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SplitChoice {
-    Direction(Direction),
-    AnotherView,
+    /// The pane's document once more, on that side.
+    Split(Direction),
     OpenFile,
     NewWhiteboard,
     MoveTab(String),
     JoinPanes,
 }
+
+/// Where the split menu's rows open their new pane. Other sides take an arrow
+/// or a tab dragged to that edge.
+const NEW_PANE_SIDE: Direction = Direction::Right;
 
 fn split_direction_icon(direction: Direction) -> &'static str {
     match direction {
@@ -403,8 +407,6 @@ pub struct WorkspaceWindow {
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
     split_menu: Entity<ui::Menu<SplitChoice>>,
-    /// Selected split direction in the split-view menu (defaults to Right).
-    split_direction: Direction,
     /// Pane that currently owns the open split-view menu.
     split_menu_pane: Option<String>,
     /// The pane edge a dragged tab would split now, previewed on that pane.
@@ -664,7 +666,6 @@ impl WorkspaceWindow {
             tab_shown: RefCell::default(),
             pane_split_bounds: HashMap::new(),
             split_menu,
-            split_direction: Direction::Right,
             split_menu_pane: None,
             split_preview: None,
             // The first frame names the window.
@@ -2605,11 +2606,6 @@ impl WorkspaceWindow {
         if !can_split && !can_join {
             return;
         }
-        let can_link = pane
-            .active
-            .as_deref()
-            .and_then(|tab| self.tabs.get(tab))
-            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let strings = cx.global::<Settings>().active.strings.clone();
         let mut entries: Vec<ui::MenuEntry<SplitChoice>> = Vec::new();
         let directions = [
@@ -2621,11 +2617,10 @@ impl WorkspaceWindow {
         .into_iter()
         .map(|direction| {
             ui::MenuIconButton::new(
-                SplitChoice::Direction(direction),
+                SplitChoice::Split(direction),
                 strings.text(split_direction_label(direction)).to_owned(),
                 split_direction_icon(direction),
             )
-            .selected(direction == self.split_direction)
             .disabled(!can_split)
         })
         .collect();
@@ -2633,17 +2628,6 @@ impl WorkspaceWindow {
             label: strings.text("tabs.splitView").to_owned().into(),
             buttons: directions,
         });
-        if can_link {
-            entries.push(
-                ui::MenuItem::new(
-                    SplitChoice::AnotherView,
-                    strings.text("tabs.anotherView").to_owned(),
-                )
-                .icon("ph:copy")
-                .disabled(!can_split)
-                .into(),
-            );
-        }
         entries.push(
             ui::MenuItem::new(
                 SplitChoice::OpenFile,
@@ -2732,21 +2716,17 @@ impl WorkspaceWindow {
             return;
         }
         match choice {
-            SplitChoice::Direction(direction) => {
-                self.split_direction = direction;
-                let pane = pane_id.clone();
-                let entity = cx.entity();
-                window.defer(cx, move |window, cx| {
-                    entity.update(cx, |workspace, cx| {
-                        workspace.open_split_menu(&pane, window, cx);
-                    });
-                });
-            }
-            SplitChoice::AnotherView => {
-                self.split_pane(&pane_id, self.split_direction, true, window, cx);
+            SplitChoice::Split(direction) => {
+                // Without a document to show twice, the new pane starts empty.
+                let linked = self
+                    .model
+                    .pane(&pane_id)
+                    .and_then(|pane| pane.active.as_deref())
+                    .and_then(|tab| self.tabs.get(tab))
+                    .is_some_and(|viewer| viewer.read(cx).shared().is_some());
+                self.split_pane(&pane_id, direction, linked, window, cx);
             }
             SplitChoice::OpenFile => {
-                let direction = self.split_direction;
                 let Some(handle) = WorkspaceHandle::of(window.window_handle()) else {
                     return;
                 };
@@ -2769,7 +2749,12 @@ impl WorkspaceWindow {
                             && !paths.is_empty()
                         {
                             workspace.split_and_open_files(
-                                &pane_id, direction, paths, handle, window, cx,
+                                &pane_id,
+                                NEW_PANE_SIDE,
+                                paths,
+                                handle,
+                                window,
+                                cx,
                             );
                         }
                     });
@@ -2777,13 +2762,13 @@ impl WorkspaceWindow {
                 .detach();
             }
             SplitChoice::NewWhiteboard => {
-                self.new_whiteboard(Some((pane_id, self.split_direction)), window, cx);
+                self.new_whiteboard(Some((pane_id, NEW_PANE_SIDE)), window, cx);
             }
             SplitChoice::MoveTab(tab_id) => {
                 if !self.tabs.contains_key(&tab_id) || self.moving(&tab_id) {
                     return;
                 }
-                let Some(new_pane) = self.model.split_pane(&pane_id, self.split_direction) else {
+                let Some(new_pane) = self.model.split_pane(&pane_id, NEW_PANE_SIDE) else {
                     return;
                 };
                 if self.model.move_to(&tab_id, &new_pane, None) {
@@ -2807,19 +2792,15 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(crate) fn choose_split_another_view_for_test(
+    pub(crate) fn choose_split_for_test(
         &mut self,
+        direction: Direction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.split_menu
             .update(cx, |menu, cx| menu.close(window, cx));
-        self.run_split_choice(SplitChoice::AnotherView, window, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_split_direction_for_test(&mut self, direction: Direction) {
-        self.split_direction = direction;
+        self.run_split_choice(SplitChoice::Split(direction), window, cx);
     }
 
     #[cfg(test)]

@@ -1389,7 +1389,11 @@ impl Viewer {
             Err(Some(error)) => (
                 State::Notice(
                     "optimizePdf.notice.failedTitle",
-                    strings.text("optimizePdf.notice.failed").into(),
+                    format!(
+                        "{}\n{}",
+                        strings.text("optimizePdf.notice.failed"),
+                        error.message
+                    ),
                     None,
                 ),
                 json!({"event": "optimize-failed", "code": error.code}),

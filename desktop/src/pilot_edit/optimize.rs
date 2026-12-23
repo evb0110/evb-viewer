@@ -7,7 +7,7 @@
 //! (`renderPageTile`). Save Copy writes it to a new file the reader names, and the source file is never
 //! written. A signed, encrypted or XFA PDF is refused, and a PDF/A one until the reader accepts that the
 //! copy loses its conformance.
-use super::Error;
+use super::{Error, protected::repaired_copy};
 use crate::{
     engine::{self, Scratch},
     jobs::{self, OwnerId, Spec, Stop, Supervisor},
@@ -189,8 +189,27 @@ impl Inspection {
 }
 
 /// Inspects the PDF at `path`: its conformance facts first, as `assertPdfOptimizationEligible` does,
-/// then `inspectPdfOptimize`. On a worker.
+/// then `inspectPdfOptimize`. A damaged cross-reference table is answered from the repaired copy. On a
+/// worker.
 pub fn inspect(path: &Path) -> Result<Inspection, Error> {
+    let mut inspection = match inspect_file(path) {
+        Err(error) if error.code == "corrupt-xref" => {
+            let (_scratch, repaired) = repaired(path)?;
+            inspect_file(&repaired)?
+        }
+        read => read?,
+    };
+    inspection.file_bytes = fs::metadata(path)?.len();
+    Ok(inspection)
+}
+
+/// The repaired copy of a PDF that opens although its cross-reference table is damaged, every page kept.
+fn repaired(path: &Path) -> Result<(Scratch, PathBuf), Error> {
+    let pages = engine::read_page_sizes(path)?.pages.len();
+    repaired_copy(path, Some(pages))
+}
+
+fn inspect_file(path: &Path) -> Result<Inspection, Error> {
     let scratch = Scratch::create()?;
     let facts = engine::run(
         &[path],
@@ -209,7 +228,6 @@ pub fn inspect(path: &Path) -> Result<Inspection, Error> {
         None
     };
     let mut inspection = Inspection {
-        file_bytes: fs::metadata(path)?.len(),
         ineligible,
         pdfa: facts["pdfaLevel"].as_str().map(str::to_owned),
         ..Inspection::default()
@@ -578,11 +596,51 @@ fn refusal(message: &str) -> Option<Optimized> {
 }
 
 /// Optimizes the PDF at `input` with `preset` through the job supervisor, which `stop` cancels at any
-/// point. `None` when it was stopped. On a worker.
+/// point. `None` when it was stopped. A PDF whose cross-reference table is damaged is optimized from its
+/// repaired copy. On a worker.
 pub fn optimize(
     supervisor: &Supervisor,
     owner: OwnerId,
     input: &Path,
+    choice: &Choice,
+    remove_pdfa: bool,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<Optimized, Option<Error>> {
+    let original = fs::metadata(input)
+        .map_err(|error| Some(error.into()))?
+        .len();
+    let mut run = |path: &Path| {
+        optimize_file(
+            supervisor,
+            owner,
+            path,
+            original,
+            choice,
+            remove_pdfa,
+            stop,
+            progress,
+        )
+    };
+    match run(input) {
+        Err(Some(error)) if error.code == "corrupt-xref" => {
+            let (_scratch, repaired) = repaired(input).map_err(Some)?;
+            if stop.stopped() {
+                return Err(None);
+            }
+            run(&repaired)
+        }
+        ran => ran,
+    }
+}
+
+/// Optimizes the bytes at `input`; `original` is the size of the document they stand for.
+#[allow(clippy::too_many_arguments)]
+fn optimize_file(
+    supervisor: &Supervisor,
+    owner: OwnerId,
+    input: &Path,
+    original: u64,
     choice: &Choice,
     remove_pdfa: bool,
     stop: &Stop,
@@ -601,7 +659,6 @@ pub fn optimize(
         Err(None) => return Err(None),
     };
     let number = |key: &str| report[key].as_u64();
-    let original = number("originalBytes").unwrap_or_default();
     let optimized = number("optimizedBytes").unwrap_or_default();
     match (report["outcome"].as_str(), output) {
         (Some("ready"), Some(output)) => {
@@ -613,8 +670,15 @@ pub fn optimize(
             let read = engine::read_page_sizes(&output.path)
                 .map(|sizes| sizes.pages.len() as u32)
                 .unwrap_or_default();
-            if bytes != optimized || bytes >= original || read != pages || pages == 0 {
+            if bytes != optimized || read != pages || pages == 0 {
                 return Ok(Optimized::Invalid);
+            }
+            // Smaller than the repaired copy is not always smaller than the document.
+            if bytes >= original {
+                return Ok(Optimized::NotSmaller {
+                    original,
+                    optimized,
+                });
             }
             Ok(Optimized::Ready(Candidate {
                 output: output.into(),

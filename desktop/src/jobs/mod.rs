@@ -716,7 +716,10 @@ impl Shared {
         inbox: mpsc::Receiver<Msg>,
     ) -> Ending {
         let root = &self.config.root;
-        let failed = |error: Error, retryable| Ending::Failed { error, retryable };
+        let failed = |error: Error, retryable| {
+            crate::engine::log_failed_job(&spec.job, &error);
+            Ending::Failed { error, retryable }
+        };
         // A resumable job runs in its checkpoint slot when it can claim it.
         let slot = match spec.resumable {
             true => {
