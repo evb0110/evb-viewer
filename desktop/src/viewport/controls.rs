@@ -766,8 +766,14 @@ impl Viewer {
             redo: edits.is_some_and(PilotEdit::can_redo),
             composition: if self.review_typing(window, cx) {
                 Some(Composition::Review)
+            } else if self
+                .editor
+                .draft_focus(cx)
+                .is_some_and(|focus| focus.is_focused(window))
+            {
+                Some(Composition::Note)
             } else {
-                self.editor.composing().then_some(Composition::Note)
+                None
             },
             review: self.review_open(),
             scan: self.scan_open(),

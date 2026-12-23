@@ -456,8 +456,7 @@ impl SharedDocument {
     }
 
     fn note_is_unsaved(&self, note: &NoteDraft) -> bool {
-        let saved = self.edits.as_ref().and_then(|edits| edits.get(note.id()));
-        note.has_unsaved_changes(saved)
+        note.has_local_changes()
     }
 
     /// A view can only change its own composition. An idle linked view,
