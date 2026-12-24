@@ -579,6 +579,7 @@ impl Viewer {
         }
         let page = if focus.pdf {
             set(vec![
+                plain(Action::AddWhiteboardPage, "annotations.addWhiteboardPage"),
                 plain(Action::InsertPagesBefore, "pageOps.insertBefore"),
                 plain(Action::InsertPagesAfter, "pageOps.insertAfter"),
                 plain(Action::RotatePagesClockwise, "menu.rotateClockwise"),
@@ -1638,6 +1639,33 @@ mod tests {
                 assert_eq!(field.read(cx).text(), "113");
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn only_a_whiteboard_offers_add_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-board", cx);
+        let first_page_tool = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let catalog = view.read(cx).more_tools_catalog(false, window, cx);
+                catalog.page[0].item.label.to_string()
+            })
+        };
+        assert_eq!(
+            first_page_tool(cx),
+            cx.read(|cx| text(cx, "pageOps.insertBefore"))
+        );
+        let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |shared, _| shared.set_test_destination(board));
+            })
+        });
+        assert_eq!(
+            first_page_tool(cx),
+            cx.read(|cx| text(cx, "annotations.addWhiteboardPage"))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -422,6 +422,7 @@ pub(super) struct Tab {
     joins_at: Option<u64>,
     pub history: History,
     pending_view: Option<ViewState>,
+    pub(super) whiteboard_append: Option<(u64, u32)>,
     pending_note: Option<NoteDraft>,
     /// The anchor the first layout of an opened document scrolls to.
     pub anchor: Option<Anchor>,
@@ -748,6 +749,9 @@ impl Viewer {
 
     /// The document the next open joins: the working copy an open prepared (M18).
     pub(super) fn set_owner(&mut self, shared: Entity<SharedDocument>) {
+        if self.tab.shared.as_ref().map(|owner| owner.entity_id()) != Some(shared.entity_id()) {
+            self.tab.whiteboard_append = None;
+        }
         self.tab.shared = Some(shared);
     }
 
@@ -866,6 +870,25 @@ impl Viewer {
             },
             None => Anchor::page_start(self.page),
         }
+    }
+
+    fn whiteboard_append_anchor(
+        intent: Option<(u64, u32)>,
+        generation: u64,
+        moved: &Result<Option<crate::history::pages::PageMap>, document::Forgotten>,
+    ) -> Option<Anchor> {
+        let (from, after) = intent?;
+        let Ok(Some(map)) = moved else {
+            return None;
+        };
+        (from.checked_add(1) == Some(generation)
+            && map.previous_count() == after
+            && map.slots().len() == after as usize + 1
+            && matches!(
+                map.slots().last(),
+                Some(crate::history::pages::Slot::Inserted)
+            ))
+        .then(|| Anchor::page_start(after as usize + 1))
     }
 
     /// A view's place after the pages moved through `map` (M18): its page, its anchor and its
@@ -1278,6 +1301,7 @@ impl Viewer {
     }
 
     fn shared_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_whiteboard_flow(cx);
         let Some(shared) = self.shared().cloned() else {
             return;
         };
@@ -1333,6 +1357,11 @@ impl Viewer {
                 self.tab.generation = generation;
                 cold.path = path;
                 cold.revision = None;
+                let append = Self::whiteboard_append_anchor(
+                    self.tab.whiteboard_append.take(),
+                    generation,
+                    &moved,
+                );
                 match &moved {
                     Ok(Some(map)) => {
                         Self::follow(&mut cold.view, map);
@@ -1342,6 +1371,9 @@ impl Viewer {
                     Err(document::Forgotten) => {
                         cold.selection = Default::default();
                     }
+                }
+                if let Some(anchor) = append {
+                    cold.view.go_to(anchor);
                 }
             } else if self.retained_output() {
                 self.tab.generation = generation;
@@ -1390,6 +1422,12 @@ impl Viewer {
         // M18: then the view follows its pages through the operation that moved them.
         if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
+        }
+        if let Some(anchor) =
+            Self::whiteboard_append_anchor(self.tab.whiteboard_append.take(), generation, &moved)
+        {
+            view.go_to(anchor);
+            self.tab.reopen_at = None;
         }
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
@@ -1556,6 +1594,7 @@ impl Viewer {
 
     /// Lets the view's share of its document go. A seed's document, not yet attached, stays for the open.
     pub(super) fn detach(&mut self, discarded: bool, cx: &mut Context<Self>) {
+        self.tab.whiteboard_append = None;
         self.controls.mark_menu_stale();
         if !std::mem::take(&mut self.tab.attached) {
             return;
@@ -3564,6 +3603,216 @@ pub(super) mod tests {
         assert_eq!(selected(&a, cx), [3, 4], "Redo");
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires matching evb-engine beside the test executable"]
+    fn whiteboard_append_reopens_at_new_page_keeps_pen_and_undo_preserves_ink(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::editor::Tool;
+        use crate::{
+            shell::{
+                catalog::Command,
+                commands::{Action, Origin},
+            },
+            store::Store,
+        };
+        use gpui::{Modifiers, MouseButton::Left};
+        cx.executor().allow_parking();
+        let dir = crate::store::testing::scratch("whiteboard-real-append");
+        let store = Store::open(&dir.join("store")).unwrap();
+        install(cx, Some(dir.clone()), Some(store));
+        let path = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        let original = fs::read(&path).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "board-real".into(), window, cx)
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.open_path(path.clone(), cx);
+            });
+        });
+        let wait =
+            |cx: &mut gpui::VisualTestContext, count: usize, page: usize, ink_count: usize| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                loop {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                    });
+                    if cx.read(|cx| {
+                        let viewer = view.read(cx);
+                        viewer.pages().len() == count
+                            && viewer.page == page
+                            && !viewer.reopening()
+                            && viewer.editable()
+                            && viewer.shared().is_some_and(|owner| {
+                                owner.read(cx).generation == viewer.shown_generation()
+                                    && owner.read(cx).pages_blocked().is_none()
+                            })
+                            && viewer.document.as_ref().is_some_and(|doc| {
+                                doc.text.placement(page).is_some() && doc.tiles.viewport_ready()
+                            })
+                            && viewer
+                                .edit_snapshot()
+                                .is_some_and(|(_, edits)| edits.live().count() == ink_count)
+                    }) {
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "whiteboard did not reopen at page {page} of {count}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            };
+        wait(cx, 1, 1, 0);
+        cx.update(|window, cx| {
+            let styles = &mut cx.global_mut::<Settings>().active.annotation_styles;
+            styles.ink_color = Some("#1d4ed8".into());
+            styles.ink_thickness = 3.25;
+            view.update(cx, |viewer, cx| {
+                assert!(viewer.is_whiteboard(cx));
+                assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+                viewer.continuous = true;
+                viewer.zoom_to(Zoom::Manual(1.05), viewer.centre());
+                viewer.position_page(1);
+                window.focus(&viewer.focus, cx);
+                cx.notify();
+            });
+        });
+        wait(cx, 1, 1, 0);
+        let draw = |cx: &mut gpui::VisualTestContext, page: usize| {
+            let (start, end) = cx.read(|cx| {
+                let viewer = view.read(cx);
+                let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+                let b = viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(page)
+                    .unwrap()
+                    .bounds;
+                let left = b.left().max(area.left());
+                let right = b.right().min(area.right());
+                let top = b.top().max(area.top());
+                let bottom = b.bottom().min(area.bottom());
+                assert!(right > left && bottom > top, "page {page} is not in view");
+                (
+                    gpui::point(left + (right - left) * 0.3, top + (bottom - top) * 0.25),
+                    gpui::point(left + (right - left) * 0.5, top + (bottom - top) * 0.45),
+                )
+            });
+            cx.simulate_mouse_down(start, Left, Modifiers::none());
+            cx.simulate_mouse_move(end, Some(Left), Modifiers::none());
+            cx.simulate_mouse_up(end, Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        draw(cx, 1);
+        wait(cx, 1, 1, 1);
+        let prior = cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            let ink = edits.live().next().unwrap().clone();
+            assert_eq!(ink.page_index, 0);
+            assert_eq!(edits.live().count(), 1);
+            ink.identity.id
+        });
+        // Exercise the actual page-flow strip, not just the command.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let geometry = viewer.geometry.as_ref().unwrap();
+                viewer.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let strip = cx.read(|cx| {
+            let viewer = view.read(cx);
+            let area = viewer.page_hitbox.as_ref().unwrap().bounds;
+            viewer.whiteboard_strip_bounds(area, cx).unwrap().center()
+        });
+        cx.simulate_click(strip, Modifiers::none());
+        wait(cx, 2, 2, 1);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                assert_eq!(viewer.zoom, Zoom::Manual(1.05));
+                assert_eq!(viewer.editor.tool, Some(Tool::Draw));
+                assert!(viewer.focus.is_focused(window));
+                assert_eq!(viewer.tool_style(Action::Draw, cx).0, "#1d4ed8");
+                assert_eq!(
+                    cx.global::<Settings>()
+                        .active
+                        .annotation_styles
+                        .ink_thickness,
+                    3.25
+                );
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                assert!(edits.get(&prior).is_some());
+                assert!(edits.dirty());
+            })
+        });
+        draw(cx, 2);
+        wait(cx, 2, 2, 2);
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), 2);
+            assert!(edits.live().any(|ink| ink.page_index == 1));
+        });
+        let undo = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.run_action(Action::Reader(Command::Undo), Origin::Keyboard, window, cx)
+                })
+            })
+        };
+        undo(cx); // undo the newly made ink, not the append.
+        wait(cx, 2, 2, 1);
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), 1);
+            assert!(edits.get(&prior).is_some());
+        });
+        undo(cx); // one undo for the page addition.
+        wait(cx, 1, 1, 1);
+        cx.read(|cx| {
+            let (_, edits) = view.read(cx).edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), 1);
+            assert_eq!(edits.get(&prior).unwrap().page_index, 0);
+            assert!(edits.dirty());
+        });
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn whiteboard_append_navigation_uses_only_the_initiating_views_anchor(cx: &mut TestAppContext) {
+        let (linked, cx) = linked(cx, "whiteboard-append-anchor");
+        let (a, b, dir) = cx.read(|cx| {
+            let linked = linked.read(cx);
+            (linked.a.clone(), linked.b.clone(), linked.dir.clone())
+        });
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, _| {
+                viewer.zoom = Zoom::Manual(1.45);
+                viewer.editor.tool = Some(super::super::editor::Tool::Draw);
+                let mut view = viewer.capture_view(true);
+                let map = crate::history::pages::PageMap::insert(4, 4, 1).unwrap();
+                let moved = Ok(Some(map));
+                let anchor = Viewer::whiteboard_append_anchor(Some((7, 4)), 8, &moved).unwrap();
+                Viewer::follow(&mut view, moved.as_ref().unwrap().as_ref().unwrap());
+                view.go_to(anchor);
+                assert_eq!(view.page(), 5);
+                assert_eq!(view.zoom, Zoom::Manual(1.45));
+                assert_eq!(viewer.editor.tool, Some(super::super::editor::Tool::Draw));
+                assert!(Viewer::whiteboard_append_anchor(Some((7, 4)), 9, &moved).is_none());
+                assert!(Viewer::whiteboard_append_anchor(None, 8, &moved).is_none());
+            });
+            assert_ne!(b.read(cx).page, 5);
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A view that starts from another one, by a split or a move to another window, ends on the pages

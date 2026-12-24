@@ -2971,6 +2971,7 @@ impl Viewer {
     /// The toolbar draws before the pages. When the page area changes, fit the pages first, so the
     /// toolbar shows the zoom and page of this frame.
     fn fit_before_toolbar(&mut self, window: &Window, cx: &gpui::App) {
+        self.sync_whiteboard_flow(cx);
         if self.document.is_none() || self.pane.width <= px(0.0) {
             return;
         }
@@ -3014,6 +3015,7 @@ impl Viewer {
         if self.document.is_none() || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
             return Frame::default();
         }
+        self.sync_whiteboard_flow(cx);
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
         let driven = self.dragging_pages() || self.motion().moving;
@@ -5063,11 +5065,17 @@ impl Render for Viewer {
                                             .unwrap_or_default(),
                                     )));
                                 }
-                                let notices = if frame.held {
+                                let mut notices = if frame.held {
                                     Vec::new()
                                 } else {
                                     viewer.page_notices(&frame, bounds, window, cx)
                                 };
+                                if !frame.held
+                                    && viewer.page_turn_hold.is_none()
+                                    && !viewer.quiet.on
+                                {
+                                    notices.extend(viewer.whiteboard_strip(bounds, window, cx));
+                                }
                                 let strip = frame
                                     .strip
                                     .take()

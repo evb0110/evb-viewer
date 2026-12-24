@@ -156,14 +156,23 @@ impl Stroke {
         }
     }
 
-    /// The paths that draw something; a page exit can leave a single point.
-    pub(super) fn finish(self) -> Vec<Vec<[f64; 2]>> {
+    /// The paths that draw something. A page exit can leave a single point, which draws nothing;
+    /// a tap or a tiny movement is nothing but single points and becomes a dot.
+    pub(super) fn finish(mut self) -> Vec<Vec<[f64; 2]>> {
+        if self.paths.iter().all(|path| path.len() < 2) {
+            self.paths.truncate(1);
+            let path = &mut self.paths[0];
+            let [x, y] = path[0];
+            // Round line ends draw the dot; the step only gives the path a direction.
+            path.push([if x < 0.5 { x + DOT } else { x - DOT }, y]);
+        }
+        self.paths.retain(|path| path.len() >= 2);
         self.paths
-            .into_iter()
-            .filter(|path| path.len() >= 2)
-            .collect()
     }
 }
+
+/// How long the path of a dot is, in marker space: far below any pen width.
+const DOT: f64 = 0.0002;
 
 fn inside([x, y]: [f64; 2]) -> bool {
     (0. ..=1.).contains(&x) && (0. ..=1.).contains(&y)

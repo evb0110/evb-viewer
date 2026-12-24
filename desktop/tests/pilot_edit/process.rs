@@ -407,6 +407,10 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
                 .unwrap()
         })
         .collect();
+    // A tap of the pen: a path far shorter than its width.
+    let dot = session
+        .ink(0, &[vec![[0.3, 0.85], [0.3002, 0.85]]], "#0000ff", 3., 1.)
+        .unwrap();
     session
         .free_text(1, pages[1], [30., 60., 170., 120.], 14., NOTE)
         .unwrap();
@@ -434,7 +438,9 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
         Some("Alice Reader"),
         "text-box author read back from saved PDF (W25)"
     );
-    assert_eq!(split(&saved), (2, 7), "{saved:#?}");
+    assert_eq!(split(&saved), (2, 8), "{saved:#?}");
+    let path = named(&saved, &dot)[0]["strokes"][0].as_array().unwrap();
+    assert_eq!(path.len(), 2, "the dot reads back: {path:?}");
     let object = |entries: &[Value], id: &str| named(entries, id)[0]["objectNumber"].clone();
 
     // A fresh session on the saved file: everything reads back as saved, nothing is dirty.
@@ -467,7 +473,8 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
         assert_eq!(named(&edited, id).len(), 1, "{id} once");
         assert_eq!(object(&edited, id), object(&saved, id), "{id} in place");
     }
-    assert_eq!(split(&edited), (2, 6));
+    assert_eq!(named(&edited, &dot).len(), 1, "the dot stays");
+    assert_eq!(split(&edited), (2, 7));
     let square_read = named(&edited, &square)[0];
     assert!((square_read["x"].as_f64().unwrap() - 0.2).abs() < 1e-6);
     assert!((square_read["y"].as_f64().unwrap() - 0.5).abs() < 1e-6);
@@ -491,7 +498,7 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
     reopened.save(Some(&third), &revision, &pages).unwrap();
     let restored = parsed(&third);
     assert_eq!(named(&restored, &inks[1]).len(), 1);
-    assert_eq!(split(&restored), (2, 7));
+    assert_eq!(split(&restored), (2, 8));
     println!(
         "kinds: {} then {} then {} bytes",
         fs::metadata(&first).unwrap().len(),

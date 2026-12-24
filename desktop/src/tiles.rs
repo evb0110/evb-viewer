@@ -1949,6 +1949,21 @@ impl<I> Tiles<I> {
                 .collect();
             return PageReveal::Complete(sharp);
         }
+        // Keep partial stretched stand-ins only for the page actually on
+        // screen in the immediately preceding frame. Offscreen cached tiles
+        // are not a picture of a newly entering page.
+        let recent = self.entries.iter().any(|(key, entry)| {
+            key.document == probe.document
+                && key.page == probe.page
+                && !entry.thumbnail
+                && !entry.base
+                && entry.painted > 0
+                && entry.painted.saturating_add(1) >= self.frame
+                && matches!(
+                    entry.state,
+                    State::Visible(_) | State::Retained(_) | State::UploadPending(_)
+                )
+        });
         // D44: once sharp tiles of this exact page raster are already painted
         // on screen, scrolling newly exposed tile rows into the viewport keeps
         // the already-visible sharp tiles instead of flashing the page back to
@@ -1956,7 +1971,7 @@ impl<I> Tiles<I> {
         // row as soon as every visible tile in that row is ready (avoiding both
         // horizontal patchwork and starving finished rows behind later rows on
         // low-memory hosts without read-ahead).
-        if self.has_painted_same_raster(probe) {
+        if recent && self.has_painted_same_raster(probe) {
             let ready_sharp: Vec<_> = page_keys
                 .iter()
                 .filter(|key| {
@@ -1968,8 +1983,20 @@ impl<I> Tiles<I> {
                 return PageReveal::Complete(ready_sharp);
             }
         }
-        let Some(best) = self.best_stand_in_group(probe) else {
-            return PageReveal::Shell;
+        let best = recent.then(|| self.best_stand_in_group(probe)).flatten();
+        let Some(best) = best else {
+            let Some(group) = self.whole_page_base_group(probe) else {
+                return PageReveal::Shell;
+            };
+            let images = self.group_tiles(probe.document, probe.page, group);
+            // Prefer one full picture over a stack of same-raster old patches.
+            if let Some(&whole) = images
+                .iter()
+                .find(|(key, _)| key.rect == [0, 0, key.raster.0, key.raster.1])
+            {
+                return PageReveal::StandIns(vec![whole]);
+            }
+            return PageReveal::StandIns(images);
         };
         let refs: Vec<&TileKey> = page_keys.iter().collect();
         let mut stand_ins = Vec::new();
@@ -2816,6 +2843,140 @@ mod tests {
     fn tile_reservation_counts_the_repeated_edge_border() {
         let tile = key(1, 1, 1.0, 0);
         assert_eq!(tile.bytes(), 514 * 514 * 4);
+    }
+
+    #[test]
+    fn newly_entering_neighbour_never_reveals_old_partial_scale() {
+        for painted_before in [false, true] {
+            let mut ledger = ledger();
+            let mut tiles = Tiles::<u32>::default();
+            let old = key(1, 2, 4.0, 0);
+            let page1 = key(1, 1, 4.0, 0);
+            if painted_before {
+                tiles.plan(vec![old.clone()], &mut ledger);
+                settle(&mut tiles, &mut ledger, 1);
+            } else {
+                tiles.plan_ahead(vec![page1.clone()], vec![old.clone()], &mut ledger);
+                while let Some(k) = tiles.next_request(1, &ledger) {
+                    assert_eq!(
+                        tiles.delivered(1, true, &mut ledger),
+                        Delivery::Ready(k.clone())
+                    );
+                    tiles.uploaded(&k, 10, &mut ledger);
+                }
+            }
+            tiles.plan(vec![page1.clone()], &mut ledger);
+            settle(&mut tiles, &mut ledger, 2);
+            paint(&mut tiles, &mut ledger);
+            assert!(tiles.image(&old).is_some());
+            let target = vec![key(1, 2, 1.0, 0), key(1, 2, 1.0, 512)];
+            assert_eq!(
+                tiles.reveal_page(&target[0], &target),
+                PageReveal::Shell,
+                "entering during zoom grace"
+            );
+            tiles.plan(target.clone(), &mut ledger);
+            assert_eq!(
+                tiles.reveal_page(&target[0], &target),
+                PageReveal::Shell,
+                "entering after plan"
+            );
+            let first = tiles.next_visible_request(3, &ledger).unwrap();
+            assert_eq!(
+                tiles.delivered(3, true, &mut ledger),
+                Delivery::Ready(first.clone())
+            );
+            tiles.uploaded(&first, 30, &mut ledger);
+            assert_eq!(tiles.reveal_page(&target[0], &target), PageReveal::Shell);
+            settle(&mut tiles, &mut ledger, 4);
+            assert!(
+                matches!(tiles.reveal_page(&target[0],&target),PageReveal::Complete(ref images) if images.len()==2)
+            );
+        }
+    }
+    #[test]
+    fn entering_neighbour_uses_one_complete_old_picture_not_patchwork() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let partial = key(1, 2, 4.0, 0);
+        let whole = TileKey {
+            raster: (400, 600),
+            rect: [0, 0, 400, 600],
+            scale: 0.5_f64.to_bits(),
+            ..partial.clone()
+        };
+        tiles.plan(vec![whole.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan(vec![partial.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 2);
+        let target = vec![key(1, 2, 1.0, 0), key(1, 2, 1.0, 512)];
+        let PageReveal::StandIns(active) = tiles.reveal_page(&target[0], &target) else {
+            panic!("currently visible page still has existing composite")
+        };
+        assert!(active.iter().any(|(k, _)| **k == partial));
+        tiles.plan(vec![key(1, 1, 1.0, 0)], &mut ledger);
+        settle(&mut tiles, &mut ledger, 3);
+        paint(&mut tiles, &mut ledger);
+        let PageReveal::StandIns(images) = tiles.reveal_page(&target[0], &target) else {
+            panic!("a complete prior raster is available")
+        };
+        assert_eq!(
+            images.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec![&whole]
+        );
+    }
+    #[test]
+    fn entering_neighbour_with_only_whole_base_uses_it() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let page1 = key(1, 1, 1.0, 0);
+        let base = TileKey {
+            raster: (400, 600),
+            rect: [0, 0, 400, 600],
+            ..key(1, 2, 0.5, 0)
+        };
+        tiles.plan_with_bases(
+            vec![page1],
+            vec![],
+            vec![],
+            vec![],
+            vec![base.clone()],
+            &mut ledger,
+        );
+        settle(&mut tiles, &mut ledger, 1);
+        assert_eq!(tiles.next_base_request(2), Some(base.clone()));
+        assert_eq!(
+            tiles.delivered(2, true, &mut ledger),
+            Delivery::Ready(base.clone())
+        );
+        tiles.uploaded(&base, 20, &mut ledger);
+        let target = vec![key(1, 2, 1.0, 0), key(1, 2, 1.0, 512)];
+        let PageReveal::StandIns(images) = tiles.reveal_page(&target[0], &target) else {
+            panic!("base-only entrant must use complete base")
+        };
+        assert_eq!(
+            images.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+            vec![&base]
+        );
+        tiles.prepare_base_paint(&target, &mut ledger);
+        tiles.painted(&base, &mut ledger);
+        assert!(ledger.used() <= ledger.share());
+        assert!(ledger.pool().total_used() <= ledger.policy().pool_bytes());
+    }
+    #[test]
+    fn stale_exact_scale_neighbour_stays_shell_until_complete() {
+        let mut ledger = ledger();
+        let mut tiles = Tiles::<u32>::default();
+        let first = key(1, 2, 1.0, 0);
+        tiles.plan(vec![first.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan(vec![key(1, 1, 1.0, 0)], &mut ledger);
+        settle(&mut tiles, &mut ledger, 2);
+        paint(&mut tiles, &mut ledger);
+        let target = vec![first, key(1, 2, 1.0, 512)];
+        tiles.plan(target.clone(), &mut ledger);
+        assert!(!tiles.has_painted_same_raster(&target[0]));
+        assert_eq!(tiles.reveal_page(&target[0], &target), PageReveal::Shell);
     }
 
     fn ledger() -> Ledger {
@@ -5308,8 +5469,14 @@ mod tests {
         // At rest, intermediate 3.0x retires while the 1.0x whole-page base stays.
         let retired = tiles.retire_other_scales(&mut ledger);
         assert_eq!(retired, at_3x.len());
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
+        // These are ordinary on-screen frames of the settled 8x page while
+        // the retired 3x images drain, not two frames in which the page left.
+        for _ in 0..2 {
+            for key in &at_8x {
+                tiles.painted(key, &mut ledger);
+            }
+            tiles.frame_painted(&mut ledger);
+        }
         assert!(at_1x.iter().all(|k| tiles.image(k).is_some()));
         assert!(at_3x.iter().all(|k| tiles.image(k).is_none()));
 
