@@ -1377,6 +1377,19 @@ impl Viewer {
     }
 
     pub(super) fn chosen(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        // A style control leaves its menu open, so the focus stays where it is.
+        match choice {
+            Choice::Bookmark(
+                target,
+                style @ (BookmarkChoice::ToggleBold
+                | BookmarkChoice::ToggleItalic
+                | BookmarkChoice::SetColor(_)),
+            ) => return self.restyle_from_menu(target, style, window, cx),
+            Choice::Canvas(choice @ CanvasChoice::SetAnnotationColor { .. }) => {
+                return self.run_canvas_choice(choice, window, cx);
+            }
+            _ => {}
+        }
         let previous = self.controls.menu_focus.take();
         match choice {
             Choice::Command {
@@ -1423,6 +1436,17 @@ impl Viewer {
             Choice::Bookmark(target, choice) => {
                 self.apply_bookmark_choice(target, choice, window, cx)
             }
+        }
+    }
+
+    /// Shows in the open menu what a style control has just changed.
+    pub(super) fn update_menu(
+        &mut self,
+        change: impl FnOnce(&mut Vec<ui::MenuEntry<Choice>>),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((menu, _)) = &self.controls.menu {
+            menu.update(cx, |menu, cx| menu.update_entries(change, cx));
         }
     }
 
