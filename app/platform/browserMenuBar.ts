@@ -1,3 +1,4 @@
+import type { TDocumentRef } from '@contracts/documentRef';
 import type { TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
 import type { IApplicationMenuDocumentState, IDocumentsMenuCapability } from '@contracts/electronApiDocuments';
 import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
@@ -26,6 +27,7 @@ export type TBrowserMenuEventArgs = {
     // doesn't have the Android share sheet.
     onMenuSelectAll: [];
     onMenuSharePdf: [];
+    onMenuRetrySaveAs: [source: TDocumentRef, receive: (opened: Promise<boolean>) => void];
 };
 export type TBrowserMenuEventName = keyof TBrowserMenuEventArgs;
 type TBrowserMenuListener<TName extends TBrowserMenuEventName> = (...args: TBrowserMenuEventArgs[TName]) => void;

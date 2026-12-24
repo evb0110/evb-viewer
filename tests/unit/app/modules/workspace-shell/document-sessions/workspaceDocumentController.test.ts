@@ -6,7 +6,7 @@ import { requireDocumentRevisionToken, type IDocumentRevisionChangedEvent } from
 import { requireEpochMs } from '@contracts/timestamps';
 import type { ITab } from '@app/types/tabs';
 import { didFinishOpen, type TWorkspaceOpenFinish } from '@app/types/documentOpenOutcome';
-import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { createDefaultWorkspaceToolbarSnapshot, type IWorkspaceExpose } from '@app/types/workspaceExpose';
 import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import {
     createWorkspaceDocumentController,
@@ -333,7 +333,11 @@ function createRoutingToNewTab() {
     });
     // The tab's workspace mounts and opens the file the way a real one does:
     // its open claims the tab, records the file, then presents it.
-    function mountWorkspace(tabId: string, presentation: Promise<TWorkspaceOpenFinish> = Promise.resolve({ status: 'presented' })) {
+    function mountWorkspace(
+        tabId: string,
+        presentation: Promise<TWorkspaceOpenFinish> = Promise.resolve({ status: 'presented' }),
+        overrides: Partial<IWorkspaceExpose> = {},
+    ) {
         const session = documentSessions.getSession(tabId)!;
         session.attachWorkspace(
             tabId,
@@ -351,6 +355,7 @@ function createRoutingToNewTab() {
                     );
                     return didFinishOpen(opened);
                 },
+                ...overrides,
             }),
         );
     }
@@ -358,6 +363,7 @@ function createRoutingToNewTab() {
         return tabs.value.map((tab) => describeTabDocument(documentSessions.getSession(tab.id)!.snapshot.value).fileName);
     }
     return {
+        activeTabId,
         describeTabs,
         documentSessions,
         mountWorkspace,
@@ -367,6 +373,39 @@ function createRoutingToNewTab() {
 }
 
 describe('routing a document while the tab it picked is still mounting', () => {
+    it.each(['active', 'other-focused', 'closed', 'rebound'] as const)(
+        'retries Save As in the reopened workspace only (%s)',
+        async (outcome) => {
+            const { activeTabId, mountWorkspace, routing, tabs } = createRoutingToNewTab();
+            const source = requireDocumentRef('browser://documents/first/old.pdf');
+            const alias = requireDocumentRef('browser://documents/first/new.pdf');
+            const other = requireDocumentRef('browser://documents/second/old.pdf');
+            const presentation = Promise.withResolvers<TWorkspaceOpenFinish>();
+            const copies: string[] = [];
+            let displayed = alias;
+            mountWorkspace('tab-new', presentation.promise, {
+                getWorkspaceDocumentRefs: () => ({ sourceRef: displayed, workingCopyRef: null, requiresSaveAsOnFirstSave: false }),
+                handleSaveAs: async () => {
+                    copies.push(displayed);
+                    return true;
+                },
+            });
+            const retry = routing.openPathInAppropriateTab(source, 'save-as');
+            if (outcome !== 'active') {
+                activeTabId.value = 'tab-start';
+            }
+            if (outcome === 'closed') {
+                tabs.value = tabs.value.filter((tab) => tab.id !== 'tab-new');
+            }
+            if (outcome === 'rebound') {
+                displayed = other;
+            }
+            presentation.resolve({ status: 'presented' });
+            await retry;
+            expect(copies).toEqual(outcome === 'closed' || outcome === 'rebound' ? [] : [alias]);
+        },
+    );
+
     it('gives a second open its own tab, and both documents stay open', async () => {
         const { describeTabs, mountWorkspace, routing, tabs } = createRoutingToNewTab();
 
