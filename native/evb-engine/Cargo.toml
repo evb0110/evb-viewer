@@ -24,7 +24,9 @@ evb-image-codecs = { version = "0.1.0", path = "../evb-image-codecs" }
 evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }
 jpeg-encoder = "0.7.1"
 png = "0.18"
-zip = { version = "9.9.0", default-features = false }
+# Later releases force getrandom's `wasm_js`, which does not build with the
+# custom backend of the browser engine.
+zip = { version = "=9.0.5", default-features = false }
 
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
 evb-pdf-image-combine = { version = "0.1.0", path = "../pdf-image-combine", default-features = false }
