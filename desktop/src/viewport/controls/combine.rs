@@ -2010,6 +2010,28 @@ mod tests {
             footer.bottom()
         );
 
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.run_until_parked();
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let submit = cx.debug_bounds("combine-submit").unwrap();
+        for (index, name) in [
+            "combine-row-0",
+            "combine-row-1",
+            "combine-row-2",
+            "combine-row-3",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = cx.debug_bounds(name).unwrap();
+            assert!(
+                row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.),
+                "row {index} must fit in {list:?}, row={row:?}"
+            );
+        }
+        assert!(submit.bottom() <= px(600.), "{submit:?}");
+        assert!(list.bottom() < submit.top(), "{list:?} {submit:?}");
+
         cx.simulate_resize(gpui::size(px(900.), px(500.)));
         cx.run_until_parked();
         let footer = cx.debug_bounds("combine-submit").unwrap();
