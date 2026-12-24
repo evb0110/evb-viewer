@@ -632,6 +632,7 @@ pub(super) fn render_composer(
         .when(!pasted.is_empty(), |d| d.child(thumbs))
         .child(
             div()
+                .debug_selector(|| "assistant-composer-input".to_owned())
                 .relative()
                 .w_full()
                 .min_w_0()
@@ -662,6 +663,7 @@ pub(super) fn render_composer(
             d.child(
                 div()
                     .id("assistant-composer-error")
+                    .debug_selector(|| "assistant-composer-error".to_owned())
                     .role(A11y::Alert)
                     .aria_label(SharedString::from(error.clone()))
                     .px(px(tokens::SPACE_12XL))
