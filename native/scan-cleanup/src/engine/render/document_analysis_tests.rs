@@ -670,6 +670,182 @@ fn a_cohort_cut_keeps_its_verified_leaf_edges_through_page_planning() {
     );
 }
 
+const SHEET: (usize, usize) = (980, 684);
+
+/// A made-up black and white spread: two leaves of word-like text, and
+/// whatever `extra` paints over them.
+fn printed_sheet(leaves: &[(usize, usize)], extra: impl Fn(usize, usize) -> bool) -> GrayImage {
+    let (width, height) = SHEET;
+    let mut gray = GrayImage::new(width, height, 255);
+    for &(left, right) in leaves {
+        for (row, top) in (54..height - 60).step_by(19).enumerate() {
+            let (mut x, mut word) = (left, row % 5);
+            while x < right {
+                let end = (x + 15 + word * 7 % 27).min(right);
+                // Letters four pixels wide, two apart.
+                for column in (x..end).filter(|column| (column - x) % 6 < 4) {
+                    for y in top..top + 8 {
+                        gray.set(column, y, 0);
+                    }
+                }
+                x = end + 8;
+                word += 1;
+            }
+        }
+    }
+    for y in 0..height {
+        for x in 0..width {
+            if extra(x, y) {
+                gray.set(x, y, 0);
+            }
+        }
+    }
+    gray
+}
+
+const LEAVES: [(usize, usize); 2] = [(55, 440), (540, 925)];
+
+/// The scanner's bar along the head, a few pixels inside the raster.
+fn head_bar(x: usize, y: usize) -> bool {
+    (4..SHEET.0 - 4).contains(&x) && (6..14).contains(&y)
+}
+
+/// [`head_bar`] joined to a piece of the sheet's right edge.
+fn joined_bar(x: usize, y: usize) -> bool {
+    head_bar(x, y) || ((966..976).contains(&x) && (6..150).contains(&y))
+}
+
+fn analyze_in_spread_cohort(
+    gray: &GrayImage,
+    strong: bool,
+) -> crate::engine::render::PageAnalysisResult {
+    let prior = DocumentPrior {
+        dominant_layout: LayoutClassification::TwoPageSpread,
+        cutter_ratio_median: Some(0.5),
+        cluster_dims: crate::split::ClusterDimensions {
+            width: SHEET.0 as f64,
+            height: SHEET.1 as f64,
+        },
+        agreement_strength: 0.91,
+        stroke_width_median_px: None,
+        x_height_median_px: None,
+        cutter_corridor: strong.then_some(crate::split::CutterCorridor {
+            low_ratio: 0.45,
+            high_ratio: 0.55,
+            expected_ratio: 0.5,
+            anchor_count: 10,
+            considered_count: 11,
+        }),
+    };
+    crate::engine::render::analyze_page_with_document_prior(
+        gray,
+        &CleanupOptions {
+            dpi: 150.0,
+            crop_content: true,
+            ..CleanupOptions::default()
+        },
+        Some(prior),
+    )
+    .expect("a made-up sheet is analyzed")
+}
+
+/// The sheet is cut in the empty gutter.
+fn assert_cut_in_gutter(name: &str, gray: &GrayImage) {
+    let result = analyze_in_spread_cohort(gray, true);
+    assert_eq!(
+        result.classification,
+        LayoutClassification::TwoPageSpread,
+        "{name}: {:?}",
+        result.cohort_conflict
+    );
+    let cutter = result.cutter_x.expect("a spread has a cut");
+    assert!((440.0..=540.0).contains(&cutter), "{name}: {cutter}");
+}
+
+fn assert_kept_whole(name: &str, gray: &GrayImage) {
+    let result = analyze_in_spread_cohort(gray, true);
+    assert_eq!(
+        result.classification,
+        LayoutClassification::SingleUncutPage,
+        "{name}: {:?}",
+        result.cutter_x
+    );
+}
+
+#[test]
+fn a_scanner_bar_inside_the_raster_never_blocks_a_cohort_cut() {
+    let spine = |x: usize, y: usize| (489..492).contains(&x) && y >= 6;
+    let tilted = |x: usize, y: usize| (484 + y / 60..487 + y / 60).contains(&x) && y >= 6;
+    let table = |x: usize, y: usize| {
+        (540..925).contains(&x) && (300..420).contains(&y) && (y - 300) % 30 < 2
+    };
+    assert_cut_in_gutter("bar", &printed_sheet(&LEAVES, head_bar));
+    assert_cut_in_gutter("bar joined to an edge", &printed_sheet(&LEAVES, joined_bar));
+    assert_cut_in_gutter(
+        "bar and dust",
+        &printed_sheet(&LEAVES, |x, y| {
+            joined_bar(x, y) || ((470..472).contains(&x) && y % 97 < 2)
+        }),
+    );
+    assert_cut_in_gutter(
+        "bar and spine line",
+        &printed_sheet(&LEAVES, |x, y| head_bar(x, y) || spine(x, y)),
+    );
+    assert_cut_in_gutter(
+        "bar and tilted spine line",
+        &printed_sheet(&LEAVES, |x, y| head_bar(x, y) || tilted(x, y)),
+    );
+    assert_cut_in_gutter(
+        "bar, spine line and a table beside it",
+        &printed_sheet(&LEAVES, |x, y| head_bar(x, y) || spine(x, y) || table(x, y)),
+    );
+}
+
+#[test]
+fn a_spine_line_joined_to_a_scanner_bar_is_in_neither_leafs_content() {
+    let sheet = printed_sheet(&LEAVES, |x, y| {
+        head_bar(x, y) || ((489..492).contains(&x) && y >= 6)
+    });
+    let boxes: Vec<_> = analyze_in_spread_cohort(&sheet, true)
+        .outputs
+        .iter()
+        .map(|output| output.content_box.expect("a printed leaf"))
+        .collect();
+    // Leaf coordinates: each box is its text block and nothing beside it.
+    assert_eq!(boxes.len(), 2);
+    for content in boxes {
+        assert_eq!((content.y, content.width), (54.0, 385.0), "{content:?}");
+    }
+}
+
+#[test]
+fn content_across_the_gutter_keeps_a_barred_sheet_whole() {
+    let picture = |x: usize, y: usize| {
+        (380..620).contains(&x) && (200..460).contains(&y) && (x * 7 + y * 3) % 11 < 8
+    };
+    let title = |x: usize, y: usize| {
+        (300..700).contains(&x) && (24..44).contains(&y) && (x - 300) % 16 < 11
+    };
+    assert_kept_whole(
+        "picture",
+        &printed_sheet(&LEAVES, |x, y| joined_bar(x, y) || picture(x, y)),
+    );
+    assert_kept_whole(
+        "title",
+        &printed_sheet(&LEAVES, |x, y| joined_bar(x, y) || title(x, y)),
+    );
+    assert_kept_whole("landscape page", &printed_sheet(&[(80, 900)], joined_bar));
+}
+
+#[test]
+fn without_a_strong_cohort_a_scanner_bar_is_judged_as_before() {
+    let result = analyze_in_spread_cohort(&printed_sheet(&LEAVES, joined_bar), false);
+    assert_ne!(
+        result.decision_basis,
+        crate::split::LayoutDecisionBasis::CohortReconciled
+    );
+}
+
 #[test]
 fn manual_eraser3_wins_over_chroma_picture_ownership_in_mixed_mode() {
     use crate::engine::render::clean_page_with_color;

@@ -131,7 +131,7 @@ fn a_borderless_graphic_cannot_supply_scanner_frame_support() {
             }
         }
     }
-    let owned = scanner_frame_support(&raw, &binary);
+    let owned = scanner_frame_support(&raw, &binary, true);
     assert!(!support(&binary, Some(&owned)).cut_clear(645.0));
 }
 

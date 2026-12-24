@@ -778,8 +778,13 @@ impl AnalysisImage<'_> {
     /// Protected content on the raster a cutter actually cuts. A cut found
     /// on the deskewed plane is a slanted line there once it is emitted as a
     /// source column, so cuts are verified on the unrotated level.
-    fn source_gutter(&self) -> GutterProfile {
-        GutterProfile::measure(
+    fn source_gutter(&self, prior: Option<DocumentPrior>) -> GutterProfile {
+        let measure = if prior.is_some_and(|prior| prior.cutter_corridor.is_some()) {
+            GutterProfile::measure_without_frame
+        } else {
+            GutterProfile::measure
+        };
+        measure(
             self.unrotated_binary.as_ref().unwrap_or(&self.binary),
             self.dpi,
         )
@@ -1074,10 +1079,11 @@ fn detect_split_impl(
     // proven single only by content across its middle: an unobserved spread
     // cue, after an early exit or a prior-restricted search, is unknown.
     if aspect_ratio >= 1.0 {
-        let gutter = analysis.source_gutter();
-        if let Some(prior) = document_prior.filter(|prior| {
+        let spread_prior = document_prior.filter(|prior| {
             prior.validate().is_ok() && prior.dominant_layout == LayoutClassification::TwoPageSpread
-        }) {
+        });
+        let gutter = analysis.source_gutter(spread_prior);
+        if let Some(prior) = spread_prior {
             return resolve_against_spread_prior(
                 gray,
                 &analysis,
