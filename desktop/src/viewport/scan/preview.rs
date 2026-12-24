@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     jobs::{self, Stop},
+    layout::{self, AxisRange, Slack},
     ocr::session::fill,
     scan::{
         findings, job,
@@ -58,7 +59,7 @@ pub(super) fn step_preview_zoom(zoom: f32, direction: i8) -> f32 {
 pub(super) struct PanDrag {
     pub(super) start: Point<Pixels>,
     pub(super) start_pan: (f32, f32),
-    pub(super) fitted_size: (f32, f32),
+    pub(super) start_slack: Slack,
 }
 
 /// Preview-private UI state owned by `preview.rs`.
@@ -66,7 +67,8 @@ pub(super) struct PanDrag {
 pub(super) struct PreviewUiState {
     pub(super) pan_drag: Option<PanDrag>,
     pub(super) stage_bounds: Option<Bounds<Pixels>>,
-    pub(super) fitted_size: Option<(f32, f32)>,
+    /// The sheet at Fit, before zoom and pan.
+    pub(super) fitted: Option<Bounds<Pixels>>,
     pub(super) stage_scale_factor: f32,
     pub(super) cleaned_cutter: Option<CutterLine>,
     pub(super) error_details_open: bool,
@@ -100,15 +102,36 @@ pub(super) fn clamp_preview_pan(zoom: f32, pan: (f32, f32)) -> (f32, f32) {
     (pan.0.clamp(-limit, limit), pan.1.clamp(-limit, limit))
 }
 
+/// Where the pan of a sheet fitted into `stage` may lie at `zoom`, in fitted widths and heights.
+fn preview_pan_ranges(
+    fitted: Bounds<Pixels>,
+    stage: Bounds<Pixels>,
+    zoom: f32,
+) -> (AxisRange, AxisRange) {
+    let limit = f64::from(preview_pan_limit(zoom));
+    let axis = |middle: Pixels, length: Pixels, stage_middle: Pixels, stage: Pixels| {
+        let length = f64::from(f32::from(length)).max(1.0);
+        let kept = (layout::KEEP_VISIBLE / length).min(zoom.into());
+        let middle = f64::from(f32::from(stage_middle - middle)) / length;
+        let reach = (f64::from(f32::from(stage)) / length + f64::from(zoom)) / 2.0 - kept;
+        AxisRange {
+            min: -limit,
+            max: limit,
+            reach: (middle - reach, middle + reach),
+        }
+    };
+    let (sheet, view) = (fitted.center(), stage.center());
+    (
+        axis(sheet.x, fitted.size.width, view.x, stage.size.width),
+        axis(sheet.y, fitted.size.height, view.y, stage.size.height),
+    )
+}
+
 pub(super) fn zoomed_bounds(fitted: Bounds<Pixels>, zoom: f32, pan: (f32, f32)) -> Bounds<Pixels> {
-    if is_fit_zoom(zoom) {
-        return fitted;
-    }
     let (fw, fh) = (f32::from(fitted.size.width), f32::from(fitted.size.height));
     let (zw, zh) = (fw * zoom, fh * zoom);
-    let (px_off, py_off) = clamp_preview_pan(zoom, pan);
-    let ox = f32::from(fitted.origin.x) + (fw - zw) * 0.5 + px_off * fw;
-    let oy = f32::from(fitted.origin.y) + (fh - zh) * 0.5 + py_off * fh;
+    let ox = f32::from(fitted.origin.x) + (fw - zw) * 0.5 + pan.0 * fw;
+    let oy = f32::from(fitted.origin.y) + (fh - zh) * 0.5 + pan.1 * fh;
     Bounds::new(point(px(ox), px(oy)), size(px(zw), px(zh)))
 }
 
@@ -685,23 +708,91 @@ impl Viewer {
         cx.notify();
     }
 
+    /// The fitted sheet and the stage it lies in, as last painted.
+    fn scan_fitted(&self) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        let ui = &self.scan.preview_ui;
+        let stage = ui
+            .stage_bounds
+            .or(ui.fitted)
+            .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(600.), px(600.))));
+        (ui.fitted.unwrap_or(stage), stage)
+    }
+
+    /// Zooms around the middle of the stage. Fit has a place of its own.
     pub(super) fn scan_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let middle = self.scan_fitted().1.center();
+        self.scan_zoom_around(zoom, middle, cx);
+        if is_fit_zoom(self.scan.zoom) {
+            self.scan_rest_pan();
+        }
+    }
+
+    /// Zooms keeping the point of the sheet at `focus`, or the nearest one, in place.
+    fn scan_zoom_around(&mut self, zoom: f32, focus: Point<Pixels>, cx: &mut Context<Self>) {
         let next = clamp_preview_zoom(zoom);
-        let next_pan = if next <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
-            (0.0, 0.0)
-        } else {
-            clamp_preview_pan(next, self.scan.pan)
-        };
-        if (next - self.scan.zoom).abs() < 1e-6 && next_pan == self.scan.pan {
+        if (next - self.scan.zoom).abs() < 1e-6 {
             return;
         }
+        let (fitted, stage) = self.scan_fitted();
+        let factor = f64::from(next / self.scan.zoom);
+        let (x, y) = preview_pan_ranges(fitted, stage, next);
+        let axis = |range: AxisRange, at: f32, middle: f32, length: f32, pan: f32, slack| {
+            let (at, pan) = (f64::from((at - middle) / length.max(1.0)), f64::from(pan));
+            let half = f64::from(self.scan.zoom) / 2.0;
+            let at = at.clamp(pan - half, pan + half);
+            range.zoom(at + (pan - at) * factor, slack, factor)
+        };
+        let (middle, scan) = (fitted.center(), &self.scan);
+        let (pan_x, slack_x) = axis(
+            x,
+            f32::from(focus.x),
+            f32::from(middle.x),
+            f32::from(fitted.size.width),
+            scan.pan.0,
+            scan.pan_slack.x,
+        );
+        let (pan_y, slack_y) = axis(
+            y,
+            f32::from(focus.y),
+            f32::from(middle.y),
+            f32::from(fitted.size.height),
+            scan.pan.1,
+            scan.pan_slack.y,
+        );
         self.scan.zoom = next;
-        self.scan.pan = next_pan;
+        self.scan.pan = (pan_x as f32, pan_y as f32);
+        self.scan.pan_slack = Slack {
+            x: slack_x,
+            y: slack_y,
+        };
         if next <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             self.scan.preview_ui.pan_drag = None;
         }
         self.record(json!({"event": "scan-zoom", "zoom": next}));
         cx.notify();
+    }
+
+    /// Back into the normal range: another page or Fit has a place of its own.
+    pub(super) fn scan_rest_pan(&mut self) {
+        self.scan.pan = clamp_preview_pan(self.scan.zoom, self.scan.pan);
+        self.scan.pan_slack = Slack::default();
+    }
+
+    fn scan_pan_to(&mut self, pan: (f32, f32), cx: &mut Context<Self>) {
+        let (fitted, stage) = self.scan_fitted();
+        let (x, y) = preview_pan_ranges(fitted, stage, self.scan.zoom);
+        let (was, slack) = (self.scan.pan, self.scan.pan_slack);
+        let (pan_x, slack_x) = x.scroll(was.0.into(), pan.0.into(), slack.x);
+        let (pan_y, slack_y) = y.scroll(was.1.into(), pan.1.into(), slack.y);
+        self.scan.pan_slack = Slack {
+            x: slack_x,
+            y: slack_y,
+        };
+        let next = (pan_x as f32, pan_y as f32);
+        if next != was {
+            self.scan.pan = next;
+            cx.notify();
+        }
     }
 
     fn scan_toggle_zoom(&mut self, cx: &mut Context<Self>) {
@@ -716,23 +807,10 @@ impl Viewer {
         if self.scan.zoom <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
             return;
         }
-        let fitted_size = self
-            .scan
-            .preview_ui
-            .fitted_size
-            .or_else(|| {
-                self.scan.preview_ui.stage_bounds.map(|b| {
-                    (
-                        f32::from(b.size.width).max(1.0),
-                        f32::from(b.size.height).max(1.0),
-                    )
-                })
-            })
-            .unwrap_or((600.0, 600.0));
         self.scan.preview_ui.pan_drag = Some(PanDrag {
             start: pos,
             start_pan: self.scan.pan,
-            fitted_size,
+            start_slack: self.scan.pan_slack,
         });
         cx.notify();
     }
@@ -741,16 +819,10 @@ impl Viewer {
         let Some(drag) = self.scan.preview_ui.pan_drag else {
             return false;
         };
-        let dx = f32::from(pos.x - drag.start.x) / drag.fitted_size.0.max(1.0);
-        let dy = f32::from(pos.y - drag.start.y) / drag.fitted_size.1.max(1.0);
-        let next_pan = clamp_preview_pan(
-            self.scan.zoom,
-            (drag.start_pan.0 + dx, drag.start_pan.1 + dy),
-        );
-        if next_pan != self.scan.pan {
-            self.scan.pan = next_pan;
-            cx.notify();
-        }
+        let fitted = self.scan_fitted().0.size;
+        let dx = f32::from(pos.x - drag.start.x) / f32::from(fitted.width).max(1.0);
+        let dy = f32::from(pos.y - drag.start.y) / f32::from(fitted.height).max(1.0);
+        self.scan_pan_to((drag.start_pan.0 + dx, drag.start_pan.1 + dy), cx);
         true
     }
 
@@ -767,27 +839,20 @@ impl Viewer {
             super::super::wheel::Intent::Zoom { rate } => {
                 if dy.abs() > 0.0 {
                     let factor = (dy * rate).exp() as f32;
-                    self.scan_set_zoom(self.scan.zoom * factor, cx);
+                    self.scan_zoom_around(self.scan.zoom * factor, event.position, cx);
                 }
                 return;
             }
             super::super::wheel::Intent::Scroll => {}
         }
-        if self.scan.zoom <= PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
-            return;
-        }
-        let (fit_w, fit_h) = self.scan.preview_ui.fitted_size.unwrap_or((320.0, 320.0));
-        let next_pan = clamp_preview_pan(
-            self.scan.zoom,
+        let fitted = self.scan_fitted().0.size;
+        self.scan_pan_to(
             (
-                self.scan.pan.0 + (dx as f32) / fit_w.max(1.0),
-                self.scan.pan.1 + (dy as f32) / fit_h.max(1.0),
+                self.scan.pan.0 + (dx as f32) / f32::from(fitted.width).max(1.0),
+                self.scan.pan.1 + (dy as f32) / f32::from(fitted.height).max(1.0),
             ),
+            cx,
         );
-        if next_pan != self.scan.pan {
-            self.scan.pan = next_pan;
-            cx.notify();
-        }
     }
 
     /// Asks for the preview the workspace needs now: reuses cached previews and raw originals
@@ -1959,10 +2024,7 @@ impl Viewer {
                                 let scale_factor = window.scale_factor();
                                 entity_orig.update(cx, |viewer, cx| {
                                     viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                    viewer.scan.preview_ui.fitted_size = Some((
-                                        f32::from(unzoomed.size.width).max(1.0),
-                                        f32::from(unzoomed.size.height).max(1.0),
-                                    ));
+                                    viewer.scan.preview_ui.fitted = Some(unzoomed);
                                     viewer.scan_painted(Some(fitted), scale_factor, cx);
                                 });
                                 let over =
@@ -2162,10 +2224,7 @@ impl Viewer {
                                 let scale_factor = window.scale_factor();
                                 entity_clean.update(cx, |viewer, cx| {
                                     viewer.scan.preview_ui.stage_bounds = Some(bounds);
-                                    viewer.scan.preview_ui.fitted_size = Some((
-                                        f32::from(fitted_union.size.width).max(1.0),
-                                        f32::from(fitted_union.size.height).max(1.0),
-                                    ));
+                                    viewer.scan.preview_ui.fitted = Some(fitted_union);
                                     viewer.scan.preview_ui.stage_scale_factor = scale_factor;
                                     viewer.scan.preview_ui.cleaned_cutter = rest_cutter;
                                     viewer.scan.output_bounds.clear();

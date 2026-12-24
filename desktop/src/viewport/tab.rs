@@ -412,6 +412,8 @@ pub(super) struct Tab {
     reopening: bool,
     /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
     pub(super) record_recent: bool,
+    /// Where a view beyond its normal scroll range returns to when the same pages reopen.
+    pub(super) reopen_at: Option<crate::layout::Scroll>,
     /// Present when this tab's engine session and tiles were released to save memory (W22).
     cold: Option<ColdTab>,
     /// The version a cold tab was released at, until its reopen has compared it.
@@ -691,18 +693,7 @@ impl Viewer {
         if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
             return false;
         }
-        let mut view = self.capture_view(true);
-        if let Some(geometry) = &self.geometry {
-            let centre = geometry.anchor_from_scroll(self.scroll, (0.5, 0.5));
-            view.anchor = Some(Anchor {
-                page: if self.continuous {
-                    centre.page
-                } else {
-                    self.page
-                },
-                ..centre
-            });
-        }
+        let view = self.capture_view(true);
         let path = self.shared().map_or_else(
             || self.document.as_ref().expect("checked").grant.path.clone(),
             |shared| shared.read(cx).view_path(),
@@ -864,16 +855,14 @@ impl Viewer {
         let anchor = self
             .geometry
             .as_ref()
-            .map(|geometry| geometry.anchor_from_scroll(self.scroll, (0.5, 0.0)))
-            .unwrap_or_else(|| Anchor::page_start(self.page));
-        // A single-page layout holds one page: name it by its number in the document.
-        Anchor {
-            page: if self.continuous {
-                anchor.page
-            } else {
-                self.page
+            .map(|geometry| geometry.top_anchor(self.scroll));
+        match anchor {
+            // A paged layout holds one row: name the page by its number in the document.
+            Some(anchor) => Anchor {
+                page: self.page_of(anchor.page - 1),
+                ..anchor
             },
-            ..anchor
+            None => Anchor::page_start(self.page),
         }
     }
 
@@ -1158,20 +1147,10 @@ impl Viewer {
                     session::register(&shared, cx);
                     shared
                 });
-            let page_count = document.pages.len();
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
-            let catalog_metadata = document
-                .reader
-                .catalog
-                .as_ref()
-                .map(|catalog| catalog.metadata(page_count as u32));
-            let open_revision = document.revision.to_string();
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
                 shared.set_pages(pages);
-                if let Some(metadata) = catalog_metadata {
-                    shared.seed_catalog(&open_revision, metadata);
-                }
                 shared.import(cx);
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
@@ -1402,20 +1381,8 @@ impl Viewer {
     ) {
         self.tab.reopening = true;
         let mut view = self.capture_view(true);
-        // The same pages come back: hold the point at the viewport's centre, which lies on a page, so the
-        // view returns exactly where it was. The top edge can lie in the gap above the first page, whose
-        // clamped fraction would scroll that gap away.
-        if let Some(geometry) = &self.geometry {
-            let centre = geometry.anchor_from_scroll(self.scroll, (0.5, 0.5));
-            view.anchor = Some(crate::layout::Anchor {
-                page: if self.continuous {
-                    centre.page
-                } else {
-                    self.page
-                },
-                ..centre
-            });
-        }
+        self.tab.reopen_at = Some(self.scroll)
+            .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
         // M18: then the view follows its pages through the operation that moved them.
         if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
@@ -4456,6 +4423,41 @@ pub(super) mod tests {
             });
         });
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Opening leaves the bookmarks out for speed; the import must still read them.
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn an_opened_pdf_shows_its_bookmarks_before_any_edit(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = crate::store::testing::scratch("open-bookmarks");
+        install(cx, Some(dir.clone()), None);
+        let path = dir.join("outline.pdf");
+        fs::copy("../tests/fixtures/release/packaged-core-smoke.pdf", &path).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "outline".into(), window, cx)
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.set_pane_visible(false);
+            viewer.open_path(path, cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let metadata = loop {
+            cx.run_until_parked();
+            let read = cx.read(|cx| {
+                let document = view.read(cx).shared()?.read(cx);
+                let edits = document.edits.as_ref().filter(|edits| edits.ready())?;
+                Some(edits.metadata().clone())
+            });
+            if let Some(read) = read {
+                break read;
+            }
+            assert!(std::time::Instant::now() < deadline, "the PDF was not read");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let bookmarks = metadata.bookmarks.expect("the bookmarks were not read");
+        assert!(!bookmarks.is_empty());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

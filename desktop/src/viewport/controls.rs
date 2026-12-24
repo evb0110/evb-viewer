@@ -745,16 +745,16 @@ impl Viewer {
         }
     }
 
-    /// True whenever a Save, Save As picker, file picker, or text-label commit
-    /// is running (used by the 300 ms visual grace gate).
+    /// Running work that may show: a Save or a text-label commit. A system file
+    /// dialog is not work, so nothing behind it changes its look; `accepts_input`
+    /// and `focus_state` still refuse commands meanwhile.
     pub(super) fn raw_busy_or_saving(&self, cx: &App) -> bool {
-        self.editor.busy()
-            || self.controls.picker
+        (self.editor.busy() && !self.editor.picking())
             || self.shared().is_some_and(|shared| shared.read(cx).saving)
     }
 
     /// True only once `busy` or `saving` has lasted at least 300 ms (`LOADING_REVEAL_DELAY`),
-    /// so short saves, label commits, and pickers never blink grey buttons, spinners, or status text.
+    /// so short saves and label commits never blink grey buttons, spinners, or status text.
     pub(super) fn visual_busy_shown(&self, cx: &App) -> bool {
         self.raw_busy_or_saving(cx) && self.busy_loading.is_shown()
     }
