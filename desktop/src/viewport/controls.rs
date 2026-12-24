@@ -783,6 +783,7 @@ impl Viewer {
         Focus {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
+            whiteboard: document.is_some() && self.is_whiteboard(cx),
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
@@ -2553,6 +2554,10 @@ impl Viewer {
                 if !targets.pages.is_empty() {
                     self.extract_pages(targets, None, cx);
                 }
+            }
+            AddWhiteboardPage => {
+                window.focus(&self.focus, cx);
+                self.add_whiteboard_page(cx);
             }
             InsertPagesBefore => {
                 let targets = pages.unwrap_or_else(|| self.page_targets());

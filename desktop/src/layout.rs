@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 /// The frame around and between pages, in layout units at scale 1.
 pub const GUTTER: f64 = 20.0;
+pub const WHITEBOARD_STRIP_HEIGHT: f64 = 36.0;
 pub const ZOOM_MIN: f64 = 0.1;
 pub const ZOOM_MAX: f64 = 64.0;
 const ZOOM_STEP: f64 = 0.25;
@@ -426,6 +427,7 @@ struct GeometryKey {
     viewport_h_bits: u64,
     scale_factor_bits: u32,
     nav_top_inset_bits: u64,
+    trailing_height_bits: u64,
 }
 
 /// Constant-time (O(1) on cache hit) layout and fit-scale cache for large documents
@@ -439,11 +441,15 @@ pub struct LayoutCache {
     page_scales: Vec<f64>,
     /// Widest base row width for each column count `(columns, widest_width)` in first-seen order.
     fit_width_shapes: Vec<(usize, f64)>,
+    trailing_height: f64,
     geometry_key: Option<GeometryKey>,
     geometry: Option<Arc<Geometry>>,
 }
 
 impl LayoutCache {
+    pub fn set_trailing_height(&mut self, height: f64) {
+        self.trailing_height = height;
+    }
     pub fn clear(&mut self) {
         self.metrics_key = None;
         self.sizes.clear();
@@ -650,6 +656,11 @@ impl LayoutCache {
         );
         let (first, last) = view_mode.row_bounds(page, self.sizes.len());
         let row_start = if continuous { 0 } else { first };
+        let trailing_height = if !pages.is_empty() && (continuous || last == pages.len()) {
+            self.trailing_height
+        } else {
+            0.
+        };
         let key = GeometryKey {
             metrics,
             continuous,
@@ -664,6 +675,7 @@ impl LayoutCache {
             viewport_h_bits: viewport.1.to_bits(),
             scale_factor_bits: scale_factor.to_bits(),
             nav_top_inset_bits: navigation_top_inset.to_bits(),
+            trailing_height_bits: trailing_height.to_bits(),
         };
         if self.geometry_key == Some(key)
             && let Some(cached) = &self.geometry
@@ -685,7 +697,7 @@ impl LayoutCache {
             };
             (row, mode)
         };
-        let built = Arc::new(Geometry::layout(&LayoutInput {
+        let mut built = Geometry::layout(&LayoutInput {
             pages: shown,
             scale,
             target_row_height,
@@ -698,7 +710,12 @@ impl LayoutCache {
             padding_inline: GUTTER,
             navigation_top_inset,
             view_mode: effective_mode,
-        }));
+        });
+        if trailing_height > 0. {
+            built.physical_scroll_height += trailing_height;
+            built.content_height = built.viewport_height.max(built.physical_scroll_height);
+        }
+        let built = Arc::new(built);
         self.geometry_key = Some(key);
         self.geometry = Some(Arc::clone(&built));
         built
@@ -2566,6 +2583,73 @@ mod tests {
             600.0,
             "even count lower median",
         );
+    }
+
+    #[test]
+    fn trailing_whiteboard_strip_extends_only_the_final_row_without_moving_pages() {
+        let pages = vec![
+            PageBox {
+                view_box: [0., 0., 595., 842.],
+                rotation: 0,
+                user_unit: 1.
+            };
+            3
+        ];
+        let mut cache = LayoutCache::default();
+        for view_mode in [
+            ViewMode::Single,
+            ViewMode::Facing,
+            ViewMode::FacingFirstSingle,
+        ] {
+            for scale in [0.15, 1., 4.] {
+                for (continuous, page, final_row) in
+                    [(true, 1, true), (false, 1, false), (false, 3, true)]
+                {
+                    for width in [350., 900.] {
+                        let geometry = |cache: &mut LayoutCache| {
+                            cache.geometry(
+                                1,
+                                1,
+                                &pages,
+                                0,
+                                false,
+                                view_mode,
+                                continuous,
+                                page,
+                                scale,
+                                None,
+                                (width, 500.),
+                                1.,
+                                0.,
+                            )
+                        };
+                        cache.set_trailing_height(0.);
+                        let ordinary = geometry(&mut cache);
+                        cache.set_trailing_height(WHITEBOARD_STRIP_HEIGHT + GUTTER);
+                        let board = geometry(&mut cache);
+                        assert_eq!(ordinary.page_rects, board.page_rects);
+                        assert_eq!(ordinary.rows, board.rows);
+                        let extra = if final_row {
+                            WHITEBOARD_STRIP_HEIGHT + GUTTER
+                        } else {
+                            0.
+                        };
+                        close(
+                            board.physical_scroll_height,
+                            ordinary.physical_scroll_height + extra,
+                            "flow extent",
+                        );
+                        close(
+                            board.content_height,
+                            500_f64.max(ordinary.physical_scroll_height + extra),
+                            "scroll length",
+                        );
+                        cache.set_trailing_height(0.);
+                        assert_eq!(*ordinary, *geometry(&mut cache));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

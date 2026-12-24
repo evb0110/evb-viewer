@@ -3498,3 +3498,54 @@ fn cr2_existing_eighty_level_outline_survives_unrelated_save() {
     assert_eq!(doc.edits.generation(), generation);
     assert_eq!(doc.edits.last_command_key(), command);
 }
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn whiteboard_append_is_one_undo_and_keeps_prior_ink_dirty() {
+    let mut check = check_pdf("whiteboard-append", |path| {
+        fs::write(path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    });
+    let ink = check
+        .edits
+        .ink(
+            0,
+            &[vec![[0.1, 0.2], [0.2, 0.3], [0.4, 0.5]]],
+            "#1d4ed8",
+            2.,
+            1.,
+        )
+        .unwrap();
+    assert!(check.edits.dirty());
+    let blank = check
+        .source
+        .parent()
+        .unwrap()
+        .join("whiteboard-append-blank.pdf");
+    fs::write(&blank, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    run(
+        &mut check,
+        PageOp::Insert {
+            after: 1,
+            sources: vec![blank],
+        },
+    )
+    .unwrap();
+    assert_eq!(boxes(&check).len(), 2);
+    let saved = PilotEdit::read_annotations(&current(&check)).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].page_index, 0);
+    assert!(check.edits.undo());
+    assert_eq!(boxes(&check).len(), 1);
+    assert_eq!(check.edits.overlays().count(), 1);
+    assert_eq!(check.edits.get(&ink).unwrap().page_index, 0);
+    assert!(check.edits.dirty());
+    assert_eq!(fs::read(&check.source).unwrap(), check.original);
+    let pages = boxes(&check);
+    check.edits.save(None, &check.revision, &pages).unwrap();
+    assert_eq!(
+        engine::read_page_sizes(&check.source).unwrap().page_count,
+        1
+    );
+    assert_eq!(PilotEdit::read_annotations(&check.source).unwrap().len(), 1);
+    assert!(!check.edits.dirty());
+}

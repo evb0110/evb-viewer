@@ -5,16 +5,20 @@ use super::{Source, Viewer, controls::Choice};
 use crate::{
     engine::Error,
     history::pages::PageMap,
-    layout::PageBox,
+    layout::{self, PageBox},
     pilot_edit::{Margins, PageOp, Paged, extract_name},
     shell::{
-        commands::{Action, Focus},
+        commands::{Action, Focus, Origin},
         menu_icons,
         settings::Settings,
+        theme::{KeyboardControl, Theme},
     },
     ui,
 };
-use gpui::{Context, Modifiers, Window};
+use gpui::{
+    AnyElement, Bounds, Context, Modifiers, MouseButton, Pixels, Role, Window, div, point,
+    prelude::*, px, size, svg,
+};
 use serde_json::json;
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
@@ -471,6 +475,100 @@ impl Viewer {
         true
     }
 
+    pub(super) fn sync_whiteboard_flow(&self, cx: &gpui::App) {
+        self.layout_cache.borrow_mut().set_trailing_height(
+            if self.document.is_some() && self.is_whiteboard(cx) {
+                layout::WHITEBOARD_STRIP_HEIGHT + layout::GUTTER
+            } else {
+                0.
+            },
+        );
+    }
+
+    pub(super) fn whiteboard_strip_bounds(
+        &self,
+        area: Bounds<Pixels>,
+        cx: &gpui::App,
+    ) -> Option<Bounds<Pixels>> {
+        if !self.is_whiteboard(cx) || (!self.continuous && self.row().1 != self.pages().len()) {
+            return None;
+        }
+        let geometry = self.geometry.as_ref()?;
+        let page = geometry.page_rects.last()?;
+        let row = geometry.rows.last()?;
+        let left = area.origin.x + px((page.left - self.scroll.left) as f32);
+        let right = left + px(page.width as f32);
+        let top = area.origin.y
+            + px((row.rect.top + row.rect.height + layout::GUTTER - self.scroll.top) as f32);
+        let height = px(layout::WHITEBOARD_STRIP_HEIGHT as f32);
+        let left = left.max(area.left());
+        let right = right.min(area.right());
+        (right > left && top < area.bottom() && top + height > area.top())
+            .then(|| Bounds::new(point(left, top), size(right - left, height)))
+    }
+
+    pub(super) fn whiteboard_strip(
+        &self,
+        area: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let bounds = self.whiteboard_strip_bounds(area, cx)?;
+        let settings = &cx.global::<Settings>().active;
+        let theme = Theme::new(settings.dark);
+        let label = settings
+            .strings
+            .text("annotations.addWhiteboardPage")
+            .to_owned();
+        let enabled = Action::AddWhiteboardPage
+            .state(self.focus_state(window, cx))
+            .enabled;
+        let mut strip = div()
+            .id("whiteboard-add-page")
+            .debug_selector(|| "whiteboard-add-page".into())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .size_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .text_sm()
+            .text_color(theme.muted)
+            .bg(theme.canvas)
+            .when(enabled, |el| {
+                el.keyboard_control(theme)
+                    .hover(|s| s.bg(theme.hover))
+                    .cursor_pointer()
+            })
+            .when(!enabled, |el| {
+                el.opacity(0.45)
+                    .a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |viewer, _, window, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    viewer.run_action(Action::AddWhiteboardPage, Origin::Toolbar, window, cx);
+                }
+            }))
+            .child(
+                svg()
+                    .path("ph:plus")
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(theme.muted),
+            )
+            .child(label)
+            .into_any_element();
+        strip.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        Some(strip)
+    }
+
     /// Appends one blank A4 portrait page to a whiteboard through the standard
     /// page-insertion path, so the addition is one undoable edit (`PdfAnnotationsPanel.vue`).
     pub(super) fn add_whiteboard_page(&mut self, cx: &mut Context<Self>) {
@@ -482,6 +580,12 @@ impl Viewer {
         };
         let after = pages.len() as u32;
         let generation = self.shown_generation();
+        if self.reopening()
+            || shared.read(cx).pages_blocked().is_some()
+            || shared.read(cx).current(generation).is_err()
+        {
+            return;
+        }
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp_path = std::env::temp_dir().join(format!(
@@ -498,7 +602,7 @@ impl Viewer {
             sources: vec![temp_path.clone()],
         };
         let name = op.name();
-        let id = self.document.as_ref().map(|doc| doc.id);
+        let owner = shared.entity_id();
         self.record(json!({
             "event": "page-operation",
             "operation": name,
@@ -511,18 +615,28 @@ impl Viewer {
             Ok(task) => task,
             Err(error) => {
                 let _ = std::fs::remove_file(&temp_path);
-                self.page_op_failed(name, &error, cx);
+                if !matches!(error.code.as_str(), "busy" | "stale") {
+                    self.page_op_failed(name, &error, cx);
+                }
                 return;
             }
         };
+        self.tab.whiteboard_append = Some((generation, after));
         self.editor.feedback_key("pageOps.operationInProgress");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = std::fs::remove_file(&temp_path);
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.document.as_ref().map(|doc| doc.id) != id && result.is_err() {
+                if viewer.shared().map(|doc| doc.entity_id()) != Some(owner) {
                     return;
+                }
+                if !matches!(
+                    result,
+                    Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
+                ) && viewer.tab.whiteboard_append == Some((generation, after))
+                {
+                    viewer.tab.whiteboard_append = None;
                 }
                 match result {
                     Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. }) => {
