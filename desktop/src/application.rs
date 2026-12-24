@@ -426,6 +426,7 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "not-djvu" => "errors.file.notDjvu",
         "component" => "errors.file.djvuComponentsRequired",
         "djvu-raster-limit" => "errors.file.djvuRasterLimit",
+        "too-large" => "errors.file.tooLargeToOpen",
         "native-failure" | "invalid-request" | "djvu" if path.is_some_and(crate::djvu::is_djvu) => {
             "errors.file.invalidDjvu"
         }

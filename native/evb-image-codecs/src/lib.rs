@@ -41,7 +41,7 @@ pub fn assert_pixel_limit(width: u32, height: u32, max_pixels: u64) -> Result<()
     let pixels = u64::from(width) * u64::from(height);
     if width == 0 || height == 0 || pixels > max_pixels {
         return Err(too_large_error(format!(
-            "Image dimensions are too large to combine safely: {width}x{height}"
+            "Image dimensions are too large to combine safely: {width}x{height} exceeds the {max_pixels} px limit"
         )));
     }
     Ok(())
