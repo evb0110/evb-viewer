@@ -192,6 +192,20 @@ pub fn holds_unsaved_work(root: &Path, directory: &str) -> bool {
     }
 }
 
+/// A checkpoint can use a different spelling of the same destination's folder.
+/// The manifest already holds the store's resolved spelling.
+fn same_destination(source: Option<&str>, destination: Option<&str>) -> bool {
+    match (source, destination) {
+        (Some(source), Some(destination)) => {
+            source == destination
+                || fsio::resolve_destination(Path::new(source))
+                    .is_ok_and(|resolved| resolved == Path::new(destination))
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl Checkpoints {
     pub fn new(store: Store) -> Self {
         Self { store }
@@ -243,7 +257,7 @@ impl Checkpoints {
         let root = self.store.root();
         let mut kept_originals = Vec::new();
         let mut found = self.read_all()?;
-        // A checkpoint may predate a first Save As or the move of an open file.
+        // A checkpoint may predate a Save As or the move of an open file.
         // Its explicitly named directory, not its stored suggestion, owns that decision.
         for (_, stored) in &mut found {
             let Ok(Some(stored)) = stored else { continue };
@@ -261,7 +275,11 @@ impl Checkpoints {
                 };
                 if (manifest.destination.is_none() && manifest.current.is_none())
                     || (tab.requires_save_as_on_first_save != Some(true)
-                        && manifest.destination.is_some())
+                        && manifest.destination.is_some()
+                        && same_destination(
+                            tab.source_ref.as_deref(),
+                            manifest.destination.as_deref(),
+                        ))
                 {
                     continue;
                 }
@@ -294,20 +312,19 @@ impl Checkpoints {
     pub fn remove_leftovers(&self) {
         let root = self.store.root();
         let found = self.read_all().ok();
-        // Keep a first Save As receipt until a new checkpoint has actually replaced the old
-        // suggestion. A second crash before that write must still find the real destination.
-        let mut save_as_sources = BTreeMap::<String, Vec<Option<String>>>::new();
+        // Keep a Save As receipt until every checkpoint has actually replaced the old
+        // destination. A second crash before those writes must still find the real destination.
+        let mut sources_by_directory = BTreeMap::<String, Vec<(Option<String>, bool)>>::new();
         for (_, stored) in found.iter().flatten() {
             let Ok(Some(stored)) = stored else { continue };
             for tab in &stored.workspace.tabs {
                 if tab.has_document()
-                    && tab.requires_save_as_on_first_save == Some(true)
                     && let Some(id) = stored.directories.get(&tab.tab_id)
                 {
-                    save_as_sources
-                        .entry(id.clone())
-                        .or_default()
-                        .push(tab.source_ref.clone());
+                    sources_by_directory.entry(id.clone()).or_default().push((
+                        tab.source_ref.clone(),
+                        tab.requires_save_as_on_first_save == Some(true),
+                    ));
                 }
             }
         }
@@ -323,12 +340,16 @@ impl Checkpoints {
                 continue;
             }
             let path = root.join(DOCUMENTS_DIR).join(&id).join(MANIFEST_NAME);
-            if let Some(sources) = save_as_sources.get(&id)
+            if let Some(sources) = sources_by_directory.get(&id)
                 && let Ok(bytes) = fs::read(&path)
                 && let Ok(manifest) = manifest::decode_bytes(&bytes)
-                && sources
-                    .iter()
-                    .any(|source| source.is_none() || source != &manifest.destination)
+                && sources.iter().any(|(source, first_save)| {
+                    if manifest.destination.is_some() {
+                        !same_destination(source.as_deref(), manifest.destination.as_deref())
+                    } else {
+                        *first_save
+                    }
+                })
             {
                 continue;
             }
