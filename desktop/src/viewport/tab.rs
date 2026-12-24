@@ -1149,10 +1149,13 @@ impl Viewer {
                     shared
                 });
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
+            let joins_at = self.tab.joins_at;
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
-                shared.set_pages(pages);
-                shared.import(cx);
+                if joins_at.is_none_or(|generation| generation == shared.generation) {
+                    shared.set_pages(pages);
+                    shared.import(cx);
+                }
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
             if !self.tab.attached {
@@ -1482,6 +1485,12 @@ impl Viewer {
                     }
                     viewer.rail.selection = selection;
                     viewer.tab.generation = generation;
+                    if let Some(shared) = viewer.shared().cloned()
+                        && let Some(document) = &viewer.document
+                    {
+                        let pages = document.pages.clone().into();
+                        shared.update(cx, |doc, cx| doc.reopened_pages(generation, pages, cx));
+                    }
                     let new_pages = viewer.pages().len() as u32;
                     viewer.follow_note_draft(Some(&moved), cx);
                     viewer.scan_follow_pages(&moved, new_pages, cx);
@@ -2445,7 +2454,10 @@ pub(super) mod tests {
         let mut viewer = Viewer::new(test_options(), id.into(), window, cx);
         viewer.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
         let edits = shared.read(cx).edits.clone();
-        shared.update(cx, |shared, _| shared.attach());
+        shared.update(cx, |shared, _| {
+            shared.attach();
+            shared.set_pages(pages.clone().into());
+        });
         viewer.tab.shared = Some(shared);
         viewer.tab.attached = true;
         viewer.status = Status::Open;

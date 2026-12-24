@@ -211,8 +211,6 @@ pub(super) struct Editor {
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
-    /// A worker shapes FreeText previews the history lacks.
-    shaping: bool,
     pub(super) tool: Option<Tool>,
     pub(super) annotation_select: bool,
     /// The device that started the current annotation gesture.
@@ -569,37 +567,6 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Shapes, on a worker, the FreeText previews of labels changed since theirs (a recolour, a resize,
-    /// an undo); the shared document takes them if the labels still look the same.
-    fn refresh_previews(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = &self.document else {
-            return;
-        };
-        let Some(mut edits) = doc.edits.clone().filter(PilotEdit::stale_previews) else {
-            return;
-        };
-        if self.editor.shaping {
-            return;
-        }
-        self.editor.shaping = true;
-        let pages = doc.pages.clone();
-        let task = cx.background_executor().spawn(async move {
-            edits.regenerate_previews(|index| pages.get(index as usize).copied());
-            edits
-        });
-        cx.spawn(async move |this, cx| {
-            let shaped = task.await;
-            let _ = this.update(cx, |viewer, cx| {
-                viewer.editor.shaping = false;
-                if let Some(shared) = viewer.shared().cloned() {
-                    shared.update(cx, |shared, cx| shared.adopt_previews(&shaped, cx));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
     pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
         // What the view shows changes: the next settled frame is a new rest.
@@ -610,7 +577,6 @@ impl Viewer {
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
         }
-        self.refresh_previews(cx);
     }
 
     pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {

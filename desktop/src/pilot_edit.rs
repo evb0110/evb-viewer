@@ -1324,6 +1324,9 @@ impl PilotEdit {
         let notes: Vec<Entity> = self
             .pending()
             .filter(|entity| entity.kind == Kind::TextBox)
+            // File-backed recovery labels need the original inventory and
+            // reconciled paint fields before a display PDF can be trusted.
+            .filter(|entity| !self.recovering_drafts() || entity.identity.pdf_ref.is_none())
             .filter(|entity| self.preview(entity).is_none())
             .filter(|entity| {
                 !self
@@ -2164,6 +2167,7 @@ impl PilotEdit {
     pub fn stale_previews(&self) -> bool {
         self.pending().any(|entity| {
             entity.kind == Kind::TextBox
+                && (!self.recovering_drafts() || entity.identity.pdf_ref.is_none())
                 && self.preview(entity).is_none()
                 && !self
                     .shaped
