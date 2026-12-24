@@ -2429,6 +2429,9 @@ export default {
             passwordPromptTooLong: 'Le mot de passe dépasse la limite de {limit} octets.',
             unsupportedEncryption: 'Ce PDF utilise un chiffrement qu’EVB Viewer ne peut pas ouvrir.',
             djvuRasterLimit: 'Cette page DjVu est trop grande pour être affichée en pleine résolution.',
+            imageOverLimit: 'L’image fait {width}×{height} pixels ({size} MP). La limite est de {limit} MP.',
+            pageTooLarge: 'Cette page est trop grande pour être affichée.',
+            tooLargeToOpen: 'Ce fichier est trop volumineux pour être ouvert.',
             djvuComponentsRequired:
                 "Cet index DjVu conserve ses pages dans des fichiers séparés. Ouvrez-le à nouveau et sélectionnez l'index avec les fichiers situés à côté.",
             changedWhileOpening: 'Le fichier a été modifié pendant son ouverture. Ouvrez-le à nouveau.',
