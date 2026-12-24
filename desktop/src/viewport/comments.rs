@@ -844,7 +844,9 @@ impl Viewer {
             } else {
                 "annotations.noAnnotationsFound"
             };
+            // Tight spacing: the whole hint fits above Tool defaults in a short window.
             return panel
+                .gap_0()
                 .child(
                     div()
                         .id("notes-empty-scroll")
@@ -861,21 +863,20 @@ impl Viewer {
                                 .relative()
                                 .flex()
                                 .flex_col()
-                                .gap(px(tokens::SPACE_3XL * scale))
+                                .gap(px(tokens::SPACE_SM * scale))
                                 .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
                                     + tokens::TOOLBAR_ICON_SIZE
                                     + tokens::SPACE_3XL)
                                     * scale))
                                 .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                                .pt(px(tokens::SPACE_12XL * scale))
-                                .pb(px(tokens::SPACE_3XL * scale))
+                                .pt(px(tokens::SPACE_SM * scale))
                                 .text_sm()
                                 .child(
                                     gpui::svg()
                                         .path("ph:note")
                                         .absolute()
                                         .left(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                                        .top(px(tokens::SPACE_12XL * scale))
+                                        .top(px(tokens::SPACE_SM * scale))
                                         .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
                                         .text_color(theme.primary),
                                 )

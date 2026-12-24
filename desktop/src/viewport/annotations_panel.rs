@@ -179,6 +179,10 @@ fn fill_well_state_canvas(
     .into_any_element()
 }
 
+/// The search header and the whole empty-list hint. In a short window the
+/// inspector yields this much first and scrolls, whatever tool is chosen.
+const LIST_FLOOR: f32 = 126.0;
+
 impl Viewer {
     pub(super) fn annotations_panel(
         &mut self,
@@ -234,7 +238,7 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(108.0 * scale))
+                    .min_h(px(LIST_FLOOR * scale))
                     .overflow_hidden()
                     .child(list),
             )
@@ -1532,6 +1536,24 @@ mod tests {
                 list_slot.bottom() <= inspector.top() + px(1.0),
                 "Annotations list slot must not overlap Tool defaults at {label}: list={list_slot:?} inspector={inspector:?}"
             );
+            // The whole hint shows, and choosing a tool moves nothing.
+            let empty = cx.debug_bounds("notes-empty").unwrap();
+            assert!(
+                empty.bottom() <= empty_scroll.bottom() + px(1.0),
+                "Annotations hint must fit at {label}: empty={empty:?} area={empty_scroll:?}"
+            );
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(cx.debug_bounds("annotation-inspector"), Some(inspector));
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.editor.disarm();
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
             assert!(
                 empty_scroll.bottom() <= inspector.top() + px(1.0),
                 "Annotations empty caption container must stay above Tool defaults at {label}: empty={empty_scroll:?} inspector={inspector:?}"
