@@ -547,6 +547,14 @@ export const CI_LANES = [
         reason: 'Native parser fuzz canaries',
     },
     {
+        id: 'nightly_browser_wasm',
+        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_browser_wasm' }],
+        tier: { full: 'daily', 'desktop-focus': 'daily' },
+        inputs: [],
+        platform: 'linux-x64',
+        reason: 'Browser WASM producer for the nightly macOS and Android builds',
+    },
+    {
         id: 'electron_e2e_macos_build',
         workflows: [{ file: 'ci-nightly.yml', jobId: 'electron_e2e_macos_build' }],
         tier: { full: 'daily', 'desktop-focus': 'daily' },
