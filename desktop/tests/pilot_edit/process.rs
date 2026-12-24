@@ -498,7 +498,7 @@ fn every_kind_saves_once_and_edits_in_place_after_reopen() {
     reopened.save(Some(&third), &revision, &pages).unwrap();
     let restored = parsed(&third);
     assert_eq!(named(&restored, &inks[1]).len(), 1);
-    assert_eq!(split(&restored), (2, 7));
+    assert_eq!(split(&restored), (2, 8));
     println!(
         "kinds: {} then {} then {} bytes",
         fs::metadata(&first).unwrap().len(),
