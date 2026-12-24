@@ -60,15 +60,30 @@ pub(crate) struct TextPaintState {
     ctm: Option<PdfMatrix>,
     /// No clip or `gs` is in effect, so an image draws as its dictionary says.
     plain: bool,
-    /// Intersection of single-rectangle `re W`/`W*` clips active in this state.
+    /// Upper bound of supported straight-path clips active in this state.
     clip: Option<PdfRect>,
 }
 
 #[derive(Clone, Copy)]
 enum PendingClipRect {
     Empty,
-    Rect(PdfRect),
+    Bounds(PdfRect),
     Other,
+}
+
+impl PendingClipRect {
+    fn extend(self, rect: Option<PdfRect>) -> Self {
+        match (self, rect) {
+            (Self::Empty, Some(rect)) => Self::Bounds(rect),
+            (Self::Bounds(previous), Some(rect)) => Self::Bounds(PdfRect {
+                x1: previous.x1.min(rect.x1),
+                y1: previous.y1.min(rect.y1),
+                x2: previous.x2.max(rect.x2),
+                y2: previous.y2.max(rect.y2),
+            }),
+            _ => Self::Other,
+        }
+    }
 }
 
 fn intersect_clip_rect(left: PdfRect, right: PdfRect) -> PdfRect {
@@ -152,8 +167,8 @@ impl PageTextScan {
     /// hidden text-show operations: `3 Tr` text, and painted text an opaque
     /// scan later in the stream covers. `on_draw` receives each `Do`'s validated
     /// single-name operand (or `None` when malformed), the rendering mode a Form
-    /// XObject drawn there inherits, the current CTM, any active single-rect
-    /// clip, and whether an opaque cover check is eligible; returning `true`
+    /// XObject drawn there inherits, the current CTM, any active clip
+    /// bounds, and whether an opaque cover check is eligible; returning `true`
     /// confirms that draw covers the visible page.
     pub(crate) fn scan_stream(
         &mut self,
@@ -184,9 +199,10 @@ impl PageTextScan {
                         .map(|(ctm, matrix)| ctm.concat(matrix))
                         .filter(is_finite_pdf_matrix);
                 }
+                "re" | "m" | "l" if matches!(self.pending_rect, PendingClipRect::Other) => {}
                 "re" => {
-                    self.pending_rect = match (self.pending_rect, self.ctm) {
-                        (PendingClipRect::Empty, Some(ctm)) if operation.operands.len() == 4 => {
+                    let rect = match self.ctm {
+                        Some(ctm) if operation.operands.len() == 4 => {
                             let nums: Option<[f64; 4]> = (0..4)
                                 .map(|i| {
                                     object_to_f64(&operation.operands[i])
@@ -206,18 +222,44 @@ impl PageTextScan {
                                     },
                                 )
                             })
-                            .map_or(PendingClipRect::Other, PendingClipRect::Rect)
                         }
-                        _ => PendingClipRect::Other,
+                        _ => None,
                     };
+                    self.pending_rect = self.pending_rect.extend(rect);
                 }
-                "m" | "l" | "c" | "v" | "y" | "h" => self.pending_rect = PendingClipRect::Other,
+                "m" | "l" => {
+                    // Bound every straight subpath. A compound path's possible
+                    // filled area lies inside the hull of all of its vertices,
+                    // irrespective of winding, holes, or subpath order.
+                    let point = self.ctm.and_then(|ctm| {
+                        let [x, y] = operation.operands.as_slice() else {
+                            return None;
+                        };
+                        if operation.operator == "l"
+                            && matches!(self.pending_rect, PendingClipRect::Empty)
+                        {
+                            return None;
+                        }
+                        let (x, y) = (object_to_f64(x).ok()?, object_to_f64(y).ok()?);
+                        let (px, py) =
+                            (ctm.a * x + ctm.c * y + ctm.e, ctm.b * x + ctm.d * y + ctm.f);
+                        (px.is_finite() && py.is_finite()).then_some(PdfRect {
+                            x1: px,
+                            y1: py,
+                            x2: px,
+                            y2: py,
+                        })
+                    });
+                    self.pending_rect = self.pending_rect.extend(point);
+                }
+                "h" if matches!(self.pending_rect, PendingClipRect::Bounds(_)) => {}
+                "c" | "v" | "y" | "h" => self.pending_rect = PendingClipRect::Other,
                 "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
                     self.pending_rect = PendingClipRect::Empty;
                 }
                 "W" | "W*" => {
                     self.plain = false;
-                    if let PendingClipRect::Rect(rect) = self.pending_rect {
+                    if let PendingClipRect::Bounds(rect) = self.pending_rect {
                         self.clip = Some(match self.clip {
                             Some(current) => intersect_clip_rect(current, rect),
                             None => rect,

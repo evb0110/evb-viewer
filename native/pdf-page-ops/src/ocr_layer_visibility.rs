@@ -2185,6 +2185,52 @@ mod tests {
     }
 
     #[test]
+    fn small_straight_polygon_clips_bound_thumbnail_coverage() {
+        const DRAW: &str = "100 0 0 100 0 0 cm /Im Do Q BT /F1 12 Tf 30 60 Td (Native words) Tj ET";
+        for (clip, max_coverage) in [
+            ("0 0 10 10 re W n", 0.01),
+            ("0 0 m 10 0 l 10 10 l 0 10 l h W n", 0.01),
+            ("0 0 m 10 0 l 0 10 l h W* n", 0.01),
+            ("0 0 5 5 re 5 5 m 10 5 l 10 10 l h W n", 0.01),
+            ("0 0 m 100 0 l 100 100 l 0 100 l h W n", 1.0),
+        ] {
+            let result = inspect_single_page(
+                (100., 100.),
+                0,
+                vec![format!("q {clip} {DRAW}").into_bytes()],
+                vec![(b"Im", image_stream(900, 900, false))],
+            );
+            assert!(result.painted_text);
+            assert_eq!(result.image_coverage, max_coverage, "{clip}");
+        }
+        let split = inspect_single_page(
+            (100., 100.),
+            0,
+            vec![
+                b"q 0 0 m 10 0 l".to_vec(),
+                format!("10 10 l 0 10 l h W n {DRAW}").into_bytes(),
+            ],
+            vec![(b"Im", image_stream(900, 900, false))],
+        );
+        assert_eq!(split.image_coverage, 0.01);
+        let transformed = inspect_single_page(
+            (100.,100.), 0,
+            vec![b"q 1 0 0 1 50 20 cm 0 0 m 10 0 l 10 10 l 0 10 l h W n 100 0 0 100 -50 -20 cm /Im Do Q".to_vec()],
+            vec![(b"Im", image_stream(900,900,false))],
+        );
+        assert_eq!(transformed.image_coverage, 0.01);
+        // A curve still has unresolved bounds. Do not pretend only its
+        // straight portion defines the clip or understate a genuine scan.
+        let curve = inspect_single_page(
+            (100., 100.),
+            0,
+            vec![format!("q 0 0 m 10 0 l 10 100 100 10 100 100 c h W n {DRAW}").into_bytes()],
+            vec![(b"Im", image_stream(900, 900, false))],
+        );
+        assert_eq!(curve.image_coverage, 1.);
+    }
+
+    #[test]
     fn excludes_optional_sheared_disjoint_form_clip_and_budget_overflow_inflation() {
         // Rectangle budget overflow keeps a conservative lower bound instead of unioning across unpainted space.
         let mut overflow_ops = String::new();
@@ -2352,9 +2398,9 @@ mod tests {
             0.10,
         );
 
-        // Non-rectangular path after `re` clears pending_rect so clip does not narrow to 10x10.
+        // The compound path spans the page, not just its first 10x10 rectangle.
         assert_exact_cov(
-            "non-rect path invalidates pending re",
+            "compound path extends past first rectangle",
             b"q 0 0 10 10 re 0 0 m 100 0 l 100 100 l h W n 100 0 0 100 0 0 cm /Im Do Q",
             1.00,
         );

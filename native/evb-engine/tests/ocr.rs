@@ -354,6 +354,47 @@ fn ocr_validation_refusals() {
 }
 
 #[test]
+fn ocr_skips_native_text_with_a_small_clipped_picture_but_not_a_full_scan() {
+    for (name, expected) in [
+        ("rect", OcrOutcome::NoPagesToProcess),
+        ("path", OcrOutcome::NoPagesToProcess),
+        ("triangle", OcrOutcome::NoPagesToProcess),
+        ("compound-small", OcrOutcome::NoPagesToProcess),
+        ("compound-full", OcrOutcome::Selected),
+        ("polygon-full", OcrOutcome::Selected),
+    ] {
+        let pdf = read_fixture(&format!("tests/fixtures/ocr-clipped-image/{name}.pdf"));
+        for policy in [
+            OcrSupersessionPolicy::MissingOnly,
+            OcrSupersessionPolicy::ReplaceEvb,
+            OcrSupersessionPolicy::ReplaceAll,
+        ] {
+            let host = MemoryHost::new(vec![pdf.clone()], 1);
+            let report = run(
+                &host,
+                &OcrOptions {
+                    pages: OcrPageSelection::All {
+                        page_count: Some(1),
+                        languages: vec!["eng".into()],
+                    },
+                    models: vec![],
+                    render_dpi: None,
+                    quality_profile: None,
+                    preprocessing_mode: None,
+                    page_segmentation_mode: None,
+                    supersession_policy: Some(policy),
+                    replace_all_acknowledged: Some(true),
+                    select_only: Some(true),
+                },
+            )
+            .unwrap();
+            assert_eq!(report.outcome, expected, "{name}, {policy:?}");
+            assert!(host.output().is_none());
+        }
+    }
+}
+
+#[test]
 fn ocr_select_only_native_vs_scan() {
     // Native text PDF: all pages kept under missing-only, no models needed.
     let native_pdf = read_fixture("tests/fixtures/electron/generated-text.pdf");
