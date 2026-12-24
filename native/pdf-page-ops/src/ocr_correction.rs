@@ -6,7 +6,8 @@ use crate::split_pages::PdfMatrix;
 pub(crate) fn target(
     document: &impl PdfObjectSource,
     edit: &OcrCorrection,
-) -> Result<(ObjectId, ObjectId)> {
+    mut read: impl FnMut(ObjectId, bool) -> Result<Option<Vec<u8>>>,
+) -> Result<(ObjectId, usize, ObjectId)> {
     let pages = PageLookup::new(document, document.located_pages())?;
     let page = pages.page_id(
         document,
@@ -15,17 +16,30 @@ pub(crate) fn target(
     let contents = document
         .resolved(document.dictionary(page)?.get(b"Contents")?)?
         .as_array()?;
-    let first = contents
-        .first()
-        .ok_or("Missing OCR stream")?
-        .as_reference()?;
-    Ok((page, first))
+    let mut target = None;
+    for (index, object) in contents.iter().enumerate() {
+        let id = object.as_reference()?;
+        let first_is_layer = target.is_some_and(|(_, slot, _)| slot == 0);
+        if read(id, first_is_layer)?.is_some_and(|bytes| is_evb_ocr_layer_stream(&bytes)) {
+            if target.is_some() {
+                return Err("Multiple dedicated EVB OCR layers".into());
+            }
+            target = Some((page, index, id));
+        }
+    }
+    target.ok_or_else(|| "Expected a dedicated EVB OCR layer and corrections".into())
 }
 
 pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) -> Result<()> {
-    let (page, first) = target(document, edit)?;
+    let (page, slot, stream_id) = target(document, edit, |id, _| {
+        Ok(plain_stream_with_limit(
+            document.object(id)?.as_stream()?,
+            MAX_OCR_CONTENT_STREAM_BYTES,
+        )
+        .ok())
+    })?;
     let bytes = plain_stream_with_limit(
-        document.object(first)?.as_stream()?,
+        document.object(stream_id)?.as_stream()?,
         MAX_OCR_CONTENT_STREAM_BYTES,
     )?;
     if !is_evb_ocr_layer_stream(&bytes) || edit.words.is_empty() {
@@ -120,7 +134,7 @@ pub(crate) fn apply(document: &mut impl PdfObjectStore, edit: &OcrCorrection) ->
         .resolved(document.dictionary(page)?.get(b"Contents")?)?
         .as_array()?
         .clone();
-    contents[0] = Object::Reference(id);
+    contents[slot] = Object::Reference(id);
     document
         .dictionary_mut(page)?
         .set("Contents", Object::Array(contents));
