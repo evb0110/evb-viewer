@@ -355,34 +355,61 @@ mod tests {
     fn error_in_work_stops_remaining_batches() {
         let prepared = AtomicUsize::new(0);
         let mut finished = Vec::new();
-
-        let err = run_ordered_batch(
-            0usize..8,
-            2,
-            100,
-            |idx| -> Result<BatchStep<usize, ()>, String> {
-                prepared.fetch_add(1, Ordering::SeqCst);
-                Ok(BatchStep::Work {
-                    input: idx,
-                    weight: 25,
-                })
-            },
-            |idx, _| -> Result<usize, String> {
-                if idx == 1 {
-                    Err("boom".into())
-                } else {
-                    Ok(idx)
-                }
-            },
-            |out| {
-                let BatchOutput::Worked(idx) = out else {
-                    unreachable!()
-                };
-                finished.push(idx);
-                Ok(())
-            },
-        )
-        .unwrap_err();
+        // The error may stop unstarted work. Make item zero enter its work
+        // before item one returns the error, independent of Rayon scheduling.
+        let entered_zero = (Mutex::new(false), Condvar::new());
+        let run = || {
+            run_ordered_batch(
+                0usize..8,
+                2,
+                100,
+                |idx| -> Result<BatchStep<usize, ()>, String> {
+                    prepared.fetch_add(1, Ordering::SeqCst);
+                    Ok(BatchStep::Work {
+                        input: idx,
+                        weight: 25,
+                    })
+                },
+                |idx, _| -> Result<usize, String> {
+                    if idx == 1 {
+                        let (entered, ready) = &entered_zero;
+                        let (entered, _) = ready
+                            .wait_timeout_while(
+                                entered.lock().unwrap(),
+                                Duration::from_secs(2),
+                                |entered| !*entered,
+                            )
+                            .unwrap();
+                        assert!(*entered, "item zero must enter before item one fails");
+                        Err("boom".into())
+                    } else {
+                        let (entered, ready) = &entered_zero;
+                        *entered.lock().unwrap() = true;
+                        ready.notify_one();
+                        Ok(idx)
+                    }
+                },
+                |out| {
+                    let BatchOutput::Worked(idx) = out else {
+                        unreachable!()
+                    };
+                    finished.push(idx);
+                    Ok(())
+                },
+            )
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let result = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap()
+            .install(run);
+        #[cfg(target_family = "wasm")]
+        let result = {
+            let mut run = run;
+            run()
+        };
+        let err = result.unwrap_err();
 
         assert_eq!(err, "boom");
         // Only the first batch [0, 1] was prepared; items 2..8 never ran.
