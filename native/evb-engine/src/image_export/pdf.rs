@@ -698,6 +698,188 @@ mod print_tests {
             .collect()
     }
 
+    fn exact_png_samples(
+        bytes: &[u8],
+    ) -> (u32, u32, png::BitDepth, png::ColorType, Vec<u8>, (u32, u32)) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let density = reader.info().pixel_dims.unwrap();
+        assert_eq!(density.unit, png::Unit::Meter);
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut data).unwrap();
+        data.truncate(frame.buffer_size());
+        (
+            frame.width,
+            frame.height,
+            frame.bit_depth,
+            frame.color_type,
+            data,
+            (density.xppu, density.yppu),
+        )
+    }
+
+    #[test]
+    fn five_gray_282_dpi_scans_and_one_1624_dpi_bilevel_scan_keep_their_own_pixels() {
+        let gray = "A".repeat(282 * 282);
+        let binary = "B".repeat((1624 / 8) * 1624);
+        let images = [
+            format!("<< /Type /XObject /Subtype /Image /Width 282 /Height 282 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{gray}\nendstream", gray.len()),
+            format!("<< /Type /XObject /Subtype /Image /Width 1624 /Height 1624 /ColorSpace /DeviceGray /BitsPerComponent 1 /Length {} >>\nstream\n{binary}\nendstream",binary.len()),
+        ];
+        let g = "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 15 0 R >> >>";
+        let b = "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 16 0 R >> >>";
+        let content = "q 72 0 0 72 0 0 cm /Scan Do Q";
+        let pdf = build_raw_pdf_with_extras(
+            "",
+            &[
+                (g, content),
+                (g, content),
+                (g, content),
+                (g, content),
+                (g, content),
+                (b, content),
+            ],
+            &images,
+        );
+        let pages = png_pages(&pdf, &[1, 2, 3, 4, 5, 6], false);
+        assert_eq!(pages.len(), 6);
+        for page in &pages[..5] {
+            let (w, h, depth, color, data, (dx, dy)) = exact_png_samples(page);
+            assert_eq!(
+                (w, h, depth, color),
+                (282, 282, png::BitDepth::Eight, png::ColorType::Grayscale)
+            );
+            assert_eq!(data, gray.as_bytes());
+            assert_eq!(
+                (dx, dy),
+                (
+                    (282.0f64 / 0.0254).round() as u32,
+                    (282.0f64 / 0.0254).round() as u32
+                )
+            );
+        }
+        let (w, h, depth, color, data, (dx, dy)) = exact_png_samples(&pages[5]);
+        assert_eq!(
+            (w, h, depth, color),
+            (1624, 1624, png::BitDepth::One, png::ColorType::Grayscale)
+        );
+        assert_eq!(data, binary.as_bytes());
+        assert_eq!(
+            (dx, dy),
+            (
+                (1624.0f64 / 0.0254).round() as u32,
+                (1624.0f64 / 0.0254).round() as u32
+            )
+        );
+        assert_eq!(png_pages(&pdf, &[6], false)[0], pages[5]);
+        assert_eq!(png_pages(&pdf, &[1], false)[0], pages[0]);
+    }
+
+    #[test]
+    fn exact_rotated_scan_has_its_own_fractional_axes_and_samples() {
+        let pixels: Vec<u8> = (32..97).collect();
+        let source = String::from_utf8(pixels.clone()).unwrap();
+        let image = format!("<< /Type /XObject /Subtype /Image /Width 13 /Height 5 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{source}\nendstream",pixels.len());
+        let pdf=build_raw_pdf_with_extras("", &[( 
+            "/MediaBox [10 20 23 27] /Rotate 90 /UserUnit 2 /Resources << /XObject << /Scan 5 0 R >> >>",
+            "q 13 0 0 7 10 20 cm /Scan Do Q",
+        )], &[image]);
+        let pages = png_pages(&pdf, &[1], false);
+        let (w, h, depth, color, data, (dx, dy)) = exact_png_samples(&pages[0]);
+        assert_eq!(
+            (w, h, depth, color),
+            (5, 13, png::BitDepth::Eight, png::ColorType::Grayscale)
+        );
+        let expected: Vec<u8> = (0..13)
+            .flat_map(|y| {
+                let pixels = &pixels;
+                (0..5).map(move |x| pixels[(4 - x) * 13 + y])
+            })
+            .collect();
+        assert_eq!(data, expected);
+        assert!((dx as f64 * 0.0254 - 5.0 * 72.0 / 14.0).abs() <= 0.0127);
+        assert!((dy as f64 * 0.0254 - 13.0 * 72.0 / 26.0).abs() <= 0.0127);
+    }
+
+    #[test]
+    fn exact_scan_retains_packed_and_sixteen_bit_lossless_samples() {
+        for (w, components, bpc, raw, expected_depth, expected_color) in [
+            (
+                4,
+                1,
+                2,
+                vec![0x1b],
+                png::BitDepth::Two,
+                png::ColorType::Grayscale,
+            ),
+            (
+                2,
+                1,
+                4,
+                vec![0x17],
+                png::BitDepth::Four,
+                png::ColorType::Grayscale,
+            ),
+            (
+                2,
+                1,
+                16,
+                vec![0x12, 0x34, 0x56, 0x78],
+                png::BitDepth::Sixteen,
+                png::ColorType::Grayscale,
+            ),
+            (
+                1,
+                3,
+                16,
+                vec![0x12, 0x34, 0x56, 0x78, 0x21, 0x43],
+                png::BitDepth::Sixteen,
+                png::ColorType::Rgb,
+            ),
+        ] {
+            let source = String::from_utf8(raw.clone()).unwrap();
+            let color = if components == 1 {
+                "DeviceGray"
+            } else {
+                "DeviceRGB"
+            };
+            let image=format!("<< /Type /XObject /Subtype /Image /Width {w} /Height 1 /ColorSpace /{color} /BitsPerComponent {bpc} /Length {} >>\nstream\n{source}\nendstream",raw.len());
+            let pdf = build_raw_pdf_with_extras(
+                "",
+                &[(
+                    "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 5 0 R >> >>",
+                    "q 72 0 0 72 0 0 cm /Scan Do Q",
+                )],
+                &[image],
+            );
+            let pages = png_pages(&pdf, &[1], false);
+            let (ow, oh, depth, color, data, _) = exact_png_samples(&pages[0]);
+            assert_eq!(
+                (ow, oh, depth, color),
+                (w, 1, expected_depth, expected_color)
+            );
+            assert_eq!(data, raw);
+        }
+    }
+
+    #[test]
+    fn a_full_image_with_visible_vector_paint_stays_on_the_rendered_route() {
+        let image="<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>\nstream\nABCD\nendstream".to_owned();
+        let pdf = build_raw_pdf_with_extras(
+            "",
+            &[(
+                "/MediaBox [0 0 72 72] /Resources << /XObject << /Scan 5 0 R >> >>",
+                "q 72 0 0 72 0 0 cm /Scan Do Q 1 0 0 rg 0 0 72 72 re f",
+            )],
+            &[image],
+        );
+        let pages = png_pages(&pdf, &[1], false);
+        let (_, _, depth, color, data, _) = exact_png_samples(&pages[0]);
+        assert_eq!((depth, color), (png::BitDepth::Eight, png::ColorType::Rgb));
+        assert!(data.chunks_exact(3).all(|pixel| pixel == [255, 0, 0]));
+    }
+
     #[test]
     fn incidental_picture_does_not_reduce_text_or_vector_resolution() {
         let with_text = |dpi, placement| {
