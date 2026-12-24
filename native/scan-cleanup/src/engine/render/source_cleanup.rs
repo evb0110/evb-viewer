@@ -206,7 +206,11 @@ pub(super) fn resolve(
                 split,
                 &support,
                 || {
-                    let mut frame = scanner_frame_support(rotated, &binary);
+                    let mut frame = scanner_frame_support(
+                        rotated,
+                        &binary,
+                        document_prior.is_some_and(|prior| prior.cutter_corridor.is_some()),
+                    );
                     if let Some(protected) = manual_protected {
                         frame = frame.subtract(protected);
                     }
