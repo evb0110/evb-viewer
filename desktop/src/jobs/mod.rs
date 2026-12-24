@@ -274,6 +274,8 @@ pub struct JobSummary {
     pub id: JobId,
     pub kind: String,
     pub input: Option<PathBuf>,
+    /// A UI-only document name, never sent to the engine or used for a checkpoint.
+    pub display_name: Option<String>,
     pub phase: Phase,
     pub engine_pid: Option<u32>,
     pub progress: Option<(u32, u32)>,
@@ -299,6 +301,7 @@ enum Msg {
 
 struct Job {
     spec: Arc<Spec>,
+    display_name: Option<String>,
     attempt: AttemptId,
     phase: Phase,
     engine_pid: Option<u32>,
@@ -363,6 +366,15 @@ impl Supervisor {
 
     /// Queues a job. Reports go to `updates`.
     pub fn submit(&self, spec: Spec, updates: mpsc::Sender<Update>) -> Result<JobId, Error> {
+        self.submit_named(spec, updates, None)
+    }
+
+    fn submit_named(
+        &self,
+        spec: Spec,
+        updates: mpsc::Sender<Update>,
+        display_name: Option<String>,
+    ) -> Result<JobId, Error> {
         let mut state = self.shared.lock();
         if state.closed {
             return Err(Error::new("shutting-down", "the application is quitting"));
@@ -384,6 +396,7 @@ impl Supervisor {
         let id = state.next_job;
         let job = Job {
             spec: Arc::new(spec),
+            display_name,
             attempt: state.next_attempt,
             phase: Phase::Queued,
             engine_pid: None,
@@ -507,6 +520,7 @@ impl Supervisor {
                 id,
                 kind: job.spec.job["kind"].as_str().unwrap_or_default().to_owned(),
                 input: job.spec.inputs.first().cloned(),
+                display_name: job.display_name.clone(),
                 phase: job.phase,
                 engine_pid: job.engine_pid,
                 progress: job.progress,
@@ -527,14 +541,37 @@ impl Supervisor {
         self.run_with_progress(spec, stop, &mut |p| progress(p.completed, p.total))
     }
 
+    /// The same run with an optional name for Task Manager, not the engine.
+    pub fn run_named(
+        &self,
+        spec: Spec,
+        display_name: Option<String>,
+        stop: &Stop,
+        progress: &mut dyn FnMut(u32, u32),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress_named(spec, display_name, stop, &mut |p| {
+            progress(p.completed, p.total)
+        })
+    }
+
     pub fn run_with_progress(
         &self,
         spec: Spec,
         stop: &Stop,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress_named(spec, None, stop, progress)
+    }
+
+    fn run_with_progress_named(
+        &self,
+        spec: Spec,
+        display_name: Option<String>,
+        stop: &Stop,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
         let (tx, rx) = mpsc::channel();
-        let id = self.submit(spec, tx).map_err(Some)?;
+        let id = self.submit_named(spec, tx, display_name).map_err(Some)?;
         {
             let mut slot = stop.lock();
             slot.1 = Some((self.clone(), id));

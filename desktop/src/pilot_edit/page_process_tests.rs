@@ -530,6 +530,55 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     assert_eq!(rotations(&current(&check)), [90, 0, 270]);
 }
 
+/// Run the same image export as the desktop. Task Manager consumes the
+/// active-job summary for its document name, not the anonymous engine input.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn image_export_active_job_summary_names_the_actual_document() {
+    use crate::{
+        jobs::{self, Stop},
+        output::{Export, Format, Outcome},
+    };
+    for name in ["export-task-first", "export-task-second"] {
+        let check = check(name, 32);
+        let mut source = output_source(&check);
+        source.edits = None;
+        let expected = check.source.file_name().unwrap().to_owned();
+        let export = Export {
+            format: Format::Png,
+            pages: (1..=32).collect(),
+            conversion: Default::default(),
+            bookmarks: false,
+        };
+        let mut saw_active = false;
+        let result = export.run(
+            &source,
+            &check.source.with_extension("png"),
+            &Stop::default(),
+            &Default::default(),
+            &mut |_, _| {
+                let running = jobs::app().unwrap().active_jobs();
+                for job in running.iter().filter(|job| job.kind == "image-export") {
+                    saw_active = true;
+                    assert_eq!(
+                        job.display_name.as_deref(),
+                        expected.to_str(),
+                        "Task Manager must not display the scratch input name"
+                    );
+                    assert_eq!(
+                        job.input.as_ref().and_then(|path| path.file_name()),
+                        Some(std::ffi::OsStr::new("input.pdf")),
+                        "the real engine request must keep its anonymous snapshot"
+                    );
+                }
+            },
+        );
+        assert!(matches!(result, Outcome::Saved { .. }));
+        assert!(saw_active, "the test must observe this job while active");
+        assert_eq!(fs::read(&check.source).unwrap(), check.original);
+    }
+}
+
 /// ED07: an unsaved highlight on page 3 goes into the bytes before page 2 is deleted, so it is on
 /// page 2 after; Undo brings the three pages back with the highlight unsaved on page 3 again, Redo
 /// returns, and Save publishes the two pages with the highlight once. A refused operation changes

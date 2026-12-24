@@ -231,7 +231,18 @@ fn run_job(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Output, Value), Error> {
-    let (output, report) = process(owner, inputs, job, stop, progress)?;
+    run_job_named(owner, inputs, job, None, stop, progress)
+}
+
+fn run_job_named(
+    owner: u64,
+    inputs: Vec<PathBuf>,
+    job: Value,
+    display_name: Option<String>,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Output, Value), Error> {
+    let (output, report) = process_named(owner, inputs, job, display_name, stop, progress)?;
     let output = output.ok_or_else(|| Error::new("output", "Missing engine output"))?;
     Ok((output, report))
 }
@@ -243,15 +254,27 @@ fn process(
     stop: &Stop,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<(Option<Output>, Value), Error> {
+    process_named(owner, inputs, job, None, stop, progress)
+}
+
+fn process_named(
+    owner: u64,
+    inputs: Vec<PathBuf>,
+    job: Value,
+    display_name: Option<String>,
+    stop: &Stop,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<(Option<Output>, Value), Error> {
     snapshot::check(stop)?;
     jobs::app()?
-        .run(
+        .run_named(
             Spec {
                 owner,
                 inputs,
                 job,
                 resumable: false,
             },
+            display_name,
             stop,
             progress,
         )
@@ -321,7 +344,22 @@ impl Export {
                 publication::Destination::select(path, &source.protected(), source.store.root())?;
             let snapshot = source.snapshot(stop)?;
             let job = self.job(format, djvu, &snapshot.components);
-            let (mut output, report) = run_job(source.owner, snapshot.inputs, job, stop, progress)?;
+            let display_name = if format == Format::Pdf {
+                None
+            } else {
+                source
+                    .destination
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            };
+            let (mut output, report) = run_job_named(
+                source.owner,
+                snapshot.inputs,
+                job,
+                display_name,
+                stop,
+                progress,
+            )?;
             snapshot::check(stop)?;
             let mut omitted = false;
             if format == Format::Pdf {
