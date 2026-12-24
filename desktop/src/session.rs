@@ -26,6 +26,8 @@ pub struct TileRequest {
     /// The tiles of this view still to be requested, `[x, y, width, height]`
     /// from this tile's corner. The engine may draw them all at once.
     pub view: Option<[i32; 4]>,
+    /// On white, as pages are painted. Otherwise what nothing covers stays clear.
+    pub opaque: bool,
     pub slice: Value,
 }
 
@@ -66,11 +68,19 @@ enum Intern {
 
 impl Session {
     pub fn open(path: PathBuf, revision: String) -> Result<Self, Error> {
+        Self::open_with_components(path, revision, Vec::new())
+    }
+
+    pub(crate) fn open_with_components(
+        path: PathBuf,
+        revision: String,
+        components: Vec<ComponentGrant>,
+    ) -> Result<Self, Error> {
         let (sender, replies) = mpsc::channel();
         let mut session = Self {
             path,
             revision,
-            components: Vec::new(),
+            components,
             process: None,
             epoch: 0,
             generation: 0,
@@ -172,7 +182,7 @@ impl Session {
             matrix: tile.matrix,
             width: tile.width,
             height: tile.height,
-            opaque: true,
+            opaque: tile.opaque,
             preview: tile.preview,
             view: tile.view,
             slice: tile.slice,
@@ -206,8 +216,7 @@ impl Session {
             matrix: tile.matrix,
             width: tile.width,
             height: tile.height,
-            // The viewport paints pages on white.
-            opaque: true,
+            opaque: tile.opaque,
             preview: tile.preview,
             view: tile.view,
             slice: tile.slice,

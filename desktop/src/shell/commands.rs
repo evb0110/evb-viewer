@@ -595,24 +595,39 @@ impl Action {
         )
     }
 
-    /// Commands that first accept the note in this tab. Text editing (including
-    /// Undo and Redo) stays with the field, and zoom keeps the note open.
+    /// Commands that first commit an open note/label before running.
+    /// Save, Save As, Repair and view/zoom controls keep the note open; local
+    /// text-field commands (`Undo`, `Redo`, `Copy`, `SelectAll`) stay with the field.
     pub fn finishes_note(self) -> bool {
         use Action::*;
         use Command::*;
         matches!(
             self,
             Reader(
-                Save | QuickNote
+                QuickNote
                     | PageNavigation
                     | DragMode
                     | TextSelect
+                    | ContinuousScroll
+                    | ViewMode
                     | NavigateBack
                     | NavigateForward
                     | Print
                     | PrintCurrentPage
+                    | ExportDocx
+                    | OptimizePdfForInteraction
+                    | Crop
+                    | Ocr
+                    | ToggleTextReview
+                    | ScanCleanup
+                    | CaptureRegion
             ) | PreviousPage
                 | NextPage
+                | ViewModeSingle
+                | ViewModeFacing
+                | ViewModeFacingFirstSingle
+                | RotateLeft
+                | RotateRight
                 | Find
                 | ZoomToArea
                 | Highlight
@@ -626,7 +641,59 @@ impl Action {
                 | Line
                 | Arrow
                 | Image
+                | PasteImage
+                | DeleteAnnotation
+                | EqualizePageSizes
+                | RotatePagesClockwise
+                | RotatePagesCounterclockwise
+                | DeletePages
+                | ExtractPages
+                | ExportImages
+                | ExportTiff
+                | ConvertDjvu
+                | InsertPagesBefore
+                | InsertPagesAfter
+                | MovePagesUp
+                | MovePagesDown
+                | NumberPages
+                | SetOpeningPage
+                | ResetOpeningPage
         )
+    }
+
+    /// Commands that first apply a picture being placed: those that need the page or the document.
+    /// Looking around leaves it open. Save, Save As and Repair apply it through `keep_note_open_then`.
+    pub fn applies_picture(self) -> bool {
+        use Action::*;
+        use Command::*;
+        let looks_around = matches!(
+            self,
+            Reader(
+                PageNavigation
+                    | DragMode
+                    | TextSelect
+                    | ContinuousScroll
+                    | ViewMode
+                    | NavigateBack
+                    | NavigateForward
+            ) | PreviousPage
+                | NextPage
+                | ViewModeSingle
+                | ViewModeFacing
+                | ViewModeFacingFirstSingle
+                | RotateLeft
+                | RotateRight
+                | Find
+                | ZoomToArea
+        );
+        matches!(self, Reader(Undo | Redo)) || (self.finishes_note() && !looks_around)
+    }
+
+    /// Commands handled by the focused text field while a note or label is open.
+    fn note_field_local(self) -> bool {
+        use Action::*;
+        use Command::*;
+        matches!(self, Reader(Undo | Redo) | Copy | SelectAll)
     }
 
     pub fn state(self, focus: Focus) -> State {
@@ -634,7 +701,7 @@ impl Action {
         use Command::*;
         let open = focus.document.is_some();
         let composing = match focus.composition {
-            Some(Composition::Note) => !self.finishes_note(),
+            Some(Composition::Note) => self.note_field_local(),
             Some(Composition::Review) => true,
             None => false,
         };

@@ -77,6 +77,8 @@ pub(super) struct NoteList {
     generation: u64,
     query: String,
     language: usize,
+    /// Uncommitted sticky-note draft key `(id, text, color)` when not yet in `edits`.
+    draft_key: Option<(String, String, Option<[u8; 3]>)>,
     rows: Rc<Vec<Row>>,
     focuses: RowFocusMap,
     state: ListState,
@@ -434,6 +436,26 @@ impl Viewer {
         let generation = edits.generation();
         let strings = &cx.global::<Settings>().active.strings;
         let language = strings.language;
+        let live_draft = self.editor.sticky_draft().and_then(|_| {
+            let draft = self.editor.note_draft(cx)?;
+            if edits.get(draft.id()).is_some() {
+                return None;
+            }
+            let mut entity = draft.annotation().clone();
+            entity.fields.insert("contents".into(), draft.text.into());
+            let key = (
+                entity.identity.id.clone(),
+                entity
+                    .fields
+                    .get("contents")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                kinds::rgb(entity.fields.get("color")),
+            );
+            Some((key, entity))
+        });
+        let draft_key = live_draft.as_ref().map(|(key, _)| key.clone());
         let sidebar = self.tab.sidebar.as_mut()?;
         let same_document = sidebar
             .notes
@@ -443,12 +465,14 @@ impl Viewer {
         if let Some(list) = previous
             && list.generation == generation
             && list.language == language
+            && list.draft_key == draft_key
         {
             return Some((list.rows.clone(), list.focuses.clone(), list.state.clone()));
         }
         let mut rows: Vec<Row> = edits
             .live()
             .map(row)
+            .chain(live_draft.as_ref().map(|(_, entity)| row(entity)))
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
         rows.sort_by(compare_rows);
@@ -463,11 +487,12 @@ impl Viewer {
         // Reuse existing focus handles keyed by annotation id so edits to other
         // annotations, query changes, or language switches never drop focus, and
         // allocate handles lazily only when a row is first drawn.
+        let draft_id = draft_key.as_ref().map(|(id, _, _)| id.as_str());
         let focuses = match same_document {
             Some(list) => {
                 list.focuses
                     .borrow_mut()
-                    .retain(|id, _| edits.get(id).is_some());
+                    .retain(|id, _| edits.get(id).is_some() || Some(id.as_str()) == draft_id);
                 list.focuses.clone()
             }
             None => Rc::new(RefCell::new(HashMap::new())),
@@ -478,12 +503,48 @@ impl Viewer {
             generation,
             query: query.to_owned(),
             language,
+            draft_key,
             rows: rows.clone(),
             focuses: focuses.clone(),
             state: state.clone(),
         });
         self.clear_note_bounds();
         Some((rows, focuses, state))
+    }
+
+    /// Activates an annotation list row, committing any other open note first.
+    fn activate_note_row(
+        &mut self,
+        id: String,
+        open_editor: bool,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor.editing() {
+            let same = self
+                .editor
+                .sticky_draft()
+                .or_else(|| self.editor.label_draft())
+                .is_some_and(|draft| draft.id() == id);
+            if same {
+                if let Some(focus) = self.editor.draft_focus(cx) {
+                    window.focus(&focus, cx);
+                }
+                cx.notify();
+                return;
+            }
+            self.after_note(window, cx, move |viewer, window, cx| {
+                viewer.focus_note(&id, window, cx);
+                if open_editor {
+                    viewer.edit_selected(window, cx);
+                }
+            });
+            return;
+        }
+        self.focus_note(&id, window, cx);
+        if open_editor {
+            self.edit_selected(window, cx);
+        }
     }
 
     /// A row's press: the view goes to the annotation's page, with the annotation in view, and selects it.
@@ -524,6 +585,14 @@ impl Viewer {
     }
 
     fn delete_note(&mut self, id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self
+            .editor
+            .sticky_draft()
+            .is_some_and(|draft| draft.id() == id)
+        {
+            self.delete_open_note(window, cx);
+            return;
+        }
         let neighbor_id = self
             .tab
             .sidebar
@@ -775,62 +844,76 @@ impl Viewer {
             } else {
                 "annotations.noAnnotationsFound"
             };
+            // Tight spacing: the whole hint fits above Tool defaults in a short window.
             return panel
+                .gap_0()
                 .child(
                     div()
-                        .id("notes-empty")
-                        .role(Role::Status)
-                        .aria_label(strings.text(title).to_owned())
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .gap(px(tokens::SPACE_3XL * scale))
-                        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
-                            + tokens::TOOLBAR_ICON_SIZE
-                            + tokens::SPACE_3XL)
-                            * scale))
-                        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                        .pt(px(tokens::SPACE_12XL * scale))
-                        .text_sm()
-                        .child(
-                            gpui::svg()
-                                .path("ph:note")
-                                .absolute()
-                                .left(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                                .top(px(tokens::SPACE_12XL * scale))
-                                .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
-                                .text_color(theme.primary),
-                        )
+                        .id("notes-empty-scroll")
+                        .debug_selector(|| "notes-empty-scroll".into())
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(strings.text(title).to_owned()),
-                        )
-                        .when(!filtered, |d| {
-                            d.child(
-                                div().text_color(theme.muted).child(
-                                    strings.text("annotations.noAnnotationsHint").to_owned(),
-                                ),
-                            )
-                        })
-                        .when(filtered, |d| {
-                            d.child(
-                                div()
-                                    .id("notes-clear-search")
-                                    .role(Role::Button)
-                                    .aria_label(strings.text("search.clearSearchLabel").to_owned())
-                                    .keyboard_control(theme)
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .px_2()
-                                    .py_1()
-                                    .child(strings.text("search.clearSearchLabel").to_owned())
-                                    .on_click(move |_, window, cx| {
-                                        field.update(cx, |field, cx| field.clear(window, cx))
-                                    }),
-                            )
-                        }),
+                                .id("notes-empty")
+                                .debug_selector(|| "notes-empty".into())
+                                .role(Role::Status)
+                                .aria_label(strings.text(title).to_owned())
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_SM * scale))
+                                .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
+                                    + tokens::TOOLBAR_ICON_SIZE
+                                    + tokens::SPACE_3XL)
+                                    * scale))
+                                .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                .pt(px(tokens::SPACE_SM * scale))
+                                .text_sm()
+                                .child(
+                                    gpui::svg()
+                                        .path("ph:note")
+                                        .absolute()
+                                        .left(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                        .top(px(tokens::SPACE_SM * scale))
+                                        .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                                        .text_color(theme.primary),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(strings.text(title).to_owned()),
+                                )
+                                .when(!filtered, |d| {
+                                    d.child(div().text_color(theme.muted).child(
+                                        strings.text("annotations.noAnnotationsHint").to_owned(),
+                                    ))
+                                })
+                                .when(filtered, |d| {
+                                    d.child(
+                                        div()
+                                            .id("notes-clear-search")
+                                            .role(Role::Button)
+                                            .aria_label(
+                                                strings.text("search.clearSearchLabel").to_owned(),
+                                            )
+                                            .keyboard_control(theme)
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .px_2()
+                                            .py_1()
+                                            .child(
+                                                strings.text("search.clearSearchLabel").to_owned(),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                field
+                                                    .update(cx, |field, cx| field.clear(window, cx))
+                                            }),
+                                    )
+                                }),
+                        ),
                 )
                 .into_any_element();
         }
@@ -878,6 +961,7 @@ impl Viewer {
                 .size(px(tokens::SIDEBAR_ACTION_SIZE))
                 .icon_size(px(tokens::ICON_SIZE_XS))
                 .icon_color(theme.muted)
+                .hover_bg(theme.row_action_hover)
                 .focus_handle(delete_focus)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -1111,11 +1195,14 @@ impl Viewer {
                         )
                         .child(body)
                         .on_click(move |event: &ClickEvent, window, cx| {
+                            let focus_id = focus_id.clone();
                             focus_entity.update(cx, |viewer, cx| {
-                                viewer.focus_note(&focus_id, window, cx);
-                                if event.click_count() == 2 {
-                                    viewer.edit_selected(window, cx);
-                                }
+                                viewer.activate_note_row(
+                                    focus_id,
+                                    event.click_count() == 2,
+                                    window,
+                                    cx,
+                                );
                             });
                         }),
                 )
@@ -1303,6 +1390,7 @@ impl Viewer {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_inline_editors(window, cx);
         let Some(sidebar) = self.tab.sidebar.as_mut() else {
             return;
         };

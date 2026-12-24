@@ -316,9 +316,12 @@ fn draft_commands_use_the_owning_tabs_dot_and_submit_one_shared_edit(
     });
     cx.run_until_parked();
     cx.read(|cx| {
+        assert!(a.read(cx).note_draft(cx).is_none());
+        // N6: Save keeps the note open on its owning tab with clean draft state.
+        assert_eq!(b.read(cx).note_draft(cx).unwrap().text, "Second view");
+        assert!(b.read(cx).unsaved_note_draft(cx).is_none());
         for tab in [&a, &b] {
             let viewer = tab.read(cx);
-            assert!(viewer.note_draft(cx).is_none());
             let mut edits = viewer.edit_snapshot().unwrap().1;
             assert_eq!(edits.live().count(), 1);
             assert_eq!(
@@ -368,6 +371,7 @@ fn draft_commands_keep_a_refused_comment_and_do_not_publish(cx: &mut gpui::TestA
 fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
     cx: &mut gpui::TestAppContext,
 ) {
+    cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("draft-page-turn", cx);
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
@@ -998,7 +1002,21 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
         });
     });
 
-    // 4. Clearing and running Save commits empty contents and publishes.
+    // 4. Submitting a brand-new empty sticky note still refuses with writeNote.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let fresh = NoteDraft::sticky(0, PAGE, [80., 180.], "#ffd400").unwrap();
+            viewer.edit_draft(fresh, window, cx);
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.composing());
+            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
+            viewer.cancel_note(window, cx);
+        });
+    });
+
+    // 5. Clearing and running Save commits empty contents and publishes. Last: the fixture is not a
+    // readable PDF, so how the Save ends depends on whether an engine sits beside the test binary
+    // (with one, the viewer stays busy on a Save As prompt).
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             let draft = NoteDraft::editing(&saved_note).unwrap();
@@ -1020,16 +1038,1142 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
     });
     cx.run_until_parked();
 
-    // 5. Submitting a brand-new empty sticky note still refuses with writeNote.
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses_one_undo_step(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+
+    let (dir, view, cx) = editable_tab("save-keeps-note-open", cx);
+    let save = Action::Reader(Command::Save);
+
+    // 1. Open a brand-new sticky note, type "Hello", select "el" (1..3), then Save.
+    cx.update(|window, cx| {
+        window.activate_window();
+        view.update(cx, |viewer, cx| {
+            let fresh = NoteDraft::sticky(0, PAGE, [120., 620.], "#ffd400");
+            viewer.open_draft(fresh, window, cx);
+        });
+    });
+    cx.simulate_input("Hello");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| {
+            f.replace_text_in_range(Some(1..3), "el", window, cx);
+            f.select_range_for_test(1, 3, window, cx);
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.run_action(save, Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Window stays open, focus/caret/selection stay, text is in history, draft is clean.
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.editor.composing(),
+            "Save must not close an open note"
+        );
+        assert!(
+            viewer.editor.draft_focus(cx).unwrap().is_focused(window),
+            "Save must keep keyboard focus in the open note field"
+        );
+        let field = viewer.editor.draft.as_ref().unwrap().field.read(cx);
+        assert_eq!(field.text(), "Hello");
+        assert_eq!(
+            field.caret(),
+            (1, 3),
+            "Save must preserve caret and selection"
+        );
+        assert!(
+            viewer.unsaved_note_draft(cx).is_none(),
+            "saved text must no longer count as unsaved draft"
+        );
+        let edits = viewer.edit_snapshot().unwrap().1;
+        assert_eq!(edits.live().count(), 1);
+        assert_eq!(edits.live().next().unwrap().fields["contents"], "Hello");
+    });
+
+    // 2. Typing more marks the note unsaved again; second Save keeps it open too.
+    cx.update(|window, cx| {
+        let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| f.select_range_for_test(5, 5, window, cx));
+    });
+    cx.simulate_input(" world");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(
+            viewer.has_unsaved_note(cx),
+            "typing after Save must count as unsaved again"
+        );
+        assert!(viewer.unsaved(cx));
+    });
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
-            let fresh = NoteDraft::sticky(0, PAGE, [80., 180.], "#ffd400").unwrap();
-            viewer.edit_draft(fresh, window, cx);
-            viewer.commit_note(window, cx);
-            assert!(viewer.editor.composing());
-            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
+            viewer.run_action(save, Origin::Toolbar, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let viewer = view.read(cx);
+        assert!(viewer.editor.composing());
+        assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
+        assert_eq!(
+            viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .live()
+                .next()
+                .unwrap()
+                .fields["contents"],
+            "Hello world"
+        );
+    });
+
+    // Typing goes on where the Save left it, and one Undo returns to what was saved.
+    cx.simulate_input(" there");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).note_draft(cx).unwrap().text,
+            "Hello world",
+            "one Undo after Save returns to the saved text"
+        );
+    });
+
+    // 3. Type "!", close the note, then press document Undo ONCE -> entire writing session undone!
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.escape_note(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.editor.composing());
+            assert_eq!(
+                viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .live()
+                    .next()
+                    .unwrap()
+                    .fields["contents"],
+                "Hello world!"
+            );
+            viewer.history(false, cx);
+            let edits = viewer.edit_snapshot().unwrap().1;
+            assert_eq!(
+                edits.live().count(),
+                0,
+                "one Undo must undo the whole writing session across repeated Saves"
+            );
+            assert!(!edits.can_undo());
         });
     });
 
     let _ = fs::remove_dir_all(dir);
+}
+
+fn saved_sticky_entity(
+    id: &str,
+    page_index: u32,
+    contents: &str,
+) -> crate::history::annotations::Entity {
+    crate::history::annotations::Entity {
+        kind: crate::history::annotations::Kind::Note,
+        identity: crate::history::annotations::Identity {
+            id: id.into(),
+            pdf_ref: Some("10 0 R".into()),
+        },
+        page_index,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: None,
+        fields: serde_json::json!({
+            "contents": contents,
+            "position": {"left": 0.2, "top": 0.3, "width": 0.04, "height": 0.04},
+            "color": "#ffd400",
+            "open": false,
+            "createdAt": 1,
+            "modifiedAt": 1,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    }
+}
+
+fn saved_label_entity(
+    id: &str,
+    page_index: u32,
+    text: &str,
+) -> crate::history::annotations::Entity {
+    crate::history::annotations::Entity {
+        kind: crate::history::annotations::Kind::TextBox,
+        identity: crate::history::annotations::Identity {
+            id: id.into(),
+            pdf_ref: Some("12 0 R".into()),
+        },
+        page_index,
+        revision: 0,
+        persisted_revision: 0,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: None,
+        fields: serde_json::json!({
+            "text": text,
+            "rect": {"left": 0.15, "top": 0.25, "width": 0.35, "height": 0.12},
+            "rotation": 0,
+            "fontSize": 14.0,
+            "color": "#111827",
+            "createdAt": 1,
+            "modifiedAt": 1,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    }
+}
+
+#[gpui::test]
+fn note_follow_linked_undo_and_save_does_not_rewrite_old_edit(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-follow-linked-undo");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let note_id = "saved-note-linked-undo";
+    let seed = saved_sticky_entity(note_id, 0, "Old");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![seed.clone()], &revision)
+                .unwrap();
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    // Pane A: edit "Old" -> "New", Save; card stays open and clean.
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("New", window, cx));
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(a.read(cx).editor.composing());
+        assert_eq!(a.read(cx).note_draft(cx).unwrap().text, "New");
+        assert!(!a.read(cx).has_unsaved_note(cx));
+        assert_eq!(
+            b.read(cx)
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .fields["contents"],
+            "New"
+        );
+    });
+
+    // Linked pane B: Undo -> reverts entity to "Old".
+    cx.update(|_, cx| {
+        b.update(cx, |viewer, cx| viewer.history(false, cx));
+    });
+    cx.run_until_parked();
+
+    // Pane A's unchanged open card must follow "Old" and must NOT count as unsaved.
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(viewer.editor.composing(), "card stays open following Old");
+        assert_eq!(
+            viewer.note_draft(cx).unwrap().text,
+            "Old",
+            "unchanged card must follow linked Undo"
+        );
+        assert!(
+            !viewer.has_unsaved_note(cx),
+            "unchanged card after linked Undo must not look unsaved"
+        );
+    });
+
+    // Back in A: Save without typing must NOT write "New" back.
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            a.read(cx)
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .fields["contents"],
+            "Old",
+            "Save without typing must not rewrite undone New text"
+        );
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn note_follow_one_pane_undo_from_menu_and_save_does_not_rewrite(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("note-follow-one-pane-undo", cx);
+    let note_id = "saved-note-one-pane";
+    let seed = saved_sticky_entity(note_id, 0, "Old");
+    cx.update(|window, cx| {
+        window.activate_window();
+        let shared = view.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![seed.clone()], &revision)
+                .unwrap();
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    // Edit "Old" -> "New", Save -> card stays open.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("New", window, cx));
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Move focus to the page and run Undo from the menu.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            window.focus(&viewer.focus, cx);
+            let focus = viewer.focus_state(window, cx);
+            assert!(
+                Action::Reader(Command::Undo).state(focus).enabled,
+                "Undo must be enabled from the menu when focus is on the page"
+            );
+            viewer.run_action(Action::Reader(Command::Undo), Origin::Menu, window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Card must follow "Old" and Save without typing must keep "Old".
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(viewer.editor.composing());
+            assert_eq!(viewer.note_draft(cx).unwrap().text, "Old");
+            assert!(!viewer.has_unsaved_note(cx));
+            viewer.run_action(Action::Reader(Command::Save), Origin::Menu, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx)
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .fields["contents"],
+            "Old"
+        );
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn note_follow_page_moved_updates_page_and_keeps_cursor_and_card_size(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "note-follow-page-moved");
+    let (a, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    let note_id = "saved-note-last-page";
+    let seed = saved_sticky_entity(note_id, 3, "Pinned note");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![seed.clone()], &revision)
+                .unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    let custom_size = gpui::size(gpui::px(420.0), gpui::px(310.0));
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            let draft = viewer.editor.draft.as_mut().unwrap();
+            draft.window.size = Some(custom_size);
+            let field = draft.field.clone();
+            field.update(cx, |f, cx| f.select_range_for_test(2, 5, window, cx));
+            assert_eq!(draft.note.page(), 4);
+        });
+    });
+    cx.run_until_parked();
+
+    // Linked pane B moves page 4 (index 3) to page 1 (index 0).
+    let moved_entity = saved_sticky_entity(note_id, 0, "Pinned note");
+    let map = crate::history::pages::PageMap::move_pages(4, &[3], 0).unwrap();
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            doc.commit_pages_for_test(map, vec![moved_entity], cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        let draft = viewer
+            .editor
+            .draft
+            .as_ref()
+            .expect("card must stay open after page move");
+        assert_eq!(
+            draft.note.page(),
+            1,
+            "card must follow moved page to page 1"
+        );
+        assert_eq!(draft.field.read(cx).text(), "Pinned note");
+        assert_eq!(
+            draft.field.read(cx).caret(),
+            (2, 5),
+            "cursor/selection must stay when text is unchanged"
+        );
+        assert_eq!(
+            draft.window.size,
+            Some(custom_size),
+            "card size must stay when text is unchanged"
+        );
+        assert!(!viewer.has_unsaved_note(cx));
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "note-follow-page-deleted");
+    let (a, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    let note_id = "saved-note-delete-page";
+    let seed = saved_sticky_entity(note_id, 3, "On last page");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![seed.clone()], &revision)
+                .unwrap();
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    // Part 1: unsaved typing in A blocks page deletion in B via run_pages.
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("Unsaved typing", window, cx));
+            viewer.sync_note(cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let generation = shared.read(cx).generation;
+        let err = shared
+            .update(cx, |doc, cx| {
+                doc.run_pages(
+                    crate::pilot_edit::PageOp::Delete { pages: vec![3] },
+                    vec![PAGE; 4].into(),
+                    generation,
+                    cx,
+                )
+            })
+            .expect_err("run_pages must refuse while any view has an unsaved note");
+        assert_eq!(err.code, "note");
+    });
+
+    // Save in A so the card stays open and clean, then delete page 4 from B.
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| a.read(cx).editor.composing() && !a.read(cx).has_unsaved_note(cx)));
+
+    // Replace inert PDF with 3 pages and commit page-4 deletion.
+    let path = dir.join("pages.pdf");
+    cx.update(|_, cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
+    });
+    let map = crate::history::pages::PageMap::delete(4, &[3]).unwrap();
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            doc.commit_pages_for_test(map, vec![], cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Card must close silently, nothing is unsaved, and Save must not fail with page-unavailable.
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            assert!(
+                !viewer.editor.composing(),
+                "deleted page must close clean open card silently"
+            );
+            assert!(!viewer.has_unsaved_note(cx));
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            assert!(
+                !viewer
+                    .editor
+                    .feedback_state()
+                    .1
+                    .contains("page is no longer available"),
+                "Save must not refuse with missing page error"
+            );
+        });
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn note_follow_typed_text_survives_linked_undo_and_does_not_coalesce_undone_step(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "note-follow-typed-survives-undo");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let note_id = "saved-note-typed-survives";
+    let seed = saved_sticky_entity(note_id, 0, "Old");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![seed.clone()], &revision)
+                .unwrap();
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    // Pane A: edit "Old" -> "New", Save, then type " plus" without saving.
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(note_id)
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("New", window, cx));
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("New plus", window, cx));
+            viewer.sync_note(cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Linked pane B: Undo -> reverts document to "Old".
+    cx.update(|_, cx| {
+        b.update(cx, |viewer, cx| viewer.history(false, cx));
+    });
+    cx.run_until_parked();
+
+    // Pane A must keep "New plus" unsaved, and clear session_undo_key.
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        let draft = viewer.editor.draft.as_ref().expect("card must stay open");
+        assert_eq!(draft.field.read(cx).text(), "New plus");
+        assert!(viewer.has_unsaved_note(cx));
+        assert!(shared.read(cx).has_open_note());
+        assert_eq!(
+            draft.session_undo_key, None,
+            "session_undo_key must be cleared when its undo step was undone"
+        );
+    });
+
+    // Even if Pane B redoes the old step, A's next Save must NOT coalesce into the undone step.
+    cx.update(|_, cx| {
+        b.update(cx, |viewer, cx| viewer.history(true, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        b.update(cx, |viewer, cx| {
+            assert_eq!(
+                viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(note_id)
+                    .unwrap()
+                    .fields["contents"],
+                "New plus"
+            );
+            // One Undo reverts to "New" (proving it was a distinct step, not coalesced into Old->New).
+            viewer.history(false, cx);
+            assert_eq!(
+                viewer
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(note_id)
+                    .unwrap()
+                    .fields["contents"],
+                "New",
+                "new edit after undo must not coalesce into the previously undone step"
+            );
+        });
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "note-follow-freetext-label");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let label_id = "saved-label-follow";
+    let seed = saved_label_entity(label_id, 3, "Old label");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![seed.clone()], &revision)
+                .unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    // Update label in B from "Old label" to "New label", then open it clean in A.
+    cx.update(|_, cx| {
+        b.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits
+                .update(
+                    label_id,
+                    serde_json::Map::from_iter([("text".into(), serde_json::json!("New label"))]),
+                )
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            let entity = viewer
+                .edit_snapshot()
+                .unwrap()
+                .1
+                .get(label_id)
+                .unwrap()
+                .clone();
+            viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+            assert_eq!(viewer.note_draft(cx).unwrap().text, "New label");
+        });
+    });
+    cx.run_until_parked();
+
+    // 1. Linked Undo in B reverts label to "Old label" -> A's open label follows.
+    cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(viewer.editor.composing());
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Old label");
+        assert!(!viewer.has_unsaved_note(cx));
+    });
+
+    // 2. Move page 4 -> page 1 -> A's open label follows to page 1 and preserves caret.
+    cx.update(|window, cx| {
+        let field = a.read(cx).editor.draft.as_ref().unwrap().field.clone();
+        field.update(cx, |f, cx| f.select_range_for_test(1, 4, window, cx));
+    });
+    let moved_label = saved_label_entity(label_id, 0, "Old label");
+    let move_map = crate::history::pages::PageMap::move_pages(4, &[3], 0).unwrap();
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            doc.commit_pages_for_test(move_map, vec![moved_label], cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        let draft = viewer.editor.draft.as_ref().expect("label stays open");
+        assert_eq!(draft.note.page(), 1);
+        assert_eq!(draft.field.read(cx).caret(), (1, 4));
+        assert!(!viewer.has_unsaved_note(cx));
+    });
+
+    // 3. Delete page 1 -> A's open label closes silently and nothing is unsaved.
+    let path = dir.join("pages.pdf");
+    cx.update(|_, cx| {
+        cx.global::<crate::workspace::session::Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
+    });
+    let delete_map = crate::history::pages::PageMap::delete(4, &[0]).unwrap();
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            doc.commit_pages_for_test(delete_map, vec![], cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(!viewer.editor.composing(), "deleted page closes open label");
+        assert!(!viewer.has_unsaved_note(cx));
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-locked-while-paging");
+    let (a, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    let note_id = "saved-note-paging";
+    let seed = saved_sticky_entity(note_id, 1, "Old");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+        a.update(cx, |viewer, cx| {
+            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    // This window paints nothing, so the lock is read from the field the keys would reach.
+    let locked = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let draft = a.read(cx).editor.draft.as_ref().unwrap();
+            draft.field.read(cx).is_read_only()
+        })
+    };
+    assert!(!locked(cx));
+
+    // An operation that changed nothing gives the card back.
+    for paging in [true, false] {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.paging = paging;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(locked(cx), paging);
+    }
+
+    // Page 2 is gone, and this view has not read the new file yet.
+    let path = dir.join("pages.pdf");
+    let gate = cx.update(|_, cx| {
+        let readers = &cx.global::<crate::workspace::session::Session>().readers;
+        readers.inert_pdf_pages(path, vec![PAGE; 3]);
+        readers.push_open_gate()
+    });
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            let map = crate::history::pages::PageMap::delete(4, &[1]).unwrap();
+            doc.commit_pages_for_test(map, vec![], cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(locked(cx), "the view does not know yet where the page went");
+    drop(gate);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(!viewer.editor.composing(), "the note left with its page");
+        assert!(!shared.read(cx).has_open_note());
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn text_typed_into_a_saved_note_survives_undo_of_its_creation(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-undone-creation");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let write = |text: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                field.update(cx, |field, cx| field.set_text(text, window, cx));
+                viewer.sync_note(cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let save = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let id = cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, _| {
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+        });
+        let note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        let id = note.id().to_owned();
+        a.update(cx, |viewer, cx| viewer.edit_draft(note, window, cx));
+        id
+    });
+    write("First", cx);
+    save(cx);
+    write("First and second", cx);
+    cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let edits = shared.read(cx).edits.as_ref().unwrap();
+        assert!(edits.get(&id).is_none(), "Undo removed the note");
+    });
+
+    save(cx);
+    cx.read(|cx| {
+        assert_eq!(a.read(cx).editor.feedback_state().1, "");
+        let edits = shared.read(cx).edits.as_ref().unwrap();
+        assert_eq!(
+            edits.get(&id).unwrap().fields["contents"],
+            "First and second"
+        );
+        assert!(!a.read(cx).has_unsaved_note(cx));
+    });
+    // Undo takes the note away again, Redo brings it back.
+    for (redo, there) in [(false, false), (true, true)] {
+        cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(redo, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = shared.read(cx).edits.as_ref().unwrap();
+            assert_eq!(edits.get(&id).is_some(), there);
+        });
+    }
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn an_emptied_label_keeps_its_new_style_when_the_document_changes(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "label-emptied-style");
+    let (a, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    let seed = saved_label_entity("saved-label-emptied", 0, "Old label");
+    cx.update(|window, cx| {
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+        a.update(cx, |viewer, cx| {
+            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+            viewer.restyle_label("fontSize", serde_json::json!(20.0), cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |field, cx| field.set_text("", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| shared.update(cx, |_, cx| cx.notify()));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let note = a.read(cx).note_draft(cx).unwrap();
+        assert_eq!(note.text, "");
+        assert_eq!(note.label_field("fontSize"), Some(&serde_json::json!(20.0)));
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn export_failure_toast_with_retry_survives_tab_snapshot_transfer(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    // The transferred view opens the file with a real reader, which answers from its own thread.
+    cx.executor().allow_parking();
+    let (dir, view, cx) = editable_tab("export-toast-transfer", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            viewer.set_export_failure_for_test("Export failed", Action::ExportImages, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let (seed, tab_id) = cx.read(|cx| {
+        let viewer = view.read(cx);
+        (
+            viewer.snapshot(cx).expect("snapshot"),
+            viewer.tab.id.clone(),
+        )
+    });
+    let transferred = cx.update(|window, cx| {
+        cx.new(|cx| {
+            crate::viewport::Viewer::tab(
+                crate::viewport::tab::tests::test_options(),
+                seed,
+                window,
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let toast = transferred
+            .read(cx)
+            .export_toast(&tab_id, &transferred, cx)
+            .expect("export failure toast must survive tab transfer");
+        assert!(
+            toast
+                .actions
+                .iter()
+                .any(|a| a.id.as_ref() == "export-retry"),
+            "Retry action must survive tab transfer"
+        );
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_save_from_the_other_pane_writes_the_note_left_open_here(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-left-for-other-pane");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        let shared = a.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            let mut note = sticky("Typed on the right");
+            note.text.push('!');
+            viewer.edit_draft(note, window, cx);
+            assert!(viewer.has_unsaved_note(cx));
+            // What the workspace does first when another pane is pressed.
+            viewer.share_open_note(window, cx);
+            assert!(viewer.editor.composing(), "the card stays open");
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            assert!(viewer.unsaved(cx), "both views show the change");
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(!a.read(cx).unsaved(cx) && !b.read(cx).unsaved(cx));
+        let edits = a.read(cx).edit_snapshot().unwrap().1;
+        let note = edits.live().next().expect("the note was saved");
+        assert_eq!(note.fields["contents"], "Typed on the right!");
+        assert_eq!(
+            b.read(cx).note_draft(cx).unwrap().text,
+            "Typed on the right!"
+        );
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "note-refused-while-left");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    let mut seed = saved_sticky_entity("locked-note", 0, "Old");
+    seed.fields
+        .insert("readOnly".into(), serde_json::json!(true));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let shared = a.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("New", window, cx));
+        });
+        let page = a.read(cx).focus.clone();
+        window.focus(&page, cx);
+        b.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(a.read(cx).focus.is_focused(window));
+        let viewer = b.read(cx);
+        assert!(!viewer.editor.message.is_empty(), "the refusal is said");
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "New");
+        assert!(viewer.has_unsaved_note(cx));
+    });
+    fs::remove_dir_all(dir).unwrap();
 }

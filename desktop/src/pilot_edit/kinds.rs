@@ -125,8 +125,7 @@ fn cancelled() -> Error {
     Error::new("cancelled", "Annotation read cancelled")
 }
 
-/// Read the catalog (unless already read at open) and one complete annotation
-/// stream in the same cancellable task. The parser resolves duplicate names and
+/// Read the catalog and one complete annotation stream in the same cancellable task. The parser resolves duplicate names and
 /// replies across all pages.
 pub(crate) fn read_inventory(
     path: &Path,
@@ -134,7 +133,6 @@ pub(crate) fn read_inventory(
     owner: jobs::OwnerId,
     stop: &Stop,
     max_records: usize,
-    prefetched_metadata: Option<Metadata>,
 ) -> Result<(Vec<Entity>, AnnotationInventory, Metadata), Error> {
     let run = |job| {
         if stop.stopped() {
@@ -151,12 +149,9 @@ pub(crate) fn read_inventory(
             .map_err(|error| error.unwrap_or_else(cancelled))
     };
     // An unreadable catalog must remain unavailable for editing.
-    let metadata = match prefetched_metadata {
-        Some(metadata) => metadata,
-        None => run(super::metadata::catalog_job())
-            .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
-            .unwrap_or_default(),
-    };
+    let metadata = run(super::metadata::catalog_job())
+        .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
+        .unwrap_or_default();
     let (output, _) = run(annotation_job())?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
@@ -1108,8 +1103,14 @@ pub(crate) fn style_patch(entity: &Entity, key: &str, value: &Value) -> Option<M
         (Kind::Shape, "fill") => matches!(tool, Some("rectangle" | "circle")),
         _ => false,
     };
-    (takes && entity.fields.get(key) != Some(value))
-        .then(|| Map::from_iter([(key.into(), value.clone())]))
+    (takes
+        && !crate::history::semantic::same_field(
+            entity.kind,
+            key,
+            entity.fields.get(key),
+            Some(value),
+        ))
+    .then(|| Map::from_iter([(key.into(), value.clone())]))
 }
 
 /// An explicit selection carries every highlight line with the group.

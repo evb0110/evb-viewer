@@ -199,7 +199,7 @@ pub enum Outcome {
     Saved {
         paths: Vec<PathBuf>,
         omitted: bool,
-        dpi_clamped: Option<(u32, u32)>,
+        dpi_clamped: Option<(u32, u32, u32)>,
     },
     Cancelled,
     Warning(String),
@@ -340,6 +340,7 @@ impl Export {
                 Some((
                     u32::try_from(limit["requestedDpi"].as_u64()?).ok()?,
                     u32::try_from(limit["usedDpi"].as_u64()?).ok()?,
+                    u32::try_from(limit["pageCount"].as_u64()?).ok()?,
                 ))
             });
             let parts =

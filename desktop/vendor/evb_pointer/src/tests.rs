@@ -46,3 +46,20 @@ fn both_forms_of_pen_history_end_at_the_event_once() {
     }
     assert_eq!(current().positions(end).collect::<Vec<_>>(), [end]);
 }
+
+#[test]
+fn file_types_reach_only_the_dialog_they_were_offered_to() {
+    use picker::{FileTypes, current};
+    let images = FileTypes {
+        title: "Open Image".into(),
+        name: "Images".into(),
+        extensions: vec!["png", "tif"],
+    };
+    assert_eq!(images.clone().offer(current), Some(images.clone()));
+    assert_eq!(current(), None);
+    assert_eq!(images.spec(), "*.png;*.tif");
+    assert_eq!(
+        images.globs().collect::<Vec<_>>(),
+        ["*.[pP][nN][gG]", "*.[tT][iI][fF]"]
+    );
+}

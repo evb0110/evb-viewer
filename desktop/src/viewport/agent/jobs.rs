@@ -259,7 +259,6 @@ impl Viewer {
                     Err("The page operation did not complete.".into())
                 })
             }),
-            abort: None,
             timeout: PAGE_OP_TIMEOUT,
         })
     }
@@ -292,7 +291,6 @@ impl Viewer {
                 let saving = view.shared().is_some_and(|s| s.read(cx).saving);
                 (!saving && !view.editor.busy() && !view.controls.picking()).then(|| done(view, cx))
             }),
-            abort: None,
             timeout: SAVE_TIMEOUT,
         })
     }
@@ -321,7 +319,6 @@ impl Viewer {
                     None => Err("The export did not complete.".into()),
                 })
             }),
-            abort: None,
             timeout: PAGE_OP_TIMEOUT,
         }))
     }
@@ -469,10 +466,9 @@ impl Viewer {
             return refuse(self, strings(cx).text(key).to_owned(), cx);
         }
         let viewer = cx.entity();
-        let stop = shared.clone();
         Ok(Run::Wait(Wait {
             poll: Box::new(move |cx| {
-                let document = stop.read(cx);
+                let document = shared.read(cx);
                 if document.ocr.active() {
                     return None;
                 }
@@ -492,9 +488,6 @@ impl Viewer {
                     }
                 }))
             }),
-            abort: Some(Box::new(move |cx| {
-                shared.update(cx, |document, cx| document.cancel_ocr(cx))
-            })),
             timeout: OCR_TIMEOUT,
         }))
     }
@@ -568,8 +561,7 @@ impl Viewer {
                 let result = plan
                     .render(&source, tile, &stop)
                     .map_err(|e| e.message)
-                    .and_then(png)
-                    .map(|png| {
+                    .map(|crate::output::capture::Captured { png, .. }| {
                         use base64::Engine as _;
                         json!({"pageNumber": number,
                             "crop": {"x": left, "y": top, "width": width, "height": height},
@@ -650,7 +642,6 @@ impl Viewer {
                             Err("PDF optimization did not complete.".into())
                         })
                     }),
-                    abort: None,
                     timeout: OCR_TIMEOUT,
                 }))
             }
@@ -764,27 +755,6 @@ impl Viewer {
             _ => Err(format!("Unsupported EVB agent action: {id}")),
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-fn png(captured: crate::output::capture::Captured) -> Result<Vec<u8>, String> {
-    use image::ImageEncoder;
-    let image = captured.image;
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut png)
-        .write_image(
-            &image,
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(png)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn png(captured: crate::output::capture::Captured) -> Result<Vec<u8>, String> {
-    Ok(captured.png)
 }
 
 #[cfg(test)]

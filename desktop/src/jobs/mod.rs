@@ -15,7 +15,9 @@ pub mod checkpoint;
 pub mod scratch;
 pub mod shutdown;
 
-use crate::engine::{Error, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, job_budget};
+use crate::engine::{
+    Error, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, job_budget,
+};
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
 use scratch::OwnedScratch;
 use serde_json::Value;
@@ -102,10 +104,7 @@ pub enum Report {
         /// The engine process this attempt owns.
         engine: u32,
     },
-    Progress {
-        completed: u32,
-        total: u32,
-    },
+    Progress(Progress),
     Completed {
         output: Option<Output>,
         report: Value,
@@ -525,6 +524,15 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress(spec, stop, &mut |p| progress(p.completed, p.total))
+    }
+
+    pub fn run_with_progress(
+        &self,
+        spec: Spec,
+        stop: &Stop,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
         let (tx, rx) = mpsc::channel();
         let id = self.submit(spec, tx).map_err(Some)?;
         {
@@ -540,7 +548,7 @@ impl Supervisor {
             };
             match update.report {
                 Report::Started { .. } => {}
-                Report::Progress { completed, total } => progress(completed, total),
+                Report::Progress(p) => progress(p),
                 Report::Completed { output, report } => break Ok((output, report)),
                 Report::Failed { error, .. } => break Err(Some(error)),
                 Report::Cancelled => {
@@ -672,9 +680,7 @@ impl Shared {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
                 match &report {
                     Report::Started { engine, .. } => job.engine_pid = Some(*engine),
-                    Report::Progress { completed, total } => {
-                        job.progress = Some((*completed, *total))
-                    }
+                    Report::Progress(p) => job.progress = Some((p.completed, p.total)),
                     _ => {}
                 }
                 Self::send_to(id, job, report)
@@ -716,7 +722,10 @@ impl Shared {
         inbox: mpsc::Receiver<Msg>,
     ) -> Ending {
         let root = &self.config.root;
-        let failed = |error: Error, retryable| Ending::Failed { error, retryable };
+        let failed = |error: Error, retryable| {
+            crate::engine::log_failed_job(&spec.job, &error);
+            Ending::Failed { error, retryable }
+        };
         // A resumable job runs in its checkpoint slot when it can claim it.
         let slot = match spec.resumable {
             true => {
@@ -766,8 +775,8 @@ impl Shared {
         let inactivity = self.config.inactivity_timeout;
         let result = loop {
             match inbox.recv_timeout(inactivity) {
-                Ok(Msg::Engine(RunEvent::Progress { completed, total })) => {
-                    self.report(id, attempt, Report::Progress { completed, total })
+                Ok(Msg::Engine(RunEvent::Progress(p))) => {
+                    self.report(id, attempt, Report::Progress(p))
                 }
                 Ok(Msg::Engine(RunEvent::Finished(result))) => break result,
                 Ok(Msg::Stop { keep_checkpoint }) => {

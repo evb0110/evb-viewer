@@ -1205,6 +1205,7 @@ impl Viewer {
         &mut self,
         y: Pixels,
         paths: Vec<PathBuf>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.accepts_input() {
@@ -1213,7 +1214,7 @@ impl Viewer {
         let content_y = f64::from(f32::from(y - self.rail.origin.y)) + f64::from(self.rail.scroll);
         let slot = self.rail.slot_at(content_y);
         let generation = self.shown_generation();
-        self.insert_files_at(slot, paths, generation, cx)
+        self.insert_files_at(slot, paths, generation, window, cx)
     }
 
     fn rail_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1346,8 +1347,7 @@ impl Viewer {
             .document
             .as_ref()
             .is_some_and(|doc| matches!(doc.source, Source::Djvu(_)));
-        let busy =
-            self.visual_busy_shown(cx) || self.editor.composing() || self.editor.image.is_some();
+        let busy = self.visual_busy_shown(cx);
         let ops_disabled = is_djvu || busy;
         let target = self.document.as_ref().map(|doc| doc.id);
 
@@ -1822,7 +1822,7 @@ impl Viewer {
                                     el.opacity(0.0)
                                         .group_hover(row_group.clone(), |s| s.opacity(1.0))
                                 })
-                                .hover(move |s| s.bg(theme.selected.opacity(0.6)))
+                                .hover(move |s| s.bg(theme.row_action_hover))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_, _: &MouseDownEvent, _, cx| {
@@ -1911,6 +1911,7 @@ impl Viewer {
                     if viewer.drop_external_files_at_y(
                         window.mouse_position().y,
                         paths.paths().to_vec(),
+                        window,
                         cx,
                     ) {
                         cx.stop_propagation();
@@ -1999,7 +2000,7 @@ impl Viewer {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|viewer, _: &MouseUpEvent, _, cx| {
+                cx.listener(|viewer, _: &MouseUpEvent, window, cx| {
                     if viewer.rail.thumb_drag.take().is_some() {
                         return;
                     }
@@ -2008,7 +2009,7 @@ impl Viewer {
                     };
                     // A drag of a selected page moves the selection, any other only itself.
                     let targets = viewer.page_targets_at(page);
-                    viewer.drop_pages(targets, slot, cx);
+                    viewer.drop_pages(targets, slot, window, cx);
                     cx.notify();
                 }),
             )

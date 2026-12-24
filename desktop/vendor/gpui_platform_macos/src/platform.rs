@@ -963,6 +963,7 @@ impl Platform for MacPlatform {
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (done_tx, done_rx) = oneshot::channel();
+        let types = evb_pointer::picker::current();
         self.foreground_executor()
             .spawn(async move {
                 // AppKit can return nil despite the nonnull annotation used by objc2's
@@ -980,6 +981,17 @@ impl Platform for MacPlatform {
                 panel.setCanChooseDirectories(options.directories);
                 panel.setCanChooseFiles(options.files);
                 panel.setAllowsMultipleSelection(options.multiple);
+
+                if let Some(types) = types {
+                    let types: Vec<_> = types
+                        .extensions
+                        .iter()
+                        .filter_map(|e| {
+                            UTType::typeWithFilenameExtension(&NSString::from_str(e))
+                        })
+                        .collect();
+                    panel.setAllowedContentTypes(&NSArray::from_retained_slice(&types));
+                }
 
                 panel.setCanCreateDirectories(true);
                 panel.setResolvesAliases(false);

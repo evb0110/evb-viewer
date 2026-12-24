@@ -92,7 +92,86 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
         assert!((rect.top + rect.height / 2. - 0.30).abs() < 0.001);
         assert!(edits.undo() && !edits.dirty());
         assert_eq!(edits.live().count(), 0);
+        assert!(
+            view.read(cx).editor.selected.is_empty(),
+            "no frame stays around an applied picture"
+        );
     });
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Moving the pages leaves a picture being placed as it is. A press beside it applies it.
+#[gpui::test]
+fn looking_around_leaves_a_picture_being_placed_and_a_press_beside_it_applies_it(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (dir, view, cx) = editable_tab("picture-beside", cx);
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(16, 8, image::Rgba([4, 56, 78, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            window.focus(&viewer.focus, cx);
+            viewer.place_image(png, cx);
+            viewer.hand = true;
+        })
+    });
+    cx.run_until_parked();
+    let paper = at(&view, cx, 0.1, 0.35);
+    let end = paper + point(px(0.), px(-40.));
+    cx.simulate_mouse_down(paper, Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_ne!(at(&view, cx, 0.1, 0.35), paper, "the hand moved the pages");
+    let shown = at(&view, cx, 0.1, 0.35);
+    cx.simulate_event(ScrollEvent {
+        position: shown,
+        delta: ScrollDelta::Pixels(point(px(0.), px(30.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_ne!(at(&view, cx, 0.1, 0.35), shown, "the wheel moved the pages");
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.jump(2);
+        viewer.jump(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clean(&view, cx);
+    assert!(cx.read(|cx| view.read(cx).editor.image.is_some()));
+
+    view.update(cx, |viewer, _| viewer.hand = false);
+    let paper = at(&view, cx, 0.1, 0.2);
+    cx.simulate_click(paper, Modifiers::none());
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(viewer.editor.image.is_none() && viewer.editor.selected.is_empty());
+        assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A click beside the annotations lets the selection go with the hand too; moving the pages keeps it.
+#[gpui::test]
+fn a_hand_click_drops_the_selection_and_a_pan_keeps_it(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("hand-selection", cx);
+    saved_square(&view, cx);
+    view.update(cx, |viewer, _| {
+        viewer.hand = true;
+        viewer.editor.select(Some(ID.into()));
+    });
+    let paper = at(&view, cx, 0.5, 0.35);
+    let selected = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).editor.selected.len());
+    cx.simulate_mouse_down(paper, Left, Modifiers::none());
+    cx.simulate_mouse_move(paper + point(px(0.), px(-40.)), Left, Modifiers::none());
+    cx.simulate_mouse_up(paper + point(px(0.), px(-40.)), Left, Modifiers::none());
+    assert_eq!(selected(cx), 1);
+    assert_ne!(at(&view, cx, 0.5, 0.35), paper, "the pages moved");
+    cx.simulate_click(paper, Modifiers::none());
+    assert_eq!(selected(cx), 0);
     let _ = fs::remove_dir_all(dir);
 }
 

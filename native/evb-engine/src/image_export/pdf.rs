@@ -88,6 +88,7 @@ fn resolution_for_pages(
         Some(ExportDpiLimit {
             requested_dpi: requested,
             used_dpi: dpi,
+            page_count: pages.len().try_into()?,
         }),
     ))
 }
@@ -305,7 +306,6 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     }
     let pages = options.pages(count)?;
     let mut geometry = std::collections::HashMap::new();
-    let mut page_dims = Vec::with_capacity(pages.len());
     let mut total_print_pixels = 0u64;
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
     for &page in &pages {
@@ -340,11 +340,10 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                     height_pts,
                 });
             }
-        } else {
-            page_dims.push(info.physical_points());
         }
         geometry.insert(page, info);
     }
+    let mut resolutions = std::collections::HashMap::new();
     let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
         (
             PRINT_DPI,
@@ -365,13 +364,36 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             }
             ExportFormat::Jpeg | ExportFormat::Zip => EXPORT_BUFFERED_MAX_PIXELS,
         };
-        let (dpi, clamped) = resolution_for_pages(detected, &page_dims, MAX_EDGE, max_pixels)?;
-        (dpi, MAX_EDGE, max_pixels, Intent::Display, clamped)
+        let mut clamped: Option<ExportDpiLimit> = None;
+        for &page in &pages {
+            let (dpi, limit) = resolution_for_pages(
+                detected,
+                &[geometry[&page].physical_points()],
+                MAX_EDGE,
+                max_pixels,
+            )?;
+            resolutions.insert(page, dpi);
+            if let Some(limit) = limit {
+                if let Some(report) = &mut clamped {
+                    report.used_dpi = report.used_dpi.min(limit.used_dpi);
+                    report.page_count += 1;
+                } else {
+                    clamped = Some(limit);
+                }
+            }
+        }
+        (0, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
     let mut report = export_encoded(host, options, &pages, |page| {
         let slice = page_slice(&mut session, page, intent)?;
         session.finish_request();
-        geometry[&page].encode_page(options, dpi, max_edge, max_pixels, slice)
+        geometry[&page].encode_page(
+            options,
+            resolutions.get(&page).copied().unwrap_or(dpi),
+            max_edge,
+            max_pixels,
+            slice,
+        )
     })?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;
@@ -487,6 +509,16 @@ mod print_tests {
         format: &str,
         pages: Option<&[u32]>,
     ) -> (Value, Option<Vec<u8>>) {
+        run_selection(tag, pdf_bytes, format, pages, true)
+    }
+
+    fn run_selection(
+        tag: &str,
+        pdf_bytes: &[u8],
+        format: &str,
+        pages: Option<&[u32]>,
+        print: bool,
+    ) -> (Value, Option<Vec<u8>>) {
         let dir = std::env::temp_dir().join(format!("evb-print-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -498,7 +530,7 @@ mod print_tests {
             "scratch": &scratch,
             "job": {
                 "kind": "image-export",
-                "options": { "source": "pdf", "format": format, "desktop": true, "print": true }
+                "options": { "source": "pdf", "format": format, "desktop": true, "print": print }
             }
         });
         if let Some(pages) = pages {
@@ -515,6 +547,63 @@ mod print_tests {
             .map(|rel| fs::read(scratch.join(rel)).unwrap());
         let _ = fs::remove_dir_all(&dir);
         (event, output)
+    }
+
+    #[test]
+    fn separate_pictures_keep_their_resolution_next_to_a_wide_page() {
+        use std::io::{Cursor, Read};
+
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 72]", "0 0 1 rg 0 0 4 4 re f"),
+                ("/MediaBox [0 0 9600 8]", "1 0 0 rg 0 0 4 4 re f"),
+            ],
+        );
+        for format in ["png", "jpeg", "tiff", "zip"] {
+            let pictures = |pages: &[u32]| {
+                let (event, output) = run_selection("mixed-dpi", &pdf, format, Some(pages), false);
+                assert_eq!(event["type"], "result", "{event}");
+                let report = &event["result"]["report"];
+                if pages.contains(&2) {
+                    assert_eq!(
+                        report["dpiClamped"],
+                        json!({"requestedDpi": 300, "usedDpi": 245, "pageCount": 1})
+                    );
+                } else {
+                    assert!(report.get("dpiClamped").is_none());
+                }
+                let bytes = output.unwrap();
+                if format == "zip" {
+                    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+                    (0..zip.len())
+                        .map(|i| {
+                            let mut entry = Vec::new();
+                            zip.by_index(i).unwrap().read_to_end(&mut entry).unwrap();
+                            entry
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    report["files"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|f| {
+                            let offset = f["offset"].as_u64().unwrap() as usize;
+                            let len = f["length"].as_u64().unwrap() as usize;
+                            bytes[offset..offset + len].to_vec()
+                        })
+                        .collect()
+                }
+            };
+            let mixed = pictures(&[1, 2]);
+            assert_eq!(mixed.len(), 2);
+            assert!(
+                mixed[0] == pictures(&[1])[0],
+                "{format}: normal page changed"
+            );
+            assert!(mixed[1] == pictures(&[2])[0], "{format}: wide page changed");
+        }
     }
 
     #[test]
@@ -795,6 +884,7 @@ mod print_tests {
             Some(ExportDpiLimit {
                 requested_dpi: 300,
                 used_dpi: banner_dpi,
+                page_count: 1,
             })
         );
 

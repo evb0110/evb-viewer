@@ -5,6 +5,7 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 (SHA-256 `661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51`).
 
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
+Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
 `src/linux/x11/client.rs` and `src/linux/x11/window.rs` backport
 [GPUI #848](https://github.com/zed-industries/gpui/pull/848) at
@@ -32,6 +33,9 @@ above with the filter `wayland::client::tablet`.
 pixels to device pixels via `to_device_pixels(scale_factor)` before writing
 `WM_SIZE_HINTS.min_size`, matching `params.bounds` and preventing HiDPI X11
 displays from shrinking windows below their logical minimum size.
+
+**Long file drops (EVB Viewer, A22.02).** `src/linux/x11/client.rs` reads the whole dropped file list,
+not only its first 4 KiB, and refuses a list the source sends in pieces.
 
 **Pinch scale (EVB Viewer).** Both clients send each pinch update as the change relative to the
 previous scale, not the difference of the two, so the app's product of `1 + delta` follows the

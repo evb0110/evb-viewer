@@ -2,6 +2,8 @@ use super::*;
 use crate::{field, shell::settings::Settings};
 use gpui::AppContext;
 
+mod pictures;
+
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));
@@ -297,6 +299,327 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         assert_eq!(editor(owner, cx), (true, format!("{draft}y")));
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The move carries a text label as it was when it began. The source must not write it too.
+#[gpui::test]
+fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("moving-label");
+    let (sender, _writes) = mpsc::channel();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+        let (seed, shared) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = source
+        .update(cx, |w, window, _| {
+            // Only the window in front hears that its focus is gone.
+            window.activate_window();
+            w.active_viewer().unwrap().clone()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    source
+        .update(cx, |workspace, window, cx| {
+            let focused = window.is_action_available(&field::CommitNote, cx);
+            assert!(focused, "the label is being typed in");
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+        })
+        .unwrap();
+    let writing = cx.read(|cx| !viewer.read(cx).accepts_input());
+    assert!(!writing, "the source writes the label it is giving away");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspaces(cx).len(), 2);
+        let viewer = viewer.read(cx);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Label text");
+        assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, false, true, cx);
+}
+
+#[gpui::test]
+fn closing_a_window_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, true, true, cx);
+}
+
+#[gpui::test]
+fn quitting_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(true, false, true, cx);
+}
+
+#[gpui::test]
+fn quitting_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(true, true, true, cx);
+}
+
+#[gpui::test]
+fn a_second_close_request_keeps_the_answers(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, false, false, cx);
+}
+
+/// A quit asks window after window. A press on a page in another window goes back to work there.
+#[gpui::test]
+fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-called-off");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        for name in ["first", "second"] {
+            let (tab, _) = noted_tab(&root.join(name).with_extension("pdf"), name, false, cx);
+            window::open(options.clone(), vec![tab], None, cx);
+        }
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    let asking = |cx: &gpui::TestAppContext| -> Vec<bool> {
+        cx.read(|cx| {
+            let asks = |handle: &WorkspaceHandle| {
+                let tabs = handle.read(cx).unwrap().agent_tabs().1;
+                tabs[0].3.read(cx).dialog_kind() == Some("confirm-close")
+            };
+            handles.iter().map(asks).collect()
+        })
+    };
+    cx.update(quit);
+    cx.run_until_parked();
+    let first = asking(cx).iter().position(|asks| *asks).unwrap();
+    let mut view = gpui::VisualTestContext::from_window(handles[first].window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let discard = view.debug_bounds("dialog-button-2").unwrap();
+    view.simulate_click(discard.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    assert!(asking(&view)[1 - first], "the other window is asked next");
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_click(
+        gpui::point(gpui::px(500.), gpui::px(500.)),
+        Default::default(),
+    );
+    view.run_until_parked();
+    assert_eq!(asking(&view), [false, false]);
+    assert!(!view.read(is_quitting));
+    // Back in the window that asked, the keyboard is in its note again.
+    let asked = handles[1 - first];
+    let note = view.read(|cx| asked.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    asked
+        .update(&mut view, |_, window, cx| {
+            assert!(!window.is_window_active());
+            assert!(note.read(cx).focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
+    // The close of one window is no business of the other.
+    let mut other = gpui::VisualTestContext::from_window(asked.window(), cx);
+    assert!(!other.simulate_close());
+    other.run_until_parked();
+    view.simulate_click(
+        gpui::point(gpui::px(500.), gpui::px(500.)),
+        Default::default(),
+    );
+    view.run_until_parked();
+    assert!(asking(&view)[1 - first]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_new_tab_calls_the_close_of_its_window_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("close-new-tab");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let (tab, _) = noted_tab(&root.join("only.pdf"), "Unsaved", false, cx);
+        window::open(options, vec![tab], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    view.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close")));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let pane = view.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].1.clone());
+    let button = view.debug_bounds(format!("new-tab-{pane}").leak()).unwrap();
+    view.simulate_click(button.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    view.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), None));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The toast of a running OCR opens its dialog over the question. The quit may not wait for good.
+#[gpui::test]
+fn a_dialog_over_the_close_question_calls_the_quit_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-covered");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let (tab, _) = noted_tab(&root.join("only.pdf"), "Unsaved", false, cx);
+        window::open(options, vec![tab], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close")));
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx)));
+    view.run_until_parked();
+    view.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("ocr"));
+        assert!(!is_quitting(cx));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Closing asks about one tab after the other. Meanwhile nothing hands a note the reader just
+/// discarded to another view of its document. With `stay` they go back to work, else they close.
+fn discarded_note_stays_private(
+    quitting: bool,
+    label: bool,
+    stay: bool,
+    cx: &mut gpui::TestAppContext,
+) {
+    let root =
+        crate::store::testing::scratch(&format!("close-discarded-{quitting}-{label}-{stay}"));
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let (first, shared) = noted_tab(&root.join("first.pdf"), "Throw me away", label, cx);
+        let (second, _) = noted_tab(&root.join("second.pdf"), "Asked next", false, cx);
+        window::open(options, vec![first, second], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let (tabs, viewers): (Vec<_>, Vec<_>) = handle
+        .update(cx, |w, window, cx| {
+            let tabs = w.agent_tabs().1.into_iter();
+            let tabs: (Vec<_>, Vec<_>) = tabs.map(|tab| (tab.0.clone(), tab.3.clone())).unzip();
+            assert!(w.activate_tab(&tabs.0[0], window, cx));
+            tabs
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // A view in another window shows this document too.
+    cx.update(|cx| shared.update(cx, |shared, _| shared.attach()));
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    // Writing a text box needs the engine. Without one here, the refusal shows that it was tried.
+    let written = |view: &gpui::VisualTestContext| {
+        view.read(|cx| {
+            let written = shared.read(cx).edits.as_ref().unwrap().live().count();
+            written + usize::from(viewers[0].read(cx).has_editor_feedback_for_test())
+        })
+    };
+    let asked = |view: &gpui::VisualTestContext, tab: usize| {
+        view.read(|cx| viewers[tab].read(cx).dialog_kind() == Some("confirm-close"))
+    };
+    let look_at_both = |view: &mut gpui::VisualTestContext| {
+        for tab in &tabs {
+            handle
+                .update(view, |w, window, cx| {
+                    assert!(w.activate_tab(tab, window, cx))
+                })
+                .unwrap();
+            view.run_until_parked();
+        }
+    };
+    let close = |view: &mut gpui::VisualTestContext| {
+        if quitting {
+            view.update(|_, cx| quit(cx));
+        } else {
+            assert!(!view.simulate_close());
+        }
+        view.run_until_parked();
+    };
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    close(&mut view);
+    assert!(asked(&view, 0));
+    // The window loses the focus while the question is open.
+    view.update(|window, cx| {
+        viewers[0].update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
+    view.run_until_parked();
+    assert_eq!(written(&view), 0, "shared while the question was open");
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let discard = view.debug_bounds("dialog-button-2").unwrap();
+    view.simulate_click(discard.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    assert!(asked(&view, 1), "the next tab is asked about");
+    assert_eq!(
+        written(&view),
+        0,
+        "the discarded note reached the other view"
+    );
+    close(&mut view);
+    assert!(asked(&view, 1), "the open question stays");
+    // The window loses the focus again.
+    view.update(|window, cx| {
+        viewers[0].update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
+    view.run_until_parked();
+    assert_eq!(written(&view), 0, "a second request forgot the answer");
+    if !stay {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let discard = view.debug_bounds("dialog-button-2").unwrap();
+        view.simulate_click(discard.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+        assert!(view.read(|cx| workspaces(cx).is_empty()), "asked again");
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
+    // Work in another tab calls the close off. The note is an ordinary open note again.
+    look_at_both(&mut view);
+    assert!(!asked(&view, 0) && !asked(&view, 1));
+    assert!(!view.read(is_quitting));
+    assert_eq!(written(&view), 1, "the kept note was not shared");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A tab of `path` with an unfinished sticky note, or a text label, holding `text`.
+fn noted_tab(
+    path: &std::path::Path,
+    text: &str,
+    label: bool,
+    cx: &mut gpui::App,
+) -> (Seed, gpui::Entity<SharedDocument>) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    std::fs::write(path, b"%PDF-1.4\n").unwrap();
+    let opened = cx
+        .global::<Session>()
+        .readers
+        .inert_pdf(path.to_owned(), page);
+    let revision = crate::engine::file_revision(path).unwrap();
+    let mut edits = PilotEdit::new(path.to_owned(), None);
+    edits.import(vec![], &revision).unwrap();
+    let shared = cx.new(|cx| SharedDocument::new(path.to_owned(), revision, Some(edits), cx));
+    let mut note = if label {
+        crate::pilot_edit::NoteDraft::new(0, page, [60., 600., 260., 660.], 14.)
+    } else {
+        crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400")
+    }
+    .unwrap();
+    note.text = text.into();
+    let mut seed = Seed::opened(Ok(opened));
+    seed.tab.shared = Some(shared.clone());
+    seed.tab.note = Some(note);
+    (seed, shared)
 }
 
 /// The combined output reached the store, but the reader could not acquire its first grant.
@@ -1670,16 +1993,17 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         "split-view menu must open"
     );
 
-    // Choose "Another view of this PDF" (first enabled action after Direction submenu -> down + enter,
-    // or navigate cleanly via menu items). Verify linked split creates a second pane.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.choose_split_another_view_for_test(window, cx);
-        })
-        .unwrap();
+    // Each arrow splits at once, on its own side. The menu closes and focus
+    // moves to the new view of the same document.
+    view.simulate_keystrokes("right right enter");
     view.run_until_parked();
     let after_link = panes(handle, &mut view);
-    assert_eq!(after_link.len(), 2, "Another View must split into 2 panes");
+    assert_eq!(after_link.len(), 2, "an arrow must split into 2 panes");
+    assert!(
+        !handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap()
+    );
     assert_eq!(after_link[0].len(), 3);
     assert_eq!(after_link[1].len(), 1);
 
@@ -1734,7 +2058,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&first_pane, window, cx);
-            w.choose_split_another_view_for_test(window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
         })
         .unwrap();
     view.run_until_parked();
@@ -1772,8 +2096,24 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     });
     view.run_until_parked();
 
+    handle
+        .update(&mut view, |_, window, _| {
+            for length in [640., 700.] {
+                let (_, first, second) = super::super::window::split_lengths(
+                    0.5,
+                    gpui::px(length),
+                    [gpui::px(0.); 2],
+                    window,
+                );
+                assert_eq!(first, second);
+            }
+        })
+        .unwrap();
+
     let outer_center = handle
-        .update(&mut view, |w, _, _| w.split_divider_center_for_test(&outer))
+        .update(&mut view, |w, window, _| {
+            w.split_divider_center_for_test(&outer, window)
+        })
         .unwrap()
         .expect("outer divider bounds");
 
@@ -1788,6 +2128,21 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
             .update(&mut view, |w, _, cx| w.is_split_dragging_for_test(cx))
             .unwrap(),
         "single click on divider should arm drag"
+    );
+    // A motion report can repeat the press position anywhere on the sash.
+    view.simulate_mouse_move(
+        outer_center,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(
+        (handle
+            .update(&mut view, |w, _, _| w.split_ratio_for_test(&outer))
+            .unwrap()
+            .unwrap()
+            - 0.35)
+            .abs()
+            < 1e-6
     );
     view.simulate_mouse_up(
         outer_center,
@@ -1870,7 +2225,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         seed_a.tab.shared = Some(shared.clone());
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
-        note.text = "keep this uncommitted line".into();
+        note.text = "a first line".into();
         let mut seed_b = Seed::opened(Ok(opened_b));
         seed_b.tab.shared = Some(shared);
         seed_b.tab.note = Some(note);
@@ -1902,6 +2257,16 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         })
         .unwrap();
     view.run_until_parked();
+    // Leaving B shared its text with the document. A note can still be unfinished there: the
+    // engine may refuse it.
+    view.update(|_, cx| {
+        viewer_b.update(cx, |viewer, cx| {
+            assert!(!viewer.has_unsaved_note(cx), "leaving B shared its note");
+            let mut note = viewer.note_draft(cx).unwrap();
+            note.text = "keep this uncommitted line".into();
+            viewer.restore_note_for_test(note, cx);
+        });
+    });
     assert_eq!(panes(handle, &mut view).len(), 2);
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).note_draft(cx).map(|d| d.text)),
@@ -2410,6 +2775,16 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
             .unwrap();
     });
     cx.run_until_parked();
+    // The tab showed Start, so the menus wait for the first page.
+    cx.update(|cx| {
+        win_a
+            .update(cx, |workspace, _, cx| {
+                let viewer = workspace.active_viewer().unwrap();
+                viewer.update(cx, |viewer, cx| viewer.commit_open_for_test(cx));
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
     let names = cx.read(menu_names);
     assert!(
         names.iter().any(|n| n == "Pages")
@@ -2466,6 +2841,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
 
 #[gpui::test]
 fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch("left-menu-edit-field");
     let pdf = root.join("sample.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
@@ -4723,6 +5099,11 @@ fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::Test
     cx.run_until_parked();
     let handles = cx.read(workspaces);
     let open = |window: usize, tab: usize, cx: &mut gpui::TestAppContext| {
+        // Use compact width so "..." opens the full MoreTools modal sheet.
+        {
+            let visual = gpui::VisualTestContext::from_window(handles[window].window(), cx);
+            visual.simulate_resize(gpui::size(gpui::px(600.), gpui::px(700.)));
+        }
         let viewer = handles[window]
             .update(cx, |w, window, cx| {
                 let viewer = w.agent_tabs().1[tab].3.clone();
@@ -5635,6 +6016,7 @@ fn seed_dirty_for_restart(
 
 #[gpui::test]
 fn workspace_controls_stay_accessible_after_redraw(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch("workspace-a11y");
     cx.update(|cx| {
         let options = test_session(cx);
@@ -7247,16 +7629,17 @@ fn r17_1_clicking_toolbar_keeps_active_pane_and_text_selection(cx: &mut gpui::Te
 }
 
 /// R17.1 edge case 3: switching panes while a page number or custom zoom is
-/// half-typed cancels the transient input and never applies it to either pane.
+/// typed commits the valid input to the pane that owned it and never applies it
+/// to the newly active pane.
 #[gpui::test]
-fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
+fn r17_1_switching_pane_commits_typed_page_and_zoom_only_to_previous_pane(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = crate::store::testing::scratch("r17-1-cancel-transients");
+    let root = crate::store::testing::scratch("r17-1-commit-transients");
     let (handle, mut view, (_, tab_a, viewer_a), (_, tab_b, viewer_b)) =
         two_pane_pdf_split(&root, cx);
 
-    // 1. Half-typed page number in Pane A, then switch to Pane B.
+    // 1. Typed page number in Pane A, then switch to Pane B.
     assert_eq!(view.read(|cx| viewer_a.read(cx).page_for_test()), 1);
     assert_eq!(view.read(|cx| viewer_b.read(cx).page_for_test()), 1);
     view.update(|window, cx| {
@@ -7276,27 +7659,26 @@ fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
 
     assert!(
         !view.read(|cx| viewer_a.read(cx).page_editor_open_for_test()),
-        "switching pane must cancel Pane A's half-typed page editor"
+        "switching pane must close Pane A's page editor"
     );
     assert_eq!(
         view.read(|cx| viewer_a.read(cx).page_for_test()),
-        1,
-        "half-typed page must not commit to Pane A"
+        3,
+        "valid typed page must commit to Pane A"
     );
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).page_for_test()),
         1,
-        "half-typed page must not apply to Pane B"
+        "typed page must not apply to Pane B"
     );
 
-    // 2. Half-typed custom zoom in Pane A, then switch to Pane B.
+    // 2. Typed custom zoom in Pane A, then switch to Pane B.
     handle
         .update(&mut view, |w, window, cx| {
             w.activate_tab(&tab_a, window, cx);
         })
         .unwrap();
     view.run_until_parked();
-    let zoom_a_before = view.read(|cx| viewer_a.read(cx).zoom_scale_for_test());
     let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
     view.update(|window, cx| {
         viewer_a.update(cx, |v, cx| {
@@ -7317,15 +7699,14 @@ fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
         !view.read(|cx| viewer_a.read(cx).zoom_popover_open_for_test()),
         "switching pane must close Pane A's zoom popover"
     );
-    assert_eq!(
-        view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()),
-        zoom_a_before,
-        "half-typed zoom must not apply to Pane A"
+    assert!(
+        (view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()) - 2.75).abs() < 0.01,
+        "valid typed zoom must commit to Pane A"
     );
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
         zoom_b_before,
-        "half-typed zoom must not apply to Pane B"
+        "typed zoom must not apply to Pane B"
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -8914,4 +9295,919 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     assert!(cx.read(workspaces).is_empty());
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// N3: A tab's export toast stays hidden while another tab is active, keeps
+/// ticking without restarting on return, never revives after expiry, and shows
+/// a fresh toast when a new export finishes on that tab.
+#[gpui::test]
+fn tab_switch_does_not_restart_or_revive_tab_toast_and_shows_new_outcome(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("toast-tab-switch");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seed = |name: &str, cx: &App| {
+            let path = root.join(name);
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+        };
+        let first = seed("first.pdf", cx);
+        let second = seed("second.pdf", cx);
+        window::open(options, vec![first, second], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(workspaces)[0];
+    let (tab0_id, tab0_viewer, tab1_id, toasts) = handle
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (
+                tabs[0].0.clone(),
+                tabs[0].3.clone(),
+                tabs[1].0.clone(),
+                w.toasts(),
+            )
+        })
+        .unwrap();
+
+    let draw = |cx: &mut gpui::TestAppContext| {
+        let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+        visual.refresh().unwrap();
+        cx.run_until_parked();
+    };
+
+    // Activate tab 0 and finish an export on it.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+            tab0_viewer.update(cx, |v, cx| {
+                v.set_export_outcome_for_test("Exported to PNG", cx);
+            });
+        })
+        .unwrap();
+    draw(cx);
+
+    let toast_id = format!("export-{tab0_id}");
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id.clone()]
+    );
+    let initial_remaining = cx
+        .read(|cx| toasts.read(cx).remaining(&toast_id))
+        .expect("export toast must have a finite lifetime");
+
+    // Switch to tab 1: toast hides, but keeps ticking in the background.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab1_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert!(
+        cx.read(|cx| toasts.read(cx).visible_ids()).is_empty(),
+        "tab 0's toast must stay hidden while tab 1 is active"
+    );
+
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+
+    // Switch back to tab 0: countdown must have progressed (never restarted).
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id.clone()]
+    );
+    let after_return = cx
+        .read(|cx| toasts.read(cx).remaining(&toast_id))
+        .expect("toast should still have remaining time");
+    assert!(
+        after_return <= initial_remaining.saturating_sub(std::time::Duration::from_millis(1500)),
+        "returning to tab 0 must not restart toast countdown: initial={initial_remaining:?}, after={after_return:?}"
+    );
+
+    // Switch back to tab 1 and let the remaining lifetime expire while hidden.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab1_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    cx.executor()
+        .advance_clock(initial_remaining + std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    // Returning to tab 0 must NEVER revive the expired toast.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert!(
+        cx.read(|cx| toasts.read(cx).visible_ids()).is_empty(),
+        "expired toast must never reappear on return to tab 0"
+    );
+
+    // Running a NEW export with the exact same message on tab 0 must show a fresh toast.
+    handle
+        .update(cx, |_, _, cx| {
+            tab0_viewer.update(cx, |v, cx| {
+                v.set_export_outcome_for_test("Exported to PNG", cx);
+            });
+        })
+        .unwrap();
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id],
+        "a new export outcome on tab 0 must show even with the same message"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Moving a tab with an open text box to another window does not carry field
+/// typing history, so Ctrl+Z / Cmd+Z on the empty field must fall through to
+/// document Undo immediately rather than doing nothing until the box is left.
+#[gpui::test]
+fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("undo-after-tab-move-textbox");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let (shared_label, shared_sticky) = cx.update(|cx| {
+        let options = test_session(cx);
+        let path_a = root.join("doc-a.pdf");
+        let path_b = root.join("doc-b.pdf");
+        std::fs::write(&path_a, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&path_b, b"%PDF-1.4\n").unwrap();
+        let rev_a = crate::engine::file_revision(&path_a).unwrap();
+        let rev_b = crate::engine::file_revision(&path_b).unwrap();
+        let mut edits_a = crate::pilot_edit::PilotEdit::new(path_a.clone(), None);
+        edits_a.import(vec![], &rev_a).unwrap();
+        // Put a committed text box in history on doc-a so document Undo has an entry.
+        let mut base_box = crate::pilot_edit::NoteDraft::label(
+            0,
+            crate::pilot_edit::geometry::Rect {
+                left: 120.,
+                top: 620.,
+                width: 140.,
+                height: 40.,
+            },
+            14.,
+            0,
+        )
+        .annotation()
+        .clone();
+        base_box.fields["text"] = serde_json::json!("Committed text box");
+        let box_id = base_box.identity.id.clone();
+        edits_a.import(vec![base_box], &rev_a).unwrap();
+        edits_a
+            .restyle(&box_id, "fontSize", serde_json::json!(18.))
+            .unwrap();
+        let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
+        let mut edits_b = crate::pilot_edit::PilotEdit::new(path_b.clone(), None);
+        edits_b.import(vec![], &rev_b).unwrap();
+        let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
+        let mut seed_a = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_a, page)));
+        seed_a.tab.shared = Some(shared_a.clone());
+        let mut seed_b = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_b, page)));
+        seed_b.tab.shared = Some(shared_b.clone());
+        window::open(options, vec![seed_a, seed_b], None, cx);
+        (shared_a, shared_b)
+    });
+    cx.run_until_parked();
+
+    let win1 = cx.read(|cx| workspaces(cx)[0]);
+    let (tab_a, viewer_a, tab_b, viewer_b) = win1
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (
+                tabs[0].0.clone(),
+                tabs[0].3.clone(),
+                tabs[1].0.clone(),
+                tabs[1].3.clone(),
+            )
+        })
+        .unwrap();
+
+    // Case 1: Existing text box opened in Window 1, then tab moved to Window 2.
+    win1.update(cx, |w, window, cx| {
+        assert!(w.activate_tab(&tab_a, window, cx));
+        let saved = shared_label
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .next()
+            .unwrap()
+            .clone();
+        viewer_a.update(cx, |v, cx| {
+            let draft = crate::pilot_edit::NoteDraft::editing(&saved).expect("edit text box");
+            v.restore_note_for_test(draft, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Move tab A to a new window.
+    win1.update(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::MoveTabToNewWindow), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 2);
+
+    let win2 = cx.read(|cx| workspaces(cx)[1]);
+    let viewer2 = win2
+        .update(cx, |w, window, _| {
+            window.activate_window();
+            w.agent_tabs().1[0].3.clone()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Committed text box".to_owned()),
+        "moved tab must keep the open text box"
+    );
+
+    // Typing new text in Window 2 still undoes locally first, then a second
+    // Undo (empty field stack) falls through to document Undo immediately.
+    let undo_key = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    {
+        let mut visual = gpui::VisualTestContext::from_window(win2.window(), cx);
+        visual.refresh().unwrap();
+        visual.simulate_input("!");
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Committed text box!".to_owned())
+    );
+    // First Undo: field-local undo removes "!", keeping the box open.
+    cx.simulate_keystrokes(win2.window(), undo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Committed text box".to_owned()),
+        "first Undo must undo local field typing"
+    );
+    // Second Undo: field undo stack is now empty, so Undo must fall through to document Undo.
+    cx.simulate_keystrokes(win2.window(), undo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| shared_label
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .next()
+            .unwrap()
+            .fields["fontSize"]
+            .clone()),
+        serde_json::json!(14.),
+        "Undo with empty field history must fall through to document Undo immediately"
+    );
+    assert!(
+        cx.read(|cx| shared_label.read(cx).edits.as_ref().unwrap().can_redo()),
+        "undone document edit must be redoable"
+    );
+
+    // Case 2: Unsaved draft moved with no prior document edits: Undo is still never dead.
+    win1.update(cx, |w, window, cx| {
+        window.activate_window();
+        assert!(w.activate_tab(&tab_b, window, cx));
+        viewer_b.update(cx, |v, cx| {
+            let mut draft = crate::pilot_edit::NoteDraft::sticky(0, page, [120., 620.], "#f59e0b")
+                .expect("sticky draft");
+            draft.text = "Unsaved moved draft".into();
+            v.restore_note_for_test(draft, cx);
+            let focus = v.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    {
+        let mut visual = gpui::VisualTestContext::from_window(win1.window(), cx);
+        visual.refresh().unwrap();
+    }
+    cx.simulate_keystrokes(win1.window(), undo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer_b.read(cx).note_draft(cx)),
+        None,
+        "Undo on an unsaved draft with empty field history must commit and undo it"
+    );
+    assert_eq!(
+        cx.read(|cx| shared_sticky
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .count()),
+        0
+    );
+    assert!(cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
+
+    // Case 3: an empty search box has nothing to undo or redo, and never reaches the pages.
+    win1.update(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Find), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focused = win1
+        .update(cx, |_, window, cx| {
+            !viewer_b.read(cx).focus_handle(cx).is_focused(window)
+        })
+        .unwrap();
+    assert!(focused, "Find puts the keyboard into the search box");
+    let redo_key = if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-shift-z"
+    };
+    cx.simulate_keystrokes(win1.window(), redo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| shared_sticky
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .count()),
+        0,
+        "Redo in the search box must not bring back a page edit"
+    );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("open-commit");
+    let [older, newer, next] = ["older.pdf", "newer.pdf", "next.pdf"].map(|name| {
+        let path = root.join(name);
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        path
+    });
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let options = Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let _keep = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::field::install(cx);
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        install(
+            Some(root.clone()),
+            None,
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        opened_file(&older, cx);
+        opened_file(&newer, cx);
+        let reader = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(next.clone(), vec![page; 2]);
+        window::open(options.clone(), vec![], None, cx);
+        reader
+    });
+    cx.run_until_parked();
+    let window = cx.read(|cx| workspaces(cx)[0]);
+    let draw = |cx: &mut gpui::TestAppContext| {
+        // Through the untyped handle: a draw renders the root view.
+        cx.update_window(window.window(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let open = |cx: &mut gpui::TestAppContext, path: &PathBuf| {
+        cx.update(|cx| {
+            window
+                .update(cx, |workspace, window, cx| {
+                    workspace.open_prepared(path.clone(), false, None, window, cx);
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+        draw(cx);
+    };
+    // Tab name, window title, menu names and Recent Files.
+    let shown = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            let (tab, title) = window
+                .update(cx, |workspace, _, cx| {
+                    let viewer = workspace.active_viewer().unwrap();
+                    (
+                        viewer.read(cx).shown_title(cx),
+                        workspace.title().to_owned(),
+                    )
+                })
+                .unwrap();
+            let menus: Vec<String> = cx
+                .get_menus()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|menu| menu.name.to_string())
+                .collect();
+            let recent: Vec<String> = recent_files(cx).into_iter().map(|file| file.0).collect();
+            (tab, title, menus, recent)
+        })
+    };
+    draw(cx);
+    let start = shown(cx);
+    assert_eq!(start.3, ["newer.pdf", "older.pdf"]);
+
+    // A file already in Recent that does not open keeps its place.
+    std::fs::remove_file(&older).unwrap();
+    open(cx, &older);
+    assert_eq!(shown(cx), start);
+
+    open(cx, &next);
+    assert_eq!(shown(cx), start, "attached, but no page to paint yet");
+
+    cx.update(|cx| {
+        window
+            .update(cx, |workspace, _, cx| {
+                let viewer = workspace.active_viewer().unwrap();
+                viewer.update(cx, |viewer, cx| viewer.upload_planned_tiles_for_test(cx));
+            })
+            .unwrap();
+    });
+    draw(cx);
+    let (tab, title, menus, recent) = shown(cx);
+    assert_eq!(tab, "next.pdf");
+    assert!(title.contains("next.pdf"), "{title}");
+    assert!(menus.iter().any(|name| name == "Pages"), "{menus:?}");
+    assert_eq!(recent, ["next.pdf", "newer.pdf", "older.pdf"]);
+}
+
+#[test]
+fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let output = root.path().join("engine.pdf");
+    let name = root.path().join("Combined.pdf");
+    let bytes = crate::whiteboard::build_blank_pdf(3);
+    std::fs::write(&output, &bytes).unwrap();
+    let directory = PilotEdit::generated_in(&store, name.clone(), &output)
+        .unwrap()
+        .directory_id()
+        .unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert!(checkpoints.read_all().unwrap().is_empty());
+
+    let mut restored = claim(&checkpoints).unwrap();
+    assert_eq!(restored.claim.windows.len(), 1);
+    assert_eq!(restored.claim.windows[0].workspace.tabs.len(), 1);
+    assert_eq!(restored.claim.documents(), 1);
+    let tab = &restored.claim.windows[0].workspace.tabs[0];
+    assert!(tab.source_ref.is_none());
+    assert_eq!(tab.file_name.as_deref(), Some("Combined.pdf"));
+    let recovered = restored
+        .recovered
+        .remove(&directory)
+        .unwrap()
+        .expect("combined bytes must reopen");
+    assert_eq!(recovered.source.file_name(), name.file_name());
+    assert!(recovered.edits.needs_save_as());
+    assert!(!recovered.edits.projection().published_destination);
+    assert_eq!(
+        std::fs::read(&recovered.edits.working().unwrap().path).unwrap(),
+        bytes
+    );
+    assert!(!name.exists(), "recovery must not publish the document");
+}
+
+/// A generated file whose proposed filename exists on disk owns only its private revision.
+#[gpui::test]
+fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_destination(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::grant::Grant;
+    let root = tempfile::tempdir().unwrap();
+    let user_files = root.path().join("files");
+    std::fs::create_dir(&user_files).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let outside = user_files.join("Combined.pdf");
+    let other = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&outside, &other).unwrap();
+    let output = user_files.join("engine.pdf");
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    std::fs::write(&output, &bytes).unwrap();
+    let target = user_files.join("Saved.pdf");
+    let outside_grant = Grant::acquire(outside.clone()).unwrap();
+    let shared = cx.update(|cx| {
+        test_session(cx);
+        let edits = PilotEdit::generated_in(&store, outside.clone(), &output).unwrap();
+        let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
+        // Opening the unrelated file through the same pathname must not join the generated document.
+        assert!(!shared.read(cx).shows(&outside_grant));
+        assert!(shared.read(cx).published_path().is_none());
+        shared.update(cx, |doc, _| doc.adopt_grant(&outside_grant));
+        assert!(!shared.read(cx).shows(&outside_grant));
+        shared
+    });
+    let ticket = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.begin_save(
+                document::FailedSave::SaveAs {
+                    path: target.clone(),
+                    fact: None,
+                },
+                "",
+                std::sync::Arc::from([]),
+                cx,
+            )
+            .unwrap()
+            .unwrap()
+        })
+    });
+    let done = ticket.run();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+        let doc = shared.read(cx);
+        assert_eq!(doc.published_path(), Some(target.as_path()));
+        assert!(!doc.requires_save_as);
+        assert!(doc.shows(&Grant::acquire(target.clone()).unwrap()));
+        assert!(!doc.shows(&outside_grant));
+    });
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    assert_eq!(std::fs::read(&outside).unwrap(), other);
+}
+
+/// A signed original needs Save As but still names the disk document.
+#[gpui::test]
+fn signed_published_document_keeps_its_disk_grant(cx: &mut gpui::TestAppContext) {
+    use crate::application::grant::Grant;
+    use crate::store::directory::{Init, Name};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("Signed.pdf");
+    std::fs::write(&source, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let mut dir = DocumentDirectory::create(
+        &store,
+        Name::File("Signed.pdf"),
+        None,
+        Init::Destination(&source),
+    )
+    .unwrap();
+    dir.protect_signed_original(&source).unwrap();
+    let (edits, notes) = PilotEdit::recover(source.clone(), &store, dir, "tab", |_| None).unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        let doc = document::recovered(source.clone(), edits, notes, cx);
+        let doc = doc.read(cx);
+        assert!(doc.requires_save_as);
+        assert_eq!(doc.published_path(), Some(source.as_path()));
+        assert!(doc.shows(&Grant::acquire(source).unwrap()));
+    });
+}
+
+/// A first Save As can commit before the previous generated-tab checkpoint is rewritten.
+#[test]
+fn generated_checkpoint_claims_the_published_destination_if_save_as_won_before_crash() {
+    use crate::store::directory::{Init, Name, SaveOptions, Source};
+    use crate::store::publication::Expected;
+    for legacy in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let bytes = crate::whiteboard::build_blank_pdf(2);
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("Combined.pdf"),
+            None,
+            Init::Source {
+                source: Source::Bytes(&bytes),
+                imported: false,
+                open_only: false,
+                destination: None,
+            },
+        )
+        .unwrap();
+        let mut planned = checkpoints.plan_claim().unwrap();
+        let stored = &mut planned.windows[0];
+        assert!(stored.workspace.tabs[0].source_ref.is_none());
+        let other = root.path().join("Combined.pdf");
+        let other_bytes = crate::whiteboard::build_blank_pdf(1);
+        std::fs::write(&other, &other_bytes).unwrap();
+        if legacy {
+            // Earlier Next builds persisted the suggested path as though it were a real source.
+            stored.workspace.tabs[0].source_ref = Some(other.to_string_lossy().into_owned());
+        }
+        checkpoints.write("w-source", stored).unwrap();
+        let directory = dir.id().to_owned();
+        let current = dir.state().current.unwrap().id;
+        let target = root.path().join("Published.pdf");
+        dir.save(SaveOptions {
+            expected: Some(current),
+            save_as: Some(&target),
+            save_as_expected: Expected::Missing,
+            ..SaveOptions::default()
+        })
+        .unwrap();
+        assert!(!dir.state().dirty);
+        drop(dir);
+        // A second crash before the new checkpoint reaches disk must not erase the receipt.
+        for _ in 0..2 {
+            let restored = claim(&checkpoints).unwrap();
+            assert_eq!(restored.claim.documents(), 1);
+            let tab = &restored.claim.windows[0].workspace.tabs[0];
+            assert_eq!(tab.source_ref.as_deref(), target.to_str());
+            assert_eq!(tab.file_name.as_deref(), Some("Published.pdf"));
+            assert_ne!(tab.requires_save_as_on_first_save, Some(true));
+            assert!(restored.recovered.is_empty());
+            assert!(DocumentDirectory::open(&store, &directory).is_ok());
+        }
+        // A durable corrected checkpoint supersedes the old name and no longer needs the receipt.
+        let restored = claim(&checkpoints).unwrap();
+        checkpoints
+            .write("w-source", &restored.claim.windows[0])
+            .unwrap();
+        checkpoints.remove_leftovers();
+        assert!(DocumentDirectory::open(&store, &directory).is_err());
+        assert_eq!(std::fs::read(target).unwrap(), bytes);
+        assert_eq!(std::fs::read(other).unwrap(), other_bytes);
+    }
+}
+
+/// The lost generated directory cannot be replaced by an unrelated filename.
+#[test]
+fn missing_generated_directory_is_reported_instead_of_trying_a_disk_name() {
+    use crate::store::directory::{Init, Name, Source};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let dir = DocumentDirectory::create(
+        &store,
+        Name::File("Combined.pdf"),
+        None,
+        Init::Source {
+            source: Source::Bytes(&bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+    )
+    .unwrap();
+    let id = dir.id().to_owned();
+    let planned = checkpoints.plan_claim().unwrap();
+    checkpoints.write("w-source", &planned.windows[0]).unwrap();
+    let path = dir.path("");
+    drop(dir);
+    std::fs::remove_dir_all(path).unwrap();
+    let other = root.path().join("Combined.pdf");
+    let other_bytes = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&other, &other_bytes).unwrap();
+    let mut restored = claim(&checkpoints).unwrap();
+    assert!(restored.recovered.remove(&id).unwrap().is_err());
+    assert_eq!(std::fs::read(other).unwrap(), other_bytes);
+}
+
+/// An encrypted open also consults shared-document identity before asking for
+/// a password. The new generated document must never take that disk file's place.
+#[gpui::test]
+fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let outside = root.path().join("Combined.pdf");
+    std::fs::write(&outside, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let generated = root.path().join("generated.pdf");
+    std::fs::write(&generated, crate::whiteboard::build_blank_pdf(3)).unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        let edits = PilotEdit::generated_in(&store, outside.clone(), &generated).unwrap();
+        let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
+        // This is the exact lookup called by Viewer::unlock before opening the PDF.
+        assert!(document::find_prepared(&outside, cx).is_none());
+        assert!(shared.read(cx).published_path().is_none());
+        // Positive: genuine on-disk file with an already named owner is still joinable.
+        let disk = document::recovered(
+            outside.clone(),
+            PilotEdit::new(outside.clone(), Some(store.clone())),
+            Default::default(),
+            cx,
+        );
+        assert_eq!(document::find_prepared(&outside, cx), Some(disk));
+    });
+}
+
+/// Two independently generated documents with the same proposed name are two
+/// owners, not two views of one owner. Checkpointing both does not reoffer either.
+#[test]
+fn two_same_name_generated_orphans_are_claimed_once_per_directory() {
+    use std::collections::BTreeSet;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let proposed = root.path().join("Combined.pdf");
+    let outside = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&proposed, &outside).unwrap();
+    let mut docs = Vec::new();
+    for count in [2, 3] {
+        let output = root.path().join(format!("generated-{count}.pdf"));
+        let bytes = crate::whiteboard::build_blank_pdf(count);
+        std::fs::write(&output, &bytes).unwrap();
+        let id = PilotEdit::generated_in(&store, proposed.clone(), &output)
+            .unwrap()
+            .directory_id()
+            .unwrap();
+        std::fs::remove_file(&output).unwrap();
+        docs.push((id, bytes));
+    }
+    let first = claim(&checkpoints).unwrap();
+    assert_eq!(first.claim.documents(), 2);
+    assert_eq!(
+        first.recovered.keys().collect::<BTreeSet<_>>(),
+        docs.iter().map(|(id, _)| id).collect()
+    );
+    assert_eq!(first.claim.windows[0].workspace.tabs.len(), 2);
+    for tab in &first.claim.windows[0].workspace.tabs {
+        assert_eq!(tab.file_name.as_deref(), Some("Combined.pdf"));
+        assert!(tab.source_ref.is_none());
+        assert_eq!(tab.requires_save_as_on_first_save, Some(true));
+    }
+    for (id, expected) in &docs {
+        let found = first.recovered[id].as_ref().unwrap();
+        assert!(found.edits.needs_save_as());
+        assert_eq!(
+            std::fs::read(&found.edits.working().unwrap().path).unwrap(),
+            *expected
+        );
+    }
+    // Persist the same list; the orphan enumeration must not add duplicates.
+    checkpoints
+        .write("w-generated", &first.claim.windows[0])
+        .unwrap();
+    drop(first);
+    let second = claim(&checkpoints).unwrap();
+    assert_eq!(second.claim.documents(), 2);
+    assert_eq!(
+        second.recovered.keys().collect::<BTreeSet<_>>(),
+        docs.iter().map(|(id, _)| id).collect()
+    );
+    assert_eq!(std::fs::read(proposed).unwrap(), outside);
+}
+
+/// An old source-less checkpoint can also be marked restoring if another tab
+/// was still opening. The previous-start crash-loop policy may leave this clean
+/// tab closed, but the notice should identify the file that was actually saved.
+#[test]
+fn stale_generated_checkpoint_after_save_as_names_the_real_file_even_when_restoring() {
+    use crate::store::directory::{Init, Name, SaveOptions, Source};
+    use crate::store::publication::Expected;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let mut dir = DocumentDirectory::create(
+        &store,
+        Name::File("Combined.pdf"),
+        None,
+        Init::Source {
+            source: Source::Bytes(&bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+    )
+    .unwrap();
+    let mut stored = checkpoints.plan_claim().unwrap().windows.remove(0);
+    stored.workspace.restoring = true;
+    let claimed_tab = stored.workspace.tabs[0].tab_id.clone();
+    let pane = stored
+        .workspace
+        .panes
+        .iter_mut()
+        .find(|p| p.tab_ids.contains(&claimed_tab))
+        .unwrap();
+    pane.active_tab_id = Some(claimed_tab);
+    checkpoints.write("w-source", &stored).unwrap();
+    let id = dir.state().current.unwrap().id;
+    let target = root.path().join("Published.pdf");
+    dir.save(SaveOptions {
+        expected: Some(id),
+        save_as: Some(&target),
+        save_as_expected: Expected::Missing,
+        ..SaveOptions::default()
+    })
+    .unwrap();
+    drop(dir);
+    let restored = claim(&checkpoints).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    // The existing crash-loop policy skips a previously shown clean document.
+    assert_eq!(restored.claim.documents(), 0);
+    let notice = &restored.claim.windows[0]
+        .workspace
+        .not_reopened
+        .as_ref()
+        .unwrap()[0];
+    assert_eq!(notice.file_name.as_deref(), Some("Published.pdf"));
+    assert_eq!(notice.source_ref.as_deref(), target.to_str());
+}
+
+/// If a source disappears before the first draft write, that write makes a destinationless copy.
+/// Its authority must settle before the old name can be reused by another PDF.
+#[cfg(unix)]
+#[gpui::test]
+fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestAppContext) {
+    use crate::application::grant::Grant;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Book.pdf");
+    let original = crate::whiteboard::build_blank_pdf(2);
+    std::fs::write(&path, &original).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 595., 842.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer::start(checkpoints));
+        let mut edits = PilotEdit::new(path.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let doc = cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
+        register(&doc, cx);
+        doc.update(cx, |doc, _| {
+            doc.adopt_grant(&Grant::acquire(path.clone()).unwrap())
+        });
+        doc
+    });
+    assert!(cx.read(|cx| shared.read(cx).published_path().is_some()));
+    std::fs::rename(&path, root.path().join("Moved.pdf")).unwrap();
+    let receipt = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let mut edits = doc.edits.clone().unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            note.text = "Keep this note".into();
+            edits.accept_sticky(note).unwrap();
+            doc.set_edits("tab", edits, cx);
+            doc.flush_drafts(cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(futures::executor::block_on(receipt).unwrap());
+    let replacement = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&path, &replacement).unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(doc.requires_save_as);
+        assert!(doc.published_path().is_none());
+        assert!(!doc.shows(&grant));
+        assert!(document::find_prepared(&path, cx).is_none());
+        assert_eq!(std::fs::read(doc.view_path()).unwrap(), original);
+    });
+    assert_eq!(std::fs::read(path).unwrap(), replacement);
 }

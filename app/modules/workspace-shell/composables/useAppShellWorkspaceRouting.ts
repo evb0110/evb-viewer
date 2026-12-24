@@ -1,5 +1,6 @@
 import type { Ref } from 'vue';
 import { uniq } from 'es-toolkit/array';
+import { isSameBrowserDocument } from '@app/platform/browserDocumentIdentity';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { markStartupMetricOnce } from '@app/utils/startupMetrics';
@@ -81,14 +82,14 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         return false;
     }
 
-    async function openInTab(tabId: string, target: TWorkspaceOpenDocumentTarget, signal?: AbortSignal) {
+    async function openInTab(tabId: string, target: TWorkspaceOpenDocumentTarget, signal?: AbortSignal, afterOpen?: 'save-as') {
         const session = documentSessions.getSession(tabId);
         if (!session || signal?.aborted) {
             return false;
         }
         // A tab that is not shown opens its file when it is; until then it
         // only names it.
-        if (typeof target === 'string' && options.tabLifecycleById.value[tabId]?.shouldMountHost === false) {
+        if (typeof target === 'string' && !afterOpen && options.tabLifecycleById.value[tabId]?.shouldMountHost === false) {
             const described = describeDocumentTarget(target);
             session.assign({
                 fileName: described.fileName ?? null,
@@ -141,6 +142,26 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
             typeof target === 'string'
                 ? workspace.handleOpenFileDirectWithPersist(target, pageShape)
                 : workspace.handleOpenFileWithResult(target);
+        if (afterOpen === 'save-as') {
+            // A menu readiness change belongs to whichever tab has focus. Only this open
+            // may start its picker, while its workspace still owns the same stored file.
+            if (
+                !(await awaitWithAbort(openPromise, signal)) ||
+                signal?.aborted ||
+                documentSessions.getSession(tabId) !== session ||
+                view?.mountedWorkspace.value !== workspace ||
+                session.snapshot.value.activeTransaction ||
+                typeof target !== 'string'
+            ) {
+                return false;
+            }
+            const { sourceRef, workingCopyRef } = workspace.getWorkspaceDocumentRefs();
+            if (![sourceRef, workingCopyRef].some((ref) => isSameBrowserDocument(ref, target))) {
+                return false;
+            }
+            await workspace.handleSaveAs();
+            return true;
+        }
         if (!signal) {
             return openPromise;
         }
@@ -239,6 +260,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         target: TWorkspaceOpenDocumentTarget,
         paneId?: string,
         placement: ITabPlacement = { activate: true },
+        afterOpen?: 'save-as',
     ) {
         if (placement.signal?.aborted) {
             return false;
@@ -250,7 +272,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         });
         let opened = false;
         try {
-            opened = await openInTab(tab.id, target, placement.signal);
+            opened = await openInTab(tab.id, target, placement.signal, afterOpen);
         } catch (error) {
             BrowserLogger.error(
                 'workspace-routing',
@@ -298,15 +320,16 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
 
     // A document that failed fails the same way in any tab, so it is reported
     // where it happened instead of retried in a new tab.
-    async function openDocumentInAppropriateTab(target: TWorkspaceOpenDocumentTarget) {
+    async function openDocumentInAppropriateTab(target: TWorkspaceOpenDocumentTarget, afterOpen?: 'save-as') {
+        const signal = afterOpen ? AbortSignal.timeout(60_000) : undefined;
         const tabId = activeTabId.value;
         if (tabId && canReuseTab(tabId)) {
-            return openInTab(tabId, target);
+            return openInTab(tabId, target, signal, afterOpen);
         }
-        return handleOpenInNewTab(target, activePaneId.value ?? undefined);
+        return handleOpenInNewTab(target, activePaneId.value ?? undefined, signal ? { activate: true, signal } : undefined, afterOpen);
     }
 
-    async function openPathInAppropriateTab(path: TDocumentRef) {
+    async function openPathInAppropriateTab(path: TDocumentRef, afterOpen?: 'save-as') {
         const routeStartedAt = performance.now();
         logPdfRenderTrace('pdf-open-route-start', {
             path,
@@ -314,7 +337,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
         });
         let opened = false;
         try {
-            opened = await openDocumentInAppropriateTab(path);
+            opened = await openDocumentInAppropriateTab(path, afterOpen);
             return opened;
         } finally {
             logPdfRenderTrace('pdf-open-route-capability-end', {

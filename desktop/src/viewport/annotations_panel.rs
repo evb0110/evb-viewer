@@ -179,6 +179,10 @@ fn fill_well_state_canvas(
     .into_any_element()
 }
 
+/// The search header and the whole empty-list hint. In a short window the
+/// inspector yields this much first and scrolls, whatever tool is chosen.
+const LIST_FLOOR: f32 = 126.0;
+
 impl Viewer {
     pub(super) fn annotations_panel(
         &mut self,
@@ -225,6 +229,7 @@ impl Viewer {
             .child(
                 div()
                     .debug_selector(|| "annotations-tools-slot".into())
+                    .flex_none()
                     .child(tools),
             )
             .child(
@@ -233,7 +238,8 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(108.0 * scale))
+                    .min_h(px(LIST_FLOOR * scale))
+                    .overflow_hidden()
                     .child(list),
             )
             .child(inspector)
@@ -254,11 +260,8 @@ impl Viewer {
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
-        let can_annotate = self.can_annotate() && !visual_busy && self.editor.image.is_none();
-        let can_edit = self.editable()
-            && !visual_busy
-            && !self.editor.composing()
-            && self.editor.image.is_none();
+        let can_annotate = self.can_annotate() && !visual_busy;
+        let can_edit = self.editable() && !visual_busy;
         let current_tool = self.editor.tool;
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
@@ -415,8 +418,10 @@ impl Viewer {
                 !can_edit,
                 scale,
                 theme,
-                cx.listener(|viewer, _: &ClickEvent, _, cx| {
-                    viewer.add_whiteboard_page(cx);
+                cx.listener(|viewer, _: &ClickEvent, window, cx| {
+                    viewer.after_note(window, cx, |viewer, _, cx| {
+                        viewer.add_whiteboard_page(cx);
+                    });
                 }),
             ));
         }
@@ -1485,6 +1490,125 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sidebar_panels_never_overlap_fixed_lower_parts_at_700px_and_125_scale(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = editable_tab("sidebar-no-overlap-700", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![]),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+        });
+        for (scale_idx, label) in [(2usize, "100%"), (4usize, "125%")] {
+            cx.update(|_, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(scale_idx), cx);
+            });
+            cx.simulate_resize(size(px(1024.0), px(700.0)));
+            cx.update(|window, cx| {
+                window.activate_window();
+                view.update(cx, |viewer, cx| {
+                    if !viewer.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+                        viewer.toggle_sidebar(window, cx);
+                    }
+                    viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let tools = cx.debug_bounds("annotations-tools-slot").unwrap();
+            let list_slot = cx.debug_bounds("annotations-list-slot").unwrap();
+            let empty_scroll = cx.debug_bounds("notes-empty-scroll").unwrap();
+            let inspector = cx.debug_bounds("annotation-inspector").unwrap();
+            assert!(
+                tools.bottom() <= list_slot.top() + px(1.0),
+                "Annotations tools must not overlap list at {label}: tools={tools:?} list={list_slot:?}"
+            );
+            assert!(
+                list_slot.bottom() <= inspector.top() + px(1.0),
+                "Annotations list slot must not overlap Tool defaults at {label}: list={list_slot:?} inspector={inspector:?}"
+            );
+            // The whole hint shows, and choosing a tool moves nothing.
+            let empty = cx.debug_bounds("notes-empty").unwrap();
+            assert!(
+                empty.bottom() <= empty_scroll.bottom() + px(1.0),
+                "Annotations hint must fit at {label}: empty={empty:?} area={empty_scroll:?}"
+            );
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(cx.debug_bounds("annotation-inspector"), Some(inspector));
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.editor.disarm();
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                empty_scroll.bottom() <= inspector.top() + px(1.0),
+                "Annotations empty caption container must stay above Tool defaults at {label}: empty={empty_scroll:?} inspector={inspector:?}"
+            );
+
+            // Pages panel with Page Numbering footer expanded must keep rail above footer.
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(Panel::Pages, window, cx);
+                    if !viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .is_some_and(|s| s.numbering_open)
+                    {
+                        viewer.toggle_sidebar_numbering(cx);
+                    }
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let rail_slot = cx.debug_bounds("pages-rail-slot").unwrap();
+            let footer = cx.debug_bounds("sidebar-number-pages").unwrap();
+            assert!(
+                rail_slot.bottom() <= footer.top() + px(1.0),
+                "Pages rail slot must not overlap Number Pages footer at {label}: rail={rail_slot:?} footer={footer:?}"
+            );
+
+            // Bookmarks and Search empty states must stay inside the sidebar bounds.
+            for panel in [Panel::Bookmarks, Panel::Search] {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.show_sidebar_panel(panel, window, cx);
+                    });
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let expected = if panel == Panel::Bookmarks {
+                    "bookmarks-empty"
+                } else {
+                    "search-status"
+                };
+                let bounds = cx
+                    .debug_bounds(expected)
+                    .unwrap_or_else(|| panic!("{expected} must render at {label}"));
+                assert!(
+                    bounds.bottom() <= px(700.0),
+                    "{expected} must stay inside 700 px window at {label}: {bounds:?}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn tool_defaults_keeps_its_height_and_divider_when_switching_tools(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2412,6 +2536,174 @@ mod tests {
             let edits = v.edit_snapshot().unwrap().1;
             assert_eq!(edits.get(&label_id).unwrap().fields["fontSize"], 22.0);
         });
+
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[gpui::test]
+    fn a_typed_style_value_lands_in_the_save_and_on_a_press_anywhere_else(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, MouseButton};
+
+        let (dir, view, cx) = editable_tab("style-entry-save", cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(760.)));
+        let rect = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.set_fake_publish_for_test();
+                let rect = edits
+                    .create(
+                        Kind::Shape,
+                        0,
+                        serde_json::json!({
+                            "tool": "rectangle",
+                            "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.12},
+                            "strokeColor": "#ef4444",
+                            "strokeWidth": 2.0,
+                            "opacity": 1.0,
+                        }),
+                    )
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                viewer.editor.select(Some(rect.clone()));
+                cx.notify();
+                rect
+            })
+        });
+        cx.run_until_parked();
+        let type_width = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.editor.select(Some(rect.clone()));
+                    let controls = viewer.style_controls(cx).unwrap();
+                    let (stepper, current, _) = controls
+                        .steppers
+                        .iter()
+                        .copied()
+                        .find(|(s, _, _)| s.field == "strokeWidth")
+                        .unwrap();
+                    viewer.edit_style_number(stepper, current, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_input(text);
+        };
+        let type_color = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.editor.select(Some(rect.clone()));
+                    viewer.open_style_color(Property::Color, "#ef4444", window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_input(text);
+        };
+        let save = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.run_action(
+                        crate::shell::commands::Action::Reader(
+                            crate::shell::catalog::Command::Save,
+                        ),
+                        crate::shell::commands::Origin::Keyboard,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            // The typed value is part of the edits this Save writes, not of a later change.
+            cx.read(|cx| {
+                let shared = view.read(cx).shared().unwrap().read(cx);
+                assert!(shared.saving || !shared.dirty());
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let shared = view.read(cx).shared().unwrap().read(cx);
+                assert!(!shared.save_failed(), "a typed value must not fail Save");
+                assert!(!shared.dirty(), "Save must write the typed value");
+            });
+        };
+        let field = |name: &str, cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                view.read(cx)
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(&rect)
+                    .unwrap()
+                    .fields[name]
+                    .clone()
+            })
+        };
+        let press = |at: gpui::Point<gpui::Pixels>, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+
+        // Nothing at the end of the panel takes the focus.
+        type_width("6.5", cx);
+        press(gpui::point(px(40.), px(700.)), cx);
+        assert_eq!(field("strokeWidth", cx), 6.5);
+        type_color("#22c55e", cx);
+        press(gpui::point(px(40.), px(700.)), cx);
+        assert_eq!(field("strokeColor", cx), "#22c55e");
+        cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
+
+        // A press on the page also ends the selection the value belongs to.
+        let page =
+            cx.read(|cx| view.read(cx).page_area().bottom_right() - gpui::point(px(60.), px(60.)));
+        for (text, name, value) in [
+            ("7", "strokeWidth", serde_json::json!(7.0)),
+            ("#ff3366", "strokeColor", serde_json::json!("#ff3366")),
+        ] {
+            if name == "strokeWidth" {
+                type_width(text, cx);
+            } else {
+                type_color(text, cx);
+            }
+            press(page, cx);
+            assert_eq!(field(name, cx), value);
+            cx.read(|cx| {
+                let editor = &view.read(cx).editor;
+                assert!(editor.style_entry.is_none() && editor.selected.is_empty());
+            });
+        }
+
+        type_width("7.5", cx);
+        save(cx);
+        assert_eq!(field("strokeWidth", cx), 7.5);
+        type_color("#2563eb", cx);
+        save(cx);
+        assert_eq!(field("strokeColor", cx), "#2563eb");
+        cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
+
+        // One click on Save is enough, though nothing but the typed value is unsaved.
+        let click_save = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            press(cx.debug_bounds("save").unwrap().center(), cx);
+            cx.read(|cx| {
+                let shared = view.read(cx).shared().unwrap().read(cx);
+                assert!(!shared.save_failed() && !shared.dirty(), "one click saves");
+            });
+        };
+        type_width("8.5", cx);
+        click_save(cx);
+        assert_eq!(field("strokeWidth", cx), 8.5);
+        type_color("#0f766e", cx);
+        click_save(cx);
+        assert_eq!(field("strokeColor", cx), "#0f766e");
+        cx.read(|cx| assert!(!view.read(cx).unsaved(cx)));
+
+        // The assistant's Save writes what the toolbar's would.
+        type_width("9.5", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(field("strokeWidth", cx), 9.5);
+        cx.read(|cx| assert!(!view.read(cx).unsaved(cx)));
 
         let _ = fs::remove_dir_all(dir);
     }

@@ -26,8 +26,13 @@ use serde_json::{Value, json};
 mod eraser;
 mod placement;
 mod settling;
+#[path = "../../../packages/contracts/text_markup_stroke.rs"]
+mod strokes;
 pub(super) use eraser::Eraser;
 pub(super) use settling::Settling;
+
+/// A press that moves less is a click.
+pub(super) const DRAG_START: f32 = 6.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Grip {
@@ -285,7 +290,7 @@ impl Document {
 
 impl Viewer {
     pub(super) fn select_all_annotations(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.editor.selected.is_empty() || self.editor.blocked() {
+        if self.editor.selected.is_empty() || self.editor.busy() {
             return false;
         }
         let Some(doc) = &mut self.document else {
@@ -315,7 +320,7 @@ impl Viewer {
         if let Some(draft) = &self.editor.image {
             return Some((doc, draft, grip_at(doc, draft, position, true)));
         }
-        if self.editor.selected.len() != 1 || self.editor.blocked() || !self.can_annotate() {
+        if self.editor.selected.len() != 1 || self.editor.busy() || !self.can_annotate() {
             return None;
         }
         let entity = doc
@@ -342,6 +347,8 @@ impl Viewer {
                     .is_some_and(|pdf| frame.contains(marker_point(placed.page, pdf), 0.));
                 if inside {
                     CursorStyle::OpenHand
+                } else if self.hand {
+                    return None;
                 } else {
                     CursorStyle::Arrow
                 }
@@ -375,18 +382,17 @@ impl Viewer {
     /// The selected frame owns its handles, including a Shift-press
     /// to preserve image proportions instead of toggling selection.
     pub(super) fn frame_pointer(&mut self, position: Point<Pixels>) -> bool {
-        let placing = self.editor.image.is_some();
         let Some((doc, entity, grip)) = self.frame_grip(position) else {
             return false;
         };
         let page_index = entity.page_index;
         let Some(pdf) = doc.text.pdf_point_on(page_index as usize + 1, position) else {
-            return placing;
+            return false;
         };
         let page = doc.pages[page_index as usize];
         let at = marker_point(page, pdf);
         if grip == Grip::Move && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
-            return true;
+            return false;
         }
         let cursor = match (grip, Placed::of(doc, entity), Frame::of(entity, page)) {
             (Grip::Resize(handle), Some(placed), Some(frame)) => {
@@ -449,7 +455,7 @@ impl Viewer {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_annotate() || self.editor.blocked() || self.editor.tool.is_some() {
+        if !self.can_annotate() || self.editor.busy() || self.editor.tool.is_some() {
             return false;
         }
         let hit = {
@@ -486,7 +492,7 @@ impl Viewer {
 
     /// Open a comment, sticky note or label from the page or comments pane.
     pub(super) fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return false;
         }
         let Some(note) = self
@@ -511,7 +517,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_annotate() || self.editor.blocked() {
+        if !self.can_annotate() || self.editor.busy() {
             return false;
         }
         let Some(doc) = &self.document else {
@@ -580,7 +586,7 @@ impl Viewer {
         };
         if let Some(press) = carry.press {
             let delta = position - press;
-            if f32::from(delta.x).hypot(f32::from(delta.y)) < 6. {
+            if f32::from(delta.x).hypot(f32::from(delta.y)) < DRAG_START {
                 return true;
             }
             carry.press = None;
@@ -753,7 +759,7 @@ impl Viewer {
     }
 
     fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
@@ -911,14 +917,8 @@ impl Viewer {
             {
                 continue;
             }
-            if paint_raster(
-                window,
-                doc,
-                entity,
-                Some(places),
-                self.rotation,
-                &self.editor.rasters,
-            ) || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
+            if paint_raster(window, doc, entity, Some(places), self.rotation)
+                || paint_entity(window, doc, entity, Some(places), 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
             }
@@ -954,14 +954,8 @@ impl Viewer {
             {
                 continue;
             }
-            if paint_raster(
-                window,
-                doc,
-                entity,
-                None,
-                self.rotation,
-                &self.editor.rasters,
-            ) || paint_entity(window, doc, entity, None, 1.0, dark, cx)
+            if paint_raster(window, doc, entity, None, self.rotation)
+                || paint_entity(window, doc, entity, None, 1.0, dark, cx)
             {
                 painted.push(entity.page_index as usize + 1);
             }
@@ -986,35 +980,41 @@ impl Viewer {
                 Grip::Resize(handle) => Some(handle),
                 _ => None,
             });
+            let keyboard_focused =
+                self.editor.note_tooltip.keyboard_focused_id() == Some(entity.identity.id.as_str());
             let Some(carry) = carry else {
                 if self.editor.image.is_some() {
-                    paint_raster(
-                        window,
-                        doc,
-                        entity,
-                        None,
-                        self.rotation,
-                        &self.editor.rasters,
-                    );
+                    paint_raster(window, doc, entity, None, self.rotation);
                 }
-                outline(window, doc, entity, handles, None);
+                outline(
+                    window,
+                    doc,
+                    entity,
+                    handles,
+                    None,
+                    dark,
+                    keyboard_focused,
+                    cx,
+                );
                 continue;
             };
             let mut moved = entity.clone();
             if let Some(patch) = carry.selection_patch(entity, doc, window) {
                 moved.fields.extend(patch);
             }
-            if !paint_raster(
+            if !paint_raster(window, doc, &moved, None, self.rotation) {
+                paint_entity(window, doc, &moved, None, 0.7, dark, cx);
+            }
+            outline(
                 window,
                 doc,
                 &moved,
-                None,
-                self.rotation,
-                &self.editor.rasters,
-            ) {
-                paint_entity(window, doc, &moved, None, 0.7, dark, cx);
-            }
-            outline(window, doc, &moved, handles, active_handle);
+                handles,
+                active_handle,
+                dark,
+                keyboard_focused,
+                cx,
+            );
         }
         if let Some((number, rect)) = self.label_preview()
             && let Some(placement) = doc.text.placement(number)
@@ -1360,43 +1360,46 @@ fn paint_entity(
             let Some(ink) = color(entity.fields.get("color"), opacity * alpha) else {
                 return;
             };
-            for line in lines {
-                let [tl, tr, br, bl] = placed.corners(line);
-                let height = distance(tl, bl);
-                let width = (height / 14.).max(1.0);
-                match subtype {
-                    "Underline" => stroke_path(
-                        window,
-                        &[lerp(tl, bl, 0.9), lerp(tr, br, 0.9)],
-                        width,
-                        false,
-                        ink,
-                    ),
-                    "StrikeOut" => stroke_path(
-                        window,
-                        &[lerp(tl, bl, 0.5), lerp(tr, br, 0.5)],
-                        width,
-                        false,
-                        ink,
-                    ),
-                    "Squiggly" => {
-                        let (low, high) = (lerp(tl, bl, 0.95), lerp(tl, bl, 0.8));
-                        let (low_end, high_end) = (lerp(tr, br, 0.95), lerp(tr, br, 0.8));
-                        let steps =
-                            (distance(tl, tr) / (height / 4.).max(2.)).ceil().max(2.) as usize;
-                        let wave: Vec<Point<Pixels>> = (0..=steps)
-                            .map(|i| {
-                                let at = i as f32 / steps as f32;
-                                if i % 2 == 1 {
-                                    lerp(high, high_end, at)
-                                } else {
-                                    lerp(low, low_end, at)
-                                }
-                            })
-                            .collect();
-                        stroke_path(window, &wave, width, false, ink);
+            if !matches!(subtype, "Underline" | "StrikeOut" | "Squiggly") {
+                for line in lines {
+                    fill(window, &placed.corners(line), ink);
+                }
+                return;
+            }
+            let quads = lines.into_iter().map(|r| {
+                let (l, t, right, bottom) = (r.left, r.top, r.left + r.width, r.top + r.height);
+                [[l, t], [right, t], [l, bottom], [right, bottom]].map(|p| {
+                    let [x, y] = pdf_point(placed.page, p);
+                    (x, y)
+                })
+            });
+            let [a, b, c, d, e, f] = placed.placement.matrix;
+            let project = |(x, y)| {
+                point(
+                    px((a * x + c * y + e) as f32),
+                    px((b * x + d * y + f) as f32),
+                )
+            };
+            for stroke in strokes::strokes(subtype, quads) {
+                let mut path = PathBuilder::default().with_style(gpui::PathStyle::Stroke(
+                    gpui::StrokeOptions {
+                        line_width: stroke.width as f32 * placed.scale(),
+                        line_cap: gpui::LineCap::Round,
+                        line_join: gpui::LineJoin::Round,
+                        ..Default::default()
+                    },
+                ));
+                path.move_to(project(stroke.start));
+                for segment in stroke.segments() {
+                    match segment {
+                        strokes::Segment::Line(end) => path.line_to(project(end)),
+                        strokes::Segment::Curve(a, b, end) => {
+                            path.cubic_bezier_to(project(end), project(a), project(b))
+                        }
                     }
-                    _ => fill(window, &[tl, tr, br, bl], ink),
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, ink);
                 }
             }
         }
@@ -1436,7 +1439,7 @@ fn paint_entity(
             );
         }
         Kind::TextBox | Kind::PlacedImage => {
-            // A FreeText note without its preview yet, or an image the engine will draw once saved.
+            // A FreeText note without its preview yet, or a picture without its pixels.
             if let Some(frame) = Frame::of(entity, placed.page) {
                 let edge =
                     color(entity.fields.get("color"), alpha).unwrap_or(hsla(0., 0., 0.3, alpha));
@@ -1475,16 +1478,15 @@ fn paint_entity(
     true
 }
 
-/// A pending image from its own bytes, in its rectangle; false when it is not a raster the view decodes.
+/// A placed picture in its rectangle; false while the view has no pixels of it.
 fn paint_raster(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
     held: Option<&[Placement]>,
     view_rotation: u16,
-    rasters: &std::cell::RefCell<super::figures::Rasters>,
 ) -> bool {
-    if entity.kind != Kind::PlacedImage || entity.fields["image"]["kind"] != "raster" {
+    if entity.kind != Kind::PlacedImage {
         return false;
     }
     let Some(placed) = Placed::on(doc, entity, held) else {
@@ -1496,7 +1498,7 @@ fn paint_raster(
     let corners = frame_corners(&placed, frame);
     let extent =
         [1, 3].map(|i| (distance(corners[0], corners[i]) * window.scale_factor()).round() as u32);
-    let Some(image) = rasters.borrow_mut().get(
+    let Some(image) = doc.pictures.borrow_mut().get(
         &entity.identity.id,
         &entity.fields["image"],
         entity.image_data_base64(),
@@ -1548,26 +1550,62 @@ fn resize_cursor(placed: &Placed, frame: Frame, [x, y]: Handle) -> CursorStyle {
 }
 
 /// Use the same painted handle points for hit-testing and resizing.
+#[expect(clippy::too_many_arguments)]
 fn outline(
     window: &mut Window,
     doc: &Document,
     entity: &Entity,
     handles: bool,
     active_handle: Option<Handle>,
+    dark: bool,
+    keyboard_focused: bool,
+    cx: &gpui::App,
 ) {
     if entity.kind == Kind::Note {
         if let Some(center) = doc.note_pin_center(entity) {
-            let ring_radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5 + 2.0;
-            let ring: Vec<Point<Pixels>> = (0..24)
+            let radius = crate::ui::tokens::NOTE_ANCHOR_SIZE * 0.5;
+            let note_theme =
+                crate::shell::theme::Theme::note(dark, kinds::rgb(entity.fields.get("color")));
+            let circle: Vec<Point<Pixels>> = (0..24)
                 .map(|i| {
                     let angle = std::f32::consts::TAU * i as f32 / 24.0;
                     point(
-                        center.x + px(angle.cos() * ring_radius),
-                        center.y + px(angle.sin() * ring_radius),
+                        center.x + px(angle.cos() * radius),
+                        center.y + px(angle.sin() * radius),
                     )
                 })
                 .collect();
-            stroke_path(window, &ring, 2.0, true, selection_color());
+            // Match Stable `.pdf-annotation-editor-note.is-selected`: richer fill and
+            // border in the note's own colour, with a focus ring only on keyboard focus.
+            fill(window, &circle, note_theme.pin_selected_bg.opacity(0.92));
+            stroke_path(
+                window,
+                &circle,
+                1.5,
+                true,
+                note_theme.pin_selected_border.opacity(0.92),
+            );
+            let _ = window.paint_svg(
+                Bounds::centered_at(center, gpui::size(px(10.), px(10.))),
+                "ph:chat-circle-text".into(),
+                None,
+                gpui::TransformationMatrix::default(),
+                note_theme.pin_fg.opacity(0.92),
+                cx,
+            );
+            if keyboard_focused {
+                let ring_radius = radius + 2.0;
+                let ring: Vec<Point<Pixels>> = (0..24)
+                    .map(|i| {
+                        let angle = std::f32::consts::TAU * i as f32 / 24.0;
+                        point(
+                            center.x + px(angle.cos() * ring_radius),
+                            center.y + px(angle.sin() * ring_radius),
+                        )
+                    })
+                    .collect();
+                stroke_path(window, &ring, 2.0, true, selection_color());
+            }
         }
         return;
     }

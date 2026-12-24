@@ -111,6 +111,7 @@ pub enum WorkItemKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkItemStatus {
     Streaming,
+    Unconfirmed,
     Completed,
     Failed,
     Interrupted,
@@ -126,6 +127,7 @@ pub struct WorkItem {
     pub kind: WorkItemKind,
     pub status: WorkItemStatus,
     pub tool_name: Option<String>,
+    pub call: Option<String>,
     pub detail: Option<String>,
     pub text: String,
 }
@@ -355,6 +357,22 @@ impl Message {
             self.shared_cache
                 .get_or_init(|| Arc::from(self.text.as_str())),
         )
+    }
+}
+
+/// Message IDs belong to one provider turn. The generation check rejects retired runs.
+fn find_message<'a>(
+    conversation: &'a mut Conversation,
+    id: Option<&str>,
+) -> Option<&'a mut Message> {
+    let turn = conversation.turn;
+    match id {
+        Some(id) => conversation.messages.iter_mut().rev().find(|m| {
+            m.turn == turn && m.role == Role::Assistant && m.item_id.as_deref() == Some(id)
+        }),
+        None => conversation.messages.last_mut().filter(|m| {
+            m.turn == turn && m.role == Role::Assistant && !m.finalized && m.item_id.is_none()
+        }),
     }
 }
 
@@ -930,7 +948,11 @@ impl Chats {
             }
             for item in &mut c.work_items {
                 if item.status == WorkItemStatus::Streaming {
-                    item.status = work_status;
+                    item.status = if item.kind == WorkItemKind::Tool {
+                        WorkItemStatus::Unconfirmed
+                    } else {
+                        work_status
+                    };
                 }
             }
         };
@@ -962,15 +984,7 @@ impl Chats {
                 }
             }
             Ok(Event::Delta { item_id, text }) => {
-                let target =
-                    match &item_id {
-                        Some(id) => conversation.messages.iter_mut().rev().find(|m| {
-                            m.role == Role::Assistant && m.item_id.as_deref() == Some(id)
-                        }),
-                        None => conversation.messages.last_mut().filter(|m| {
-                            m.role == Role::Assistant && !m.finalized && m.item_id.is_none()
-                        }),
-                    };
+                let target = find_message(conversation, item_id.as_deref());
                 if let Some(existing) = target {
                     existing.append_delta(&text);
                 } else {
@@ -983,15 +997,7 @@ impl Chats {
                 }
             }
             Ok(Event::Message { item_id, text }) => {
-                let target =
-                    match &item_id {
-                        Some(id) => conversation.messages.iter_mut().rev().find(|m| {
-                            m.role == Role::Assistant && m.item_id.as_deref() == Some(id)
-                        }),
-                        None => conversation.messages.last_mut().filter(|m| {
-                            m.role == Role::Assistant && !m.finalized && m.item_id.is_none()
-                        }),
-                    };
+                let target = find_message(conversation, item_id.as_deref());
                 if let Some(existing) = target {
                     existing.replace_finalized(text);
                 } else {
@@ -1003,16 +1009,11 @@ impl Chats {
                     ));
                 }
             }
-            Ok(Event::Tool(name)) => {
+            Ok(Event::Tool { call, name }) => {
                 if let Some(last) = conversation.messages.last_mut()
                     && last.role == Role::Assistant
                 {
                     last.finalize();
-                }
-                for item in &mut conversation.work_items {
-                    if item.status == WorkItemStatus::Streaming {
-                        item.status = WorkItemStatus::Completed;
-                    }
                 }
                 let id = conversation.next_work_id;
                 conversation.next_work_id += 1;
@@ -1023,22 +1024,43 @@ impl Chats {
                     kind: WorkItemKind::Tool,
                     status: WorkItemStatus::Streaming,
                     tool_name: Some(name.clone()),
+                    call,
                     detail: None,
                     text: String::new(),
                 });
                 conversation.tool = Some(name.clone());
                 conversation.tool_history.push(name);
             }
-            Ok(Event::ToolDone) => {
-                conversation.tool = None;
-                if let Some(item) = conversation
-                    .work_items
-                    .iter_mut()
-                    .rev()
-                    .find(|item| item.status == WorkItemStatus::Streaming)
+            Ok(Event::ToolDone { call, failed }) => {
+                let turn = conversation.turn.unwrap_or(0);
+                let mut candidates = conversation.work_items.iter_mut().filter(|item| {
+                    item.turn == turn
+                        && item.kind == WorkItemKind::Tool
+                        && item.status == WorkItemStatus::Streaming
+                        && call
+                            .as_ref()
+                            .is_none_or(|id| item.call.as_ref() == Some(id))
+                });
+                if let Some(item) = candidates.next()
+                    && candidates.next().is_none()
+                    && (call.is_some() || item.call.is_none())
                 {
-                    item.status = WorkItemStatus::Completed;
+                    item.status = match failed {
+                        Some(true) => WorkItemStatus::Failed,
+                        Some(false) => WorkItemStatus::Completed,
+                        None => WorkItemStatus::Unconfirmed,
+                    };
                 }
+                conversation.tool = conversation
+                    .work_items
+                    .iter()
+                    .rev()
+                    .find(|item| {
+                        item.turn == turn
+                            && item.kind == WorkItemKind::Tool
+                            && item.status == WorkItemStatus::Streaming
+                    })
+                    .and_then(|item| item.tool_name.clone());
             }
             Ok(Event::Done) => {
                 end_turn(conversation, &self.scopes, WorkItemStatus::Completed);

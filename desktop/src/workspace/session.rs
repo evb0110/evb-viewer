@@ -29,7 +29,7 @@ use crate::{
     viewport::{Opened, Options},
 };
 use futures::channel::oneshot;
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity};
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -264,6 +264,8 @@ pub struct Session {
     pub(crate) viewer_log: Option<Rc<Trace>>,
     quitting: Option<Quitting>,
     restarting: Option<Restarting>,
+    /// Windows still asking which changes to keep before they close, with the answers so far.
+    closing: std::collections::HashMap<WindowId, Confirmations>,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -315,6 +317,7 @@ pub fn install(
         log,
         viewer_log,
         quitting: None,
+        closing: Default::default(),
         restarting: None,
         closed_tabs: Vec::new(),
         front: None,
@@ -587,6 +590,48 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
 /// Any document with unsaved edits or an open note.
 pub fn unsaved(cx: &App) -> bool {
     documents(cx).any(|document| document.read(cx).unsaved())
+}
+
+/// The answers of the close `window` is asking about.
+pub(super) fn close_answers<'a>(window: &Window, cx: &'a mut App) -> &'a mut Confirmations {
+    let closing = &mut cx.global_mut::<Session>().closing;
+    closing
+        .entry(window.window_handle().window_id())
+        .or_default()
+}
+
+pub(super) fn take_close_answers(window: &Window, cx: &mut App) -> Confirmations {
+    let closing = &mut cx.global_mut::<Session>().closing;
+    closing
+        .remove(&window.window_handle().window_id())
+        .unwrap_or_default()
+}
+
+/// Whether the reader chose to discard this note in a close, quit or update restart that is still
+/// asking about something else.
+pub(crate) fn discards_note(tab: &str, note: &crate::pilot_edit::NoteDraft, cx: &App) -> bool {
+    let Some(session) = cx.try_global::<Session>() else {
+        return false;
+    };
+    let quit = session.quitting.as_ref().map(|quit| &quit.answers);
+    let restart = session.restarting.as_ref().map(|restart| &restart.answers);
+    quit.into_iter()
+        .chain(restart)
+        .chain(session.closing.values())
+        .any(|answers| answers.covers_note(tab, note))
+}
+
+/// The reader works in `window` while it, a quit or an update restart asks what to keep. The
+/// answers were about documents they now use again, so that close is called off.
+pub(crate) fn call_off_close(window: &Window, cx: &mut App) {
+    let here = window.window_handle().window_id();
+    cx.defer(move |cx| {
+        for handle in workspaces(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.call_off_close(handle.window_id() == here, window, cx);
+            });
+        }
+    });
 }
 
 pub fn is_quitting(cx: &App) -> bool {
@@ -1526,8 +1571,9 @@ struct Restore {
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    checkpoints.remove_leftovers();
     let mut claim = checkpoints.plan_claim()?;
+    // The claim reads the last published destination before a clean private copy is retired.
+    checkpoints.remove_leftovers();
     let mut recovered = BTreeMap::new();
     let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
@@ -1535,7 +1581,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
                 continue;
             };
-            if recovered.contains_key(directory) || !checkpoint::holds_unsaved_work(root, directory)
+            if recovered.contains_key(directory)
+                || (!checkpoint::holds_unsaved_work(root, directory)
+                    && !(tab.has_document() && tab.source_ref.is_none()))
             {
                 continue;
             }
@@ -1547,13 +1595,14 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                     if state.damaged {
                         return Err("the working copy is missing or cut short".into());
                     }
-                    let source = state
-                        .destination
-                        .clone()
-                        .map(PathBuf::from)
-                        .or_else(|| tab.source_ref.clone().map(PathBuf::from))
-                        .ok_or("no destination")?;
                     let lease = document.lease_current();
+                    let source = match state.destination {
+                        Some(destination) => PathBuf::from(destination),
+                        None if lease.is_some() => {
+                            PathBuf::from(checkpoint::recovered_name(document.snapshot()))
+                        }
+                        None => return Err("the generated document has no working copy".into()),
+                    };
                     let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
                     let page = recovery::pages(view);
                     let (mut edits, mut notes) =

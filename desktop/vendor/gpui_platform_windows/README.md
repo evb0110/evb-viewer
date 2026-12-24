@@ -5,6 +5,7 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 (archive SHA-256 `95287a8a84146797f782a341fabb59650cb433cb24c5b02711406c3a5b30b700`).
 
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
+Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
 `src/events.rs` carries three patches.
 

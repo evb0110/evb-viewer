@@ -724,7 +724,10 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
     } else {
         host.progress_detail(0, included_total, Some("converting"), None)?;
     }
-    let sheets = inspect(&mut source)?;
+    let mut sheets = match options.preview {
+        Some(number) => inspect_one(&mut source, number)?,
+        None => inspect(&mut source)?,
+    };
     let review = options.review.as_ref().unwrap_or(&V::Null);
     let anchor_summary = if crate::anchors::uses_ink_alignment(&options.settings) {
         match supplied_summary(review)? {
@@ -756,7 +759,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
             continue;
         }
         let index = n as usize - 1;
-        let s = &sheets[index];
+        let s = &mut sheets[index];
         let mut record = load_record(host, options, review, count, n)?;
         if keep {
             if let Some(summary) = &anchor_summary {
@@ -770,7 +773,7 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                 );
             }
         }
-        let page = s.page(index, &options.settings, &record, false)?;
+        let page = s.counted_page(&mut source, index, &options.settings, &record, &canvas_acc)?;
         if keep
             && !page.options.excluded
             && options.preview.is_none()

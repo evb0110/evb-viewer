@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 pub const MATCHED_IMAGE_PAGE_WIDTH_POINTS: f64 = 595.276;
 
 /// `COMBINE_PDF_EXTENSIONS`.
-const COMBINABLE: [&str; 12] = [
+pub const COMBINABLE: [&str; 12] = [
     "pdf", "djvu", "djv", "png", "jpg", "jpeg", "jp2", "tif", "tiff", "bmp", "webp", "gif",
 ];
 
@@ -254,7 +254,7 @@ impl PilotEdit {
             },
         )
         .map_err(store_error)?;
-        let mut edits = PilotEdit::new(name, Some(store.clone()));
+        let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)

@@ -93,6 +93,7 @@ impl Plan {
                     height,
                     preview: false,
                     view: None,
+                    opaque: true,
                     slice: serde_json::json!({"intent":"display"}),
                 })?;
                 let Reply::Tile(tile) = receive(&mut session, stop, deadline)? else {
@@ -136,9 +137,8 @@ fn receive(session: &mut Session, stop: &Stop, deadline: Instant) -> Result<Repl
 }
 
 pub struct Captured {
-    #[cfg(any(not(target_os = "linux"), test))]
     pub png: Vec<u8>,
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     pub image: RgbaImage,
 }
 
@@ -160,9 +160,8 @@ impl Captured {
             ));
         }
         Ok(Self {
-            #[cfg(any(not(target_os = "linux"), test))]
             png,
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             image,
         })
     }

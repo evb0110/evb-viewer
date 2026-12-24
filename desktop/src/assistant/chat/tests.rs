@@ -1236,7 +1236,10 @@ fn second_assistant_message_does_not_overwrite_first_item() {
     assert!(chats.apply(Tagged {
         key: key.clone(),
         generation: 1,
-        event: Ok(Event::Tool("evb_workspace_snapshot".into())),
+        event: Ok(Event::Tool {
+            call: None,
+            name: "evb_workspace_snapshot".into()
+        }),
     }));
     assert!(chats.apply(Tagged {
         key: key.clone(),
@@ -1258,7 +1261,10 @@ fn second_assistant_message_does_not_overwrite_first_item() {
     assert!(chats.apply(Tagged {
         key: key.clone(),
         generation: 1,
-        event: Ok(Event::Tool("evb_list_capabilities".into())),
+        event: Ok(Event::Tool {
+            call: None,
+            name: "evb_list_capabilities".into()
+        }),
     }));
     assert!(chats.apply(Tagged {
         key: key.clone(),
@@ -1300,9 +1306,21 @@ fn a_finished_tool_stops_being_current_and_its_name_outlives_the_turn() {
             event: Ok(event),
         }));
     };
-    report(&mut rig.chats, Event::Tool("evb_earlier".into()));
+    report(
+        &mut rig.chats,
+        Event::Tool {
+            call: None,
+            name: "evb_earlier".into(),
+        },
+    );
     assert!(rig.chats.get(&key).unwrap().tool.is_some());
-    report(&mut rig.chats, Event::ToolDone);
+    report(
+        &mut rig.chats,
+        Event::ToolDone {
+            call: None,
+            failed: None,
+        },
+    );
     assert_eq!(rig.chats.get(&key).unwrap().tool, None);
 
     rig.chats
@@ -1358,4 +1376,123 @@ fn missing_node_names_the_dependency_in_the_transcript() {
         rig.last(&key),
         "Codex needs Node.js. Install Node.js or add it to your PATH, then restart EVB Viewer."
     );
+}
+
+#[test]
+fn repeated_provider_item_ids_do_not_replace_previous_turns() {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    for (turn, text) in [(1, "first reply"), (2, "second reply")] {
+        let conversation = rig.chats.open(&key, Driver::Codex);
+        conversation.turn = Some(turn);
+        for event in [
+            Event::Delta {
+                item_id: Some("reply".into()),
+                text: text[..3].into(),
+            },
+            Event::Message {
+                item_id: Some("reply".into()),
+                text: text.into(),
+            },
+            Event::Done,
+        ] {
+            assert!(rig.chats.apply_event(Tagged {
+                key: key.clone(),
+                generation: 0,
+                event: Ok(event)
+            }));
+        }
+    }
+    let lines: Vec<_> = rig
+        .chats
+        .get(&key)
+        .unwrap()
+        .messages
+        .iter()
+        .map(|line| (line.turn, line.text.as_str()))
+        .collect();
+    assert_eq!(lines, [(Some(1), "first reply"), (Some(2), "second reply")]);
+}
+
+#[test]
+fn an_unidentified_completion_does_not_choose_between_overlapping_tools() {
+    let mut rig = rig("");
+    let key = rig.key("pi", "tab-a");
+    rig.chats.open(&key, Driver::Pi).turn = Some(1);
+    for event in [
+        Event::Tool {
+            call: None,
+            name: "read".into(),
+        },
+        Event::Tool {
+            call: None,
+            name: "search".into(),
+        },
+        Event::ToolDone {
+            call: None,
+            failed: None,
+        },
+    ] {
+        assert!(rig.chats.apply_event(Tagged {
+            key: key.clone(),
+            generation: 0,
+            event: Ok(event)
+        }));
+    }
+    let status: Vec<_> = rig
+        .chats
+        .get(&key)
+        .unwrap()
+        .work_items
+        .iter()
+        .map(|item| item.status)
+        .collect();
+    assert_eq!(
+        status,
+        [WorkItemStatus::Streaming, WorkItemStatus::Streaming]
+    );
+}
+
+#[test]
+fn identified_tool_results_settle_only_the_matching_call() {
+    let mut rig = rig("");
+    let key = rig.key("pi", "tab-a");
+    rig.chats.open(&key, Driver::Pi).turn = Some(3);
+    let mut report = |event| {
+        assert!(rig.chats.apply_event(Tagged {
+            key: key.clone(),
+            generation: 0,
+            event: Ok(event)
+        }));
+    };
+    for id in ["a", "b", "c"] {
+        report(Event::Tool {
+            call: Some(id.into()),
+            name: "read".into(),
+        });
+    }
+    report(Event::ToolDone {
+        call: Some("b".into()),
+        failed: Some(true),
+    });
+    report(Event::ToolDone {
+        call: Some("a".into()),
+        failed: Some(false),
+    });
+    report(Event::Done);
+    let conversation = rig.chats.get(&key).unwrap();
+    let statuses: Vec<_> = conversation
+        .work_items
+        .iter()
+        .map(|item| item.status)
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            WorkItemStatus::Completed,
+            WorkItemStatus::Failed,
+            WorkItemStatus::Unconfirmed
+        ]
+    );
+    assert_eq!(conversation.tool, None);
 }

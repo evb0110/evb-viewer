@@ -83,20 +83,27 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     validate_page_sizes(report.data)
 }
 
+/// Reads and validates page sizes while allowing a stopped job to reap its child.
+pub fn read_page_sizes_cancellable(
+    pdf: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<PageSizes, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
+    let report =
+        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_, _| {})?.report;
+    validate_page_sizes(report.data)
+}
+
 /// The PDF catalog is optional. Failure to resolve an opening destination
 /// must not make an otherwise readable document fail to open.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfCatalog {
     opening_page_index: Option<u32>,
-    #[serde(default)]
-    opening_page_index_error: Option<String>,
     /// The `/PageLabels` ranges (A15, M15), unless they could not be read.
     #[serde(default)]
     page_labels: Option<Value>,
-    /// The document outline entries, kept so background import need not run `readCatalog` twice.
-    #[serde(default)]
-    bookmarks: Option<Vec<Value>>,
     /// An XFA form the viewer cannot run, which the reader is told about.
     #[serde(default)]
     pub xfa_form: Option<XfaForm>,
@@ -125,34 +132,17 @@ impl PdfCatalog {
         let index = self.opening_page_index? as usize;
         (index < count).then(|| index + 1)
     }
-
-    /// Builds the history's editable metadata from the already-read open catalog,
-    /// avoiding a duplicate `readCatalog` engine subprocess during background import.
-    pub fn metadata(&self, total: u32) -> crate::history::metadata::Metadata {
-        let mut raw = serde_json::Map::new();
-        if let Some(index) = self.opening_page_index {
-            raw.insert("openingPageIndex".into(), index.into());
-        }
-        if let Some(error) = &self.opening_page_index_error {
-            raw.insert("openingPageIndexError".into(), error.clone().into());
-        }
-        if let Some(labels) = &self.page_labels {
-            raw.insert("pageLabels".into(), labels.clone());
-        }
-        if let Some(bookmarks) = &self.bookmarks {
-            raw.insert("bookmarks".into(), Value::Array(bookmarks.clone()));
-        }
-        crate::history::metadata::Metadata::from_catalog(&Value::Object(raw), total)
-    }
 }
 
+/// What the first page needs, without the bookmarks: a long outline must not
+/// delay it. The document's import reads the complete catalog.
 pub fn read_pdf_catalog(pdf: &Path) -> Result<PdfCatalog, Error> {
     #[derive(Deserialize)]
     struct Report {
         data: PdfCatalog,
     }
     let scratch = Scratch::create()?;
-    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readCatalog" } });
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readOpeningCatalog" } });
     Ok(run_typed::<Report>(&[pdf], &scratch, job)?.report.data)
 }
 
@@ -192,30 +182,51 @@ pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, E
 }
 
 /// Runs one durable job through `evb-engine run`, reporting progress and killing
-/// the engine promptly when `cancelled` becomes `true`.
+/// the engine promptly when `stopped` answers `true`.
 pub fn run_cancellable(
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
-    cancelled: &std::sync::atomic::AtomicBool,
-    mut on_progress: impl FnMut(u32, u32),
+    stopped: &dyn Fn() -> bool,
+    on_progress: impl FnMut(u32, u32),
 ) -> Result<Outcome, Error> {
-    use std::sync::atomic::Ordering;
-    if cancelled.load(Ordering::Relaxed) {
+    let outcome = run_cancellable_typed::<Value>(inputs, scratch, job, stopped, on_progress)?;
+    Ok(Outcome {
+        output: outcome.output,
+        report: outcome.report,
+    })
+}
+
+/// The same cancellable process, with a typed report decoded directly from its pipe.
+fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    stopped: &dyn Fn() -> bool,
+    mut on_progress: impl FnMut(u32, u32),
+) -> Result<TypedOutcome<R>, Error> {
+    if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
-    let process = RunProcess::spawn(&engine_path()?, inputs, &scratch.0, &job, move |event| {
-        let _ = sender.send(event);
-    })?;
+    let process = RunProcess::spawn_typed_with_budget::<R>(
+        &engine_path()?,
+        inputs,
+        &scratch.0,
+        &job,
+        job_budget(1),
+        move |event| {
+            let _ = sender.send(event);
+        },
+    )?;
     let result = loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if stopped() {
             let _ = process.kill();
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match events.recv_timeout(Duration::from_millis(40)) {
-            Ok(RunEvent::Progress { completed, total }) => {
-                on_progress(completed, total);
+            Ok(RunEvent::Progress(progress)) => {
+                on_progress(progress.completed, progress.total);
             }
             Ok(RunEvent::Finished(result)) => break result,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -228,13 +239,29 @@ pub fn run_cancellable(
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
         Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
-        Err(_) => process.kill()?,
+        Err(error) => {
+            log_failed_job(&job, error);
+            process.kill()?;
+        }
     }
     let result = result?;
-    Ok(Outcome {
+    Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
+}
+
+/// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
+pub(crate) fn log_failed_job(job: &Value, error: &Error) {
+    let options = &job["options"];
+    let detail = options["operation"].as_str().or(options["kind"].as_str());
+    log::warn!(
+        "Engine job {}{} failed: {}: {}",
+        job["kind"].as_str().unwrap_or("unknown"),
+        detail.map(|name| format!(" {name}")).unwrap_or_default(),
+        error.code,
+        error.message
+    );
 }
 
 struct TypedOutcome<R> {
@@ -258,7 +285,10 @@ fn run_typed<R: DeserializeOwned>(
     stdin.write_all(&line)?;
     drop(stdin);
     let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-    let result = parse_reply_typed::<R>(reader, &mut |_, _| ());
+    let result = parse_reply_typed::<R>(reader, &mut |_| ());
+    if let Err(error) = &result {
+        log_failed_job(&job, error);
+    }
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
@@ -274,13 +304,18 @@ fn run_typed<R: DeserializeOwned>(
 
 /// What a `run` engine reports, checked at the pipe.
 #[derive(Debug)]
-pub enum RunEvent {
-    Progress {
-        completed: u32,
-        total: u32,
-    },
+pub struct Progress {
+    pub completed: u32,
+    pub total: u32,
+    pub phase: Option<String>,
+    pub page: Option<u32>,
+}
+
+#[derive(Debug)]
+pub enum RunEvent<R = Value> {
+    Progress(Progress),
     /// The last event: the job's result, its error, or a broken stream.
-    Finished(Result<JobResult, Error>),
+    Finished(Result<JobResult<R>, Error>),
 }
 
 /// Per-job resource budget passed on `evb-engine run` requests (PR-P08).
@@ -369,7 +404,18 @@ impl RunProcess {
         scratch: &Path,
         job: &Value,
         budget: JobBudget,
-        mut events: impl FnMut(RunEvent) + Send + 'static,
+        events: impl FnMut(RunEvent) + Send + 'static,
+    ) -> Result<Self, Error> {
+        Self::spawn_typed_with_budget::<Value>(engine, inputs, scratch, job, budget, events)
+    }
+
+    fn spawn_typed_with_budget<R: DeserializeOwned + Send + 'static>(
+        engine: &Path,
+        inputs: &[&Path],
+        scratch: &Path,
+        job: &Value,
+        budget: JobBudget,
+        mut events: impl FnMut(RunEvent<R>) + Send + 'static,
     ) -> Result<Self, Error> {
         let request = build_run_request(inputs, scratch, job, budget)?;
         let mut line =
@@ -384,8 +430,8 @@ impl RunProcess {
             .name("evb-run-events".into())
             .spawn(move || {
                 let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-                let result = parse_reply(reader, &mut |completed, total| {
-                    events(RunEvent::Progress { completed, total })
+                let result = parse_reply_typed::<R>(reader, &mut |progress| {
+                    events(RunEvent::Progress(progress))
                 });
                 events(RunEvent::Finished(result));
             })?;
@@ -417,6 +463,8 @@ struct RawEvent<R> {
     kind: String,
     completed: Option<u32>,
     total: Option<u32>,
+    phase: Option<String>,
+    page: Option<u32>,
     result: Option<JobResult<R>>,
     code: Option<String>,
     message: Option<String>,
@@ -436,9 +484,10 @@ struct PageSizesReport {
 
 /// The trust boundary for engine replies (W2): one check, here. An output
 /// is a relative path inside the job's scratch (`<job>/output`).
+#[cfg(test)]
 fn parse_reply(
     reader: impl BufRead,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<JobResult, Error> {
     parse_reply_typed::<Value>(reader, progress)
 }
@@ -446,7 +495,7 @@ fn parse_reply(
 /// Streams NDJSON replies from `evb-engine run` directly into `R`.
 fn parse_reply_typed<R: DeserializeOwned>(
     reader: impl BufRead,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<JobResult<R>, Error> {
     let stream = serde_json::Deserializer::from_reader(reader).into_iter::<RawEvent<R>>();
     for item in stream {
@@ -462,7 +511,12 @@ fn parse_reply_typed<R: DeserializeOwned>(
                 let (Some(completed), Some(total)) = (event.completed, event.total) else {
                     return Err(Error::new("protocol", "malformed progress reply"));
                 };
-                progress(completed, total);
+                progress(Progress {
+                    completed,
+                    total,
+                    phase: event.phase,
+                    page: event.page,
+                });
                 continue;
             }
             "error" => {
@@ -490,7 +544,7 @@ fn parse_reply_typed<R: DeserializeOwned>(
 /// Parses and validates a `readPageSizes` NDJSON stream directly into `PageSizes`.
 #[cfg(test)]
 fn parse_page_sizes_reply(reader: impl BufRead) -> Result<PageSizes, Error> {
-    let report = parse_reply_typed::<PageSizesReport>(reader, &mut |_, _| ())?.report;
+    let report = parse_reply_typed::<PageSizesReport>(reader, &mut |_| ())?.report;
     validate_page_sizes(report.data)
 }
 
@@ -1318,7 +1372,7 @@ mod tests {
                 serde_json::to_string(name).unwrap()
             );
             assert_eq!(
-                parse_reply(reply.as_bytes(), &mut |_, _| ())
+                parse_reply(reply.as_bytes(), &mut |_| ())
                     .err()
                     .map(|e| e.code),
                 Some("protocol".into()),
@@ -1328,7 +1382,7 @@ mod tests {
         // Recorded shape: the engine writes each job's output to `<job>/output`.
         let reply = br#"{"type":"result","result":{"output":"9f2c/output","kind":"image-export","report":{}}}"#;
         assert_eq!(
-            parse_reply(&reply[..], &mut |_, _| ())
+            parse_reply(&reply[..], &mut |_| ())
                 .unwrap()
                 .output
                 .as_deref(),
@@ -1496,7 +1550,7 @@ mod tests {
     #[test]
     fn reports_an_engine_error() {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
-        let error = parse_reply(&reply[..], &mut |_, _| ()).err().unwrap();
+        let error = parse_reply(&reply[..], &mut |_| ()).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
     }
 
@@ -1523,19 +1577,5 @@ mod tests {
         .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
-    }
-
-    #[test]
-    fn pdf_catalog_metadata_matches_from_catalog_without_refetch() {
-        let raw = json!({
-            "openingPageIndex": 4,
-            "pageLabels": [{"startPage": 1, "style": "D", "prefix": "A-", "start": 1}],
-            "bookmarks": [{"title": "Intro", "pageNumber": 1, "children": []}]
-        });
-        let catalog: PdfCatalog = serde_json::from_value(raw.clone()).unwrap();
-        assert_eq!(
-            catalog.metadata(10),
-            crate::history::metadata::Metadata::from_catalog(&raw, 10)
-        );
     }
 }

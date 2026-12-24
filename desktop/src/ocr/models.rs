@@ -50,14 +50,21 @@ pub enum State {
     Installed,
     Downloading,
     Missing,
+    Unreadable,
 }
 
 /// `combineOcrModelStates`: installed once every file is, else the first state that is not.
 pub fn combine(states: impl IntoIterator<Item = State>) -> State {
-    states
-        .into_iter()
-        .find(|state| *state != State::Installed)
-        .unwrap_or(State::Installed)
+    let mut first = State::Installed;
+    for state in states {
+        if state == State::Unreadable {
+            return state;
+        }
+        if first == State::Installed {
+            first = state;
+        }
+    }
+    first
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -254,7 +261,8 @@ impl Models {
         }
         match self.shared.verify(code, &Cancel::default()) {
             Ok(true) => State::Installed,
-            _ => State::Missing,
+            Ok(false) => State::Missing,
+            Err(_) => State::Unreadable,
         }
     }
 
@@ -384,15 +392,14 @@ fn identity(path: &Path) -> Option<Identity> {
 }
 
 /// `validateTraineddataFile`: a Tesseract component table whose offsets lie inside the file.
-pub fn valid_traineddata(path: &Path) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
-        return false;
-    };
+fn valid_traineddata(path: &Path) -> io::Result<bool> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
     if len < MIN_TRAINEDDATA_BYTES {
-        return false;
+        return Ok(false);
     }
     let mut header = vec![0; 4 + 128 * 8];
     let mut read = 0;
@@ -400,19 +407,19 @@ pub fn valid_traineddata(path: &Path) -> bool {
         match file.read(&mut header[read..]) {
             Ok(0) => break,
             Ok(n) => read += n,
-            Err(_) => return false,
+            Err(error) => return Err(error),
         }
     }
     if read < 12 {
-        return false;
+        return Ok(false);
     }
     let count = u32::from_le_bytes(header[..4].try_into().expect("four bytes")) as usize;
     if count == 0 || count > 128 {
-        return false;
+        return Ok(false);
     }
     let table = 4 + count * 8;
     if len <= table as u64 || read < table {
-        return false;
+        return Ok(false);
     }
     let mut readable = 0;
     for index in 0..count {
@@ -422,11 +429,11 @@ pub fn valid_traineddata(path: &Path) -> bool {
             continue;
         }
         if offset < table as i64 || offset as u64 >= len {
-            return false;
+            return Ok(false);
         }
         readable += 1;
     }
-    readable > 0
+    Ok(readable > 0)
 }
 
 /// A file's SHA-256 in hex; `None` when it cannot be read or `cancel` stops it.
@@ -490,20 +497,39 @@ impl Shared {
     }
 
     /// `verifyInstalledLanguageModel`: a readable component table and the pinned digest, unchanged while hashed.
-    fn verify(&self, code: &str, cancel: &Cancel) -> Result<bool, ModelError> {
+    fn verify(&self, code: &'static str, cancel: &Cancel) -> Result<bool, ModelError> {
         let path = self.path(code);
         let Some(pin) = (self.pin)(code) else {
             return Ok(false);
         };
-        if !valid_traineddata(&path) {
-            self.lock().verified.remove(&path);
-            return Ok(false);
+        let unavailable = || ModelError::new(code, "DOWNLOAD_FAILED", false);
+        match valid_traineddata(&path) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.lock().verified.remove(&path);
+                return Ok(false);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.lock().verified.remove(&path);
+                return Ok(false);
+            }
+            Err(_) => {
+                self.lock().verified.remove(&path);
+                return Err(unavailable());
+            }
         }
         let before = identity(&path);
         if before.is_some() && self.lock().verified.get(&path) == before.as_ref() {
             return Ok(true);
         }
-        let digest = hash(&path, &|| cancel.is_cancelled());
+        let digest = match hash_file(&path, &|| cancel.is_cancelled()) {
+            Ok(digest) => digest,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => {
+                self.lock().verified.remove(&path);
+                return Err(unavailable());
+            }
+        };
         let after = identity(&path);
         match (digest, before, after) {
             (Some(digest), Some(before), Some(after))
@@ -538,7 +564,8 @@ impl Shared {
         };
         let aborted = || abort.load(Ordering::SeqCst);
         let cancel = Cancel::default();
-        if self.verify(code, &cancel)? {
+        // A locally unreadable cache may be replaceable even when it cannot be read.
+        if matches!(self.verify(code, &cancel), Ok(true)) {
             return Ok(());
         }
         self.acquire(code, abort)?;
@@ -575,7 +602,7 @@ impl Shared {
         task: &Mutex<Task>,
     ) -> Result<(), ModelError> {
         // A model another caller installed while this one waited for a slot.
-        if self.verify(code, &Cancel::default())? {
+        if matches!(self.verify(code, &Cancel::default()), Ok(true)) {
             return Ok(());
         }
         self.precheck(code, pin, abort)?;
@@ -713,11 +740,11 @@ impl Shared {
                 drop(inner);
                 let _publish = PublishGuard { shared: self, code };
 
-                if !valid_traineddata(&temp) {
+                if !matches!(valid_traineddata(&temp), Ok(true)) {
                     return Err(ModelError::new(code, "DOWNLOAD_FAILED", true));
                 }
                 // A model is a cache, not a document: no durability barrier.
-                replace::atomic_replace(&temp, &target, replace::Target::Any, &mut || Ok(()))
+                replace::atomic_replace(&temp, &target, replace::Target::Cache, &mut || Ok(()))
                     .map_err(|error| {
                         crate::app_log::error(&format!(
                             "OCR model {code} install replace failed: {error}"
@@ -822,17 +849,20 @@ impl Shared {
             ));
             ModelError::new(code, "DOWNLOAD_FAILED", true)
         })?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(temp)
-            .map_err(|error| {
-                crate::app_log::error(&format!(
-                    "OCR model {code} temp file {} create failed: {error}",
-                    temp.display()
-                ));
-                ModelError::new(code, "DOWNLOAD_FAILED", true)
-            })?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(temp).map_err(|error| {
+            crate::app_log::error(&format!(
+                "OCR model {code} temp file {} create failed: {error}",
+                temp.display()
+            ));
+            ModelError::new(code, "DOWNLOAD_FAILED", true)
+        })?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
         waited = Instant::now();

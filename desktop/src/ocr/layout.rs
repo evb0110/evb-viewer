@@ -153,17 +153,18 @@ fn is_letter(c: char) -> bool {
     c.general_category_group() == GeneralCategoryGroup::Letter
 }
 
-/// `RTL_STRONG_CHARACTER_RE`.
+/// A letter whose Unicode bidi class is right-to-left.
 pub fn is_rtl_strong(c: char) -> bool {
     is_letter(c)
-        && matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
+        && matches!(
+            unicode_bidi::bidi_class(c),
+            unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+        )
 }
 
-/// `LTR_STRONG_CHARACTER_RE`, with the Georgian script's blocks.
+/// A letter whose Unicode bidi class is left-to-right.
 pub fn is_ltr_strong(c: char) -> bool {
-    is_letter(c)
-        && matches!(c, 'A'..='Z' | 'a'..='z' | '\u{00C0}'..='\u{02AF}' | '\u{0370}'..='\u{052F}'
-            | '\u{1E00}'..='\u{1EFF}' | '\u{10A0}'..='\u{10FF}' | '\u{1C90}'..='\u{1CBF}' | '\u{2D00}'..='\u{2D2F}')
+    is_letter(c) && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::L
 }
 
 /// `strongTextDirection`: the direction of the first strongly directional letter.

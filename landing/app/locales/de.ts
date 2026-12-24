@@ -2,7 +2,7 @@ export default {
     app: {
         title: 'EVB Viewer',
         description:
-            'Offline-Werkzeuge zum Bereinigen roher Scans und von DjVu-Dateien, für OCR, Annotationen und PDF-Export auf macOS, Windows und Linux. Kostenlos und unter der MIT-Lizenz.',
+            'Offline-Werkzeuge zum Bereinigen roher Scans und von DjVu-Dateien, für OCR, Annotationen und PDF-Export im Browser und auf macOS, Windows, Linux und Android. Kostenlos und unter der MIT-Lizenz.',
         seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
@@ -86,11 +86,9 @@ export default {
     home: {
         seo: {
             title: 'EVB Viewer Web-App und Desktop-Downloads',
-            androidDescription:
+            description:
                 'EVB Viewer im Web nutzen oder für Android, macOS, Windows oder Linux herunterladen. Scans öffnen, Text erkennen und durchsuchbare PDFs speichern.',
             ogTitle: 'EVB Viewer für Dokumentarbeit im Web und auf dem Desktop',
-            ogDescription:
-                'Verwandle rohe Scans und DjVu-Dateien mit Offline-Bereinigung, OCR, Annotationen und Export auf macOS, Windows und Linux in durchsuchbare, annotierbare PDFs. Kostenlos und unter der MIT-Lizenz.',
         },
         hero: {
             lede: 'EVB Viewer bereinigt rohe Scans und DjVu-Dateien, erkennt ihren Text und speichert durchsuchbare, annotierbare PDFs. Es läuft offline unter macOS, Windows und Linux, ist kostenlos und MIT-lizenziert.',

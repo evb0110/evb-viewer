@@ -769,25 +769,30 @@ impl Viewer {
             }
         });
         if let Some(field) = field {
-            let draft = self.review_draft(&page, cx);
-            if let Some(paragraph) = draft.paragraphs.get(index) {
-                let next_dir = match review::direction_of(paragraph) {
-                    Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
-                    Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
-                };
-                field.update(cx, |f, cx| {
-                    if f.direction != next_dir {
-                        f.direction = next_dir;
-                        let w = f.width;
-                        f.set_composer_width(w + 1.0);
-                        f.set_composer_width(w);
-                        cx.notify();
-                    }
-                });
-            }
+            self.sync_review_field_direction(&page, index, &field, cx);
         }
-        self.sync_direction_select(cx);
-        cx.notify();
+    }
+
+    fn sync_review_field_direction(
+        &self,
+        page: &Page,
+        index: usize,
+        field: &Entity<Field>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(direction) = self
+            .shared()
+            .and_then(|shared| shared.read(cx).review.applicable(page))
+            .and_then(|draft| draft.paragraphs.get(index))
+            .map(review::direction_of)
+        else {
+            return;
+        };
+        let direction = match direction {
+            Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
+            Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
+        };
+        field.update(cx, |field, cx| field.set_paragraph_direction(direction, cx));
     }
 
     pub(super) fn clear_review_selection(
@@ -906,6 +911,7 @@ impl Viewer {
                                 draft.edit(index, text, paragraph.direction);
                             }
                         });
+                        viewer.sync_review_field_direction(&page, index, &field, cx);
                     }));
                 field
             })
@@ -945,28 +951,21 @@ impl Viewer {
         cx.notify();
     }
 
-    fn review_doc_busy(&self, cx: &App) -> bool {
-        self.shared().is_some_and(|s| {
-            let d = s.read(cx);
-            d.saving || d.paging || d.correcting || d.ocr.active()
-        })
+    /// Locked by an Apply, a Save or other job, or a view still reopening.
+    pub(super) fn review_held(&self, cx: &App) -> bool {
+        self.review.open
+            && (self.review.applying || self.review_view_stale(cx) || self.tab_busy_active(cx))
     }
 
     fn review_locked(&self, cx: &App) -> bool {
-        self.review.applying
-            || self.review.content.is_waiting()
-            || self.review_view_stale(cx)
-            || self.review_doc_busy(cx)
+        self.review.content.is_waiting() || self.review_held(cx)
     }
 
-    /// Visual lock for controls: keeps controls at full opacity during the first
-    /// 300 ms of a page read so quick turns never flash dimmed (presses still
-    /// act on `content.current()` and ignore stale content).
+    /// Controls look locked only after 300 ms, so a quick page turn or Save never flashes them;
+    /// `review_activate` refuses a press at once.
     fn review_controls_dimmed(&self, cx: &App) -> bool {
-        self.review.applying
-            || self.review.content.controls_dimmed()
-            || self.review_view_stale(cx)
-            || self.review_doc_busy(cx)
+        self.review.content.controls_dimmed()
+            || (self.review_held(cx) && self.review_loading.is_shown())
     }
 
     fn review_tools(&self, cx: &App) -> Vec<(Tool, bool)> {
@@ -1077,6 +1076,9 @@ impl Viewer {
     }
 
     fn review_activate(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.review_tools(cx).contains(&(tool, true)) {
+            return;
+        }
         self.input("review", serde_json::json!({"tool": format!("{tool:?}")}));
         match tool {
             Tool::Previous if self.page > 1 => {
@@ -1111,9 +1113,6 @@ impl Viewer {
         let active = self.review.active;
         match tool {
             Tool::Direction => {
-                if self.review.applying {
-                    return;
-                }
                 if active.is_some() {
                     let select = self.ensure_direction_select(cx);
                     self.sync_direction_select(cx);
@@ -1121,9 +1120,6 @@ impl Viewer {
                 }
             }
             Tool::Reset | Tool::Undo | Tool::Redo => {
-                if self.review.applying {
-                    return;
-                }
                 // A click can leave focus in a paragraph whose field we are
                 // about to replace. Keep keyboard commands on the tool row.
                 if self.review_typing(window, cx)
@@ -1647,7 +1643,7 @@ impl Viewer {
         // Rule 2: controls stay in place on every page (dimmed when unavailable
         // or after 300 ms while waiting for a replacement read, never removed).
         let tools_row = {
-            let editable = has_paragraphs && !self.review.applying && !dimmed;
+            let editable = has_paragraphs && !dimmed;
             let can_undo = editable && draft.as_ref().is_some_and(|(_, d)| !d.undo.is_empty());
             let can_redo = editable && draft.as_ref().is_some_and(|(_, d)| !d.redo.is_empty());
             let can_reset = editable
@@ -3151,6 +3147,65 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn replacing_review_text_reflows_auto_but_respects_explicit_direction(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+        let (_dir, view, cx) = tab::tests::editable_tab("review-direction-edit", cx);
+        let page = seeded_paragraphs_page(&["ABC"]);
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.run_until_parked();
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+
+        for (choice, text, expected_right) in [
+            (Choice::Auto, "שלום", true),
+            (Choice::Auto, "Abc", false),
+            (Choice::Ltr, "שלום", false),
+            (Choice::Rtl, "Abc", true),
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.review.active = Some(0);
+                    viewer.apply_review_direction(choice, cx);
+                });
+                field.update(cx, |field, cx| {
+                    field.select_everything(window, cx);
+                    field.replace_text_in_range(None, text, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    let width = field.width;
+                    let bounds =
+                        Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(width), px(80.)));
+                    let rects = field.selection_bounds_for_range(
+                        0..text.encode_utf16().count(),
+                        bounds,
+                        window,
+                        cx,
+                    );
+                    assert!(!rects.is_empty());
+                    let left = rects
+                        .iter()
+                        .map(|r| f32::from(r.left()))
+                        .fold(width, f32::min);
+                    assert_eq!(
+                        left > width / 2.,
+                        expected_right,
+                        "selected glyphs: {choice:?}, left={left}, width={width}"
+                    );
+                });
+                let draft = view.read(cx).review_draft(&page, cx);
+                assert_eq!(draft.paragraphs[0].direction, choice);
+                assert_eq!(draft.paragraphs[0].text, text);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn selecting_text_in_an_older_review_field_keeps_the_shared_edit(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -4052,6 +4107,40 @@ pub(super) mod tests {
             );
         }
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_save_refuses_review_tools_at_once_but_dims_them_only_when_it_lasts(
+        cx: &mut TestAppContext,
+    ) {
+        let (dir, view, cx) = tab::tests::editable_tab("review-save-dim", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.set_pane(gpui::size(px(1200.0), px(800.0)));
+                ready_review_page(viewer, seeded_paragraphs_page(&["Text"]), window, cx);
+                assert!(!viewer.review_controls_dimmed(cx));
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |shared, _| shared.saving = true);
+                viewer.sync_loading_delays(cx);
+
+                assert!(viewer.review_tools(cx).contains(&(Tool::ExportDocx, false)));
+                assert!(!viewer.review_controls_dimmed(cx), "a short Save flashed");
+                viewer.review_activate(Tool::ExportDocx, window, cx);
+                assert!(viewer.dialog_kind().is_none(), "Export opened in a Save");
+
+                viewer
+                    .review_loading
+                    .force_elapsed_for_test(ui::motion::LOADING_REVEAL_DELAY);
+                assert!(viewer.review_controls_dimmed(cx));
+                let shared = viewer.shared().unwrap().clone();
+                shared.update(cx, |shared, _| shared.saving = false);
+                viewer.sync_loading_delays(cx);
+                assert!(!viewer.review_controls_dimmed(cx));
+                viewer.review_activate(Tool::ExportDocx, window, cx);
+                assert!(viewer.dialog_kind().is_some());
+            });
+        });
         let _ = fs::remove_dir_all(dir);
     }
 }

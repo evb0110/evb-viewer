@@ -186,6 +186,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_change_prepared_before_a_save_does_not_fail_it(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("save-older-copy", cx);
+        edit(&view, cx, |edits| {
+            edits.set_fake_publish_for_test();
+            edits
+                .ink(0, &[vec![[0.1, 0.1], [0.4, 0.2]]], "#ff0000", 3., 1.)
+                .unwrap();
+        });
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            let mut older = view.read(cx).edit_snapshot().unwrap().1;
+            shared.update(cx, |shared, cx| {
+                let ticket = shared
+                    .begin_save(
+                        crate::workspace::document::FailedSave::Save,
+                        "rev-1",
+                        vec![PAGE; 4].into(),
+                        cx,
+                    )
+                    .unwrap()
+                    .unwrap();
+                older
+                    .ink(0, &[vec![[0.5, 0.5], [0.6, 0.7]]], "#0000ff", 3., 1.)
+                    .unwrap();
+                shared.set_edits("other-view", older, cx);
+                shared.finish_save(ticket.run(), cx).unwrap();
+                assert!(!shared.save_failed());
+                assert!(shared.dirty(), "the later line still waits for a Save");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn a_save_changes_picture_and_overlay_on_one_frame(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("settling-save", cx);
         let (_reader, gate) = save_two(&view, cx);

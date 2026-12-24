@@ -148,7 +148,7 @@ fn save_mutations(
     let (mut mutations, modified_at) = parse_mutation_payload(payload)?;
     if let Some(original) = original {
         hydrate_text_box_original_appearances_from_source(
-            &mut mutations,
+            &mut mutations.text_boxes,
             SourcePdf::open(original, original.len() as u64)?,
         )?;
     }
@@ -819,7 +819,7 @@ fn text_box_appearance_has_no_source_pdf_and_returns_a_reopenable_pdf_and_fit() 
 }
 
 #[test]
-fn save_restores_original_resources_read_by_range_from_its_source() {
+fn save_restores_original_resources_read_by_range_from_its_source_and_preview_matches() {
     let mut source = Document::with_version("1.7");
     let pages = source.new_object_id();
     let page = source.new_object_id();
@@ -877,5 +877,37 @@ fn save_restores_original_resources_read_by_range_from_its_source() {
             .unwrap()
             .content
     );
+    // Preview the undone object through the retained source, not the edited working PDF.
+    let mutation: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    let preview_request = serde_json::json!({
+        "page":{"view":[0,0,200,100],"rotation":0,"userUnit":1},
+        "textBoxes":[{"textBox":mutation["mutations"]["textBoxes"][0]}]
+    });
+    let host = MemoryHost::new(vec![original]);
+    FileRequestRunner::new(host.clone())
+        .execute(FileRequest {
+            operation: FileOperation::TextBoxAppearance,
+            source_count: 1,
+            after_page: 0,
+            pages: &[],
+            payload: &serde_json::to_vec(&preview_request).unwrap(),
+        })
+        .unwrap();
+    let preview = Document::load_mem(&host.sink_bytes()).unwrap();
+    let preview_page = *preview.get_pages().get(&1).unwrap();
+    let annots = get_page_annots(&preview, preview_page).unwrap();
+    assert_eq!(annots.len(), 1);
+    let annotation = preview.resolved(&annots[0]).unwrap().as_dict().unwrap();
+    let appearance = preview
+        .resolved(annotation.get(b"AP").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let preview_normal = preview
+        .resolved(appearance.get(b"N").unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(preview_normal.content, normal.content);
     assert!(save_mutations(&current_bytes, &payload, None).is_err());
 }

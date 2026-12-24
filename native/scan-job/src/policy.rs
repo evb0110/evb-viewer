@@ -290,6 +290,7 @@ fn typescript_policy() {
                 let sheet = crate::source::Sheet {
                     view: args[4].clone(),
                     media: None,
+                    inspected: true,
                     annotated: false,
                     complete: true,
                     facing: false,

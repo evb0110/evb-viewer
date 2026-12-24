@@ -11,6 +11,8 @@
 //! A window whose only tab moved away closes (`shouldCloseSourceWindowAfterTransfer`).
 #[cfg(test)]
 mod first_frame;
+#[cfg(test)]
+mod same_place;
 pub(crate) mod teardown;
 
 use super::{
@@ -82,6 +84,8 @@ pub struct Seed {
     /// Restored with this message about the unsaved changes of the named file.
     notice: Option<(&'static str, String)>,
     from: Option<String>,
+    /// Toast countdowns and retirement state carried across a tab transfer.
+    toasts: Option<ui::ToastCarryover>,
 }
 
 impl Seed {
@@ -102,6 +106,7 @@ impl Seed {
             pane: None,
             notice: None,
             from: None,
+            toasts: None,
         }
     }
 }
@@ -141,6 +146,7 @@ pub fn seeds(
                     .and_then(|d| notices.get(d))
                     .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
                 from: None,
+                toasts: None,
             }
         })
         .collect()
@@ -311,13 +317,17 @@ pub(super) struct WindowNotice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SplitChoice {
-    Direction(Direction),
-    AnotherView,
+    /// The pane's document once more, on that side.
+    Split(Direction),
     OpenFile,
     NewWhiteboard,
     MoveTab(String),
     JoinPanes,
 }
+
+/// Where the split menu's rows open their new pane. Other sides take an arrow
+/// or a tab dragged to that edge.
+const NEW_PANE_SIDE: Direction = Direction::Right;
 
 fn split_direction_icon(direction: Direction) -> &'static str {
     match direction {
@@ -366,7 +376,6 @@ pub struct WorkspaceWindow {
     activation_order: Vec<String>,
     subscriptions: HashMap<String, Vec<Subscription>>,
     options: Options,
-    close_answers: Confirmations,
     /// Tabs one command still has to close; the first is asking about unsaved work.
     closing_tabs: VecDeque<String>,
     checkpoint_due: bool,
@@ -384,7 +393,7 @@ pub struct WorkspaceWindow {
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
-    split_bounds: HashMap<String, (Orientation, Bounds<Pixels>)>,
+    split_bounds: HashMap<String, (Orientation, Bounds<Pixels>, [Pixels; 2])>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
     /// Per-tab focus handles for arrow/Home/End keyboard navigation along the strip.
@@ -403,8 +412,6 @@ pub struct WorkspaceWindow {
     pane_split_bounds: HashMap<String, Bounds<Pixels>>,
     /// Anchored split-view menu (`PaneSplitMenu.vue`) built on C3 `ui::Menu`.
     split_menu: Entity<ui::Menu<SplitChoice>>,
-    /// Selected split direction in the split-view menu (defaults to Right).
-    split_direction: Direction,
     /// Pane that currently owns the open split-view menu.
     split_menu_pane: Option<String>,
     /// The pane edge a dragged tab would split now, previewed on that pane.
@@ -471,15 +478,30 @@ fn pane_title_row_reserve_end(
     }
 }
 
-/// The length a split shares between its two sides, and the length each side gets. The layout puts
-/// edges on device pixels, so the lengths are whole ones.
-fn split_lengths(ratio: f64, length: Pixels, window: &Window) -> (f64, Pixels, Pixels) {
-    let gap = window.pixel_snap(px(ui::Sash::GAP));
-    let available = f64::from(f32::from(length - gap)).max(0.0);
+/// The length of the page areas a split shares between its two sides, and the length each side gets.
+/// `strips` are the tab strips the sides start with, which no side pays for alone: equal shares give
+/// equal page areas. The layout puts edges on device pixels, so the lengths are whole ones.
+pub(super) fn split_lengths(
+    ratio: f64,
+    length: Pixels,
+    strips: [Pixels; 2],
+    window: &Window,
+) -> (f64, Pixels, Pixels) {
+    let free = (length - window.pixel_snap(px(ui::Sash::GAP))).max(px(0.));
+    let pages = (free - strips[0] - strips[1]).max(px(0.));
+    let available = f64::from(pages);
     let share = Node::clamp_ratio_for_size(ratio, available) as f32;
-    let first = window.pixel_snap(px(available as f32 * share));
-    let second = length - first - gap;
-    (available, first, second.max(px(0.)))
+    let first = (strips[0] + window.pixel_snap(pages * share)).min(free);
+    (available, first, free - first)
+}
+
+/// The height of the tab strip a pane below another keeps above its pages.
+fn lower_strip_height(window: &Window, cx: &App) -> Pixels {
+    if shell::fullscreen(window) {
+        return px(0.);
+    }
+    let scale = cx.global::<Settings>().active.scale();
+    window.pixel_snap(px((chrome::ROW * scale).round()))
 }
 
 fn window_options(frame: Frame, cx: &App) -> WindowOptions {
@@ -612,6 +634,8 @@ impl WorkspaceWindow {
                 // re-entrant borrow and falls back to the no-document menu set.
                 workspace.sync_menus(window, cx);
                 cx.defer(shell::menus);
+            } else if let Some(viewer) = workspace.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
             }
         });
         let restored = !model.tabs().is_empty();
@@ -640,7 +664,6 @@ impl WorkspaceWindow {
             activation_order: Vec::new(),
             subscriptions: HashMap::new(),
             options,
-            close_answers: Confirmations::default(),
             closing_tabs: VecDeque::new(),
             checkpoint_due: false,
             checkpoint_scheduled: false,
@@ -664,7 +687,6 @@ impl WorkspaceWindow {
             tab_shown: RefCell::default(),
             pane_split_bounds: HashMap::new(),
             split_menu,
-            split_direction: Direction::Right,
             split_menu_pane: None,
             split_preview: None,
             // The first frame names the window.
@@ -810,8 +832,23 @@ impl WorkspaceWindow {
     }
 
     fn sync_chrome(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.active_viewer().cloned();
-        self.chrome.bind(active, window, cx);
+        let active = self.active_viewer();
+        // A moving tab exists twice under one id until its destination answers. If only one copy
+        // shared the note, the two would contradict each other without end. The snapshot
+        // carries the note. A closed tab's note was dealt with when it closed.
+        let left = self.chrome.viewer(cx).filter(|left| Some(left) != active);
+        let left = left.and_then(|left| self.tabs.iter().find(|(_, viewer)| **viewer == left));
+        if let Some((tab, left)) = left
+            && !self.moving(tab)
+        {
+            left.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+        }
+        self.bind_chrome(window, cx);
+    }
+
+    /// Shows the active view's tools without treating the last one as left by the reader.
+    fn bind_chrome(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chrome.bind(self.active_viewer().cloned(), window, cx);
     }
 
     #[cfg(test)]
@@ -842,7 +879,10 @@ impl WorkspaceWindow {
             .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
             .collect();
         for (viewer, shown) in visibility_updates {
-            viewer.update(cx, |v, _| v.set_pane_visible(shown));
+            viewer.update(cx, |v, cx| {
+                v.set_pane_visible(shown);
+                v.commit_open_if_ready(cx);
+            });
         }
         let inputs: Vec<TabLifecycleInput<'_>> = self
             .tabs
@@ -930,6 +970,18 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // A new tab is already the active one here, so compare with the tab that asks.
+        let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
+        if !self.tabs.get(tab).is_some_and(asks) {
+            session::call_off_close(window, cx);
+        }
+        if self.model.active_tab().map(String::as_str) != Some(tab)
+            && let Some(prev) = self.active_viewer().cloned()
+        {
+            prev.update(cx, |viewer, cx| {
+                viewer.leave_toolbar_transients(window, cx);
+            });
+        }
         self.model.activate(tab);
         // Choosing the shown tab again also brings it back into view.
         if let Some(pane) = self.model.pane_of(tab) {
@@ -1096,7 +1148,7 @@ impl WorkspaceWindow {
                     (command, row)
                 })
                 .unzip();
-        let mut title = self.tabs[tab].read(cx).title(cx);
+        let mut title = self.tabs[tab].read(cx).shown_title(cx);
         if title.is_empty() {
             title = settings.active.strings.text("emptyState.start").to_owned();
         }
@@ -1392,7 +1444,7 @@ impl WorkspaceWindow {
             .model
             .active_tab()
             .and_then(|tab| self.tabs.get(tab))
-            .map(|viewer| viewer.read(cx).title(cx))
+            .map(|viewer| viewer.read(cx).shown_title(cx))
             .unwrap_or_default();
         let title = window_title(&name);
         if title != self.title {
@@ -1792,21 +1844,41 @@ impl WorkspaceWindow {
 
     fn sync_toasts(&self, cx: &mut Context<Self>) {
         let labels = toast_labels(cx);
-        let mut items = Vec::new();
+        let mut items: Vec<ui::ToastItem> = Vec::new();
+        let mut seen_ids: std::collections::HashSet<gpui::SharedString> =
+            std::collections::HashSet::new();
         let mut seen_tabs = BTreeSet::new();
         let mut seen_documents = BTreeSet::new();
+        let mut push_unique = |item: ui::ToastItem| {
+            if seen_ids.insert(item.id.clone()) {
+                items.push(item);
+            }
+        };
         for pane in &self.model.panes {
             if let Some(tab) = pane.active.as_ref()
                 && seen_tabs.insert(tab.clone())
                 && let Some(viewer) = self.tabs.get(tab)
             {
                 let view = viewer.read(cx);
-                items.extend(view.collect_toasts(tab, viewer, cx));
+                for item in view.collect_toasts(tab, viewer, cx) {
+                    push_unique(item.visible(true));
+                }
                 if view.ocr_dialog_open()
                     && let Some(doc) = view.shared()
                 {
                     seen_documents.insert(doc.entity_id());
                 }
+            }
+        }
+        // Inactive tabs keep their toasts in the host as hidden so switching tabs
+        // preserves countdowns and retired state instead of recreating expired notices.
+        for (tab, viewer) in &self.tabs {
+            if seen_tabs.contains(tab) {
+                continue;
+            }
+            let view = viewer.read(cx);
+            for item in view.collect_toasts(tab, viewer, cx) {
+                push_unique(item.visible(false));
             }
         }
         for tab in seen_tabs.iter().chain(self.tabs.keys()) {
@@ -1817,14 +1889,16 @@ impl WorkspaceWindow {
                 let workspace = cx.weak_entity();
                 let tab = tab.clone();
                 let target = viewer.downgrade();
-                items.extend(viewer.read(cx).ocr_toast(
+                if let Some(item) = viewer.read(cx).ocr_toast(
                     move |window, cx| {
                         let _ = workspace
                             .update(cx, |workspace, cx| workspace.activate_tab(&tab, window, cx));
                         let _ = target.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
                     },
                     cx,
-                ));
+                ) {
+                    push_unique(item);
+                }
             }
         }
         let updates_dialog_open = self
@@ -1832,7 +1906,7 @@ impl WorkspaceWindow {
             .values()
             .any(|viewer| viewer.read(cx).updates_dialog_open());
         if let Some(update) = Viewer::update_toast(updates_dialog_open, cx) {
-            items.push(update);
+            push_unique(update);
         }
         self.toasts.update(cx, |host, cx| {
             host.set_labels(labels, cx);
@@ -1854,7 +1928,7 @@ impl WorkspaceWindow {
             .tabs
             .get(tab)
             .and_then(|viewer| viewer.read(cx).owner())
-            .map(|owner| owner.read(cx).destination());
+            .and_then(|owner| owner.read(cx).published_path().map(Path::to_owned));
         if self.checked_kept_notices.get(tab) == current.as_ref() {
             return;
         }
@@ -2127,7 +2201,10 @@ impl WorkspaceWindow {
     ) -> bool {
         let tab = self.model.tabs().into_iter().find(|tab| {
             self.tabs[tab].read(cx).owner().is_some_and(|owner| {
-                crate::store::fsio::same_file(&owner.read(cx).destination(), path)
+                owner
+                    .read(cx)
+                    .published_path()
+                    .is_some_and(|source| crate::store::fsio::same_file(source, path))
             })
         });
         let Some(tab) = tab else {
@@ -2232,7 +2309,7 @@ impl WorkspaceWindow {
                     }
                 }
                 Scope::Window => {
-                    self.close_answers.record(changes);
+                    session::close_answers(window, cx).record(changes);
                     if self.try_close(window, cx) {
                         window.remove_window();
                     }
@@ -2243,7 +2320,9 @@ impl WorkspaceWindow {
             TabEvent::Cancelled(scope) => match scope {
                 Scope::Quit => session::cancel_quit(cx),
                 Scope::UpdateRestart => session::cancel_update_restart(cx),
-                Scope::Window => self.close_answers = Confirmations::default(),
+                Scope::Window => {
+                    session::take_close_answers(window, cx);
+                }
                 Scope::Tab => self.close_answered(tab, window, cx),
             },
             TabEvent::Ready { ok } => {
@@ -2605,11 +2684,6 @@ impl WorkspaceWindow {
         if !can_split && !can_join {
             return;
         }
-        let can_link = pane
-            .active
-            .as_deref()
-            .and_then(|tab| self.tabs.get(tab))
-            .is_some_and(|viewer| viewer.read(cx).shared().is_some());
         let strings = cx.global::<Settings>().active.strings.clone();
         let mut entries: Vec<ui::MenuEntry<SplitChoice>> = Vec::new();
         let directions = [
@@ -2621,11 +2695,10 @@ impl WorkspaceWindow {
         .into_iter()
         .map(|direction| {
             ui::MenuIconButton::new(
-                SplitChoice::Direction(direction),
+                SplitChoice::Split(direction),
                 strings.text(split_direction_label(direction)).to_owned(),
                 split_direction_icon(direction),
             )
-            .selected(direction == self.split_direction)
             .disabled(!can_split)
         })
         .collect();
@@ -2633,17 +2706,6 @@ impl WorkspaceWindow {
             label: strings.text("tabs.splitView").to_owned().into(),
             buttons: directions,
         });
-        if can_link {
-            entries.push(
-                ui::MenuItem::new(
-                    SplitChoice::AnotherView,
-                    strings.text("tabs.anotherView").to_owned(),
-                )
-                .icon("ph:copy")
-                .disabled(!can_split)
-                .into(),
-            );
-        }
         entries.push(
             ui::MenuItem::new(
                 SplitChoice::OpenFile,
@@ -2668,7 +2730,7 @@ impl WorkspaceWindow {
             .filter(|tab| pane.active.as_deref() != Some(tab.as_str()) && !self.moving(tab))
             .filter_map(|tab| {
                 let viewer = self.tabs.get(tab)?;
-                let mut title = viewer.read(cx).title(cx);
+                let mut title = viewer.read(cx).shown_title(cx);
                 if title.is_empty() {
                     title = strings.text("emptyState.start").to_owned();
                 }
@@ -2732,36 +2794,21 @@ impl WorkspaceWindow {
             return;
         }
         match choice {
-            SplitChoice::Direction(direction) => {
-                self.split_direction = direction;
-                let pane = pane_id.clone();
-                let entity = cx.entity();
-                window.defer(cx, move |window, cx| {
-                    entity.update(cx, |workspace, cx| {
-                        workspace.open_split_menu(&pane, window, cx);
-                    });
-                });
-            }
-            SplitChoice::AnotherView => {
-                self.split_pane(&pane_id, self.split_direction, true, window, cx);
+            SplitChoice::Split(direction) => {
+                // Without a document to show twice, the new pane starts empty.
+                let linked = self
+                    .model
+                    .pane(&pane_id)
+                    .and_then(|pane| pane.active.as_deref())
+                    .and_then(|tab| self.tabs.get(tab))
+                    .is_some_and(|viewer| viewer.read(cx).shared().is_some());
+                self.split_pane(&pane_id, direction, linked, window, cx);
             }
             SplitChoice::OpenFile => {
-                let direction = self.split_direction;
                 let Some(handle) = WorkspaceHandle::of(window.window_handle()) else {
                     return;
                 };
-                let prompt = cx
-                    .global::<Settings>()
-                    .active
-                    .strings
-                    .text("toolbar.openPdf")
-                    .to_owned();
-                let response = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: true,
-                    prompt: Some(prompt.into()),
-                });
+                let response = crate::shell::picker::Files::Open.pick(cx);
                 cx.spawn_in(window, async move |this, cx| {
                     let outcome = response.await;
                     let _ = this.update_in(cx, |workspace, window, cx| {
@@ -2769,7 +2816,12 @@ impl WorkspaceWindow {
                             && !paths.is_empty()
                         {
                             workspace.split_and_open_files(
-                                &pane_id, direction, paths, handle, window, cx,
+                                &pane_id,
+                                NEW_PANE_SIDE,
+                                paths,
+                                handle,
+                                window,
+                                cx,
                             );
                         }
                     });
@@ -2777,13 +2829,13 @@ impl WorkspaceWindow {
                 .detach();
             }
             SplitChoice::NewWhiteboard => {
-                self.new_whiteboard(Some((pane_id, self.split_direction)), window, cx);
+                self.new_whiteboard(Some((pane_id, NEW_PANE_SIDE)), window, cx);
             }
             SplitChoice::MoveTab(tab_id) => {
                 if !self.tabs.contains_key(&tab_id) || self.moving(&tab_id) {
                     return;
                 }
-                let Some(new_pane) = self.model.split_pane(&pane_id, self.split_direction) else {
+                let Some(new_pane) = self.model.split_pane(&pane_id, NEW_PANE_SIDE) else {
                     return;
                 };
                 if self.model.move_to(&tab_id, &new_pane, None) {
@@ -2807,19 +2859,15 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(crate) fn choose_split_another_view_for_test(
+    pub(crate) fn choose_split_for_test(
         &mut self,
+        direction: Direction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.split_menu
             .update(cx, |menu, cx| menu.close(window, cx));
-        self.run_split_choice(SplitChoice::AnotherView, window, cx);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_split_direction_for_test(&mut self, direction: Direction) {
-        self.split_direction = direction;
+        self.run_split_choice(SplitChoice::Split(direction), window, cx);
     }
 
     #[cfg(test)]
@@ -2836,12 +2884,12 @@ impl WorkspaceWindow {
 
     #[cfg(test)]
     pub(crate) fn split_available_for_test(&self, split_id: &str) -> Option<f32> {
-        let (orientation, bounds) = self.split_bounds.get(split_id)?;
+        let (orientation, bounds, strips) = self.split_bounds.get(split_id)?;
         let len = match orientation {
             Orientation::Horizontal => f32::from(bounds.size.width),
             Orientation::Vertical => f32::from(bounds.size.height),
         };
-        Some((len - ui::Sash::GAP).max(0.0))
+        Some((len - ui::Sash::GAP - f32::from(strips[0] + strips[1])).max(0.0))
     }
 
     #[cfg(test)]
@@ -2850,27 +2898,25 @@ impl WorkspaceWindow {
     }
 
     #[cfg(test)]
-    pub(super) fn split_divider_center_for_test(&self, split_id: &str) -> Option<Point<Pixels>> {
-        let (orientation, bounds) = self.split_bounds.get(split_id)?;
+    pub(super) fn split_divider_center_for_test(
+        &self,
+        split_id: &str,
+        window: &Window,
+    ) -> Option<Point<Pixels>> {
+        let (orientation, bounds, strips) = self.split_bounds.get(split_id)?;
         let ratio = self.model.layout.ratio(split_id)?;
         let horizontal = matches!(orientation, Orientation::Horizontal);
         let axis = if horizontal {
-            f64::from(bounds.size.width)
+            bounds.size.width
         } else {
-            f64::from(bounds.size.height)
+            bounds.size.height
         };
-        let available = (axis - f64::from(ui::Sash::GAP)).max(0.0);
-        let share = Node::clamp_ratio_for_size(ratio, available) as f32;
+        let (_, first, _) = split_lengths(ratio, axis, *strips, window);
+        let half_sash = window.pixel_snap(px(ui::Sash::GAP)) * 0.5;
         let center = if horizontal {
-            point(
-                bounds.origin.x + px(available as f32 * share) + px(ui::Sash::GAP * 0.5),
-                bounds.origin.y + bounds.size.height * 0.5,
-            )
+            point(bounds.origin.x + first + half_sash, bounds.center().y)
         } else {
-            point(
-                bounds.origin.x + bounds.size.width * 0.5,
-                bounds.origin.y + px(available as f32 * share) + px(ui::Sash::GAP * 0.5),
-            )
+            point(bounds.center().x, bounds.origin.y + first + half_sash)
         };
         Some(center)
     }
@@ -2936,9 +2982,7 @@ impl WorkspaceWindow {
             self.split_menu_pane = None;
         }
         if let Some(viewer) = self.active_viewer().cloned() {
-            viewer.update(cx, |viewer, cx| {
-                viewer.cancel_toolbar_transients(window, cx)
-            });
+            viewer.update(cx, |viewer, cx| viewer.leave_toolbar_transients(window, cx));
         }
         self.maximized_pane = None;
         if self.tabs.contains_key(&selected) {
@@ -3218,6 +3262,22 @@ impl WorkspaceWindow {
         }
     }
 
+    /// `here`: the reader works in this very window, not in another one.
+    pub(super) fn call_off_close(
+        &mut self,
+        here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for viewer in self.tabs.values() {
+            viewer.update(cx, |viewer, cx| match viewer.deciding_close() {
+                Some(Scope::Quit | Scope::UpdateRestart) => viewer.call_off_close(window, cx),
+                Some(Scope::Window) if here => viewer.call_off_close(window, cx),
+                Some(Scope::Window | Scope::Tab) | None => {}
+            });
+        }
+    }
+
     pub(super) fn dismiss_update_restart_prompt(
         &mut self,
         window: &mut Window,
@@ -3310,17 +3370,23 @@ impl WorkspaceWindow {
         if session::is_quitting(cx) {
             return false;
         }
-        let answers = std::mem::take(&mut self.close_answers);
+        let answers = session::take_close_answers(window, cx);
         match self.prepare_close(Scope::Window, &answers, window, cx) {
             Decision::Ready => {
                 self.finish_close(cx);
                 true
             }
-            Decision::Prompted => {
-                self.close_answers = answers;
+            Decision::Prompted | Decision::Blocked => {
+                // Closing again while a question is open changes nothing: its answer still counts.
+                let asking = self
+                    .tabs
+                    .values()
+                    .any(|viewer| viewer.read(cx).deciding_close() == Some(Scope::Window));
+                if asking {
+                    *session::close_answers(window, cx) = answers;
+                }
                 false
             }
-            Decision::Blocked => false,
         }
     }
 
@@ -3353,7 +3419,9 @@ impl WorkspaceWindow {
             if decision != Decision::Ready {
                 if decision == Decision::Prompted {
                     self.model.activate(&tab);
-                    self.sync_chrome(window, cx);
+                    // Closing asks about each note itself. A note the reader just chose to discard
+                    // must not reach another view because the next question is shown.
+                    self.bind_chrome(window, cx);
                     self.reconcile_tab_lifecycle(cx);
                     cx.notify();
                 }
@@ -3384,7 +3452,10 @@ impl WorkspaceWindow {
         let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };
-        let Some(snapshot) = viewer.read(cx).snapshot(cx) else {
+        // The document carries the picture to the other window.
+        let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
+        let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
+        let Some(snapshot) = snapshot else {
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return;
         };
@@ -3394,6 +3465,7 @@ impl WorkspaceWindow {
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
             return;
         }
+        session::call_off_close(window, cx);
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);
@@ -3407,11 +3479,27 @@ impl WorkspaceWindow {
             json!({"event": "transfer-requested", "tab": tab, "from": self.id}),
             cx,
         );
+        let mut toast_ids: std::collections::HashSet<gpui::SharedString> = viewer
+            .read(cx)
+            .collect_toasts(tab, &viewer, cx)
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        if let Some(doc) = viewer.read(cx).shared() {
+            toast_ids.insert(format!("ocr-{}", doc.entity_id()).into());
+            toast_ids.insert(format!("scan-summary-{}", doc.entity_id()).into());
+            toast_ids.insert(format!("viewer-recovery-{}", doc.entity_id()).into());
+        }
+        let carryover = self
+            .toasts
+            .read(cx)
+            .snapshot_group_state("viewer", &toast_ids);
         let seed = Seed {
             tab: snapshot,
             pane: None,
             notice: None,
             from: Some(self.id.clone()),
+            toasts: Some(carryover),
         };
         let tab = tab.to_owned();
         cx.spawn(async move |_, cx| {
@@ -3473,6 +3561,11 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let from = seed.from.take().unwrap_or_default();
+        if let Some(carryover) = seed.toasts.take() {
+            self.toasts.update(cx, |host, _| {
+                host.import_group_state("viewer", carryover);
+            });
+        }
         // A new window starts with a blank tab; the arriving one replaces it.
         let alone = if self.tabs.len() == 1 {
             self.model.tabs()
@@ -3826,7 +3919,8 @@ impl WorkspaceWindow {
                 ..
             } => {
                 let theme = Theme::new(cx.global::<Settings>().active.dark);
-                let (_, first_width, second_width) = split_lengths(*ratio, width, window);
+                let (_, first_width, second_width) =
+                    split_lengths(*ratio, width, [px(0.); 2], window);
                 div()
                     .flex()
                     .flex_row()
@@ -3839,7 +3933,12 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .child(self.top_strips_element(first, first_width, window, cx)),
                     )
-                    .child(div().flex_none().w(px(ui::Sash::GAP)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(window.pixel_snap(px(ui::Sash::GAP)))
+                            .bg(theme.border),
+                    )
                     .child(div().flex_1().min_w_0().child(self.top_strips_element(
                         second,
                         second_width,
@@ -3930,7 +4029,7 @@ impl WorkspaceWindow {
             let divider = !shown && !previous_shown;
             previous_shown = shown;
             let reader = viewer.read(cx);
-            let mut title = reader.title(cx);
+            let mut title = reader.shown_title(cx);
             if title.is_empty() {
                 title = strings.text("emptyState.start").to_owned();
             }
@@ -4251,7 +4350,7 @@ impl WorkspaceWindow {
                                 )
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
-                                .hover_bg(theme.subtle_hover)
+                                .hover_bg(theme.row_action_hover)
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
@@ -4454,6 +4553,7 @@ impl WorkspaceWindow {
         &self,
         pane: &Pane,
         mut size: gpui::Size<Pixels>,
+        strip: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4477,17 +4577,12 @@ impl WorkspaceWindow {
         let settings = cx.global::<Settings>();
         let theme = Theme::new(settings.active.dark);
         let strings = settings.active.strings.clone();
-        let settings_scale = settings.active.scale();
-        let (top, _, _) = self.shown_layout(window).edges(&pane.id);
         // Top-edge panes render their tab strips above the shared toolbar (Row 0);
         // lower panes in vertical splits keep their own strip above their content.
-        let lower_strip = (!top && !shell::fullscreen(window))
-            .then(|| self.pane_strip(pane, size.width, window, cx));
+        let lower_strip = (strip > px(0.)).then(|| self.pane_strip(pane, size.width, window, cx));
         let pane_id = pane.id.clone();
         let capture_pane_id = pane.id.clone();
-        if lower_strip.is_some() {
-            size.height -= window.pixel_snap(px((chrome::ROW * settings_scale).round()));
-        }
+        size.height -= strip;
         let content = pane.active.as_ref().and_then(|tab| {
             if !self.moving(tab) {
                 return self.tabs.get(tab).map(|viewer| {
@@ -4753,16 +4848,18 @@ impl WorkspaceWindow {
     }
 
     /// `size` is what `node` fills: every split and view is laid out for the frame it is in.
+    /// `strip` is the height of the tab strip above its top panes, zero in the title row's.
     fn node_element(
         &self,
         node: &Node,
         size: gpui::Size<Pixels>,
+        strip: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
             Node::Leaf { pane_id } => match self.model.pane(pane_id) {
-                Some(pane) => self.pane_element(&pane.clone(), size, window, cx),
+                Some(pane) => self.pane_element(&pane.clone(), size, strip, window, cx),
                 None => div().into_any_element(),
             },
             Node::Split {
@@ -4774,8 +4871,14 @@ impl WorkspaceWindow {
             } => {
                 let horizontal = *orientation == Orientation::Horizontal;
                 let axis = if horizontal { size.width } else { size.height };
+                let strips = if horizontal {
+                    [px(0.); 2]
+                } else {
+                    [strip, lower_strip_height(window, cx)]
+                };
+                let second_strip = if horizontal { strip } else { strips[1] };
                 let (available_size, first_length, second_length) =
-                    split_lengths(*ratio, axis, window);
+                    split_lengths(*ratio, axis, strips, window);
                 let (mut first_size, mut second_size) = (size, size);
                 if horizontal {
                     first_size.width = first_length;
@@ -4792,7 +4895,7 @@ impl WorkspaceWindow {
                         entity.update(cx, |workspace, _| {
                             workspace
                                 .split_bounds
-                                .insert(split.clone(), (orientation, bounds));
+                                .insert(split.clone(), (orientation, bounds, strips));
                         })
                     },
                     |_, _, _, _| {},
@@ -4805,10 +4908,11 @@ impl WorkspaceWindow {
                     .when(!horizontal, |d| d.h(first_length).w_full())
                     .min_w_0()
                     .min_h_0()
-                    .child(self.node_element(first, first_size, window, cx));
+                    .child(self.node_element(first, first_size, strip, window, cx));
                 let second = div().flex_1().min_w_0().min_h_0().child(self.node_element(
                     second,
                     second_size,
+                    second_strip,
                     window,
                     cx,
                 ));
@@ -4818,9 +4922,10 @@ impl WorkspaceWindow {
                     gpui::Axis::Vertical
                 };
                 let (min_ratio, max_ratio) = Node::split_ratio_bounds(available_size);
-                let min_px = (min_ratio * available_size) as f32;
-                let max_px = (max_ratio * available_size) as f32;
-                let default_px = (0.5 * available_size) as f32;
+                let strip_px = f32::from(strips[0]);
+                let min_px = strip_px + (min_ratio * available_size) as f32;
+                let max_px = strip_px + (max_ratio * available_size) as f32;
+                let default_px = strip_px + (0.5 * available_size) as f32;
                 let split_id = id.clone();
                 let workspace = cx.entity();
                 let divider = ui::Sash::new(
@@ -4853,7 +4958,7 @@ impl WorkspaceWindow {
                                 0.5
                             } else {
                                 Node::clamp_ratio_for_size(
-                                    f64::from(next_px) / available_size,
+                                    f64::from(next_px - strip_px) / available_size,
                                     available_size,
                                 )
                             };
@@ -4873,7 +4978,16 @@ impl WorkspaceWindow {
                     .size_full()
                     .child(bounds)
                     .child(first)
-                    .child(ui::Sash::placeholder(sash_axis))
+                    .child({
+                        // The same whole device pixels `split_lengths` leaves free.
+                        let gap = window.pixel_snap(px(ui::Sash::GAP));
+                        let placeholder = ui::Sash::placeholder(sash_axis);
+                        if horizontal {
+                            placeholder.w(gap)
+                        } else {
+                            placeholder.h(gap)
+                        }
+                    })
                     .child(second)
                     .child(divider)
                     .into_any_element()
@@ -4886,6 +5000,10 @@ impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
+        // Before the chrome is built, so it names a document on the frame it appears.
+        for viewer in self.tabs.values() {
+            viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
+        }
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
         self.tab_focuses.retain(|id, _| self.tabs.contains_key(id));
@@ -4985,7 +5103,7 @@ impl Render for WorkspaceWindow {
         });
         let shown_pane = |cx: &App| self.active_viewer().map(|viewer| viewer.read(cx).pane());
         let old_pane = shown_pane(cx);
-        let panes = self.node_element(&layout, body, window, cx);
+        let panes = self.node_element(&layout, body, px(0.), window, cx);
         // The bars show the zoom, which follows the size of the active pane.
         let cache_chrome = !window.is_a11y_active() && shown_pane(cx) == old_pane;
         let shared_toolbar = (!zen).then(|| {

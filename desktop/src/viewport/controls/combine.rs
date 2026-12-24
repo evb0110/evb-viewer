@@ -23,8 +23,8 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Role, ScrollHandle,
-    SharedString, Window, div, prelude::*, px, relative, svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, ScrollHandle, SharedString, Window, div,
+    prelude::*, px, relative, svg,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
@@ -348,16 +348,28 @@ impl Viewer {
         } else {
             ToastItem::new(id, ToastTone::Warning, title).description(notice.message.clone())
         };
-        item = item.on_dismiss(move |_, cx| {
-            let _ = weak.update(cx, |viewer, cx| {
-                if let Some(page) = viewer.controls.combine_page.as_mut()
-                    && page.notice.as_ref().is_some_and(|n| n.seq == seq)
-                {
-                    page.notice = None;
-                    cx.notify();
-                }
+        let expire_weak = viewer.downgrade();
+        item = item
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |viewer, cx| {
+                    if let Some(page) = viewer.controls.combine_page.as_mut()
+                        && page.notice.as_ref().is_some_and(|n| n.seq == seq)
+                    {
+                        page.notice = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_expire(move |cx| {
+                let _ = expire_weak.update(cx, |viewer, cx| {
+                    if let Some(page) = viewer.controls.combine_page.as_mut()
+                        && page.notice.as_ref().is_some_and(|n| n.seq == seq)
+                    {
+                        page.notice = None;
+                        cx.notify();
+                    }
+                });
             });
-        });
         Some(item)
     }
 
@@ -429,12 +441,7 @@ impl Viewer {
         if self.combine_busy() {
             return;
         }
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(text(cx, "combinePdf.chooseFiles").into()),
-        });
+        let response = crate::shell::picker::Files::Combine.pick(cx);
         self.controls.set_picker(true);
         cx.spawn(async move |this, cx| {
             let outcome = response.await;
@@ -1125,7 +1132,7 @@ impl Viewer {
                         if enabled {
                             b = b
                                 .keyboard_control(theme)
-                                .hover(move |s| s.bg(theme.hover))
+                                .hover(move |s| s.bg(theme.row_action_hover))
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 });

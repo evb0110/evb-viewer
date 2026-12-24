@@ -497,6 +497,7 @@ impl AssistantSettingsState {
         for setting in Setting::ALL {
             self.commit(setting, cx);
         }
+        self.commit_accent(window, cx);
         self.commit_environment(window, cx);
     }
 

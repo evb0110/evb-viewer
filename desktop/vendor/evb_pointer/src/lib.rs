@@ -1,7 +1,10 @@
 //! The active GPUI pointer event. Native backends call `dispatch` around
 //! their synchronous input callback. GPUI's ordinary mouse events and
-//! keyboard modifiers keep their original meaning.
+//! keyboard modifiers keep their original meaning. `picker` carries the file
+//! types of an Open dialog the same way.
 use std::cell::RefCell;
+
+pub mod picker;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Source {

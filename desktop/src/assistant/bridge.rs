@@ -78,10 +78,10 @@ impl Bridge {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if cancel.is_cancelled() {
-                        return Err("MCP HTTP request was aborted.".into());
+                        return Err("Connection closed. Result unknown. Check the document before retrying.".into());
                     }
                     if Instant::now() > deadline {
-                        return Err("EVB Viewer did not answer in time.".into());
+                        return Err("EVB Viewer did not answer in time. Result unknown. Check the document before retrying.".into());
                     }
                 }
             }
@@ -329,7 +329,11 @@ fn run(
                     None,
                 )));
             }
-            viewer.update(cx, |v, cx| v.agent_save(cx));
+            handle
+                .update(cx, |_, window, cx| {
+                    viewer.update(cx, |v, cx| v.agent_save(window, cx))
+                })
+                .map_err(|_| "The window has closed.".to_owned())?;
             Ok((
                 Outcome {
                     result: json!({"ok": true, "saved": true, "tabId": id}),
@@ -344,7 +348,7 @@ fn run(
 
 impl Bridge {
     /// Polls an action that runs on, on the UI thread, until it answers, the request goes away
-    /// (its job is stopped) or its time runs out.
+    /// or the wait times out. Only an explicit stop command cancels the document work.
     fn wait(
         &self,
         window: u64,
@@ -353,22 +357,17 @@ impl Bridge {
         wait: Wait,
         cancel: &Cancel,
     ) -> Result<Outcome, String> {
-        let Wait {
-            mut poll,
-            abort,
-            timeout,
-        } = wait;
+        let Wait { mut poll, timeout } = wait;
         let deadline = Instant::now() + timeout;
         loop {
             if cancel.is_cancelled() {
-                if let Some(abort) = abort {
-                    let _ = self.jobs.unbounded_send(abort);
-                }
-                return Err("MCP HTTP request was aborted.".into());
+                return Err(
+                    "Connection closed. Result unknown. Check the document before retrying.".into(),
+                );
             }
             if Instant::now() > deadline {
                 return Err(format!(
-                    "{id} is still running; check the document before reporting it done."
+                    "Result unknown: {id} did not answer before the deadline. Check the document before retrying."
                 ));
             }
             let (id_job, before_job) = (id.clone(), before.clone());
@@ -466,7 +465,7 @@ impl Workspace for Bridge {
             }
             if Instant::now() > deadline {
                 return Err(
-                    "The Save is still running; re-read the document before reporting it saved."
+                    "Result unknown: Save did not answer before the deadline. Check the document before retrying."
                         .into(),
                 );
             }

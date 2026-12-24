@@ -221,15 +221,17 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
         }),
     );
     edits.push(note).unwrap();
-    let print = edits.get(&id).unwrap().fingerprint();
+    let print = Shaped::Ready(crate::history::semantic::Snapshot::from_entity(
+        edits.get(&id).unwrap(),
+    ));
     edits.shaped.insert(id.clone(), print);
     let request = kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap();
     assert!(!edits.discard_preview("superseded"));
-    assert_eq!(edits.displays(None).count(), 1);
+    assert_eq!(edits.displays(None, &|_| true).count(), 1);
     assert_eq!(edits.overlays().count(), 0, "the engine paints the preview");
     assert!(edits.discard_preview("current"));
     assert!(edits.appearances().is_empty());
-    assert_eq!(edits.displays(None).count(), 0);
+    assert_eq!(edits.displays(None, &|_| true).count(), 0);
     assert_eq!(edits.overlays().count(), 1, "the view outlines it instead");
     assert!(edits.dirty());
     assert!(edits.undo());
@@ -404,7 +406,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     edits.import(entities, "1").unwrap();
     assert!(edits.ready());
     assert!(!edits.dirty());
-    assert_eq!(edits.displays(None).count(), 0);
+    assert_eq!(edits.displays(None, &|_| true).count(), 0);
     let icons = |edits: &PilotEdit| {
         edits
             .note_icons()
@@ -420,7 +422,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     assert!(edits.undo());
     assert!(edits.move_by("evb-shape:anno_s1", 0.1, 0.).unwrap());
     edits.remove("evb-shape:anno_ink").unwrap();
-    let (page_number, slice) = edits.displays(None).next().unwrap();
+    let (page_number, slice) = edits.displays(None, &|_| true).next().unwrap();
     assert_eq!(page_number, 1);
     assert_eq!(
         slice["edits"]["entries"],
@@ -698,7 +700,9 @@ fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
             document: "pdf".into(),
         }),
     );
-    let print = shaped.get(&label).unwrap().fingerprint();
+    let print = Shaped::Ready(crate::history::semantic::Snapshot::from_entity(
+        shaped.get(&label).unwrap(),
+    ));
     shaped.shaped.insert(label.clone(), print);
     edits.adopt_previews(&shaped);
     assert!(!edits.stale_previews());
@@ -1066,12 +1070,23 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     assert_eq!(decoded.get_pixel(10, 20).0, [220, 30, 30, 255]);
     assert_eq!(decoded.get_pixel(60, 20).0, [30, 30, 220, 255]);
 
-    let err = super::prepare_image(b"GIF89a not an image").err().unwrap();
-    assert!(
-        err.message.contains("WebP"),
-        "error message should mention WebP: {}",
-        err.message
-    );
+    for format in [
+        image::ImageFormat::Tiff,
+        image::ImageFormat::Gif,
+        image::ImageFormat::Bmp,
+    ] {
+        let mut bytes = Vec::new();
+        image::DynamicImage::from(pixels.clone())
+            .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+            .unwrap();
+        let other = super::prepare_image(&bytes).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert_eq!(other.raster["mimeType"], "image/png");
+        assert_eq!(other.raster["width"], 80);
+    }
+    for bytes in [b"GIF89a not an image".as_slice(), b"", b"%PDF-1.7"] {
+        let err = super::prepare_image(bytes).err().unwrap();
+        assert_eq!(err.message, super::ACCEPTED_IMAGES);
+    }
 
     // Interior clicked point centres the draft there on the clicked page.
     let p = page();
@@ -1721,4 +1736,232 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
         decoded.entities[0].image_data_base64(),
         Some(small_b64.as_str())
     );
+}
+
+#[test]
+fn ocr_p10_mutable_source_requires_unchanged_revision() {
+    for (changed, touched, should_apply) in [
+        (false, false, true),
+        (false, true, false),
+        (true, true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.pdf");
+        std::fs::write(&path, ORIGINAL).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(
+            path.clone(),
+            Some(Store::open(&dir.path().join("store")).unwrap()),
+        );
+        edits.remember_content(u64::MAX);
+        let basis = edits.ocr_basis().unwrap();
+        if changed {
+            std::fs::write(&path, b"%PDF-1.4\n% new page\n").unwrap();
+        }
+        if touched {
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400_000),
+            )
+            .unwrap();
+        }
+        let candidate = dir.path().join("candidate.pdf");
+        std::fs::write(&candidate, ORIGINAL).unwrap();
+        let result = edits.adopt_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            &NoteDrafts::default(),
+            &|| false,
+        );
+        assert_eq!(
+            result.is_ok(),
+            should_apply,
+            "candidate adoption on mutable source changed={changed}, touched={touched}: {result:?}"
+        );
+        match result {
+            Ok(adopted) => {
+                edits.ocr_adopted(adopted);
+                assert!(edits.dirty());
+            }
+            Err(error) => assert_eq!(error.code, "revision"),
+        }
+    }
+}
+
+#[test]
+fn ocr_p10_review_recovered_no_copy_doc_rejects_second_external_change() {
+    for overwrite in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let pages = |index| {
+            (index < 3).then_some(PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            })
+        };
+        let (source, store, edits) = with_stored_note(root.path(), Copy::Absent);
+        crate::store::fsio::NO_CLONE.set(true);
+        edits
+            .document
+            .copied
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        edits.keep_copy_with(|_, _| false, pages);
+        crate::store::fsio::NO_CLONE.set(false);
+        assert!(!copied(&edits));
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        std::fs::write(&source, b"%PDF-1.7\nnewly opened after crash\n").unwrap();
+        touch(&source);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (edits, notes) =
+            PilotEdit::recover(source.clone(), &store, directory, "tab", pages).unwrap();
+        assert!(edits.changed_since_crash());
+        let rev = engine::file_revision(&source).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        assert_eq!(basis.file_revision.as_deref(), Some(rev.as_str()));
+        let candidate = root.path().join("candidate.pdf");
+        std::fs::copy(&source, &candidate).unwrap();
+        if overwrite {
+            std::fs::write(&source, b"%PDF-1.7\nexternal rewrite during this OCR\n").unwrap();
+            assert_ne!(engine::file_revision(&source).unwrap(), rev);
+        }
+        let got = edits.adopt_ocr(&basis, &rev, &candidate, &notes, &|| false);
+        assert_eq!(
+            got.is_ok(),
+            !overwrite,
+            "recovered OCR source changed after start = {overwrite}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn ocr_p10_aba_rejects_a_candidate_from_replaced_then_restored_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("document.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&path).unwrap();
+    let edits = PilotEdit::new(
+        path.clone(),
+        Some(Store::open(&dir.path().join("store")).unwrap()),
+    );
+    edits.remember_content(u64::MAX);
+    let basis = edits.ocr_basis().unwrap();
+    // Another program rewrites the open PDF between preflight and recognition.
+    let replacement = b"%PDF-1.7\n% another edition\n%%EOF\n";
+    std::fs::write(&path, replacement).unwrap();
+    let candidate = dir.path().join("candidate.pdf");
+    std::fs::copy(&basis.input, &candidate).unwrap();
+    assert_eq!(std::fs::read(&candidate).unwrap(), replacement);
+    // Validation later sees the restored source with the same original bytes but a new file revision.
+    std::fs::write(&path, ORIGINAL).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(400_000))
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+    assert_ne!(engine::file_revision(&path).unwrap(), revision);
+    let outcome = edits.adopt_ocr(
+        &basis,
+        &revision,
+        &candidate,
+        &NoteDrafts::default(),
+        &|| false,
+    );
+    assert_eq!(outcome.unwrap_err().code, "revision");
+    assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+    assert!(edits.working().is_none());
+}
+
+#[test]
+fn late_label_text_does_not_republish_paint_in_the_old_color() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let original = entity(
+        Kind::TextBox,
+        0,
+        None,
+        json!({
+            "text": "Before", "rect": {"left": 0.1, "top": 0.2, "width": 0.4, "height": 0.3},
+            "fontSize": 14, "rotation": 0, "color": "#ff0000"
+        }),
+    );
+    let id = original.identity.id.clone();
+    edits.push(original.clone()).unwrap();
+    let mut proposal = original;
+    proposal.fields["text"] = "After".into();
+    let held = PreparedNote {
+        document: edits.document.clone(),
+        byte_revision: edits.bytes,
+        entity: proposal,
+        style: Default::default(),
+        rect_before: None,
+        appearance: Arc::new(Appearance {
+            digest: "red".into(),
+            document: "red paint".into(),
+        }),
+        bytes: Vec::new(),
+    };
+    edits
+        .update(
+            &id,
+            json!({"color": "#0000ff"}).as_object().unwrap().clone(),
+        )
+        .unwrap();
+    edits.accept_note(held).unwrap();
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "After");
+    assert_eq!(edits.get(&id).unwrap().fields["color"], "#0000ff");
+    assert!(
+        edits.appearances().is_empty(),
+        "the display must not use the red label"
+    );
+    assert!(
+        edits.stale_previews(),
+        "the merged blue label needs a fresh preview"
+    );
+    // A display refusal for this merged state must survive the worker handoff.
+    let mut refused = edits.clone();
+    let asked = crate::history::semantic::Snapshot::from_entity(refused.get(&id).unwrap());
+    refused.shaped.insert(id.clone(), Shaped::Refused(asked));
+    edits.adopt_previews(&refused);
+    assert!(edits.appearances().is_empty() && !edits.stale_previews());
+    assert!(edits.undo());
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "Before");
+    assert_eq!(edits.get(&id).unwrap().fields["color"], "#0000ff");
+}
+
+#[test]
+fn preview_cache_invalidates_on_a_one_point_move_on_a_14400_pt_page() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let id = edits
+        .create(
+            Kind::TextBox,
+            0,
+            json!({"text": "Wide", "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.05},
+                "fontSize": 14, "rotation": 0, "color": "#111827"}),
+        )
+        .unwrap();
+    edits.appearances.insert(
+        id.clone(),
+        Arc::new(Appearance {
+            digest: "shaped".into(),
+            document: "pdf".into(),
+        }),
+    );
+    edits.shaped.insert(
+        id.clone(),
+        Shaped::Ready(crate::history::semantic::Snapshot::from_entity(
+            edits.get(&id).unwrap(),
+        )),
+    );
+    assert!(!edits.stale_previews());
+
+    // Moving by 1 pt on a 14,400 pt page invalidates the preview; Undo restores it.
+    assert!(edits.move_by(&id, 1.0 / 14_400.0, 0.0).unwrap());
+    assert!(edits.stale_previews());
+    assert!(edits.appearances().is_empty());
+    assert!(edits.undo());
+    assert!(!edits.stale_previews());
+    assert_eq!(edits.appearances()[0].digest, "shaped");
 }

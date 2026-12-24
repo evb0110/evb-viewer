@@ -66,6 +66,21 @@ impl SharedDocument {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn commit_pages_for_test(
+        &mut self,
+        map: PageMap,
+        parsed: Vec<crate::history::annotations::Entity>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edits) = &mut self.edits {
+            edits.apply_pages_for_test(map.clone(), parsed);
+        }
+        self.advance_generation();
+        self.moved(Some(Arc::new(map)), None);
+        cx.notify();
+    }
+
     /// Why a page operation cannot start now, as an `errors` key, or `None`.
     pub fn pages_blocked(&self) -> Option<&'static str> {
         if self.edits.as_ref().is_none_or(|edits| !edits.ready()) {
@@ -155,16 +170,14 @@ impl SharedDocument {
         edits.set_paging(false);
         let result = edits.finish_pages(done);
         // The operation may have created the document's directory, even when it then failed.
-        self.directory = edits.directory_id();
-        self.destination = edits.source();
-        self.requires_save_as = edits.needs_save_as();
-        if matches!(
+        let projection = edits.projection();
+        let movement = matches!(
             result,
             Ok(Paged::Done { .. } | Paged::Equalized { changed: true, .. })
-        ) {
-            self.working = edits.working().map(Arc::new);
-            let moved = edits.moved();
-            let checkpoint = edits.moved_checkpoint();
+        )
+        .then(|| (edits.moved(), edits.moved_checkpoint()));
+        self.adopt_projection(projection);
+        if let Some((moved, checkpoint)) = movement {
             self.advance_generation();
             self.moved(moved, checkpoint);
         }
@@ -216,5 +229,340 @@ impl SharedDocument {
             });
             written
         }))
+    }
+}
+
+#[cfg(test)]
+mod draft_receipts {
+    use super::*;
+    use crate::{
+        pilot_edit::{DocumentProjection, NoteDraft, NoteDrafts, PilotEdit},
+        store::Store,
+        workspace::document::FailedSave,
+    };
+    use gpui::{AppContext, Entity, TestAppContext};
+    use std::{path::Path, sync::Weak};
+
+    const PAGE: PageBox = PageBox {
+        view_box: [0., 0., 595., 842.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+
+    struct Receipt {
+        permit: Weak<()>,
+        wanted: (u64, NoteDrafts),
+        result: Result<Option<String>, Error>,
+        projection: Option<DocumentProjection>,
+    }
+
+    struct QueuedDraft {
+        edits: PilotEdit,
+        revision: String,
+        wanted: (u64, NoteDrafts),
+        permit: Weak<()>,
+    }
+
+    fn queue_draft(shared: &Entity<SharedDocument>, cx: &mut TestAppContext) -> QueuedDraft {
+        cx.update(|cx| {
+            shared.update(cx, |doc, _| {
+                let edits = doc.edits.clone().unwrap();
+                assert!(!doc.drafts.writing);
+                doc.drafts.writing = true;
+                QueuedDraft {
+                    wanted: (edits.generation(), doc.notes.clone()),
+                    edits,
+                    revision: doc.revision.clone(),
+                    permit: Arc::downgrade(&doc.drafts.permit),
+                }
+            })
+        })
+    }
+
+    impl QueuedDraft {
+        fn run(self) -> Receipt {
+            let Self {
+                edits,
+                revision,
+                wanted,
+                permit,
+            } = self;
+            // The actual draft writer runs to completion; only its app-thread reply is held.
+            let (result, projection) =
+                edits.store_drafts_with_projection(&revision, &wanted.1, &permit);
+            assert!(result.is_ok());
+            Receipt {
+                permit,
+                wanted,
+                result,
+                projection,
+            }
+        }
+    }
+
+    fn write_receipt(shared: &Entity<SharedDocument>, cx: &mut TestAppContext) -> Receipt {
+        queue_draft(shared, cx).run()
+    }
+
+    fn deliver(shared: &Entity<SharedDocument>, receipt: Receipt, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.settle_draft_receipt(
+                    receipt.permit,
+                    receipt.wanted,
+                    receipt.result,
+                    receipt.projection,
+                    cx,
+                );
+            })
+        });
+    }
+
+    fn open_generated(root: &Path, cx: &mut TestAppContext) -> Entity<SharedDocument> {
+        let bytes = crate::whiteboard::build_blank_pdf(2);
+        let input = root.join("generated.pdf");
+        std::fs::write(&input, &bytes).unwrap();
+        let name = root.join("Combined.pdf");
+        let revision = crate::engine::file_revision(&input).unwrap();
+        let store = Store::open(&root.join("store")).unwrap();
+        let mut edits = PilotEdit::generated_in(&store, name.clone(), &input).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.new(|cx| SharedDocument::new(name, revision, Some(edits), cx))
+        })
+    }
+
+    fn delete_second_page(shared: &Entity<SharedDocument>, cx: &mut TestAppContext) -> PagesDone {
+        let ticket = cx.update(|cx| {
+            shared.update(cx, |doc, _| {
+                let edits = doc.edits.as_mut().unwrap();
+                let ticket = edits
+                    .begin_pages(
+                        PageOp::Delete { pages: vec![1] },
+                        &doc.revision,
+                        Arc::from([PAGE; 2]),
+                    )
+                    .unwrap();
+                edits.set_paging(true);
+                doc.paging = true;
+                ticket
+            })
+        });
+        // Run the actual engine and commit the private file; the caller chooses when
+        // the UI receives its normal page-operation settlement.
+        ticket.run()
+    }
+
+    fn finish_delete(shared: &Entity<SharedDocument>, done: PagesDone, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                assert!(matches!(
+                    doc.finish_pages("delete", done, cx).unwrap(),
+                    Paged::Done { .. }
+                ));
+            })
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn delayed_first_draft_cannot_revive_the_revision_before_real_page_deletion(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Book.pdf");
+        let bytes = crate::whiteboard::build_blank_pdf(2);
+        std::fs::write(&path, &bytes).unwrap();
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        note.text = "The first page's note".into();
+        edits.accept_sticky(note).unwrap();
+        let shared = cx.update(|cx| {
+            session::tests::test_session(cx);
+            cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx))
+        });
+        std::fs::rename(&path, root.path().join("Moved.pdf")).unwrap();
+        let receipt = write_receipt(&shared, cx);
+        let prior = receipt
+            .projection
+            .as_ref()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .path
+            .clone();
+        assert_eq!(std::fs::read(&prior).unwrap(), bytes);
+        let generation = cx.read(|cx| shared.read(cx).generation);
+        let (flush, waited) = futures::channel::oneshot::channel();
+        cx.update(|cx| shared.update(cx, |doc, _| doc.drafts.flushes.push(flush)));
+
+        let deleted = delete_second_page(&shared, cx);
+        finish_delete(&shared, deleted, cx);
+        let settled = cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert_eq!(doc.generation, generation + 1);
+            assert!(doc.requires_save_as && doc.published_path().is_none());
+            doc.view_path()
+        });
+        assert_ne!(settled, prior);
+        assert_eq!(
+            crate::engine::read_page_sizes(&settled).unwrap().page_count,
+            1
+        );
+        assert!(
+            futures::executor::block_on(waited).unwrap(),
+            "the flush waiter survives the generation change"
+        );
+        deliver(&shared, receipt, cx);
+        assert_eq!(cx.read(|cx| shared.read(cx).view_path()), settled);
+        assert_eq!(cx.read(|cx| shared.read(cx).generation), generation + 1);
+        assert_eq!(
+            crate::engine::read_page_sizes(&settled).unwrap().page_count,
+            1
+        );
+    }
+
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn existing_directory_draft_after_real_page_commit_does_not_publish_it_early(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let generation = cx.read(|cx| shared.read(cx).generation);
+        let r1 = cx.read(|cx| shared.read(cx).view_path());
+        let queued = queue_draft(&shared, cx);
+        let done = delete_second_page(&shared, cx);
+        // The real store already committed r2; its owner still displays r1.
+        let committed = cx.read(|cx| {
+            shared
+                .read(cx)
+                .edits
+                .as_ref()
+                .unwrap()
+                .working()
+                .unwrap()
+                .path
+                .clone()
+        });
+        assert_ne!(committed, r1);
+        assert_eq!(
+            crate::engine::read_page_sizes(&committed)
+                .unwrap()
+                .page_count,
+            1
+        );
+        let receipt = queued.run();
+        assert!(
+            receipt.projection.is_none(),
+            "a draft write does not own new working bytes"
+        );
+        deliver(&shared, receipt, cx);
+        assert_eq!(cx.read(|cx| shared.read(cx).generation), generation);
+        assert_eq!(cx.read(|cx| shared.read(cx).view_path()), r1);
+        assert_eq!(crate::engine::read_page_sizes(&r1).unwrap().page_count, 2);
+        finish_delete(&shared, done, cx);
+        assert_eq!(cx.read(|cx| shared.read(cx).view_path()), committed);
+        assert_eq!(cx.read(|cx| shared.read(cx).generation), generation + 1);
+    }
+
+    #[gpui::test]
+    fn ordinary_draft_receipt_keeps_the_same_generation_and_existing_private_lease(
+        cx: &mut TestAppContext,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let before = cx.read(|cx| shared.read(cx).view_path());
+        let generation = cx.read(|cx| shared.read(cx).generation);
+        let wanted = cx.update(|cx| {
+            shared.update(cx, |doc, _| {
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = "Persisted note".into();
+                doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+                doc.edits.as_ref().unwrap().generation()
+            })
+        });
+        let receipt = write_receipt(&shared, cx);
+        assert!(receipt.projection.is_none());
+        deliver(&shared, receipt, cx);
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert_eq!(doc.generation, generation);
+            assert_eq!(doc.view_path(), before);
+            assert_eq!(doc.drafts.stored.as_ref().unwrap().0, wanted);
+            assert!(!doc.drafts.writing);
+        });
+    }
+
+    #[gpui::test]
+    fn prior_draft_receipt_does_not_restore_the_pre_save_as_owner(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let receipt = write_receipt(&shared, cx);
+        let target = root.path().join("Published.pdf");
+        let ticket = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                doc.begin_save(
+                    FailedSave::SaveAs {
+                        path: target.clone(),
+                        fact: None,
+                    },
+                    "",
+                    Arc::from([PAGE; 2]),
+                    cx,
+                )
+                .unwrap()
+                .unwrap()
+            })
+        });
+        let done = ticket.run();
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap()));
+        let saved_generation = cx.read(|cx| shared.read(cx).generation);
+        deliver(&shared, receipt, cx);
+        cx.read(|cx| {
+            let doc = shared.read(cx);
+            assert_eq!(doc.generation, saved_generation);
+            assert_eq!(doc.published_path(), Some(target.as_path()));
+            assert!(!doc.requires_save_as);
+        });
+        assert_eq!(
+            std::fs::read(target).unwrap(),
+            crate::whiteboard::build_blank_pdf(2)
+        );
+    }
+    /// The OCR adoption uses the same real store and changes its file revision. Its
+    /// resulting history crosses the shared document's common generation fence.
+    #[gpui::test]
+    fn delayed_ordinary_draft_cannot_replace_an_adopted_ocr_revision(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let receipt = write_receipt(&shared, cx);
+        let candidate = root.path().join("Recognized.pdf");
+        let mut bytes = crate::whiteboard::build_blank_pdf(2);
+        bytes.extend_from_slice(b"\n% synthetic recognition candidate\n");
+        std::fs::write(&candidate, &bytes).unwrap();
+        let (mut edits, revision) = cx.read(|cx| {
+            let doc = shared.read(cx);
+            (doc.edits.clone().unwrap(), doc.revision.clone())
+        });
+        let basis = edits.ocr_basis().unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+            .unwrap();
+        edits.ocr_adopted(adopted);
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.set_edits("tab", edits, cx)));
+        let committed = cx.read(|cx| shared.read(cx).view_path());
+        let generation = cx.read(|cx| shared.read(cx).generation);
+        assert_eq!(std::fs::read(&committed).unwrap(), bytes);
+        deliver(&shared, receipt, cx);
+        assert_eq!(cx.read(|cx| shared.read(cx).view_path()), committed);
+        assert_eq!(cx.read(|cx| shared.read(cx).generation), generation);
+        assert_eq!(std::fs::read(committed).unwrap(), bytes);
     }
 }

@@ -4671,7 +4671,7 @@ exit 1
             expect(ciDoc.jobs.gates_ok?.needs).not.toContain('yield_superseded_main');
         });
 
-        it('keeps sparse-checkout scripts free of transitive imports outside scripts/', () => {
+        it('keeps sparse-checkout scripts to imports from scripts/ and the root files every checkout has', () => {
             const scriptsRoot = resolve(process.cwd(), 'scripts');
             const entrypoints = [
                 classifierPath,
@@ -4695,9 +4695,10 @@ exit 1
                         continue;
                     }
                     const resolvedTarget = resolve(dirname(filePath), specifier);
+                    // Git always checks out the files directly in the root, also in a sparse checkout.
                     expect(
-                        resolvedTarget.startsWith(`${scriptsRoot}/`),
-                        `${filePath} must only statically import modules inside scripts/ (found ${specifier})`,
+                        resolvedTarget.startsWith(`${scriptsRoot}/`) || dirname(resolvedTarget) === process.cwd(),
+                        `${filePath} must only statically import modules inside scripts/ or root files (found ${specifier})`,
                     ).toBe(true);
                     queue.push(resolvedTarget);
                 }

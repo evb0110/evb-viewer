@@ -25,6 +25,36 @@ pub struct MenuContext {
     pub has_other_windows: bool,
 }
 
+/// Fixed keys for the drawn application menu. Hiding a section must not change another key.
+pub(crate) fn section_access_key(strings: &Strings, label: &str) -> Option<char> {
+    const SECTIONS: [&str; 8] = [
+        "menu.file",
+        "menu.edit",
+        "menu.pages",
+        "menu.view",
+        "mobile.annotate",
+        "toolbar.scanAndOcr",
+        "menu.window",
+        "menu.help",
+    ];
+    let keys = match super::catalog::LANGUAGES[strings.language].0 {
+        "en" => "fepvaswh",
+        "de" => "dbsakofh",
+        "es" => "aepvnsty",
+        "fr" => "fdpansti",
+        "it" => "fmpvasni",
+        "nl" => "bepwasvh",
+        "pt" => "fepvadju",
+        "pt-BR" => "aepxndju",
+        "ru" => "фпсвакор",
+        _ => return None,
+    };
+    let index = SECTIONS
+        .iter()
+        .position(|&key| strings.text(key) == label)?;
+    keys.chars().nth(index)
+}
+
 pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     let label = |key: &'static str| strings.text(key).to_owned();
     let focus = ctx.focus;
@@ -726,6 +756,23 @@ mod tests {
                 "expected at least 25 menu items with keymap bindings, got {bound_count}"
             );
         });
+    }
+
+    #[test]
+    fn each_localized_section_has_a_unique_reachable_key() {
+        for (index, (code, _)) in crate::shell::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for pdf in [false, true] {
+                let mut context = pdf_context(false);
+                context.focus.pdf = pdf;
+                let mut keys = std::collections::HashSet::new();
+                for menu in build(context, &strings) {
+                    let key = section_access_key(&strings, menu.name.as_ref()).unwrap();
+                    assert!(menu.name.to_lowercase().contains(key), "{code}: {key}");
+                    assert!(keys.insert(key), "{code}: {key}");
+                }
+            }
+        }
     }
 
     #[test]

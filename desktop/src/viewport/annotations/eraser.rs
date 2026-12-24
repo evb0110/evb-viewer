@@ -161,7 +161,7 @@ impl Viewer {
         button: MouseButton,
         sample: &PointerSample,
     ) {
-        if self.editor.blocked() || !self.can_annotate() || self.capture.active() {
+        if self.editor.busy() || !self.can_annotate() || self.capture.active() {
             return;
         }
         let Some((page_index, last)) = self

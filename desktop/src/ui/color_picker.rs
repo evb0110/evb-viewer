@@ -172,17 +172,7 @@ impl ColorPicker {
                     }
                 }),
                 cx.on_blur(&hex_focus, window, |this: &mut Self, window, cx| {
-                    this.hex_editing = false;
-                    if this.cancelled {
-                        return;
-                    }
-                    let raw = this.hex_field.read(cx).text().to_owned();
-                    if let Some(hex) = normalize_rrggbb(&raw)
-                        && this.value.as_deref() != Some(hex.as_str())
-                        && let Some(color) = parse_rrggbb(&hex)
-                    {
-                        this.commit_color(color, hex, window, cx);
-                    }
+                    this.commit_if_editing(window, cx);
                 }),
             ];
 
@@ -240,6 +230,33 @@ impl ColorPicker {
     /// The currently previewed lowercase `#rrggbb` value.
     pub fn preview(&self) -> Option<&str> {
         self.preview.as_deref().or(self.value.as_deref())
+    }
+
+    /// Commits a valid edited `#rrggbb` value when focus leaves the hex input.
+    fn commit_if_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(hex) = self.commit_value(window, cx) {
+            cx.emit(ColorCommitted(hex));
+        }
+    }
+
+    /// The new colour [`Self::commit_value`] would return now.
+    pub fn typed(&self, cx: &App) -> Option<String> {
+        if self.cancelled || self.hex_field.read(cx).is_composing() {
+            return None;
+        }
+        normalize_rrggbb(self.hex_field.read(cx).text())
+            .filter(|hex| self.value.as_deref() != Some(hex.as_str()))
+    }
+
+    /// Commits a valid edited `#rrggbb` value at once, without a queued [`ColorCommitted`], and
+    /// returns it when it is new. Like [`super::NumberField::commit_value`], for a caller that
+    /// closes the picker or starts an action right after it.
+    pub fn commit_value(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        self.hex_editing = false;
+        let hex = self.typed(cx)?;
+        let color = parse_rrggbb(&hex)?;
+        self.settle_color(color, &hex, window, cx);
+        Some(hex)
     }
 
     /// Focuses the `#rrggbb` text field and selects its current contents so typing
@@ -305,15 +322,25 @@ impl ColorPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settle_color(color, &hex, window, cx);
+        cx.emit(ColorCommitted(hex));
+    }
+
+    fn settle_color(
+        &mut self,
+        color: Hsla,
+        hex: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancelled = false;
         self.hex_editing = false;
         self.invalid = false;
-        self.value = Some(hex.clone());
-        self.preview = Some(hex.clone());
+        self.value = Some(hex.to_owned());
+        self.preview = Some(hex.to_owned());
         self.sync_sliders(color, window, cx);
-        self.sync_hex_field(&hex, window, cx);
-        cx.emit(ColorChanged(hex.clone()));
-        cx.emit(ColorCommitted(hex));
+        self.sync_hex_field(hex, window, cx);
+        cx.emit(ColorChanged(hex.to_owned()));
         cx.notify();
     }
 

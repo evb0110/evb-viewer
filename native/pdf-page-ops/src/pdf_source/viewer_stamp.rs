@@ -42,7 +42,8 @@ const STAMP_PAGE_ID: ObjectId = (3, 0);
 const STAMP_CONTENT_ID: ObjectId = (4, 0);
 const FIRST_COPIED_OBJECT_NUMBER: u32 = 5;
 
-const MAX_STAMP_PIXELS: u64 = 16_777_216;
+/// As large as the pictures the desktop views open. The caller names the size it is drawn at.
+const MAX_STAMP_PIXELS: u64 = 160_000_000;
 const MAX_STAMP_DIMENSION: u32 = 32_768;
 const MAX_STAMP_PAGE_ANNOTATIONS: usize = 16_384;
 const MAX_STAMP_FORM_CHAIN: usize = 32;
@@ -1474,7 +1475,12 @@ pub(super) fn read_stamp_slice_with_prefix<B: ByteSource + ?Sized>(
     let primary_image_id = (FIRST_COPIED_OBJECT_NUMBER, 0);
     let mut output_streams: HashMap<ObjectId, (u64, u64)> = HashMap::new();
     let mut slice_doc = Document::with_version("1.7");
-    slice_doc.max_id = prepared.next_object_number.saturating_sub(1);
+    // The renderer reads a large picture with an opacity plane row by row only inside a form.
+    let form_id = prepared
+        .smask
+        .is_some()
+        .then_some((prepared.next_object_number, 0));
+    slice_doc.max_id = form_id.map_or(prepared.next_object_number.saturating_sub(1), |id| id.0);
 
     let catalog_obj = Object::Dictionary(dictionary! {
         "Type" => "Catalog",
@@ -1485,20 +1491,22 @@ pub(super) fn read_stamp_slice_with_prefix<B: ByteSource + ?Sized>(
         "Kids" => vec![Object::Reference(STAMP_PAGE_ID)],
         "Count" => 1_i64,
     });
+    let paint_box = vec![
+        Object::Integer(0),
+        Object::Integer(0),
+        Object::Integer(i64::from(prepared.width)),
+        Object::Integer(i64::from(prepared.height)),
+    ];
+    let resources = |id: ObjectId| {
+        dictionary! {
+            "XObject" => dictionary! { "Im0" => Object::Reference(id) },
+        }
+    };
     let page_obj = Object::Dictionary(dictionary! {
         "Type" => "Page",
         "Parent" => STAMP_PAGES_ID,
-        "MediaBox" => vec![
-            Object::Integer(0),
-            Object::Integer(0),
-            Object::Integer(i64::from(prepared.width)),
-            Object::Integer(i64::from(prepared.height)),
-        ],
-        "Resources" => dictionary! {
-            "XObject" => dictionary! {
-                "Im0" => Object::Reference(primary_image_id),
-            },
-        },
+        "MediaBox" => paint_box.clone(),
+        "Resources" => resources(form_id.unwrap_or(primary_image_id)),
         "Contents" => STAMP_CONTENT_ID,
     });
     let content_bytes = format!(
@@ -1506,7 +1514,20 @@ pub(super) fn read_stamp_slice_with_prefix<B: ByteSource + ?Sized>(
         prepared.width, prepared.height
     )
     .into_bytes();
-    let content_obj = Object::Stream(Stream::new(Dictionary::new(), content_bytes));
+    let content_obj = Object::Stream(match form_id {
+        Some(id) => {
+            let form = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => paint_box,
+                "Resources" => resources(primary_image_id),
+            };
+            let form = Object::Stream(Stream::new(form, content_bytes));
+            slice_doc.objects.insert(id, form);
+            Stream::new(Dictionary::new(), b"/Im0 Do\n".to_vec())
+        }
+        None => Stream::new(Dictionary::new(), content_bytes),
+    });
 
     slice_doc.objects.insert(STAMP_CATALOG_ID, catalog_obj);
     slice_doc.objects.insert(STAMP_PAGES_ID, pages_obj);

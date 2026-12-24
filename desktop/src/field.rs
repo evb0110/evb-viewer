@@ -407,6 +407,20 @@ impl Field {
         }
     }
 
+    pub(crate) fn set_paragraph_direction(
+        &mut self,
+        direction: BaseDirection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.direction != direction {
+            self.direction = direction;
+            self.layout = None;
+            self.laid_out.clear();
+            self.goal_x = None;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
     }
@@ -805,6 +819,24 @@ impl Field {
     /// Where the selection starts and where the caret is.
     pub(crate) fn caret(&self) -> (usize, usize) {
         (self.anchor, self.head)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_range_for_test(
+        &mut self,
+        anchor: usize,
+        head: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.anchor = anchor.min(self.text.len());
+        self.set_caret(
+            head.min(self.text.len()),
+            Affinity::Downstream,
+            true,
+            window,
+            cx,
+        );
     }
 
     #[cfg(test)]
@@ -1377,6 +1409,19 @@ impl Field {
         self.paste_primary_at(event.position, window, cx);
     }
 
+    /// Later typing starts its own undo step: one Undo then returns to the text as it is now.
+    pub(crate) fn end_undo_step(&mut self) {
+        self.typing = false;
+    }
+
+    /// With nothing left of its own typing, only a note or text box passes Undo and Redo on to the
+    /// document it belongs to. In any other field they never reach the pages.
+    fn pass_history_on(&self, cx: &mut Context<Self>) {
+        if self.mode == Mode::Draft {
+            cx.propagate();
+        }
+    }
+
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled || self.read_only {
             return;
@@ -1391,6 +1436,8 @@ impl Field {
                 log::info!(target: "probe", "field undo");
             }
             self.restore(snapshot, window, cx);
+        } else {
+            self.pass_history_on(cx);
         }
     }
 
@@ -1408,6 +1455,8 @@ impl Field {
                 log::info!(target: "probe", "field redo");
             }
             self.restore(snapshot, window, cx);
+        } else {
+            self.pass_history_on(cx);
         }
     }
 

@@ -784,6 +784,73 @@ pub struct Row {
 pub struct Scroll {
     pub left: f64,
     pub top: f64,
+    /// Part of the position, so whatever places the view anew drops it.
+    pub slack: Slack,
+}
+
+/// How far the view may lie outside its normal scroll range on each axis:
+/// below its start when negative, past its end when positive. Zooming in
+/// around a point makes it, zooming scales it and scrolling uses it up.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Slack {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The least of the page that stays in view, in layout units.
+pub const KEEP_VISIBLE: f64 = 64.0;
+
+/// Where one axis of a view may lie.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisRange {
+    /// The normal range.
+    pub min: f64,
+    pub max: f64,
+    /// The positions that still show `KEEP_VISIBLE` of the content.
+    pub reach: (f64, f64),
+}
+
+impl AxisRange {
+    /// How far `position` lies outside the normal range.
+    pub fn excess(&self, position: f64) -> f64 {
+        position - clamp(position, self.min, self.max)
+    }
+
+    /// The normal range with `slack` beyond it.
+    pub fn widened(&self, slack: f64) -> (f64, f64) {
+        (
+            (self.min + slack.min(0.0)).max(self.reach.0).min(self.min),
+            (self.max + slack.max(0.0)).min(self.reach.1).max(self.max),
+        )
+    }
+
+    /// Scrolls from `from` to `to`: up to the normal range or to where the
+    /// view already is. Returns the position and the slack left.
+    pub fn scroll(&self, from: f64, to: f64, slack: f64) -> (f64, f64) {
+        let held = if slack == 0.0 { 0.0 } else { self.excess(from) };
+        let (low, high) = self.widened(held);
+        let position = clamp(to, low, high);
+        (position, self.excess(position))
+    }
+
+    /// Zooms by `factor` into this range: `keeping` is the position that
+    /// keeps the fixed point, `slack` what the view had before. Zooming in
+    /// always gets there, zooming out only as far as the scaled slack goes.
+    /// Returns the position and the slack, which a zoom back can use again.
+    pub fn zoom(&self, keeping: f64, slack: f64, factor: f64) -> (f64, f64) {
+        let scaled = slack * factor;
+        let needed = self.excess(keeping);
+        let slack = if factor >= 1.0
+            && needed != 0.0
+            && (needed.abs() > scaled.abs() || needed.signum() != scaled.signum())
+        {
+            needed
+        } else {
+            scaled
+        };
+        let (low, high) = self.widened(slack);
+        (clamp(keeping, low, high), slack)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -915,6 +982,29 @@ impl ViewMode {
         let previous = (first > 1).then(|| self.row_bounds(first - 1, total).0);
         let next = (last < total).then(|| last + 1);
         (previous, next)
+    }
+
+    /// The number of the row holding `page`, from 0.
+    pub fn row_index(self, page: usize, total: usize) -> usize {
+        let first = self.row_bounds(page, total).0;
+        match self {
+            Self::Single => first - 1,
+            Self::Facing => (first - 1) / 2,
+            Self::FacingFirstSingle => first / 2,
+        }
+    }
+
+    /// The first page of row `index`.
+    pub fn row_start(self, index: usize) -> usize {
+        match self {
+            Self::Single => index + 1,
+            Self::Facing => 2 * index + 1,
+            Self::FacingFirstSingle => (2 * index).max(1),
+        }
+    }
+
+    pub fn row_count(self, total: usize) -> usize {
+        self.row_index(total, total) + 1
     }
 
     /// Every row of a `total`-page document, in order.
@@ -1218,6 +1308,27 @@ impl Geometry {
             return (0.0, 0.0);
         }
         let margin = self.inset_inline.unwrap_or(self.inset_top).max(0.0);
+        let (width, left) = self.widest_row(scroll_top, anchor_page);
+        if width <= 0.0 {
+            return (0.0, max_track);
+        }
+        let content_viewport_width = (self.viewport_width - margin * 2.0).max(0.0);
+        if width <= content_viewport_width {
+            let centred = clamp(
+                left - ((self.viewport_width - width) / 2.0).max(0.0),
+                0.0,
+                max_track,
+            );
+            return (centred, centred);
+        }
+        let min = clamp(left - margin, 0.0, max_track);
+        let max = clamp(left + width + margin - self.viewport_width, min, max_track);
+        (min, max)
+    }
+
+    /// Width and left edge of the widest row in view at `scroll_top`, or
+    /// that of `anchor_page` if it is wider.
+    fn widest_row(&self, scroll_top: f64, anchor_page: Option<usize>) -> (f64, f64) {
         let document_top = scroll_top + self.physical_scroll_origin;
         let document_bottom = document_top + self.viewport_height;
         let mut widest = (0.0, 0.0);
@@ -1237,29 +1348,121 @@ impl Geometry {
         {
             inspect(row);
         }
-        let (width, left) = widest;
-        if width <= 0.0 {
-            return (0.0, max_track);
-        }
-        let content_viewport_width = (self.viewport_width - margin * 2.0).max(0.0);
-        if width <= content_viewport_width {
-            let centred = clamp(
-                left - ((self.viewport_width - width) / 2.0).max(0.0),
-                0.0,
-                max_track,
-            );
-            return (centred, centred);
-        }
-        let min = clamp(left - margin, 0.0, max_track);
-        let max = clamp(left + width + margin - self.viewport_width, min, max_track);
-        (min, max)
+        widest
     }
 
-    /// `scroll.left` with the content span `from..to` of `page` in view:
+    /// The horizontal range at `scroll_top`, for the rows in view there and
+    /// `anchor_page`'s.
+    pub fn horizontal_range(&self, scroll_top: f64, anchor_page: Option<usize>) -> AxisRange {
+        let (min, max) = self.visible_horizontal_bounds(scroll_top, anchor_page);
+        let (width, left) = self.widest_row(scroll_top, anchor_page);
+        let kept = KEEP_VISIBLE.min(width);
+        AxisRange {
+            min,
+            max,
+            reach: (left + kept - self.viewport_width, left + width - kept),
+        }
+    }
+
+    pub fn vertical_range(&self) -> AxisRange {
+        let (top, bottom) = match (self.rows.first(), self.rows.last()) {
+            (Some(first), Some(last)) => (first.rect.top, last.rect.bottom()),
+            _ => (0.0, 0.0),
+        };
+        let kept = KEEP_VISIBLE.min(bottom - top);
+        AxisRange {
+            min: 0.0,
+            max: (self.content_height - self.viewport_height).max(0.0),
+            reach: (top + kept - self.viewport_height, bottom - kept),
+        }
+    }
+
+    /// `scroll` within its range in this layout, its slack untouched.
+    pub fn settled(&self, scroll: Scroll) -> Scroll {
+        let (low, high) = self.vertical_range().widened(scroll.slack.y);
+        let top = clamp(scroll.top, low, high);
+        let (low, high) = self.horizontal_range(top, None).widened(scroll.slack.x);
+        Scroll {
+            left: clamp(scroll.left, low, high),
+            top,
+            slack: scroll.slack,
+        }
+    }
+
+    /// `from` scrolled by `(dx, dy)`.
+    pub fn scrolled(&self, from: Scroll, dx: f64, dy: f64) -> Scroll {
+        let (top, y) = self
+            .vertical_range()
+            .scroll(from.top, from.top + dy, from.slack.y);
+        let (left, x) =
+            self.horizontal_range(top, None)
+                .scroll(from.left, from.left + dx, from.slack.x);
+        Scroll {
+            left,
+            top,
+            slack: Slack { x, y },
+        }
+    }
+
+    /// The page nearest to a content point, and the point of it that is.
+    fn nearest_point(&self, (x, y): (f64, f64)) -> Option<(usize, (f64, f64))> {
+        let below = self.first_row_reaching(y);
+        let rows = below.saturating_sub(1)..(below + 1).min(self.rows.len());
+        self.rows[rows]
+            .iter()
+            .flat_map(|row| row.start_page - 1..row.end_page)
+            .map(|index| {
+                let rect = self.page_rects[index];
+                let point = (
+                    clamp(x, rect.left, rect.left + rect.width),
+                    clamp(y, rect.top, rect.bottom()),
+                );
+                (index, point)
+            })
+            .min_by(|(_, a), (_, b)| {
+                let distance = |point: &(f64, f64)| (point.0 - x).hypot(point.1 - y);
+                distance(a).total_cmp(&distance(b))
+            })
+    }
+
+    /// `scroll` in `to`, the same pages at another zoom: the point of a page
+    /// under the viewport point `focus`, or the nearest one, stays in place.
+    pub fn zoomed(&self, scroll: Scroll, to: &Self, focus: (f64, f64)) -> Scroll {
+        let Some((index, (x, y))) =
+            self.nearest_point((scroll.left + focus.0, scroll.top + focus.1))
+        else {
+            return Scroll::default();
+        };
+        let (Some(was), Some(is)) = (self.page_rects.get(index), to.page_rects.get(index)) else {
+            return Scroll::default();
+        };
+        let across = is.width / was.width.max(1.0);
+        let down = is.height / was.height.max(1.0);
+        let (top, slack_y) = to.vertical_range().zoom(
+            is.top + (y - was.top) * down - (y - scroll.top),
+            scroll.slack.y,
+            down,
+        );
+        let (left, slack_x) = to.horizontal_range(top, None).zoom(
+            is.left + (x - was.left) * across - (x - scroll.left),
+            scroll.slack.x,
+            across,
+        );
+        Scroll {
+            left,
+            top,
+            slack: Slack {
+                x: slack_x,
+                y: slack_y,
+            },
+        }
+    }
+
+    /// `scroll` with the content span `from..to` of `page` in view:
     /// unchanged when it shows already, else moved the least that shows it
     /// with `margin` beside it (its start, when it is wider than the view).
     /// A page that fits the view does not move.
-    pub fn reveal_left(&self, scroll: Scroll, page: usize, [from, to]: [f64; 2]) -> f64 {
+    pub fn reveal_across(&self, scroll: Scroll, page: usize, [from, to]: [f64; 2]) -> Scroll {
         const MARGIN: f64 = 24.0;
         let right = scroll.left + self.viewport_width;
         let left = if from >= scroll.left && to <= right {
@@ -1269,8 +1472,14 @@ impl Geometry {
         } else {
             to + MARGIN - self.viewport_width
         };
-        let (min, max) = self.visible_horizontal_bounds(scroll.top, Some(page));
-        clamp(left, min, max)
+        let (left, x) =
+            self.horizontal_range(scroll.top, Some(page))
+                .scroll(scroll.left, left, scroll.slack.x);
+        Scroll {
+            left,
+            slack: Slack { x, ..scroll.slack },
+            ..scroll
+        }
     }
 
     /// The scroll that puts an anchor's page point at its viewport point,
@@ -1290,7 +1499,13 @@ impl Geometry {
         let start_inset = self.start_anchor_inset(page_number);
         let navigation_top_inset = self.navigation_top_inset.unwrap_or(0.0);
         let top_clearance = if anchor.affinity == Affinity::Start {
-            start_inset
+            // A space above the page never reaches into the page before.
+            let inset = match (anchor.pointer_y, self.row_gap) {
+                (Some(above), Some(gap)) if page_number > 1 => above.min(gap) - above,
+                (Some(above), _) => above.min(self.inset_top) - above,
+                (None, _) => start_inset,
+            };
+            inset
                 + if anchor.viewport_y_fraction == 0.0 {
                     navigation_top_inset
                 } else {
@@ -1326,6 +1541,7 @@ impl Geometry {
         Scroll {
             left: clamp(left, min_left, max_left),
             top,
+            slack: Slack::default(),
         }
     }
 
@@ -1372,6 +1588,48 @@ impl Geometry {
             }
         }
         page
+    }
+
+    /// What the view's top edge shows, so that another size or zoom can show
+    /// it there again: the point of a page, or the space above one.
+    pub fn top_anchor(&self, scroll: Scroll) -> Anchor {
+        let x = scroll.left + self.viewport_width / 2.0;
+        let top = scroll.top;
+        let index = self.rows.partition_point(|row| row.rect.bottom() <= top);
+        let Some(row) = self.rows.get(index).or(self.rows.last()) else {
+            return Anchor::page_start(1);
+        };
+        // Of a facing pair the page that reaches the edge, then the nearer one.
+        let away = |page: &usize| {
+            let rect = self.page_rects[page - 1];
+            let aside = (rect.left - x).max(x - rect.left - rect.width).max(0.0);
+            (rect.bottom() <= top, aside)
+        };
+        let page = (row.start_page..=row.end_page)
+            .min_by(|a, b| {
+                let (a, b) = (away(a), away(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            })
+            .unwrap_or(row.start_page);
+        let rect = self.page_rects[page - 1];
+        let above = rect.top - top;
+        let start = Anchor {
+            page_x_fraction: clamp((x - rect.left) / rect.width.max(1.0), 0.0, 1.0),
+            ..Anchor::page_start(page)
+        };
+        if above <= 0.0 {
+            Anchor {
+                page_y_fraction: clamp(-above / rect.height.max(1.0), 0.0, 1.0),
+                affinity: Affinity::Center,
+                ..start
+            }
+        } else {
+            let rests = (above - self.start_anchor_inset(page)).abs() < 0.5;
+            Anchor {
+                pointer_y: (!rests).then_some(above),
+                ..start
+            }
+        }
     }
 
     /// The page point under the viewport point `fraction`.
@@ -1552,6 +1810,7 @@ mod tests {
         Scroll {
             left: number(&value["left"]),
             top: number(&value["top"]),
+            ..Default::default()
         }
     }
 
@@ -1771,8 +2030,8 @@ mod tests {
         let at_210 = noldeke(2.1);
         let pointer = (620.0, 300.0);
         let start = Scroll {
-            left: 0.0,
             top: 1180.0,
+            ..Default::default()
         };
         let point = at_100.anchor_from_scroll(start, (pointer.0 / 1000.0, pointer.1 / 756.0));
         let middle = rezoom(&at_100, start, &at_210, pointer);
@@ -1783,6 +2042,163 @@ mod tests {
         let end = rezoom(&at_210, middle, &at_100, pointer);
         assert!((end.top - start.top).abs() <= 0.5, "{end:?} != {start:?}");
         assert!((end.left - start.left).abs() <= 0.5, "{end:?} != {start:?}");
+    }
+
+    /// Pages as a view lays them out in 1440x812 at `scale`.
+    fn zoom_layout(pages: &[(f64, f64)], view_mode: ViewMode, scale: f64) -> Geometry {
+        Geometry::layout(&LayoutInput {
+            pages: pages.to_vec(),
+            scale,
+            target_row_height: None,
+            gap: GUTTER,
+            scale_row_gap: true,
+            padding: GUTTER,
+            round_step: Some(0.5),
+            viewport_width: 1440.0,
+            viewport_height: 812.0,
+            padding_inline: GUTTER,
+            navigation_top_inset: 0.0,
+            view_mode,
+        })
+    }
+
+    /// Steps of equal ratio from one scale to another, the first left out.
+    fn scales(from: f64, to: f64, steps: i32) -> impl Iterator<Item = f64> {
+        (1..=steps).map(move |step| from * (to / from).powf(f64::from(step) / f64::from(steps)))
+    }
+
+    /// Where the point at `part` of `page` lies in the view.
+    fn seen(geometry: &Geometry, scroll: Scroll, page: usize, part: (f64, f64)) -> (f64, f64) {
+        let rect = geometry.page_rects[page - 1];
+        (
+            rect.left + part.0 * rect.width - scroll.left,
+            rect.top + part.1 * rect.height - scroll.top,
+        )
+    }
+
+    const PLAN: (f64, f64) = (2384.0, 1684.0);
+
+    /// Zooms around a point of a page and back, and says how far it strayed.
+    fn zoom_there_and_back(
+        pages: &[(f64, f64)],
+        mode: ViewMode,
+        [from, to]: [f64; 2],
+        (page, part): (usize, (f64, f64)),
+    ) -> f64 {
+        let mut geometry = zoom_layout(pages, mode, from);
+        let start = geometry.scroll_for_anchor(&Anchor::page_start(page), None);
+        let (mut scroll, focus) = (start, seen(&geometry, start, page, part));
+        let mut strayed = 0.0_f64;
+        for scale in scales(from, to, 10).chain(scales(to, from, 10)) {
+            let next = zoom_layout(pages, mode, scale);
+            scroll = geometry.zoomed(scroll, &next, focus);
+            assert_eq!(next.settled(scroll), scroll, "a frame moves nothing");
+            geometry = next;
+            let now = seen(&geometry, scroll, page, part);
+            strayed = strayed
+                .max((now.0 - focus.0).abs())
+                .max((now.1 - focus.1).abs());
+        }
+        assert!(
+            (scroll.left - start.left).abs() < 0.5 && (scroll.top - start.top).abs() < 0.5,
+            "{scroll:?} is not {start:?}"
+        );
+        strayed
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_there_and_back_in_every_layout() {
+        let turned = (PLAN.1, PLAN.0);
+        let book = [(420.0, 595.0); 6];
+        let mixed = [(420.0, 595.0), (842.0, 595.0), (420.0, 595.0)];
+        let (single, facing) = (ViewMode::Single, ViewMode::Facing);
+        for (name, pages, mode, zooms, at) in [
+            ("plan", &[PLAN][..], single, [0.22, 0.52], (1, (0.95, 0.1))),
+            (
+                "past the width",
+                &[PLAN],
+                single,
+                [0.22, 3.0],
+                (1, (0.95, 0.1)),
+            ),
+            ("left edge", &[PLAN], single, [0.22, 0.52], (1, (0.03, 0.5))),
+            ("turned", &[turned], single, [0.22, 0.52], (1, (0.95, 0.3))),
+            ("first page", &book, single, [0.5, 1.6], (1, (0.9, 0.02))),
+            ("last page", &book, single, [0.5, 1.6], (6, (0.1, 0.97))),
+            ("facing", &book, facing, [0.5, 1.4], (4, (0.95, 0.4))),
+            ("mixed", &mixed, single, [0.5, 1.4], (2, (0.05, 0.5))),
+        ] {
+            let strayed = zoom_there_and_back(pages, mode, zooms, at);
+            assert!(strayed < 0.5, "{name}: the point moved {strayed} px");
+        }
+    }
+
+    #[test]
+    fn a_pointer_beside_the_page_keeps_the_nearest_point() {
+        let before = zoom_layout(&[PLAN], ViewMode::Single, 0.22);
+        let after = zoom_layout(&[PLAN], ViewMode::Single, 0.52);
+        let start = Scroll::default();
+        let edge = seen(&before, start, 1, (1.0, 0.5));
+        let scroll = before.zoomed(start, &after, (edge.0 + 200.0, edge.1));
+        let now = seen(&after, scroll, 1, (1.0, 0.5));
+        assert!((now.0 - edge.0).abs() < 0.5 && (now.1 - edge.1).abs() < 0.5);
+    }
+
+    #[test]
+    fn zooming_out_of_a_normal_place_ends_in_the_normal_range() {
+        let mut geometry = zoom_layout(&[PLAN], ViewMode::Single, 1.5);
+        let mut scroll = geometry.scrolled(Scroll::default(), 1e6, 1e6);
+        assert_eq!(scroll.slack, Slack::default());
+        for scale in scales(1.5, 0.22, 12) {
+            let next = zoom_layout(&[PLAN], ViewMode::Single, scale);
+            scroll = geometry.zoomed(scroll, &next, (100.0, 700.0));
+            geometry = next;
+            let across = geometry.horizontal_range(scroll.top, None);
+            assert_eq!(across.excess(scroll.left), 0.0);
+            assert_eq!(geometry.vertical_range().excess(scroll.top), 0.0);
+        }
+    }
+
+    #[test]
+    fn scrolling_uses_the_slack_up_without_a_jump() {
+        let before = zoom_layout(&[PLAN], ViewMode::Single, 0.22);
+        let after = zoom_layout(&[PLAN], ViewMode::Single, 0.52);
+        let focus = seen(&before, Scroll::default(), 1, (0.95, 0.1));
+        let mut scroll = before.zoomed(Scroll::default(), &after, focus);
+        let slack = scroll.slack.x;
+        assert!(slack > 100.0);
+        // It never grows, and a step across leaves the height alone.
+        assert_eq!(after.scrolled(scroll, 50.0, 0.0), scroll);
+        for _ in 0..200 {
+            let next = after.scrolled(scroll, -7.0, 0.0);
+            assert!((0.0..=7.0).contains(&(scroll.left - next.left)));
+            assert_eq!(next.top, scroll.top);
+            scroll = next;
+        }
+        assert_eq!((scroll.left, scroll.slack.x), (0.0, 0.0));
+        assert_eq!(after.scrolled(scroll, 500.0, 0.0).left, 0.0);
+    }
+
+    #[test]
+    fn some_of_the_page_always_stays_in_view() {
+        let start = zoom_layout(&[PLAN], ViewMode::Single, 0.3);
+        let mut geometry = zoom_layout(&[PLAN], ViewMode::Single, 1.0);
+        let mut scroll = start.zoomed(Scroll::default(), &geometry, (1070.0, 30.0));
+        for scale in scales(1.0, 0.1, 20) {
+            let next = zoom_layout(&[PLAN], ViewMode::Single, scale);
+            scroll = geometry.zoomed(scroll, &next, (1435.0, 5.0));
+            geometry = next;
+            let rect = geometry.page_rects[0];
+            let shown = (rect.left + rect.width - scroll.left).min(1440.0)
+                - (rect.left - scroll.left).max(0.0);
+            assert!(shown >= KEEP_VISIBLE - 1e-6, "{scale}: {shown} px");
+        }
+        let across = AxisRange {
+            min: 0.0,
+            max: 0.0,
+            reach: (-1000.0, 300.0),
+        };
+        assert_eq!(across.zoom(900.0, 0.0, 2.0).0, 300.0);
     }
 
     static FACING: LazyLock<Value> = LazyLock::new(|| {
@@ -1977,7 +2393,10 @@ mod tests {
                 viewport_height: bottom - top,
                 ..geometry
             };
-            let at = Scroll { left: 0.0, top };
+            let at = Scroll {
+                top,
+                ..Default::default()
+            };
             (geometry.page_indicator(at, 2), geometry.visibility(at, 0.0))
         };
         assert_eq!(rows(50.0, 70.0).0, 1, "a partial tie picks page 1");

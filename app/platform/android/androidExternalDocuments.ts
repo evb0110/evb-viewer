@@ -1,7 +1,7 @@
 import { isAbortError } from '@contracts/isAbortError';
 import { managedPdfSource } from '@app/platform/browser/browserDocumentRefs';
 import { installManagedDocuments, reportDocumentNotice, reportSavedPdf } from '@app/utils/managedDocuments';
-import { dispatchBrowserMenuEvent, onBrowserMenuDocumentStateChange } from '@app/platform/browserMenuBar';
+import { dispatchBrowserMenuEvent } from '@app/platform/browserMenuBar';
 import { readLocalStorageItem, safeSetLocalStorageItem, safeRemoveLocalStorageItem } from '@app/utils/localStorage';
 import * as v from 'valibot';
 import {
@@ -234,32 +234,16 @@ async function saveDirectPdf(name: string, blob: Blob, signal?: AbortSignal) {
     return { destination: androidDownloadsDestination(outcome.uri), name: outcome.name };
 }
 
-/** Reopens `source` and starts Save As on it once it is the active document. */
+/** A new picker for the interrupted document, never for whichever tab has focus. */
 async function retrySaveAs(source: TDocumentRef) {
-    if (!(await browserDocumentStore.exists(source))) {
-        throw new Error('The document to save is no longer stored');
-    }
-    await new Promise<void>((resolve, reject) => {
-        const timeout = window.setTimeout(() => {
-            stop();
-            reject(new Error('The document did not reopen'));
-        }, 60_000);
-        const stop = onBrowserMenuDocumentStateChange((state) => {
-            if (state?.hasDocument && state.canSaveAs !== false) {
-                window.clearTimeout(timeout);
-                stop();
-                resolve();
-            }
-        });
-        try {
-            openPdf(source);
-        } catch (error) {
-            window.clearTimeout(timeout);
-            stop();
-            reject(error);
-        }
+    const path = await browserDocumentStore.getSourceRef(source);
+    let opened: Promise<boolean> | undefined;
+    dispatchBrowserMenuEvent('onMenuRetrySaveAs', path, (result) => {
+        opened = result;
     });
-    dispatchBrowserMenuEvent('onMenuSaveAs');
+    if (!(await opened)) {
+        throw new Error('The document to save did not reopen');
+    }
 }
 
 async function drainNotices(pendingSave: ReturnType<typeof takePendingSave>) {

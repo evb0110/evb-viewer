@@ -535,11 +535,13 @@ pub(crate) fn remap_split_catalog(
     }
     catalog.remove(b"Outlines");
     if let Ok(outlines) = source_catalog.get(b"Outlines") {
-        if let Some(tree) =
-            collect_remapped_outline(source, outlines, &mut |dest| remap(dest), &mut |value| {
-                Ok(value.clone())
-            })?
-        {
+        if let Some(tree) = collect_remapped_outline(
+            source,
+            outlines,
+            &mut |dest| remap(dest),
+            &mut |value| Ok(value.clone()),
+            |_| false,
+        )? {
             if let Some(root_id) = emit_remapped_outlines(target, vec![tree], true) {
                 catalog.set("Outlines", Object::Reference(root_id));
             }

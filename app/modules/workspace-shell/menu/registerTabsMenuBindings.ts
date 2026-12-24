@@ -73,7 +73,7 @@ export interface ITabsMenuBindingDeps {
     createTab: () => { id: string };
     handleCloseTab: (tabId: string) => Promise<void>;
     handleFallbackToolbarOpenFile: () => Promise<void>;
-    openPathInAppropriateTab: (path: TDocumentRef) => Promise<boolean>;
+    openPathInAppropriateTab: (path: TDocumentRef, afterOpen?: 'save-as') => Promise<boolean>;
     openPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<void>;
     clearRecentFiles: () => Promise<void>;
     loadRecentFiles: () => Promise<void>;
@@ -238,6 +238,15 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
 
     const cleanups = [
         cleanupSelectAllKeyDown,
+        subscribeBrowserMenuEvent('onMenuRetrySaveAs')((source, receive) => {
+            if (deps.isActive.value) {
+                receive(
+                    Promise.resolve(startupRestore).then(
+                        () => !disposed && deps.isActive.value && deps.openPathInAppropriateTab(source, 'save-as'),
+                    ),
+                );
+            }
+        }),
         subscribeBrowserMenuEvent('onMenuSharePdf')(() => {
             runMenuAction('share-pdf', () => deps.activeWorkspace.value?.handleSharePdf());
         }),

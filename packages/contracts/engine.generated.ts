@@ -44,7 +44,7 @@ export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, y
 
 export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
-export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, };
+export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, pageCount: number, };
 
 export type ExportFile = { suffix: string, offset: number, length: number, };
 
@@ -58,7 +58,7 @@ export type ExportReport = { files: Array<ExportFile>, pageSizes?: Array<ExportP
 
 export type ExportSource = "pdf" | "djvu" | { "rgba": Array<RasterSize> };
 
-export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
+export type FileOperation = "textBoxAppearance" | "saveMutations" | "saveMutationsReported" | "ocrTextLayer" | "parseAnnotationsToSink" | "annotationNameIndex" | "readPageSizesSidecar" | "decryptFile" | "recompressImagesFile" | "replacePageImagesFile" | "splitPagesFile" | "overlayTextFile" | "printLayoutFile" | "embeddedShapeIndex" | "cropFile" | "removeCropFile" | "equalizePageSizes" | "repairPageTreeFile" | "extractMrcLayerFile" | "renderScanCleanupRasterFile" | "readPageDisplayList" | "decodePageImageFile" | "readViewerData" | "readViewerSlice" | "renderPageTile" | "extractMrcDecodedFile" | "getPageGeometry" | "readCatalog" | "readOpeningCatalog" | "conformance" | "ocrTextVisibility" | "readPageSizes" | "appendAdmission" | "inspectScanCleanupPdfFile" | "classifyPageImages" | "inspectPdfOptimize" | "sha256SourceFile" | "deletePages" | "deletePagesAndPruneBookmarks" | "extractPages" | "reorderPages" | "insertPages" | "mergePages";
 
 export type Fingerprint = { bytes: number, sha256: string, };
 

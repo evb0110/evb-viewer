@@ -478,7 +478,7 @@ impl Viewer {
 
     pub(crate) fn open_task_manager_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        self.close_zoom_popover(super::FocusReturn::None, window, cx);
+        self.commit_inline_editors(window, cx);
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         if self.controls.task_manager_page.is_none() {
@@ -714,6 +714,7 @@ impl Viewer {
             selected_row,
             notice,
             scroll_handle,
+            measured,
         ) = {
             let page = self
                 .controls
@@ -737,6 +738,7 @@ impl Viewer {
                 page.selected_row.clone(),
                 page.current_notice().map(str::to_owned),
                 page.scroll.clone(),
+                page.snapshot.shown().is_some() || page.snapshot.waiting_shown(),
             )
         };
 
@@ -1065,7 +1067,7 @@ impl Viewer {
                             .when(enabled, |b| {
                                 b.hover(move |st| {
                                     if is_restart {
-                                        st.bg(theme.hover).border_color(theme.primary)
+                                        st.bg(theme.row_action_hover).border_color(theme.primary)
                                     } else {
                                         st.bg(danger_bg)
                                             .border_color(theme.error)
@@ -1305,6 +1307,7 @@ impl Viewer {
             });
 
         let table_card = div()
+            .debug_selector(|| "tm-table".into())
             .w_full()
             .rounded(s(tokens::RADIUS))
             .border_1()
@@ -1529,9 +1532,12 @@ impl Viewer {
             .flex()
             .flex_col()
             .child(header)
-            .child(section_header)
-            .child(table_card)
-            .child(lower_section);
+            // No table of zeros for the moment before the first sample.
+            .when(measured, |el| {
+                el.child(section_header)
+                    .child(table_card)
+                    .child(lower_section)
+            });
 
         div()
             .id("task-manager-page")
@@ -1670,8 +1676,15 @@ mod tests {
         };
         cx.update(|window, cx| {
             viewer.update(cx, |v, cx| v.open_task_manager_page(window, cx));
+            window.draw(cx).clear(cx);
         });
+        assert!(cx.debug_bounds("task-manager-page").is_some());
+        assert!(
+            cx.debug_bounds("tm-table").is_none(),
+            "a table of zeros before the first sample"
+        );
         assert_eq!(state(&mut cx), (1, true));
+        assert!(cx.debug_bounds("tm-table").is_some());
         cx.executor().advance_clock(SAMPLE_INTERVAL);
         assert_eq!(state(&mut cx), (2, true));
 

@@ -259,7 +259,7 @@ impl Viewer {
 
         let strings = cx.global::<Settings>().active.strings.clone();
         let generation = self.shown_generation();
-        let editable = is_pdf && self.can_annotate() && !self.editor.blocked();
+        let editable = is_pdf && self.can_annotate() && !self.editor.busy();
         let mut entries: Vec<ui::MenuEntry<Choice>> = Vec::new();
 
         // 1. Link actions (handoff 7: activate_link(target, "context", cx)).
@@ -517,6 +517,55 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editor.editing() {
+            let open_id = self
+                .editor
+                .sticky_draft()
+                .or_else(|| self.editor.label_draft())
+                .map(|draft| draft.id().to_owned());
+            match &choice {
+                CanvasChoice::OpenLink(_)
+                | CanvasChoice::CopyLink(_)
+                | CanvasChoice::CopyAnnotationText(_)
+                | CanvasChoice::CopySelection
+                | CanvasChoice::CopySelectionParagraphs => {}
+                CanvasChoice::OpenAnnotationNote { id, .. }
+                    if open_id.as_deref() == Some(id.as_str()) =>
+                {
+                    if let Some(focus) = self.editor.draft_focus(cx) {
+                        window.focus(&focus, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                CanvasChoice::SetAnnotationColor {
+                    id,
+                    color,
+                    generation,
+                } if open_id.as_deref() == Some(id.as_str()) => {
+                    if self.targets_current(*generation, cx) {
+                        self.pick_color(color, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                CanvasChoice::DeleteAnnotation { id, generation }
+                    if open_id.as_deref() == Some(id.as_str()) =>
+                {
+                    if self.targets_current(*generation, cx) {
+                        self.delete_open_note(window, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {
+                    self.after_note(window, cx, move |viewer, window, cx| {
+                        viewer.run_canvas_choice(choice, window, cx);
+                    });
+                    return;
+                }
+            }
+        }
         match choice {
             CanvasChoice::OpenLink(target) => {
                 self.activate_link(target, "context", cx);
@@ -592,7 +641,7 @@ impl Viewer {
                     )
                     .0;
                 let placed = NoteDraft::sticky(page as u32 - 1, page_box, page_point, color);
-                self.open_sticky_draft(placed, window, cx);
+                self.open_draft(placed, window, cx);
             }
             CanvasChoice::AddNoteToSelection { generation } => {
                 if !self.targets_current(generation, cx) {

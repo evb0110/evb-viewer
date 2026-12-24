@@ -42,13 +42,9 @@ pub struct AgentTab {
 /// Asked on the UI thread until it answers: the outcome of an action that runs on after its step.
 pub type Poll = Box<dyn FnMut(&mut App) -> Option<Result<Value, String>> + Send>;
 
-/// What a request that went away stops (`signal` in Electron's admission).
-pub type Abort = Box<dyn FnOnce(&mut App) + Send>;
-
 /// An action that finishes later: a job, a dialog the user answers, a page operation.
 pub struct Wait {
     pub poll: Poll,
-    pub abort: Option<Abort>,
     pub timeout: Duration,
 }
 
@@ -81,7 +77,6 @@ pub(super) fn later(timeout: Duration) -> (Answer, Wait) {
     let slot = answer.clone();
     let wait = Wait {
         poll: Box::new(move |_| slot.0.lock().unwrap().take()),
-        abort: None,
         timeout,
     };
     (answer, wait)
@@ -145,7 +140,7 @@ impl Viewer {
             .map_or(0, |e| e.generation());
         let path = shared.map(|s| s.destination());
         AgentTab {
-            file_name: Some(self.title(cx)).filter(|t| !t.is_empty()),
+            file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
             djvu: path.as_deref().is_some_and(crate::djvu::is_djvu),
             path,
             opening: matches!(self.status, Status::Opening),
@@ -181,8 +176,11 @@ impl Viewer {
 
     /// The Save command, as the toolbar runs it. Its outcome shows in
     /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
-    pub fn agent_save(&mut self, cx: &mut Context<Self>) {
-        self.save(cx);
+    pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_editors(window, cx);
+        if self.finish_image(true, cx) {
+            self.save(cx);
+        }
     }
 
     /// Subscribes to the document's shared search index at the revision this view shows.
@@ -289,6 +287,9 @@ impl Viewer {
         }
         if dry_run {
             return Ok(Run::Done(json!({"dryRun": true, "wouldRun": true})));
+        }
+        if LOCKED.contains(&id) && !self.finish_image(true, cx) {
+            return Err("The picture being placed could not be applied.".into());
         }
         let done = |value: Value| Ok(Run::Done(value));
         match id {

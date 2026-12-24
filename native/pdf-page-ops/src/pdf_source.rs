@@ -44,7 +44,7 @@ pub(crate) use viewer::{viewer_page_needs_appearance, ViewerSourceSession};
 /// Extension methods attaching `IncrementalDocument` and `NativeMutationsFile`
 /// loading to `evb_pdf_reader::pdf_source::SourcePdf`.
 pub(crate) trait SourcePdfPageOpsExt<S: ByteSource>: Sized {
-    fn open_for_catalog_with_open_action(bytes: S, len: u64) -> Result<Self>;
+    fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self>;
 
     fn open_page_geometry_append_base(
         bytes: S,
@@ -166,7 +166,7 @@ pub(crate) fn validate_append_tree(document: &Document) -> Result<()> {
 }
 
 impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
-    fn open_for_catalog_with_open_action(bytes: S, len: u64) -> Result<Self> {
+    fn open_catalog_projection(bytes: S, len: u64, include_bookmarks: bool) -> Result<Self> {
         let parts = {
             let (reader, index) = open_append_base_index(&bytes, len)?;
             let mut target = TargetedLoader::new(&reader, &index);
@@ -174,7 +174,12 @@ impl<S: ByteSource> SourcePdfPageOpsExt<S> for SourcePdf<S> {
             check_indexed_page_count(&target.document)?;
             let mut seeds = Vec::new();
             let mut names = None;
-            if let Ok(catalog) = target.document.catalog() {
+            if let Ok(catalog) = target.document.catalog_mut() {
+                // This is the private in-memory projection, not the source PDF.
+                // Drop the edge before seeding the loader or reading the report.
+                if !include_bookmarks {
+                    catalog.remove(b"Outlines");
+                }
                 for key in [
                     b"Outlines".as_slice(),
                     b"PageLabels",
