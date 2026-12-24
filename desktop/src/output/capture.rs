@@ -53,10 +53,10 @@ impl Plan {
             return Ok(None);
         }
         if bounds[2] - bounds[0] > MAX_EDGE || bounds[3] - bounds[1] > MAX_EDGE {
-            return Err(Error::new(
-                "size",
-                "Select a smaller region (4096 px per side)",
-            ));
+            return Err(
+                Error::new("size", "Select a smaller region (4096 px per side)")
+                    .with_reason(crate::engine::UserReason::CapturePixels(MAX_EDGE as usize)),
+            );
         }
         Ok(Some(Self { bounds, pieces }))
     }
@@ -154,10 +154,10 @@ impl Captured {
             )
             .map_err(|error| Error::new("png", error))?;
         if png.len() > MAX_PNG {
-            return Err(Error::new(
-                "size",
-                "Select a smaller region (16 MiB PNG limit)",
-            ));
+            return Err(
+                Error::new("size", "Select a smaller region (16 MiB PNG limit)")
+                    .with_reason(crate::engine::UserReason::CaptureMiB(MAX_PNG >> 20)),
+            );
         }
         Ok(Self {
             png,

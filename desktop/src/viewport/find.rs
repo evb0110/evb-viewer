@@ -1440,6 +1440,15 @@ impl Viewer {
         } else {
             None
         };
+        let failure = if let Event::Failed { message, .. } = &event {
+            let key = match message.code.as_str() {
+                "stale" | "stale-revision" | "revision" => "errors.search.reopen",
+                _ => "errors.search.unavailable",
+            };
+            Some(cx.global::<Settings>().active.strings.text(key).to_owned())
+        } else {
+            None
+        };
         let Some(found) = self
             .found_mut()
             .filter(|found| found.document == document && !found.cancelled)
@@ -1458,7 +1467,8 @@ impl Viewer {
                 message,
             } if generation == found.generation => {
                 found.searching = false;
-                found.error = Some(message);
+                crate::app_log::error(&format!("search failed: {message}"));
+                found.error = failure;
             }
             Event::Results {
                 generation,
@@ -2142,4 +2152,30 @@ impl Viewer {
                 .into_any_element(),
         )
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn engine_search_failure_has_localized_reopen_advice(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.toggle_sidebar(window, cx);
+        viewer.run_search("", cx);
+        let found = viewer.found().unwrap();
+        let (document, generation) = (found.document, found.generation);
+        viewer.search_event(
+            document,
+            Event::Failed {
+                generation,
+                message: crate::engine::Error::new("stale", "SEARCH_SENTINEL"),
+            },
+            cx,
+        );
+        assert_eq!(
+            viewer.found().unwrap().error.as_deref(),
+            Some(strings.text("errors.search.reopen"))
+        );
+    });
 }

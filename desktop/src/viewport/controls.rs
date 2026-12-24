@@ -12,7 +12,7 @@ use crate::{
     field::Field,
     shell::{
         self,
-        catalog::Command,
+        catalog::{Command, NoticeText},
         commands::{Action, Composition, Focus, Origin},
         settings::{Settings, ZOOMS},
     },
@@ -225,7 +225,7 @@ pub(super) struct Controls {
     picker: bool,
     error: Option<(&'static str, Option<PathBuf>, Option<String>)>,
     /// Failure or partial-copy notice when multi-page selection copy could not read all pages.
-    copy_notice: Option<String>,
+    copy_notice: Option<(NoticeText, Option<String>)>,
     /// In-flight background portioned Copy task for multi-page PDF selections.
     copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
@@ -604,12 +604,12 @@ impl Viewer {
                 };
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.controls.copy_notice = Some(format!(
-                        "{failed_pages} page(s) could not be read; the remaining text was copied."
-                    ));
+                    self.controls.copy_notice =
+                        Some((NoticeText::Count("errors.copy.partial", failed_pages), None));
                 } else {
-                    self.controls.copy_notice = Some(format!(
-                        "Could not read text from {failed_pages} selected page(s)."
+                    self.controls.copy_notice = Some((
+                        NoticeText::Count("errors.copy.unreadable", failed_pages),
+                        None,
                     ));
                 }
                 cx.notify();
@@ -622,9 +622,8 @@ impl Viewer {
                     None
                 };
                 let Some((grant, revision)) = target else {
-                    self.controls.copy_notice = Some(
-                        "Some selected pages are not loaded and could not be copied.".to_owned(),
-                    );
+                    self.controls.copy_notice =
+                        Some((NoticeText::Key("errors.copy.notLoaded"), None));
                     cx.notify();
                     return;
                 };
@@ -640,7 +639,9 @@ impl Viewer {
                     let _ = this.update(cx, |viewer, cx| {
                         viewer.controls.copy_task = None;
                         if viewer.document.as_ref().map(|document| document.id) != Some(document_id)
-                            || viewer.shared().is_none_or(|shared| shared.read(cx).generation != generation)
+                            || viewer
+                                .shared()
+                                .is_none_or(|shared| shared.read(cx).generation != generation)
                         {
                             return;
                         }
@@ -651,20 +652,23 @@ impl Viewer {
                                     cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
                                 }
                                 if outcome.truncated {
-                                    viewer.controls.copy_notice = Some(
-                                        "Selection exceeded the clipboard size limit; copied the first portion."
-                                            .to_owned(),
-                                    );
+                                    viewer.controls.copy_notice =
+                                        Some((NoticeText::Key("errors.copy.truncated"), None));
                                 } else if outcome.failed_pages > 0 {
-                                    viewer.controls.copy_notice = Some(format!(
-                                        "{} of {} selected page(s) could not be read; the remaining text was copied.",
-                                        outcome.failed_pages,
-                                        total_pages,
+                                    viewer.controls.copy_notice = Some((
+                                        NoticeText::CountTotal(
+                                            "errors.copy.partialTotal",
+                                            outcome.failed_pages,
+                                            total_pages,
+                                        ),
+                                        None,
                                     ));
                                 }
                             }
                             Err(error) => {
-                                viewer.controls.copy_notice = Some(error);
+                                crate::app_log::error(&format!("copy failed: {error}"));
+                                viewer.controls.copy_notice =
+                                    Some((NoticeText::Key("errors.copy.failed"), Some(error)));
                             }
                         }
                         cx.notify();
@@ -3253,4 +3257,33 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
         assert!(annotate["selected"].is_null());
     });
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn copy_failure_has_localized_description_and_details(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.controls.copy_notice = Some((
+            NoticeText::Key("errors.copy.failed"),
+            Some("COPY_SENTINEL".into()),
+        ));
+        let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+        let toast = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-copy-tab-1")
+            .unwrap();
+        assert_eq!(
+            toast.description.as_deref(),
+            Some(strings.text("errors.copy.failed"))
+        );
+        assert!(
+            toast
+                .details
+                .as_ref()
+                .is_some_and(|d| d.contains("COPY_SENTINEL"))
+        );
+    });
 }

@@ -6,7 +6,11 @@ use crate::{
     layout::page_transform,
     output::capture::{Captured, Page, Plan},
     pilot_edit::PilotEdit,
-    shell::{catalog::Strings, settings::Settings, theme::Theme},
+    shell::{
+        catalog::{NoticeText, Strings},
+        settings::Settings,
+        theme::Theme,
+    },
     ui::{Button, ButtonSize, ButtonVariants, Sizable, tokens},
 };
 use gpui::{
@@ -33,7 +37,7 @@ pub(super) enum Capture {
     },
     Copying,
     Result {
-        failure: Option<String>,
+        failure: Option<NoticeText>,
         area: Rect,
         _timer: Task<()>,
     },
@@ -72,9 +76,7 @@ impl Capture {
             Self::Result {
                 failure: Some(reason),
                 ..
-            } => strings
-                .text("toolbar.captureFailureReason")
-                .replace("{message}", reason),
+            } => reason.render(strings),
         })
     }
 
@@ -490,7 +492,10 @@ impl Viewer {
         self.record(serde_json::json!({"event":"capture-finished","copied":result.is_ok()}));
         let delay = if result.is_ok() { 850 } else { 4500 };
         self.capture = Capture::Result {
-            failure: result.err().map(|error| error.to_string()),
+            failure: result.err().map(|error| {
+                crate::app_log::error(&format!("capture failed: {error}"));
+                NoticeText::from_error(&error, "errors.capture.failed")
+            }),
             area,
             _timer: cx.spawn(async move |viewer, cx| {
                 cx.background_executor()
@@ -621,4 +626,35 @@ mod tests {
         }
         assert_eq!((area.right(), area.size.height), (pane.right(), px(8.)));
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn capture_size_refusal_shows_the_active_language(cx: &mut gpui::TestAppContext) {
+    crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+        let strings = Strings::new(crate::shell::catalog::language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        let error = Plan::freeze(
+            [0, 0, 5000, 100],
+            [Page {
+                number: 1,
+                bounds: [0, 0, 5000, 100],
+                matrix: [1., 0., 0., 1., 0., 0.],
+            }]
+            .into_iter(),
+        )
+        .unwrap_err();
+        viewer.capture_result(
+            Err(error),
+            Bounds::from_corners(point(px(0.), px(0.)), point(px(50.), px(50.))),
+            cx,
+        );
+        let expected = strings
+            .text("errors.capture.smallerPixels")
+            .replace("{limit}", &strings.format_uint(4096));
+        assert_eq!(
+            viewer.capture.hint(&strings).as_deref(),
+            Some(expected.as_str())
+        );
+    });
 }

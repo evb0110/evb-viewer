@@ -2378,6 +2378,20 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',
+            smallerFile: 'Selecteer een kleiner gebied (maximaal {limit} MiB als PNG).',
+            failed: 'De schermafbeelding kon niet worden gekopieerd. Probeer het opnieuw.',
+        },
+        copy: {
+            partial: "De overige tekst is gekopieerd. Geselecteerde pagina's waarvan de tekst niet kon worden gelezen: {count}.",
+            unreadable: "Geselecteerde pagina's waarvan de tekst niet kon worden gelezen: {count}.",
+            notLoaded: "Sommige geselecteerde pagina's zijn niet geladen en konden niet worden gekopieerd.",
+            truncated: 'De selectie overschrijdt de maximale grootte van het klembord. Alleen het eerste deel is gekopieerd.',
+            partialTotal:
+                "De overige tekst is gekopieerd. Geselecteerde pagina's waarvan de tekst niet kon worden gelezen: {count} van {total}.",
+            failed: 'De tekst kon niet worden gekopieerd. Probeer het opnieuw.',
+        },
         recent: {
             load: 'Kan recente bestanden niet laden',
             remove: 'Kan bestand niet verwijderen',
@@ -2386,6 +2400,11 @@ export default {
             notFoundDescription: '"{name}" is niet gevonden en is verwijderd uit recente bestanden',
         },
         file: {
+            renderFailedDescription: 'De pagina kon niet worden weergegeven. Probeer het opnieuw.',
+            renderMemoryTiles: 'Door de geheugenlimiet konden beeldtegels niet worden geladen ({count}).',
+            renderUndrawnTiles: 'Sommige beeldtegels konden niet worden weergegeven ({count}).',
+            renderEngineSilent: 'De documentengine heeft niet geantwoord.',
+            renderIncomplete: 'De pagina is niet volledig weergegeven.',
             open: 'Kan bestand niet openen',
             openDescription: 'Het bestand kon niet worden geopend. „Details kopiëren” bevat de technische oorzaak.',
             unsupportedFileType: 'Niet-ondersteund bestandstype. EVB Viewer opent PDF-, DjVu- en afbeeldingsbestanden.',
@@ -2439,6 +2458,21 @@ export default {
                 'Deze pdf bevat dynamische XFA-formulierfuncties die EVB Viewer niet kan weergeven. Standaardformuliervelden blijven zichtbaar, maar dynamisch XFA-gedrag is niet beschikbaar.',
         },
         save: {
+            publicationUncertain:
+                'Het opslaan is mogelijk niet voltooid. Je wijzigingen staan nog open. Controleer het bestand voordat je het opnieuw probeert.',
+            publicationNotWritten: 'Er is niets weggeschreven. Je wijzigingen staan nog open.',
+            readingAnnotations: 'Wacht tot alle annotaties zijn ingelezen voordat je het bestand opslaat.',
+            applyingOperation: 'Er worden nog wijzigingen toegepast. Probeer over een ogenblik opnieuw op te slaan.',
+            signedOriginal: 'Dit bestand is een ondertekend origineel. Kies een andere naam. Je wijzigingen staan nog open.',
+            reservedTarget: 'Het bestand kan daar niet worden opgeslagen. Kies een andere map. Je wijzigingen staan nog open.',
+            chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
+            noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
+            reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
+            savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
+            savedUnacknowledged:
+                'Opgeslagen. Het opslaan kon niet worden geregistreerd. Bij de volgende start wordt dit opnieuw gecontroleerd.',
+            savedUnadopted:
+                'De kopie is opgeslagen, maar dit tabblad kon niet naar de kopie overschakelen. Dit tabblad gebruikt nog steeds het oorspronkelijke bestand.',
             validation: 'Het document doorstond de geldigheidscontrole niet, dus er is niets weggeschreven.',
             openNotes: 'Open notities konden niet worden opgeslagen, dus het document is niet weggeschreven.',
             documentChanged: 'Het document veranderde voordat het opslaan klaar was, dus er is niets weggeschreven.',
@@ -2472,6 +2506,8 @@ export default {
             unencryptedContinue: 'Doorgaan',
         },
         export: {
+            documentChanged:
+                'Het document is vóór het exporteren gewijzigd. Er is niets weggeschreven. Open het opnieuw en probeer het nog eens.',
             images: 'Afbeeldingsexport mislukt',
             multiPageTiff: 'TIFF-export mislukt',
             alreadyRunning: 'Er wordt al geëxporteerd',
@@ -2503,6 +2539,7 @@ export default {
             saveExtensionMismatch: 'Het bestand is niet opgeslagen. Kies een bestandsnaam die eindigt op {extensions}.',
         },
         search: {
+            reopen: 'Het document is gewijzigd. Open het opnieuw voordat je verder zoekt.',
             browserTooLarge: 'Zoeken is in de browser niet beschikbaar voor zeer grote documenten.',
             unavailable: 'Zoeken is momenteel niet beschikbaar voor dit document.',
         },
@@ -2553,6 +2590,30 @@ export default {
             equalizeSizes: "Formaat van pagina's kon niet worden aangepast",
         },
         annotation: {
+            gone: 'Deze annotatie is niet meer aanwezig.',
+            readOnlyLabel: 'De randstijl van dit tekstvak kan hier niet worden bewerkt. Het oorspronkelijke uiterlijk blijft behouden.',
+            enterText: 'Voer tekst in voor dit tekstvak.',
+            textBoxMoved: 'Het tekstvak is verplaatst. Je concept is bewaard.',
+            inkTooShort: 'Teken een langere streek.',
+            inkTooComplex: 'Deze tekening is te complex. Verdeel de tekening in afzonderlijke streken.',
+            markupFragments:
+                'Deze markering omvat te veel tekstfragmenten (maximaal {limit}). Verdeel de markering in kleinere markeringen.',
+            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF- of BMP-afbeelding.',
+            imageTooLarge: 'Deze afbeelding is te groot om te plaatsen.',
+            imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
+            finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
+            finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
+            finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
+            pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
+            documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
+            bookmarkDepth: 'Door deze wijziging zou de bladwijzerstructuur dieper worden dan {limit} niveaus.',
+            update: 'Deze annotatie kon niet worden bijgewerkt.',
+            history: 'Deze wijziging kon niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
+            draftKept: 'De notitie kon niet worden opgeslagen. Je concept is bewaard.',
+            bookmarks: 'De bladwijzers konden niet worden bewerkt.',
+            pageLabels: 'De paginalabels konden niet worden bewerkt.',
+            notePageUnavailable: 'De pagina van de notitie is niet meer beschikbaar.',
+            previewFailed: 'Het voorbeeld van de notitie kon niet worden gemaakt. Je kunt de notitie nog steeds opslaan.',
             create: 'Kan deze annotatie niet maken.',
             selectionSpansPages: 'Selecteer tekst op één pagina om deze annotatie toe te voegen.',
             delete: 'Kan deze annotatie niet uit het huidige document verwijderen.',
@@ -2565,6 +2626,9 @@ export default {
             convert: 'Conversie mislukt',
         },
         workspace: {
+            recoveryNoteTooLong: 'De open notitie is te lang om te herstellen.',
+            recoveryProtectionHint:
+                'Sla {fileName} op om de laatste wijzigingen te beschermen. Het vastleggen van herstelgegevens is geweigerd.',
             revealInFolderFailed: 'Het bestand kon niet in de bijbehorende map worden getoond.',
             openExternalLinkFailed: 'De link kon niet in je browser worden geopend.',
             recoveryProtectionTitle: 'De laatste wijzigingen zijn niet beschermd',

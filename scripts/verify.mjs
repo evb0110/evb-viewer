@@ -306,6 +306,16 @@ export function buildVerifyPlan({
 
     /** @type {IVerifyStep[]} */
     const checks = [];
+    if (
+        !isIncremental ||
+        changedFiles.some((file) =>
+            /^(?:desktop\/|packages\/i18n-(?:app|core)\/|desktop-shell-inputs\.ts$|scripts\/check(?:Desktop)?Locales\.ts$|scripts\/verify\.mjs$|package\.json$)/u.test(
+                file,
+            ),
+        )
+    ) {
+        checks.push({ name: 'check:locales', command: 'pnpm', args: ['run', 'check:locales'] });
+    }
 
     // 1. oxlint (scoped to changed JS/TS/Vue files in incremental mode unless lint/build config changed)
     if (!isIncremental || changedFiles.some((file) => OXLINT_FULL_TRIGGER_PATTERN.test(file))) {

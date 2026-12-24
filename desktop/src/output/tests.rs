@@ -134,7 +134,7 @@ fn saved(result: Outcome) -> (Vec<PathBuf>, bool) {
     match result {
         Outcome::Saved { paths, omitted, .. } => (paths, omitted),
         Outcome::Cancelled => panic!("unexpected cancellation"),
-        Outcome::Warning(message) => panic!("{message}"),
+        Outcome::Warning(message) => panic!("{}", message.diagnostic_text()),
     }
 }
 
@@ -153,8 +153,15 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
     assert_eq!(error.code, "revision");
     assert!(matches!(
         export(&source, &dst, Format::Png, &[1]),
-        Outcome::Warning(message) if message.ends_with(&error.message)
+        Outcome::Warning(message) if message.detail.as_ref().is_some_and(|d|d.ends_with(&error.message))
     ));
+    let german = Strings::new(crate::shell::catalog::language("de"));
+    let result =
+        request(Format::Png, &[1]).run(&source, &dst, &Stop::default(), &german, &mut |_, _| {});
+    assert!(
+        matches!(result,Outcome::Warning(message) if message.line==german.text("errors.export.documentChanged") && message.detail.as_ref().is_some_and(|d|d.ends_with(&error.message)) && message.receipt_text()==format!("{} · {}",german.text("errors.export.images"),error.message)),
+        "localized primary must not contain diagnostics"
+    );
     assert!(!dst.exists());
     let word = docx::Request {
         source,
@@ -168,10 +175,23 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
             .unwrap_err()
     };
     assert_eq!(
-        export_word("selection.docx"),
+        export_word("selection.docx").line,
+        strings.text("errors.export.documentChanged")
+    );
+    let stale = export_word("selection.docx");
+    assert!(
+        stale
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.ends_with(&error.message))
+    );
+    assert_eq!(
+        stale.receipt_text(),
         strings.text("errors.save.documentChanged")
     );
-    assert!(export_word("wrong.pdf").contains(".docx"));
+    let wrong = export_word("wrong.pdf");
+    assert!(wrong.line.contains(".docx"));
+    assert!(wrong.detail.is_none());
     assert!(!root.join("selection.docx").exists() && !root.join("wrong.pdf").exists());
 }
 

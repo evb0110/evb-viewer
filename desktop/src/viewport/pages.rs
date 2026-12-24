@@ -360,7 +360,15 @@ impl Viewer {
                 self.editor.feedback_key_with_detail(key, detail)
             }
             Some(key) => self.editor.feedback_key(key),
-            None => self.editor.feedback(error.message.clone()),
+            None => self.editor.feedback_error(
+                match error.code.as_str() {
+                    "note" => "errors.annotation.finishNote",
+                    "picture" => "errors.annotation.finishPicture",
+                    "revision" => "errors.pageOps.changed",
+                    _ => "errors.pageOps.extract",
+                },
+                error,
+            ),
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
             "code": error.code}));
@@ -592,7 +600,8 @@ impl Viewer {
             std::process::id()
         ));
         if let Err(error) = std::fs::write(&temp_path, crate::whiteboard::build_blank_pdf(1)) {
-            self.editor.feedback(error.to_string());
+            self.editor
+                .feedback_key_with_detail("errors.pageOps.insert", error.to_string());
             cx.notify();
             return;
         }

@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import desktopSchema from '@i18n-app/messages/en';
+import { checkDesktopLocaleTree } from './checkDesktopLocales';
 
 interface ILocaleDefinitionLike {
     code: string;
@@ -328,6 +329,7 @@ async function main() {
         }
 
         errors.push(...checkLocaleParity('desktop', desktopSchema, desktopLocaleMessages));
+        errors.push(...checkDesktopLocaleTree(projectRoot, new Set(collectLeafPaths(desktopSchema))));
     }
 
     if (target === 'landing' || target === 'all') {

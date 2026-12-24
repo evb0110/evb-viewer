@@ -202,7 +202,43 @@ pub enum Outcome {
         dpi_clamped: Option<(u32, u32, u32)>,
     },
     Cancelled,
-    Warning(String),
+    Warning(OutputNotice),
+}
+
+/// The localized output notice is distinct from diagnostics and the agent receipt.
+#[derive(Clone, Debug)]
+pub struct OutputNotice {
+    pub line: String,
+    pub detail: Option<String>,
+    receipt: Option<String>,
+}
+impl OutputNotice {
+    fn plain(line: String) -> Self {
+        Self {
+            line,
+            detail: None,
+            receipt: None,
+        }
+    }
+    fn diagnostic(line: String, detail: impl std::fmt::Display) -> Self {
+        Self {
+            line,
+            detail: Some(detail.to_string()),
+            receipt: None,
+        }
+    }
+    fn with_receipt(mut self, receipt: String) -> Self {
+        self.receipt = Some(receipt);
+        self
+    }
+    pub fn diagnostic_text(&self) -> String {
+        self.detail
+            .as_ref()
+            .map_or_else(|| self.line.clone(), |d| format!("{} · {d}", self.line))
+    }
+    pub fn receipt_text(&self) -> String {
+        self.receipt.clone().unwrap_or_else(|| self.line.clone())
+    }
 }
 
 impl Format {
@@ -321,7 +357,7 @@ impl Export {
         let format = match self.format.resolve(path) {
             Ok(format) => format,
             Err(_) => {
-                return Outcome::Warning(
+                return Outcome::Warning(OutputNotice::plain(
                     strings
                         .text("errors.browser.imageExtensionMismatch")
                         .replace(
@@ -332,7 +368,7 @@ impl Export {
                                 _ => ".png, .jpg, .jpeg, .tif, .tiff",
                             },
                         ),
-                );
+                ));
             }
         };
         let prepared = (|| -> Result<_, Error> {
@@ -394,7 +430,15 @@ impl Export {
                     Format::MultipageTiff => "errors.export.multiPageTiff",
                     _ => "errors.export.images",
                 });
-                return Outcome::Warning(format!("{title} · {}", error.message));
+                let line = match error.code.as_str() {
+                    "pages" => strings.text("export.invalidRange"),
+                    "revision" => strings.text("errors.export.documentChanged"),
+                    _ => title,
+                };
+                let receipt = format!("{title} · {}", error.message);
+                return Outcome::Warning(
+                    OutputNotice::diagnostic(line.to_owned(), error).with_receipt(receipt),
+                );
             }
         };
         match destination.publish(source.store.root(), &output.path, &parts, &|| {
@@ -406,7 +450,7 @@ impl Export {
                 dpi_clamped,
             },
             Err(publication::Failure::Failed(_)) if stop.stopped() => Outcome::Cancelled,
-            Err(failure) => Outcome::Warning(failure.notice(strings)),
+            Err(failure) => Outcome::Warning(failure.report(strings)),
         }
     }
 }
@@ -435,6 +479,13 @@ fn optimize(owner: u64, output: Output, count: u32, stop: &Stop) -> Result<Outpu
 
 impl publication::Failure {
     fn notice(self, strings: &Strings) -> String {
+        let report = self.report(strings);
+        if let Some(detail) = &report.detail {
+            crate::app_log::error(&format!("output publication failed: {detail}"));
+        }
+        report.line
+    }
+    fn report(self, strings: &Strings) -> OutputNotice {
         use publication::Failure::*;
         let (reason, detail) = match self {
             Failed(error) => (error, String::new()),
@@ -465,8 +516,11 @@ impl publication::Failure {
             io::ErrorKind::ResourceBusy => "errors.export.fileBusy",
             _ => "errors.export.writeFailed",
         };
-        format!("{} {detail}", strings.text(key))
-            .trim_end()
-            .to_owned()
+        OutputNotice::diagnostic(
+            format!("{} {detail}", strings.text(key))
+                .trim_end()
+                .to_owned(),
+            reason,
+        )
     }
 }

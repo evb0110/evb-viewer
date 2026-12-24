@@ -33,6 +33,81 @@ pub struct Strings {
     entries: Arc<HashMap<String, Value>>,
 }
 
+/// Only catalogue text with typed values is a user-facing notice. Error details are not one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeText {
+    Key(&'static str),
+    Limit(&'static str, usize),
+    Count(&'static str, usize),
+    CountTotal(&'static str, usize, usize),
+    FileName(&'static str, String),
+}
+impl NoticeText {
+    pub(crate) fn key(&self) -> &'static str {
+        match self {
+            Self::Key(key)
+            | Self::Limit(key, _)
+            | Self::Count(key, _)
+            | Self::CountTotal(key, _, _)
+            | Self::FileName(key, _) => key,
+        }
+    }
+    pub(crate) fn render(&self, strings: &Strings) -> String {
+        match self {
+            Self::Key(key) => strings.text(key).to_owned(),
+            Self::Limit(key, n) => strings
+                .text(key)
+                .replace("{limit}", &strings.format_uint(*n as u64)),
+            Self::Count(key, n) => strings.count(key, *n),
+            Self::CountTotal(key, n, total) => strings
+                .count(key, *n)
+                .replace("{total}", &strings.format_uint(*total as u64)),
+            Self::FileName(key, name) => strings
+                .text(key)
+                .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
+        }
+    }
+    pub(crate) fn from_error(error: &crate::engine::Error, fallback: &'static str) -> Self {
+        error
+            .user_reason
+            .as_ref()
+            .map(Self::for_reason)
+            .unwrap_or(Self::Key(fallback))
+    }
+    fn for_reason(reason: &crate::engine::UserReason) -> Self {
+        use crate::engine::UserReason;
+        match reason {
+            UserReason::AnnotationGone => Self::Key("errors.annotation.gone"),
+            UserReason::ReadOnlyLabel => Self::Key("errors.annotation.readOnlyLabel"),
+            UserReason::FreeTextEmpty => Self::Key("errors.annotation.enterText"),
+            UserReason::TextBoxMoved => Self::Key("errors.annotation.textBoxMoved"),
+            UserReason::FreeTextDraftKept => Self::Key("errors.annotation.draftKept"),
+            UserReason::InkTooShort => Self::Key("errors.annotation.inkTooShort"),
+            UserReason::InkTooComplex => Self::Key("errors.annotation.inkTooComplex"),
+            UserReason::MarkupFragments(limit) => {
+                Self::Limit("errors.annotation.markupFragments", *limit)
+            }
+            UserReason::ImageFormat => Self::Key("errors.annotation.imageFormat"),
+            UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
+            UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
+            UserReason::FinishNote => Self::Key("errors.annotation.finishNote"),
+            UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
+            UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
+            UserReason::PictureKept => Self::Key("errors.annotation.pictureKept"),
+            UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
+            UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
+            UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
+            UserReason::BookmarkDepth(limit) => {
+                Self::Limit("errors.annotation.bookmarkDepth", *limit)
+            }
+            UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
+            UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
+            UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
+            UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
+        }
+    }
+}
+
 impl Default for Strings {
     fn default() -> Self {
         Self::new(language(DEFAULT))
@@ -411,6 +486,98 @@ mod tests {
             .filter(|text| {
                 is_key(text) && namespaces.contains(text.split('.').next().unwrap_or_default())
             })
+    }
+
+    #[test]
+    fn localized_error_notices_have_all_catalogues_and_typed_substitutions() {
+        use crate::engine::UserReason;
+        let reasons = [
+            UserReason::AnnotationGone,
+            UserReason::ReadOnlyLabel,
+            UserReason::FreeTextEmpty,
+            UserReason::TextBoxMoved,
+            UserReason::FreeTextDraftKept,
+            UserReason::InkTooShort,
+            UserReason::InkTooComplex,
+            UserReason::MarkupFragments(128),
+            UserReason::ImageFormat,
+            UserReason::ImageTooLarge,
+            UserReason::ImageBytesMissing,
+            UserReason::FinishNote,
+            UserReason::FinishPicture,
+            UserReason::FinishPageOperation,
+            UserReason::PictureKept,
+            UserReason::DocumentNotEditable,
+            UserReason::SaveReadingAnnotations,
+            UserReason::SaveApplyingOcr,
+            UserReason::BookmarkDepth(128),
+            UserReason::RecoveryNoteTooLong,
+            UserReason::PublicationUncertain,
+            UserReason::CapturePixels(4096),
+            UserReason::CaptureMiB(16),
+        ];
+        let notices = reasons
+            .iter()
+            .map(NoticeText::for_reason)
+            .chain([
+                NoticeText::Key("errors.annotation.update"),
+                NoticeText::Key("errors.annotation.history"),
+                NoticeText::Key("errors.annotation.draftKept"),
+                NoticeText::Key("errors.annotation.bookmarks"),
+                NoticeText::Key("errors.annotation.pageLabels"),
+                NoticeText::Key("errors.annotation.notePageUnavailable"),
+                NoticeText::Key("errors.annotation.previewFailed"),
+                NoticeText::Key("errors.save.signedOriginal"),
+                NoticeText::Key("errors.save.reservedTarget"),
+                NoticeText::Key("errors.save.chooseName"),
+                NoticeText::Key("errors.save.noPendingEdits"),
+                NoticeText::Key("errors.save.reopenFailed"),
+                NoticeText::Key("errors.save.savedUnacknowledged"),
+                NoticeText::Key("errors.save.savedUnadopted"),
+                NoticeText::Key("errors.file.renderFailedDescription"),
+                NoticeText::Key("errors.file.renderEngineSilent"),
+                NoticeText::Key("errors.file.renderIncomplete"),
+                NoticeText::Key("errors.save.nativeFailure"),
+                NoticeText::Key("errors.save.publicationNotWritten"),
+                NoticeText::Key("errors.file.openDescription"),
+                NoticeText::Key("print.failed"),
+                NoticeText::FileName("errors.save.savedOtherKept", "sample.pdf".into()),
+                NoticeText::FileName(
+                    "errors.workspace.recoveryProtectionHint",
+                    "sample.pdf".into(),
+                ),
+                NoticeText::Count("errors.file.renderMemoryTiles", 7),
+                NoticeText::Count("errors.file.renderUndrawnTiles", 7),
+                NoticeText::Count("errors.copy.partial", 3),
+                NoticeText::Count("errors.copy.unreadable", 3),
+                NoticeText::Key("errors.copy.notLoaded"),
+                NoticeText::Key("errors.copy.truncated"),
+                NoticeText::CountTotal("errors.copy.partialTotal", 3, 7),
+                NoticeText::Key("errors.copy.failed"),
+                NoticeText::Key("errors.capture.failed"),
+                NoticeText::Key("errors.search.reopen"),
+                NoticeText::Key("errors.export.documentChanged"),
+            ])
+            .collect::<Vec<_>>();
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            for notice in &notices {
+                let rendered = notice.render(&strings);
+                assert!(
+                    !rendered.trim().is_empty() && rendered != notice.key(),
+                    "{code}: {}",
+                    notice.key()
+                );
+                assert!(
+                    !rendered.contains("{fileName}")
+                        && !rendered.contains("{limit}")
+                        && !rendered.contains("{count}")
+                        && !rendered.contains("{total}"),
+                    "{code}: {}",
+                    notice.key()
+                );
+            }
+        }
     }
 
     #[test]

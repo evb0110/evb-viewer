@@ -484,3 +484,16 @@ describe('Nuxt prepare key caching and scoping', () => {
         }
     });
 });
+
+it('checks desktop locale keys and visible text from full and incremental verification', () => {
+    for (const files of [null, ['desktop/src/viewport.rs'], ['packages/i18n-app/messages/de.ts']]) {
+        const plan = verifyModule.buildVerifyPlan({
+            files,
+            mergeBase: files ? 'abc1234' : null,
+            env: {},
+            fileExists: () => true,
+            noTests: true,
+        });
+        expect(plan.checks).toContainEqual({ name: 'check:locales', command: 'pnpm', args: ['run', 'check:locales'] });
+    }
+});

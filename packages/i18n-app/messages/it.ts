@@ -2373,6 +2373,20 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: "Seleziona un'area più piccola (al massimo {limit} pixel per lato).",
+            smallerFile: "Seleziona un'area più piccola (al massimo {limit} MiB in formato PNG).",
+            failed: "Impossibile copiare l'acquisizione dello schermo. Riprova.",
+        },
+        copy: {
+            partial: 'Il testo rimanente è stato copiato. Pagine selezionate di cui non è stato possibile leggere il testo: {count}.',
+            unreadable: 'Pagine selezionate di cui non è stato possibile leggere il testo: {count}.',
+            notLoaded: 'Alcune pagine selezionate non sono caricate e non è stato possibile copiarle.',
+            truncated: 'La selezione supera il limite di dimensione degli appunti. È stata copiata solo la prima parte.',
+            partialTotal:
+                'Il testo rimanente è stato copiato. Pagine selezionate di cui non è stato possibile leggere il testo: {count} su {total}.',
+            failed: 'Impossibile copiare il testo. Riprova.',
+        },
         recent: {
             load: 'Impossibile caricare i file recenti',
             remove: 'Impossibile rimuovere il file',
@@ -2381,6 +2395,11 @@ export default {
             notFoundDescription: '«{name}» non è stato trovato ed è stato rimosso dai file recenti',
         },
         file: {
+            renderFailedDescription: 'Non è stato possibile visualizzare la pagina. Riprova.',
+            renderMemoryTiles: 'Il limite di memoria ha impedito di caricare le tessere dell’immagine ({count}).',
+            renderUndrawnTiles: 'Non è stato possibile visualizzare alcune tessere dell’immagine ({count}).',
+            renderEngineSilent: 'Il motore del documento non ha risposto.',
+            renderIncomplete: 'La pagina non è stata visualizzata completamente.',
             open: 'Impossibile aprire il file',
             openDescription: 'Impossibile aprire il file. «Copia dettagli» include il motivo tecnico.',
             unsupportedFileType: 'Tipo di file non supportato. EVB Viewer apre file PDF, DjVu e immagini.',
@@ -2434,6 +2453,22 @@ export default {
                 'Questo PDF include funzionalità di modulo XFA dinamico che EVB Viewer non può visualizzare. I campi modulo standard restano visibili, ma il comportamento XFA dinamico non è disponibile.',
         },
         save: {
+            publicationUncertain:
+                'Il salvataggio potrebbe non essere stato completato. Le tue modifiche sono ancora aperte. Controlla il file prima di riprovare.',
+            publicationNotWritten: 'Non è stato scritto nulla. Le tue modifiche sono ancora aperte.',
+            readingAnnotations: 'Attendi il completamento della lettura delle annotazioni prima di salvare.',
+            applyingOperation: 'È ancora in corso l’applicazione delle modifiche. Riprova a salvare tra un momento.',
+            signedOriginal: 'Questo file è un originale firmato. Scegli un altro nome. Le tue modifiche sono ancora aperte.',
+            reservedTarget:
+                'Non è possibile salvare il file in questa posizione. Scegli un’altra cartella. Le tue modifiche sono ancora aperte.',
+            chooseName: 'Scegli un nuovo nome di file per salvare una copia.',
+            noPendingEdits: 'Non ci sono modifiche in sospeso da salvare.',
+            reopenFailed: 'Il file è stato salvato, ma non è stato possibile riaprirlo. Le tue modifiche sono ancora aperte.',
+            savedOtherKept:
+                'Salvato. Un altro programma ha modificato il file nel frattempo. La sua versione è stata conservata come {fileName}.',
+            savedUnacknowledged: 'Salvato. Non è stato possibile registrare il salvataggio. Verrà verificato nuovamente al prossimo avvio.',
+            savedUnadopted:
+                'La copia è stata salvata, ma non è stato possibile passare alla copia in questa scheda. La scheda continua a usare il file originale.',
             validation: 'Il documento non ha superato il controllo di validità, quindi non è stato scritto nulla.',
             openNotes: 'Non è stato possibile salvare le note aperte, quindi il documento non è stato scritto.',
             documentChanged: 'Il documento è cambiato prima della fine del salvataggio, quindi non è stato scritto nulla.',
@@ -2466,6 +2501,7 @@ export default {
             unencryptedContinue: 'Continua',
         },
         export: {
+            documentChanged: 'Il documento è stato modificato prima dell’esportazione. Non è stato scritto nulla. Riaprilo e riprova.',
             images: 'Esportazione immagini non riuscita',
             multiPageTiff: 'Esportazione TIFF non riuscita',
             alreadyRunning: 'Un’esportazione è già in corso',
@@ -2497,6 +2533,7 @@ export default {
             saveExtensionMismatch: 'Il file non è stato salvato. Scegli un nome file che termini con {extensions}.',
         },
         search: {
+            reopen: 'Il documento è stato modificato. Riaprilo prima di continuare la ricerca.',
             browserTooLarge: 'La ricerca non è disponibile nel browser per documenti molto grandi.',
             unavailable: 'La ricerca non è attualmente disponibile per questo documento.',
         },
@@ -2548,6 +2585,31 @@ export default {
             equalizeSizes: 'Impossibile ridimensionare le pagine',
         },
         annotation: {
+            gone: 'Questa annotazione non è più presente.',
+            readOnlyLabel:
+                'Lo stile del bordo di questa casella di testo non può essere modificato qui. L’aspetto originale viene mantenuto.',
+            enterText: 'Inserisci il testo per questa casella di testo.',
+            textBoxMoved: 'La casella di testo è stata spostata. La tua bozza è stata conservata.',
+            inkTooShort: 'Disegna un tratto più lungo.',
+            inkTooComplex: 'Questo disegno è troppo complesso. Suddividilo in tratti separati.',
+            markupFragments:
+                'Questa evidenziazione comprende troppi frammenti di testo (massimo {limit}). Suddividila in evidenziazioni più piccole.',
+            imageFormat: 'Scegli un’immagine PNG, JPEG, WebP, TIFF, GIF o BMP.',
+            imageTooLarge: 'Questa immagine è troppo grande per essere inserita.',
+            imageBytesMissing: 'I dati dell’immagine non sono più disponibili. L’immagine non è ancora stata salvata.',
+            finishNote: 'Termina o annulla prima la nota che stai scrivendo.',
+            finishPicture: 'Termina o annulla prima il posizionamento dell’immagine.',
+            finishPageOperation: 'Completa l’operazione sulle pagine prima di posizionare un’immagine.',
+            pictureKept: 'Il documento è cambiato. La tua immagine è stata conservata.',
+            documentNotEditable: 'Al momento non è possibile modificare il documento.',
+            bookmarkDepth: 'Questa modifica porterebbe la struttura dei segnalibri oltre {limit} livelli.',
+            update: 'Impossibile aggiornare questa annotazione.',
+            history: 'Impossibile annullare o ripetere questa modifica.',
+            draftKept: 'Impossibile salvare la nota. La tua bozza è stata conservata.',
+            bookmarks: 'Impossibile modificare i segnalibri.',
+            pageLabels: 'Impossibile modificare le etichette delle pagine.',
+            notePageUnavailable: 'La pagina della nota non è più disponibile.',
+            previewFailed: 'Impossibile generare l’anteprima della nota. Puoi ancora salvare la nota.',
             create: 'Impossibile creare questa annotazione.',
             selectionSpansPages: 'Seleziona il testo di una sola pagina per aggiungere questa annotazione.',
             delete: 'Impossibile eliminare questa annotazione dal documento corrente.',
@@ -2560,6 +2622,9 @@ export default {
             convert: 'Conversione non riuscita',
         },
         workspace: {
+            recoveryNoteTooLong: 'La nota aperta è troppo lunga per essere recuperata.',
+            recoveryProtectionHint:
+                'Salva {fileName} per proteggere le modifiche più recenti. L’acquisizione dei dati di ripristino è stata rifiutata.',
             revealInFolderFailed: 'Impossibile mostrare il file nella sua cartella.',
             openExternalLinkFailed: 'Impossibile aprire il collegamento nel browser.',
             recoveryProtectionTitle: 'Le ultime modifiche non sono protette',

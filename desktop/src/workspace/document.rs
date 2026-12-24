@@ -628,7 +628,8 @@ impl SharedDocument {
             return Err(Error::new(
                 "busy",
                 "Finish the page operation before placing a picture.",
-            ));
+            )
+            .with_reason(crate::engine::UserReason::FinishPageOperation));
         }
         self.pictures.retain(|lease| lease.strong_count() != 0);
         let lease = std::sync::Arc::new(());
@@ -655,7 +656,8 @@ impl SharedDocument {
             return Err(Error::new(
                 "busy",
                 "Finish the page operation before placing a picture.",
-            ));
+            )
+            .with_reason(crate::engine::UserReason::FinishPageOperation));
         }
         let weak = std::sync::Arc::downgrade(lease);
         if !self
@@ -663,15 +665,15 @@ impl SharedDocument {
             .iter()
             .any(|current| std::sync::Weak::ptr_eq(current, &weak))
         {
-            return Err(Error::new(
-                "image",
-                "The document changed. Your picture was kept.",
-            ));
+            return Err(
+                Error::new("image", "The document changed. Your picture was kept.")
+                    .with_reason(crate::engine::UserReason::PictureKept),
+            );
         }
-        let mut edits = self
-            .edits
-            .clone()
-            .ok_or_else(|| Error::new("image", "The document is not editable."))?;
+        let mut edits = self.edits.clone().ok_or_else(|| {
+            Error::new("image", "The document is not editable.")
+                .with_reason(crate::engine::UserReason::DocumentNotEditable)
+        })?;
         edits.set_author(author);
         edits.accept_image(image)?;
         self.set_edits(tab, edits, cx);
@@ -702,13 +704,12 @@ impl SharedDocument {
 
     /// Why the newest edits are not protected. A write that lost to the new bytes of a running
     /// operation is not a failure: settling that operation writes them again.
-    pub fn recovery_failure(&self) -> Option<&str> {
+    pub fn recovery_failure(&self) -> Option<&Error> {
         let settling = self.saving || self.paging || self.correcting || self.ocr.applying();
         self.drafts
             .failure
             .as_ref()
             .filter(|error| !(settling && error.code == "drafts-superseded"))
-            .map(|error| error.message.as_str())
     }
 
     /// Unsaved edits or an open note, which a crash checkpoint keeps.
@@ -860,7 +861,8 @@ impl SharedDocument {
             return Some(Err(Error::new(
                 "busy",
                 "Finish or cancel the picture being placed first.",
-            )));
+            )
+            .with_reason(crate::engine::UserReason::FinishPicture)));
         }
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
         if self.asks_before_save(cx) {
@@ -879,13 +881,15 @@ impl SharedDocument {
             return Some(Err(Error::new(
                 "busy",
                 "Finish reading the annotations before saving.",
-            )));
+            )
+            .with_reason(crate::engine::UserReason::SaveReadingAnnotations)));
         }
         if self.ocr.applying() || self.correcting || self.paging {
             return Some(Err(Error::new(
                 "busy",
                 "OCR is applying its result. Save again in a moment.",
-            )));
+            )
+            .with_reason(crate::engine::UserReason::SaveApplyingOcr)));
         }
         use crate::store::publication::Expected;
         let (save_as, expected) = match &intent {
@@ -923,7 +927,7 @@ impl SharedDocument {
         &mut self,
         mut done: SaveDone,
         cx: &mut Context<Self>,
-    ) -> Result<String, Error> {
+    ) -> Result<crate::pilot_edit::Saved, Error> {
         self.saving = false;
         let intent = self.saving_intent.take();
         let save_as = matches!(intent, Some(FailedSave::SaveAs { .. }));
@@ -970,21 +974,7 @@ impl SharedDocument {
             session::add_kept_notice(original, kept, cx);
         }
         cx.notify();
-        result.map(|saved| match saved {
-            crate::pilot_edit::Saved::Done => "Saved".to_owned(),
-            crate::pilot_edit::Saved::KeptOriginal(kept) => format!(
-                "Saved. Another program changed the file meanwhile; its version was kept as {}",
-                kept.file_name().unwrap_or_default().to_string_lossy()
-            ),
-            crate::pilot_edit::Saved::Unacknowledged => {
-                "Saved. Recording the save failed; it is checked again on the next start."
-                    .to_owned()
-            }
-            crate::pilot_edit::Saved::Unadopted => {
-                "Saved the copy, but could not switch this tab to it; this tab still uses the original file."
-                    .to_owned()
-            }
-        })
+        result
     }
 }
 
