@@ -950,10 +950,14 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn activate(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // A new tab is already the active one here, so compare with the tab that asks.
+        let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
+        if !self.tabs.get(tab).is_some_and(asks) {
+            session::call_off_close(cx);
+        }
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
         {
-            session::call_off_close(cx);
             prev.update(cx, |viewer, cx| {
                 viewer.leave_toolbar_transients(window, cx);
             });

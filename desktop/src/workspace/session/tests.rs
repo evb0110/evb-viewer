@@ -409,6 +409,38 @@ fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
     view.run_until_parked();
     assert_eq!(asking(&view), [false, false]);
     assert!(!view.read(|cx| is_quitting(cx)));
+    // Back in the window that asked, the keyboard is in its note again.
+    let asked = handles[1 - first];
+    let note = view.read(|cx| asked.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    asked
+        .update(&mut view, |_, window, cx| {
+            assert!(note.read(cx).focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_new_tab_calls_the_close_of_its_window_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("close-new-tab");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let (tab, _) = noted_tab(&root.join("only.pdf"), "Unsaved", false, cx);
+        window::open(options, vec![tab], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    view.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close")));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let pane = view.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].1.clone());
+    let button = view.debug_bounds(format!("new-tab-{pane}").leak()).unwrap();
+    view.simulate_click(button.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    view.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), None));
     std::fs::remove_dir_all(root).unwrap();
 }
 
