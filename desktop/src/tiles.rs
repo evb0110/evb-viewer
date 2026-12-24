@@ -1949,6 +1949,21 @@ impl<I> Tiles<I> {
                 .collect();
             return PageReveal::Complete(sharp);
         }
+        // Keep partial stretched stand-ins only for the page actually on
+        // screen in the immediately preceding frame. Offscreen cached tiles
+        // are not a picture of a newly entering page.
+        let recent = self.entries.iter().any(|(key, entry)| {
+            key.document == probe.document
+                && key.page == probe.page
+                && !entry.thumbnail
+                && !entry.base
+                && entry.painted > 0
+                && entry.painted.saturating_add(1) >= self.frame
+                && matches!(
+                    entry.state,
+                    State::Visible(_) | State::Retained(_) | State::UploadPending(_)
+                )
+        });
         // D44: once sharp tiles of this exact page raster are already painted
         // on screen, scrolling newly exposed tile rows into the viewport keeps
         // the already-visible sharp tiles instead of flashing the page back to
@@ -1956,7 +1971,7 @@ impl<I> Tiles<I> {
         // row as soon as every visible tile in that row is ready (avoiding both
         // horizontal patchwork and starving finished rows behind later rows on
         // low-memory hosts without read-ahead).
-        if self.has_painted_same_raster(probe) {
+        if recent && self.has_painted_same_raster(probe) {
             let ready_sharp: Vec<_> = page_keys
                 .iter()
                 .filter(|key| {
@@ -1968,8 +1983,20 @@ impl<I> Tiles<I> {
                 return PageReveal::Complete(ready_sharp);
             }
         }
-        let Some(best) = self.best_stand_in_group(probe) else {
-            return PageReveal::Shell;
+        let best = recent.then(|| self.best_stand_in_group(probe)).flatten();
+        let Some(best) = best else {
+            let Some(group) = self.whole_page_base_group(probe) else {
+                return PageReveal::Shell;
+            };
+            let images = self.group_tiles(probe.document, probe.page, group);
+            // Prefer one full picture over a stack of same-raster old patches.
+            if let Some(&whole) = images
+                .iter()
+                .find(|(key, _)| key.rect == [0, 0, key.raster.0, key.raster.1])
+            {
+                return PageReveal::StandIns(vec![whole]);
+            }
+            return PageReveal::StandIns(images);
         };
         let refs: Vec<&TileKey> = page_keys.iter().collect();
         let mut stand_ins = Vec::new();
@@ -2931,6 +2958,10 @@ mod tests {
             images.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             vec![&base]
         );
+        tiles.prepare_base_paint(&target, &mut ledger);
+        tiles.painted(&base, &mut ledger);
+        assert!(ledger.used() <= ledger.share());
+        assert!(ledger.pool().total_used() <= ledger.policy().pool_bytes());
     }
     #[test]
     fn stale_exact_scale_neighbour_stays_shell_until_complete() {
@@ -5438,8 +5469,14 @@ mod tests {
         // At rest, intermediate 3.0x retires while the 1.0x whole-page base stays.
         let retired = tiles.retire_other_scales(&mut ledger);
         assert_eq!(retired, at_3x.len());
-        tiles.frame_painted(&mut ledger);
-        tiles.frame_painted(&mut ledger);
+        // These are ordinary on-screen frames of the settled 8x page while
+        // the retired 3x images drain, not two frames in which the page left.
+        for _ in 0..2 {
+            for key in &at_8x {
+                tiles.painted(key, &mut ledger);
+            }
+            tiles.frame_painted(&mut ledger);
+        }
         assert!(at_1x.iter().all(|k| tiles.image(k).is_some()));
         assert!(at_3x.iter().all(|k| tiles.image(k).is_none()));
 
