@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     buildEngineOcrOptions,
-    collectOcrSelectionModels,
     filterValidOcrModelCodes,
     getFirstOcrSelectionPage,
     getOcrPageSelectionCount,
@@ -72,34 +71,6 @@ describe('OCR engine job contract helpers', () => {
         };
         expect(getOcrPageSelectionCount(ranges)).toBe(5);
         expect(getFirstOcrSelectionPage(ranges)).toBe(2);
-    });
-
-    it('collects required models with sublanguages and eligible optional early-print models', () => {
-        expect(collectOcrSelectionModels({ kind: 'all', pageCount: 2, languages: ['eng'] })).toEqual({
-            requestedLanguages: ['eng'],
-            requiredModels: ['eng'],
-            optionalModels: ['ita_old', 'fra'],
-        });
-        expect(collectOcrSelectionModels({ kind: 'all', pageCount: 2, languages: ['fra'] })).toEqual({
-            requestedLanguages: ['fra'],
-            requiredModels: ['fra'],
-            optionalModels: ['ita_old'],
-        });
-        expect(collectOcrSelectionModels({ kind: 'all', pageCount: 2, languages: ['lat'] })).toEqual({
-            requestedLanguages: ['lat'],
-            requiredModels: ['lat'],
-            optionalModels: ['ita_old', 'fra', 'lat_dictionary'],
-        });
-        expect(collectOcrSelectionModels({ kind: 'all', pageCount: 2, languages: ['ell'] })).toEqual({
-            requestedLanguages: ['ell'],
-            requiredModels: ['ell', 'grc'],
-            optionalModels: [],
-        });
-        expect(collectOcrSelectionModels({ kind: 'all', pageCount: 2, languages: ['eng', 'rus'] })).toEqual({
-            requestedLanguages: ['eng', 'rus'],
-            requiredModels: ['eng', 'rus'],
-            optionalModels: [],
-        });
     });
 
     it('builds engine OcrOptions and narrows model codes and SHA-256 hashes', () => {

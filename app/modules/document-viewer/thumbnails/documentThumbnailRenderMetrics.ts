@@ -2,13 +2,6 @@ export interface IThumbnailStyleLike {
     getPropertyValue(property: string): string;
 }
 
-export interface IResolveThumbnailRenderWidthOptions {
-    containerClientWidth: number;
-    containerStyle: IThumbnailStyleLike;
-    minWidth: number;
-    thumbnailStyle: IThumbnailStyleLike | null;
-}
-
 export interface IResolveThumbnailItemChromeHeightOptions {
     labelHeight: number;
     thumbnailStyle: IThumbnailStyleLike;
@@ -78,20 +71,6 @@ export function resolveThumbnailHorizontalInsetsFromStyles(
             ? resolveHorizontalInset(thumbnailStyle, 'padding-left', 'padding-right', 'border-left-width', 'border-right-width')
             : 0,
     };
-}
-
-export function resolveThumbnailRenderWidthFromStyles({
-    containerClientWidth,
-    containerStyle,
-    minWidth,
-    thumbnailStyle,
-}: IResolveThumbnailRenderWidthOptions) {
-    const { containerHorizontalInset, thumbnailHorizontalInset } = resolveThumbnailHorizontalInsetsFromStyles(
-        containerStyle,
-        thumbnailStyle,
-    );
-
-    return Math.max(minWidth, Math.floor(containerClientWidth - containerHorizontalInset - thumbnailHorizontalInset));
 }
 
 export function resolveThumbnailRasterWidth(cssWidth: number, bucketSize = DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET) {

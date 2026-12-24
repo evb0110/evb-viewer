@@ -3,7 +3,6 @@ import {
     MAX_BROWSER_DJVU_CANVAS_EDGE,
     MAX_BROWSER_DJVU_CANVAS_PIXELS,
     canAllocateDjvuCanvas,
-    drawDjvuImageDataScaled,
     toOwnedArrayBuffer,
 } from '@app/platform/browser-api/browserDjvuCanvas';
 
@@ -24,7 +23,7 @@ describe('toOwnedArrayBuffer', () => {
     });
 });
 
-describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
+describe('canAllocateDjvuCanvas', () => {
     it('evaluates >4,096 px dimensions statically without allocating or reading back a probe canvas', () => {
         const constructed = vi.fn();
         const getImageData = vi.fn();
@@ -59,65 +58,6 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
         expect(16_384 * 16_384).toBe(MAX_BROWSER_DJVU_CANVAS_PIXELS);
         expect(constructed).not.toHaveBeenCalled();
         expect(getImageData).not.toHaveBeenCalled();
-    });
-
-    it('tiles >4,096 px images during scaled drawing instead of allocating a full-size source canvas', () => {
-        const allocatedSizes: Array<{ width: number; height: number }> = [];
-        class TileSpyCanvas {
-            private _width: number;
-            private _height: number;
-            public constructor(width: number, height: number) {
-                this._width = width;
-                this._height = height;
-                allocatedSizes.push({ width, height });
-            }
-            public get width() {
-                return this._width;
-            }
-            public set width(value: number) {
-                this._width = value;
-                if (value > 0 && this._height > 0) {
-                    allocatedSizes.push({ width: this._width, height: this._height });
-                }
-            }
-            public get height() {
-                return this._height;
-            }
-            public set height(value: number) {
-                this._height = value;
-                if (this._width > 0 && value > 0) {
-                    allocatedSizes.push({ width: this._width, height: this._height });
-                }
-            }
-            public getContext() {
-                return {
-                    putImageData: vi.fn(),
-                };
-            }
-        }
-        vi.stubGlobal('OffscreenCanvas', TileSpyCanvas);
-
-        const drawImage = vi.fn();
-        const targetContext = {
-            imageSmoothingEnabled: false,
-            imageSmoothingQuality: 'low',
-            save: vi.fn(),
-            beginPath: vi.fn(),
-            rect: vi.fn(),
-            clip: vi.fn(),
-            drawImage,
-            restore: vi.fn(),
-        } as unknown as OffscreenCanvasRenderingContext2D;
-
-        drawDjvuImageDataScaled(
-            targetContext,
-            { width: 5_000, height: 1_000, data: new Uint8ClampedArray(0) } as unknown as ImageData,
-            2_500,
-            500,
-        );
-
-        expect(drawImage).toHaveBeenCalledTimes(2);
-        expect(allocatedSizes.every((size) => size.width <= 4_100 && size.height <= 4_100)).toBe(true);
     });
 
     it('enforces iOS WebKit 8,192^2 canvas bounds and classifies canvas allocation/encoding errors', async () => {
