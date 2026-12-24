@@ -460,6 +460,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action(label("menu.taskManager"), commands::TaskManager),
         MenuItem::action(label("menu.showLog"), commands::ShowLog),
+        MenuItem::action(label("menu.saveLog"), commands::SaveLog),
     ]);
     menus.push(Menu::new(label("menu.help")).items(help_items));
 
@@ -989,6 +990,46 @@ mod tests {
             ..pdf_context(false)
         };
         assert_eq!(edit_disabled(field_readonly), (true, false, true));
+    }
+
+    #[test]
+    fn save_log_follows_show_log_even_without_a_document() {
+        for (index, (code, _)) in super::super::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            assert!(strings.text("menu.saveLog").ends_with('…'), "{code}");
+            assert_ne!(
+                strings.text("menu.logFileName"),
+                "menu.logFileName",
+                "{code}"
+            );
+            for is_mac in [false, true] {
+                for start in [false, true] {
+                    let mut context = pdf_context(is_mac);
+                    if start {
+                        context.focus = Focus::default();
+                    }
+                    let menus = build(context, &strings);
+                    let help = menus
+                        .iter()
+                        .find(|menu| menu.name.as_ref() == strings.text("menu.help"))
+                        .unwrap();
+                    let mut actions = Vec::new();
+                    collect_items(&help.items, &mut actions);
+                    let show = actions
+                        .iter()
+                        .position(|(_, action, _)| action.as_any().is::<commands::ShowLog>())
+                        .unwrap();
+                    let (name, action, disabled) = actions[show + 1];
+                    assert_eq!(name, strings.text("menu.saveLog"));
+                    assert!(action.as_any().is::<commands::SaveLog>());
+                    assert!(!disabled);
+                    assert_eq!(
+                        crate::shell::menu_icons::gpui_action(action),
+                        "ph:floppy-disk"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

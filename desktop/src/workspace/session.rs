@@ -735,6 +735,77 @@ pub(crate) fn with_front_window(cx: &mut App, run: impl FnOnce(&mut App) + 'stat
     .detach();
 }
 
+/// Saves a diagnostic snapshot independently of the active document.
+pub(crate) fn save_log(cx: &mut App) {
+    use crate::{
+        app_log,
+        shell::{catalog, settings::Settings},
+        ui,
+    };
+    if !cx.has_global::<Session>() {
+        return;
+    }
+    with_front_window(cx, |cx| {
+        let Some(handle) = front(cx) else { return };
+        let Ok(gpu) = handle.update(cx, |_, window, _| crate::task_manager::gpu_info(window))
+        else {
+            return;
+        };
+        let graphics = format!("adapter={:?} driver={:?}", gpu.0, gpu.1);
+        let strings = cx.global::<Settings>().active.strings.clone();
+        let language = catalog::LANGUAGES[strings.language].0;
+        let day = jiff::Zoned::now().date();
+        let name = format!("{} {day}.txt", strings.text("menu.logFileName"));
+        let dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let choice = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn(async move |cx| {
+            let result: Result<Option<PathBuf>, String> = async {
+                let Some(path) = choice
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?
+                else {
+                    return Ok(None);
+                };
+                cx.background_executor()
+                    .spawn(async move {
+                        app_log::save_snapshot(&path, language, &graphics)
+                            .map_err(|e| e.to_string())?;
+                        Ok(Some(path))
+                    })
+                    .await
+            }
+            .await;
+            cx.update(|cx| match result {
+                Ok(Some(path)) => {
+                    let Some(host) = front(cx).and_then(|h| h.read(cx).ok().map(|w| w.toasts()))
+                    else {
+                        return;
+                    };
+                    let title = strings.text("status.saved").to_owned();
+                    let label = strings.text("status.showInFolder").to_owned();
+                    let action = ui::ToastAction::new("log-reveal", label, move |_, cx| {
+                        let _ = crate::shell::reveal::reveal_in_folder(&path, cx);
+                    })
+                    .icon("ph:folder-open");
+                    let item = ui::ToastItem::new("log-saved", ui::ToastTone::Success, title)
+                        .lifetime(ui::ToastLifetime::SavedFile)
+                        .action(action);
+                    host.update(cx, |host, cx| host.push(item, cx));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    app_log::error(&format!("cannot save log: {error}"));
+                    add_error_notice(strings.text("errors.file.save").to_owned(), Some(error), cx);
+                }
+            });
+        })
+        .detach();
+    });
+}
+
 fn activate_if_inactive(window: &gpui::Window) {
     if !window.is_window_active() {
         window.activate_window();

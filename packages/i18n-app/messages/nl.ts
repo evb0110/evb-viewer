@@ -1502,6 +1502,8 @@ export default {
         acknowledgements: 'Dankbetuigingen',
         taskManager: 'Taakbeheer',
         showLog: 'Logboek tonen',
+        saveLog: 'Logboek opslaan…',
+        logFileName: 'EVB Viewer Next-logboek',
         export: 'Exporteren',
     },
     dialogs: {

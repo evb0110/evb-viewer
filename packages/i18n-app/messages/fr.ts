@@ -1504,6 +1504,8 @@ export default {
         acknowledgements: 'Remerciements',
         taskManager: 'Gestionnaire de tâches',
         showLog: 'Afficher le journal',
+        saveLog: 'Enregistrer le journal…',
+        logFileName: 'Journal EVB Viewer Next',
         export: 'Exporter',
     },
     dialogs: {

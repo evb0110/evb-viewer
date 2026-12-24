@@ -1509,6 +1509,8 @@ export default {
         acknowledgements: 'Danksagungen',
         taskManager: 'Task-Manager',
         showLog: 'Protokoll anzeigen',
+        saveLog: 'Protokoll speichern…',
+        logFileName: 'EVB Viewer Next Protokoll',
         export: 'Export',
     },
     dialogs: {

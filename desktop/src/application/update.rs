@@ -431,10 +431,18 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
         _ => {}
     }
     let report = updates.startup_report()?;
+    startup_report_toast(report, ReleaseTag::this_build().as_ref())
+}
+
+fn startup_report_toast(
+    report: &updates::StartupReport,
+    running: Option<&ReleaseTag>,
+) -> Option<UpdateToastKind> {
     let handoff_failure = match &report.previous_handoff {
         Some(PreviousHandoff::Windows {
             outcome,
             relaunched,
+            ..
         }) if outcome != "installed" || *relaunched == Some(false) => Some(format!(
             "previous Windows installer handoff failed (outcome={outcome}, relaunched={relaunched:?})"
         )),
@@ -452,6 +460,23 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
         .legacy
         .as_ref()
         .filter(|legacy| !legacy.installation_applied)
+        .filter(|legacy| {
+            use evb_updater::health::{STARTUP_FAILURE_THRESHOLD, normalize_version};
+            let marker = &legacy.marker;
+            let newer = running
+                .zip(ReleaseTag::parse_version(normalize_version(
+                    &marker.pending_version,
+                )))
+                .is_some_and(|(running, pending)| running > &pending);
+            let hidden = newer || marker.startup_attempts > f64::from(STARTUP_FAILURE_THRESHOLD);
+            if hidden {
+                crate::app_log::info(&format!(
+                    "historical update marker: requested {}, running {}, startup attempt {}",
+                    marker.pending_version, APP_VERSION, marker.startup_attempts
+                ));
+            }
+            !hidden
+        })
         .map(|legacy| {
             (
                 Some(legacy.marker.pending_version.clone()),
@@ -468,7 +493,9 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
             (None, Some((version, legacy))) => (version, legacy),
             (None, None) => unreachable!(),
         };
-        crate::app_log::error(&format!("update startup install failed: {reason}"));
+        crate::app_log::error(&format!(
+            "update startup install failed (running {APP_VERSION}): {reason}"
+        ));
         return Some(UpdateToastKind::Error {
             key: "updates.installFailed",
             version,
@@ -510,6 +537,26 @@ fn startup_toast(updates: &Updates) -> Option<UpdateToastKind> {
 }
 
 pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
+    if let Some(report) = updates.startup_report() {
+        if let Some(legacy) = &report.legacy
+            && legacy.installation_applied
+        {
+            crate::app_log::info(&format!(
+                "update startup running={APP_VERSION} pending={}",
+                legacy.marker.pending_version
+            ));
+        }
+        match &report.previous_handoff {
+            Some(PreviousHandoff::Windows { raw, .. }) => {
+                crate::app_log::record_update_handoff(raw)
+            }
+            #[cfg(target_os = "macos")]
+            Some(PreviousHandoff::Mac(outcome)) => {
+                crate::app_log::record_update_handoff(&format!("{outcome:?}"))
+            }
+            _ => {}
+        }
+    }
     let initial = startup_toast(&updates);
     let recovery = updates.startup_report().is_some_and(|report| {
         matches!(
@@ -2075,6 +2122,15 @@ fn run(job: Job, origin: Origin, cx: &mut App) {
                 cx.refresh_windows();
                 return;
             }
+            if let Some(version) = offered_version.as_deref() {
+                let step = match &event {
+                    Event::Available if !(origin == Origin::Auto && skipped) => "offered",
+                    Event::Ready => "download finished",
+                    Event::Exit => "installer handoff started",
+                    _ => "",
+                };
+                if !step.is_empty() { crate::app_log::info(&format!("update {step} from={APP_VERSION} to={version}")); }
+            }
             if event == Event::Exit {
                 session::finish_update_restart(cx);
                 super::shutdown::relaunch(cx);
@@ -2230,6 +2286,82 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use crate::shell::catalog::{LANGUAGES, Strings};
+
+    fn startup_marker_report(pending: &str, attempts: f64) -> updates::StartupReport {
+        updates::StartupReport {
+            legacy: Some(evb_updater::health::LegacyStartup {
+                marker: evb_updater::health::LegacyMarker {
+                    pending_version: pending.into(),
+                    install_requested_at: 0.0,
+                    startup_attempts: attempts,
+                },
+                installation_applied: false,
+            }),
+            candidate: CandidateStatus::NotTracked,
+            previous_handoff: None,
+        }
+    }
+
+    #[test]
+    fn newer_running_release_hides_only_the_legacy_marker() {
+        let running = ReleaseTag::parse_version("0.1.637").unwrap();
+        let report = startup_marker_report("v0.1.626+build", 1.0);
+        assert!(startup_report_toast(&report, Some(&running)).is_none());
+        let report = startup_marker_report("0.1.637-nightly.20261223.2", 1.0);
+        assert!(startup_report_toast(&report, Some(&running)).is_none());
+    }
+
+    #[test]
+    fn legacy_marker_warns_through_three_attempts_then_logs_only() {
+        let running = ReleaseTag::parse_version("0.1.610").unwrap();
+        for count in [1.0, 3.0] {
+            let report = startup_marker_report("0.1.626", count);
+            assert!(matches!(
+                startup_report_toast(&report, Some(&running)),
+                Some(UpdateToastKind::Error {
+                    key: "updates.installFailed",
+                    ..
+                })
+            ));
+        }
+        let report = startup_marker_report("0.1.626", 4.0);
+        assert!(startup_report_toast(&report, Some(&running)).is_none());
+    }
+
+    #[test]
+    fn unreadable_running_or_pending_version_remains_visible() {
+        let running = ReleaseTag::parse_version("0.1.637").unwrap();
+        let report = startup_marker_report("unreadable", 1.0);
+        assert!(startup_report_toast(&report, Some(&running)).is_some());
+        let report = startup_marker_report("0.1.626", 1.0);
+        assert!(startup_report_toast(&report, None).is_some());
+        let report = startup_marker_report("0.1.637", 1.0);
+        assert!(startup_report_toast(&report, Some(&running)).is_some());
+    }
+
+    #[test]
+    fn hidden_marker_does_not_hide_an_independent_handoff_failure() {
+        let running = ReleaseTag::parse_version("0.1.637").unwrap();
+        let mut report = startup_marker_report("0.1.626", 4.0);
+        report.previous_handoff = Some(PreviousHandoff::Windows {
+            outcome: "installer-failed".into(),
+            relaunched: Some(false),
+            raw: String::new(),
+        });
+        let Some(UpdateToastKind::Error {
+            key,
+            version,
+            reason,
+            ..
+        }) = startup_report_toast(&report, Some(&running))
+        else {
+            panic!("handoff failure disappeared");
+        };
+        assert_eq!(key, "updates.installFailed");
+        assert_eq!(version, None);
+        assert!(reason.contains("previous Windows installer handoff failed"));
+        assert!(!reason.contains("startup attempt"));
+    }
 
     #[test]
     fn install_is_only_armed_for_a_verified_download() {

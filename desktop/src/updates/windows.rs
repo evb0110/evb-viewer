@@ -88,6 +88,7 @@ impl Installer for Windows {
             Some(PreviousHandoff::Windows {
                 outcome: value.get("outcome")?.as_str()?.to_owned(),
                 relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
+                raw: value.to_string(),
             })
         }))
     }

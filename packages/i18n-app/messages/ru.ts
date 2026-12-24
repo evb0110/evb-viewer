@@ -1521,6 +1521,8 @@ export default {
         acknowledgements: 'Благодарности',
         taskManager: 'Диспетчер задач',
         showLog: 'Показать журнал',
+        saveLog: 'Сохранить журнал…',
+        logFileName: 'Журнал EVB Viewer Next',
         export: 'Экспорт',
     },
     dialogs: {

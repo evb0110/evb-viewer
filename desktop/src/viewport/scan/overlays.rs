@@ -9,7 +9,7 @@ use crate::scan::{
     findings,
     job::{self, Layout},
     settings::{
-        Alignment, Half, Options, PageLayout, PageOverride, PictureZone, PictureZoneLayer,
+        Alignment, Half, Margins, Options, PageLayout, PageOverride, PictureZone, PictureZoneLayer,
         ReadingOrder, Rect, Split, ZonePolygon,
     },
 };
@@ -449,6 +449,7 @@ pub(super) fn paint_original_overlays(
                 to_bounds(item.area),
                 stroke,
                 item.dragging || item.focused,
+                true,
             );
         }
     }
@@ -570,7 +571,7 @@ pub(super) fn paint_content_box(
     colors: OverlayColors,
 ) {
     let bounds = cleaned_content_bounds(fitted, canvas_content);
-    paint_crop_outline(window, over, bounds, colors.primary, focused);
+    paint_crop_outline(window, over, bounds, colors.primary, focused, false);
 }
 
 /// `position` while nothing covers the preview there, so a menu above it keeps its own pointer.
@@ -592,17 +593,20 @@ fn paint_crop_outline(
     bounds: Bounds<Pixels>,
     stroke: Hsla,
     active: bool,
+    always_outline: bool,
 ) {
     let (bw, bh) = (bounds.size.width, bounds.size.height);
     if bw < px(4.0) || bh < px(4.0) {
         return;
     }
-    paint_rect_outline(window, bounds, 1.0, stroke);
     let hit_bounds = bounds
         .dilate(px(GRIP))
         .intersect(&window.content_mask().bounds);
     let mouse = pointer_over(over, window.mouse_position(), window);
     let show_grips = crop_grips_visible(hit_bounds, mouse, active);
+    if crop_outline_visible(always_outline, show_grips) {
+        paint_rect_outline(window, bounds, 1.0, stroke);
+    }
     if !show_grips {
         let over = over.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
@@ -750,11 +754,161 @@ pub(super) fn paint_spread_cutter(
 
 /// Paints Stable-styled overlays onto a Cleaned output canvas: optional amber margin boundary
 /// guide and 3x3 placement snap anchor dots (only when placement drag or focus is active).
+/// Applied margins are measured in the pre-render crop grid for an intrinsic
+/// canvas, and in the final placement grid for a matched canvas.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::viewport) struct MarginGeometry {
+    matched: bool,
+    applied: [f64; 4],
+    per_mm: Option<(f64, f64)>,
+    requested_mm: Option<Margins>,
+}
+
+impl MarginGeometry {
+    pub(super) fn from_metadata(
+        m: &Value,
+        p: job::PreviewPlacement,
+        old: Option<Margins>,
+        matched_default: bool,
+    ) -> Option<Self> {
+        use super::super::unit::Unit;
+        let positive = |v: &Value| v.as_f64().filter(|n| n.is_finite() && *n > 0.0);
+        let matched = m["uniformCanvas"].as_bool().unwrap_or(matched_default);
+        let (w, h) = if matched {
+            (p.canvas_width, p.canvas_height)
+        } else {
+            (
+                positive(&m["cropRect"]["widthPx"]).unwrap_or(p.canvas_width),
+                positive(&m["cropRect"]["heightPx"]).unwrap_or(p.canvas_height),
+            )
+        };
+        // renderDpi is the final raster DPI, not the pre-render crop grid DPI.
+        let raster_points = positive(&m["renderDpi"])
+            .map(|dpi| (p.canvas_width * 72.0 / dpi, p.canvas_height * 72.0 / dpi));
+        let points = if matched {
+            positive(&m["matchedCanvasTargetWidthPoints"])
+                .zip(positive(&m["matchedCanvasTargetHeightPoints"]))
+                .or(raster_points)
+        } else {
+            raster_points
+        };
+        let per_mm = points.map(|(a, b)| {
+            (
+                Unit::Mm.unit_to_points(1.0) / a,
+                Unit::Mm.unit_to_points(1.0) / b,
+            )
+        });
+        let a = &m["appliedMargins"];
+        let [l, t, r, b] = ["leftPx", "topPx", "rightPx", "bottomPx"]
+            .map(|k| a[k].as_f64().filter(|x| x.is_finite() && *x >= 0.0));
+        let applied = match (l, t, r, b) {
+            (Some(l), Some(t), Some(r), Some(b)) => [l / w, t / h, r / w, b / h],
+            _ => Self::requested(old?, per_mm?),
+        };
+        Some(Self {
+            matched,
+            applied,
+            per_mm,
+            requested_mm: old,
+        })
+    }
+
+    fn requested(m: Margins, (x, y): (f64, f64)) -> [f64; 4] {
+        [m.left_mm * x, m.top_mm * y, m.right_mm * x, m.bottom_mm * y]
+    }
+
+    pub(super) fn guide(
+        self,
+        raster: Area,
+        fold: (f64, f64),
+        current: Margins,
+        fresh: bool,
+    ) -> (Area, Area) {
+        fn clipped(l: f64, t: f64, r: f64, b: f64) -> Area {
+            let l = l.clamp(0.0, 1.0);
+            let t = t.clamp(0.0, 1.0);
+            let r = r.clamp(l, 1.0);
+            let b = b.clamp(t, 1.0);
+            Area {
+                x: l,
+                y: t,
+                w: r - l,
+                h: b - t,
+            }
+        }
+        let [l, t, r, b] = self.applied;
+        let inner = if self.matched {
+            clipped(
+                raster.x + raster.w * fold.0,
+                raster.y,
+                raster.x + raster.w * (1.0 - fold.1),
+                raster.y + raster.h,
+            )
+        } else {
+            clipped(l, t, 1.0 - r, 1.0 - b)
+        };
+        // Keep the actual received geometry for unrelated edits, and use the
+        // new resolved request while the old preview is still visible.
+        let fresh = fresh || self.requested_mm == Some(current);
+        let [l, t, r, b] = if fresh {
+            self.applied
+        } else {
+            self.per_mm
+                .map_or(self.applied, |s| Self::requested(current, s))
+        };
+        let paper = Area {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        if !self.matched {
+            if fresh {
+                return (inner, paper);
+            }
+            // A held stepper retains the old image, but the requested paper
+            // size changes. Show the prospective band on the fitted sheet.
+            let w = (inner.w + l + r).max(f64::EPSILON);
+            let h = (inner.h + t + b).max(f64::EPSILON);
+            return (clipped(l / w, t / h, 1.0 - r / w, 1.0 - b / h), paper);
+        }
+        let (left, top, right, bottom) = (
+            inner.x - l,
+            inner.y - t,
+            inner.x + inner.w + r,
+            inner.y + inner.h + b,
+        );
+        if fresh {
+            return (inner, clipped(left, top, right, bottom));
+        }
+        // Project a prospective expanded matched canvas into the retained
+        // paper while the engine prepares its new placement.
+        let x = left.min(0.0);
+        let y = top.min(0.0);
+        let w = right.max(1.0) - x;
+        let h = bottom.max(1.0) - y;
+        let project = |l: f64, t: f64, r: f64, b: f64| {
+            clipped((l - x) / w, (t - y) / h, (r - x) / w, (b - y) / h)
+        };
+        (
+            project(inner.x, inner.y, inner.x + inner.w, inner.y + inner.h),
+            project(left, top, right, bottom),
+        )
+    }
+}
+
+pub(super) fn cleaned_overlay_flags(eligible: bool, margin_active: bool) -> (bool, bool) {
+    (eligible && !margin_active, eligible && margin_active)
+}
+
+fn crop_outline_visible(always: bool, grips: bool) -> bool {
+    always || grips
+}
+
 pub(super) fn paint_cleaned_overlays(
     window: &mut Window,
     fitted: Bounds<Pixels>,
-    canvas_content: Area,
-    margin_boundary_visible: bool,
+    margin_guide: Option<(Area, Area)>,
     show_placement_anchors: bool,
     active_alignment: Alignment,
     colors: OverlayColors,
@@ -765,19 +919,24 @@ pub(super) fn paint_cleaned_overlays(
         return;
     }
 
-    if margin_boundary_visible {
-        let left = (ox + canvas_content.x.clamp(0.0, 1.0) as f32 * fw).clamp(ox, ox + fw);
-        let top = (oy + canvas_content.y.clamp(0.0, 1.0) as f32 * fh).clamp(oy, oy + fh);
-        let right = (ox + (canvas_content.x + canvas_content.w).clamp(0.0, 1.0) as f32 * fw)
-            .clamp(left, ox + fw);
-        let bottom = (oy + (canvas_content.y + canvas_content.h).clamp(0.0, 1.0) as f32 * fh)
-            .clamp(top, oy + fh);
-        let guide = Bounds::new(
-            point(px(left), px(top)),
-            size(px(right - left), px(bottom - top)),
-        );
-        if f32::from(guide.size.width) >= 4.0 && f32::from(guide.size.height) >= 4.0 {
-            paint_dashed_rect_outline(window, guide, 1.0, 5.0, 3.0, colors.warning);
+    if let Some((inner, outer)) = margin_guide {
+        let inner = cleaned_content_bounds(fitted, inner);
+        let outer = cleaned_content_bounds(fitted, outer);
+        for (l, t, r, b) in [
+            (outer.left(), outer.top(), outer.right(), inner.top()),
+            (outer.left(), inner.bottom(), outer.right(), outer.bottom()),
+            (outer.left(), inner.top(), inner.left(), inner.bottom()),
+            (inner.right(), inner.top(), outer.right(), inner.bottom()),
+        ] {
+            if r > l && b > t {
+                window.paint_quad(fill_quad(
+                    Bounds::new(point(l, t), size(r - l, b - t)),
+                    colors.warning.opacity(0.10),
+                ));
+            }
+        }
+        if outer.size.width >= px(4.0) && outer.size.height >= px(4.0) {
+            paint_dashed_rect_outline(window, outer, 1.0, 5.0, 3.0, colors.warning);
         }
     }
 
@@ -1940,6 +2099,101 @@ impl Viewer {
             self.record(json!({"event": "scan-placement", "page": page, "half": drag.half.id(), "alignment": drag.hover}));
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod margin_tests {
+    use super::*;
+    fn near(a: Area, b: Area) {
+        for (a, b) in [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)] {
+            assert!((a - b).abs() < 1e-6, "{a} != {b}");
+        }
+    }
+    fn area(x: f64, y: f64, w: f64, h: f64) -> Area {
+        Area { x, y, w, h }
+    }
+    fn matched() -> Value {
+        json!({"uniformCanvas":true,"canvasWidthPx":1000,"canvasHeightPx":1000,
+        "outputWidthPx":400,"outputHeightPx":500,"placementOffsetXPx":200,"placementOffsetYPx":250,
+        "matchedCanvasTargetWidthPoints":720,"matchedCanvasTargetHeightPoints":720,
+        "appliedMargins":{"leftPx":10.0,"topPx":20.0,"rightPx":30.0,"bottomPx":40.0}})
+    }
+    #[test]
+    fn matched_geometry_moves_each_side_and_fold() {
+        let m = matched();
+        let p = job::PreviewPlacement::from_metadata(&m, (400, 500));
+        let g = MarginGeometry::from_metadata(&m, p, None, true).unwrap();
+        let raster = area(0.2, 0.25, 0.4, 0.5);
+        let (inner, outer) = g.guide(raster, (0.0, 0.0), Margins::all(0.0), true);
+        near(inner, raster);
+        near(outer, area(0.19, 0.23, 0.44, 0.56));
+        let (inner, outer) = g.guide(raster, (0.1, 0.2), Margins::all(0.0), true);
+        near(inner, area(0.24, 0.25, 0.28, 0.5));
+        near(outer, area(0.23, 0.23, 0.32, 0.56));
+        let (_, outer) = g.guide(raster, (0.0, 0.0), Margins::all(5.0), false);
+        let pad = super::super::super::unit::Unit::Mm.unit_to_points(5.0) / 720.0;
+        near(
+            outer,
+            area(
+                raster.x - pad,
+                raster.y - pad,
+                raster.w + 2.0 * pad,
+                raster.h + 2.0 * pad,
+            ),
+        );
+    }
+    #[test]
+    fn zero_one_side_rotation_and_clamp() {
+        let mut m = matched();
+        m["rotationDegrees"] = json!(90);
+        m["appliedMargins"] = json!({"leftPx":10.0,"topPx":0.0,"rightPx":0.0,"bottomPx":0.0});
+        let p = job::PreviewPlacement::from_metadata(&m, (400, 500));
+        let g = MarginGeometry::from_metadata(&m, p, None, true).unwrap();
+        let raster = area(0.002, 0.25, 0.4, 0.5);
+        let (inner, outer) = g.guide(raster, (0.0, 0.0), Margins::all(0.0), true);
+        near(inner, raster);
+        near(outer, area(0.0, 0.25, 0.402, 0.5));
+        m["appliedMargins"]["leftPx"] = json!(0.0);
+        let g = MarginGeometry::from_metadata(&m, p, None, true).unwrap();
+        let (inner, outer) = g.guide(raster, (0.0, 0.0), Margins::all(0.0), true);
+        near(inner, outer);
+    }
+    #[test]
+    fn unmatched_margin_uses_pre_render_grid_but_physical_live_scale() {
+        let mut m = json!({"uniformCanvas":false,"canvasWidthPx":200,"canvasHeightPx":400,
+          "outputWidthPx":200,"outputHeightPx":400,"renderDpi":508,
+          "cropRect":{"widthPx":100,"heightPx":200},
+          "appliedMargins":{"leftPx":10.0,"topPx":20.0,"rightPx":0.0,"bottomPx":0.0}});
+        let p = job::PreviewPlacement::from_metadata(&m, (200, 400));
+        let raster = area(0.0, 0.0, 1.0, 1.0);
+        let g = MarginGeometry::from_metadata(&m, p, None, false).unwrap();
+        let (inner, outer) = g.guide(raster, (0.0, 0.0), Margins::all(0.0), true);
+        near(inner, area(0.1, 0.1, 0.9, 0.9));
+        near(outer, raster);
+        let (a, a_outer) = g.guide(raster, (0.0, 0.0), Margins::all(0.0), false);
+        let (b, b_outer) = g.guide(raster, (0.0, 0.0), Margins::all(1.0), false);
+        near(a, raster);
+        near(a_outer, raster);
+        near(b, area(0.1 / 1.1, 0.05, 0.9 / 1.1, 0.9));
+        near(b_outer, raster);
+        let (c, _) = g.guide(raster, (0.0, 0.0), Margins::all(5.0), false);
+        let (e, _) = g.guide(raster, (0.0, 0.0), Margins::all(15.0), false);
+        assert!(c.x > b.x && e.x > c.x);
+        assert!(c.y > b.y && e.y > c.y);
+        m.as_object_mut().unwrap().remove("appliedMargins");
+        let g = MarginGeometry::from_metadata(&m, p, Some(Margins::all(1.0)), false).unwrap();
+        let (inner, _) = g.guide(raster, (0.0, 0.0), Margins::all(1.0), true);
+        near(inner, area(0.1, 0.05, 0.8, 0.9));
+    }
+    #[test]
+    fn margin_and_cleaned_crop_outline_do_not_overlap() {
+        assert_eq!(cleaned_overlay_flags(true, false), (true, false));
+        assert_eq!(cleaned_overlay_flags(true, true), (false, true));
+        assert_eq!(cleaned_overlay_flags(false, true), (false, false));
+        assert!(!crop_outline_visible(false, false));
+        assert!(crop_outline_visible(false, true));
+        assert!(crop_outline_visible(true, false));
     }
 }
 

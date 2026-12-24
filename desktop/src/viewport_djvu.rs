@@ -389,8 +389,13 @@ mod tests {
         }
         // Until its reply the old page still owns one CPU tile. It was
         // never painted, so only the new page is charged to the GPU.
-        let page = 2079 * 1606 * 4;
-        assert_eq!(ledger.peak(), (page + 512 * 512 * 4, page));
+        // Every tile is charged with its one-pixel upload border.
+        let bordered = |rect: &[u32; 4]| u64::from(rect[2] + 2) * u64::from(rect[3] + 2) * 4;
+        let page: u64 = tiles::grid(2079, 1606, [0, 0, 2079, 1606], 512)
+            .iter()
+            .map(bordered)
+            .sum();
+        assert_eq!(ledger.peak(), (page + 514 * 514 * 4, page));
     }
 
     /// M16: the P06 page's one word zone paints where the zone lies, and a

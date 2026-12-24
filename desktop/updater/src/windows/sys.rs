@@ -10,7 +10,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
@@ -27,13 +27,21 @@ use windows_sys::Win32::Security::WinTrust::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JobObjectBasicAccountingInformation, QueryInformationJobObject,
+};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentProcessId, GetExitCodeProcess,
+    OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess,
     WaitForSingleObject,
 };
 
-use super::{AppExit, InstallerExit, Platform, installation_image, open_image};
+use super::{
+    APP_EXECUTABLE, AppExit, InstallerExit, Platform, Timeouts, image_missing, installation_image,
+    open_image,
+};
 
 pub struct WindowsPlatform;
 
@@ -199,6 +207,53 @@ unsafe fn signer_common_name(state: HANDLE) -> Result<String, String> {
         .map_err(|_| "signer common name is not valid UTF-16".to_owned())
 }
 
+// Original launch/wait path if creating the optional job fails.
+fn run_untracked(
+    installer: &Path,
+    args: &[String; 3],
+    timeout: Duration,
+) -> io::Result<InstallerExit> {
+    let [updated, silent, directory] = args;
+    let mut child = Command::new(installer)
+        .arg(updated)
+        .arg(silent)
+        .raw_arg(directory)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: the child owns this live process handle until return.
+    if unsafe { WaitForSingleObject(child.as_raw_handle(), millis) } != WAIT_OBJECT_0 {
+        return Ok(InstallerExit::TimedOut);
+    }
+    Ok(match child.try_wait() {
+        Ok(Some(status)) => {
+            InstallerExit::UntrackedCode(status.code().map_or(-1, |code| i64::from(code as u32)))
+        }
+        _ => InstallerExit::TimedOut,
+    })
+}
+
+pub fn show_recovery_notice(installer: Option<&str>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let repair = installer.map_or_else(
+        || "Download a fresh setup from https://evb-viewer.com/ and run it.".to_owned(),
+        |path| format!("Run this setup file again to repair the app:\n{path}"),
+    );
+    let message: Vec<u16> = format!(
+        "The update was interrupted. Your documents and settings are safe. Wait until any running setup has finished.\n\n{repair}"
+    ).encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "EVB Viewer Next".encode_utf16().chain([0]).collect();
+    // SAFETY: both UTF-16 strings are NUL-terminated and remain alive.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+}
+
 impl Platform for WindowsPlatform {
     fn wait_for_app_exit(
         &self,
@@ -304,29 +359,111 @@ impl Platform for WindowsPlatform {
         &self,
         installer: &Path,
         args: &[String; 3],
-        timeout: Duration,
+        install_dir: &Path,
+        timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
+        // No kill-on-close or breakaway flags: closing the job must not stop
+        // setup, and no child may escape a successfully assigned tree.
+        // SAFETY: null attributes/name create a private unnamed job.
+        let Some(job) = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })
+        else {
+            return run_untracked(installer, args, timeouts.installer);
+        };
+        let application: Vec<u16> = installer.as_os_str().encode_wide().chain([0]).collect();
         let [updated, silent, directory] = args;
-        // `/D=` is parsed raw by NSIS: last, unquoted, spaces allowed.
-        let mut child = Command::new(installer)
-            .arg(updated)
-            .arg(silent)
-            .raw_arg(directory)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
-        // Only a spawn error means no installer was started. If the wait
-        // fails, exit is unconfirmed and it is unsafe to launch either app.
-        let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
-        // SAFETY: the child owns this live process handle until we return.
-        if unsafe { WaitForSingleObject(child.as_raw_handle(), millis) } != WAIT_OBJECT_0 {
+        // Same command line as before: /D= last and unquoted.
+        let mut command: Vec<u16> = std::iter::once(b'"' as u16)
+            .chain(installer.as_os_str().encode_wide())
+            .chain(format!("\" {updated} {silent} {directory}").encode_utf16())
+            .chain([0])
+            .collect();
+        let startup = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut information = PROCESS_INFORMATION::default();
+        // SAFETY: NUL-terminated UTF-16 strings live through the call; the
+        // writable command line and output structure are correctly sized.
+        if unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                std::ptr::null(),
+                std::ptr::null(),
+                &startup,
+                &mut information,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let process = owned(information.hProcess).expect("CreateProcessW process handle");
+        let thread = owned(information.hThread).expect("CreateProcessW thread handle");
+        // SAFETY: both handles are owned and live; the process is suspended.
+        let tracked =
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } != 0;
+        // Even if assignment failed, install normally without automatic retry.
+        // SAFETY: this is the primary thread of our suspended child.
+        if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+            let error = io::Error::last_os_error();
+            // Only this never-resumed child is stopped, not a running setup.
+            // SAFETY: the process handle belongs to the newly created child.
+            if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0
+                || unsafe { WaitForSingleObject(process.as_raw_handle(), 1000) } != WAIT_OBJECT_0
+            {
+                return Ok(InstallerExit::TimedOut);
+            }
+            return Err(error);
+        }
+        drop(thread);
+        let millis = u32::try_from(timeouts.installer.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: process remains owned until return.
+        if unsafe { WaitForSingleObject(process.as_raw_handle(), millis) } != WAIT_OBJECT_0 {
             return Ok(InstallerExit::TimedOut);
         }
-        Ok(match child.try_wait() {
-            Ok(Some(status)) => {
-                InstallerExit::Code(status.code().map_or(-1, |code| i64::from(code as u32)))
+        let mut code = 0;
+        // SAFETY: live process handle and writable exit-code storage.
+        if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+            return Ok(InstallerExit::TimedOut);
+        }
+        let code = i64::from(code);
+        if matches!(code, 0 | 3010 | 1641) {
+            // A successful install may have launched another process in the job.
+            // Never wait for that process, or change successful-update timing.
+            return Ok(InstallerExit::Code(code));
+        }
+        if !tracked || !image_missing(&install_dir.join(APP_EXECUTABLE)) {
+            return Ok(InstallerExit::UntrackedCode(code));
+        }
+        let deadline = Instant::now() + timeouts.residual;
+        loop {
+            let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            // SAFETY: private owned job, writable accounting buffer of the prescribed size.
+            if unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectBasicAccountingInformation,
+                    (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Ok(InstallerExit::TreeUnconfirmed(code));
             }
-            _ => InstallerExit::TimedOut,
-        })
+            if accounting.ActiveProcesses == 0 {
+                return Ok(InstallerExit::Code(code));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(InstallerExit::TreeUnconfirmed(code));
+            }
+            std::thread::sleep(timeouts.poll.min(remaining));
+        }
     }
 
     fn launch_app(&self, app_exe: &Path) -> io::Result<()> {

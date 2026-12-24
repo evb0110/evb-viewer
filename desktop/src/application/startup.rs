@@ -89,3 +89,92 @@ fn dialog(title: &str, description: &str) {
         alert.runModal();
     });
 }
+
+#[cfg(any(windows, test))]
+fn installing_notice_with<T>(
+    ownership: T,
+    strings: &Strings,
+    send: impl FnOnce(&str, &str, u32, bool),
+) {
+    drop(ownership);
+    send(
+        crate::version::product_name(),
+        strings.text("updates.systemInstalling"),
+        15,
+        false,
+    );
+}
+
+/// Use a session-owned notice. A modal reader process would keep the old
+/// image alive and could prevent the installer from replacing it.
+#[cfg(windows)]
+pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &Strings) {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSendMessageW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK};
+    installing_notice_with(store, strings, |title, message, timeout, wait| {
+        stderr_line!("{message}");
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let (title, message) = (wide(title), wide(message));
+        let mut response = 0;
+        // SAFETY: Both UTF-16 buffers are NUL terminated and live through the
+        // call; lengths are text bytes excluding NUL. Only the current local
+        // session is addressed, and the OS owns the notice after it returns.
+        let ok = unsafe {
+            WTSSendMessageW(
+                WTS_CURRENT_SERVER_HANDLE,
+                WTS_CURRENT_SESSION,
+                title.as_ptr(),
+                ((title.len() - 1) * 2) as u32,
+                message.as_ptr(),
+                ((message.len() - 1) * 2) as u32,
+                MB_OK | MB_ICONINFORMATION,
+                timeout,
+                &mut response,
+                i32::from(wait),
+            )
+        };
+        if ok == 0 {
+            stderr_line!(
+                "Could not show update notice: {}",
+                io::Error::last_os_error()
+            );
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installing_notice_releases_profile_and_sends_without_waiting() {
+        use std::cell::Cell;
+        struct Owned<'a>(&'a Cell<bool>);
+        impl Drop for Owned<'_> {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        let dropped = Cell::new(false);
+        let sent = Cell::new(false);
+        let strings = Strings::new(crate::shell::catalog::language("en"));
+        installing_notice_with(
+            Owned(&dropped),
+            &strings,
+            |title, message, timeout, wait| {
+                assert!(dropped.get());
+                assert_eq!(title, crate::version::product_name());
+                assert_eq!(message, "Installing update…");
+                assert_eq!(timeout, 15);
+                assert!(!wait);
+                sent.set(true);
+            },
+        );
+        assert!(
+            sent.get(),
+            "a launch that yields to the installer must notify"
+        );
+    }
+}

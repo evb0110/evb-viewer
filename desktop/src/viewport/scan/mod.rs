@@ -120,6 +120,7 @@ pub(super) struct Shown {
     pub(super) canvas_content: Area,
     /// `(left, right)` fractions of `canvas_content.w` excluded by spine fold clipping.
     pub(super) fold_clip: (f64, f64),
+    pub(super) margin_geometry: Option<overlays::MarginGeometry>,
 }
 
 /// What a preview was rendered from: a newer key replaces it, an older never does.
@@ -1701,7 +1702,7 @@ impl Viewer {
 
     pub(super) fn scan_element(
         &mut self,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.scan.open {
@@ -1717,7 +1718,7 @@ impl Viewer {
         let crop_focus = self.scan.crop_focus;
         let rail = self.scan_rail(&theme, cx);
         let pages = self.scan_page_list(&theme, cx);
-        let preview = self.scan_preview(&theme, crop_focus, cx);
+        let preview = self.scan_preview(&theme, crop_focus, window, cx);
 
         let (page_list_max, settings_max) = self.scan_panel_limits();
         let entity = cx.entity();
@@ -2194,6 +2195,7 @@ mod tests {
                 h: 1.0,
             },
             fold_clip: (0.0, 0.0),
+            margin_geometry: None,
         };
         let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
         let sheet = Bounds::new(point(px(150.), px(25.)), size(px(500.), px(750.)));
@@ -2237,6 +2239,7 @@ mod tests {
                 h: 1.0,
             },
             fold_clip: (0.0, 0.0),
+            margin_geometry: None,
         };
         let spread = [make_half(Half::Left), make_half(Half::Right)];
         let spread_stage = Bounds::new(point(px(0.), px(0.)), size(px(750.), px(500.)));
@@ -2811,6 +2814,7 @@ mod tests {
                                 h: 1.0,
                             },
                             fold_clip: (0.0, 0.0),
+                            margin_geometry: None,
                         },
                         Shown {
                             half: Half::Right,
@@ -2826,6 +2830,7 @@ mod tests {
                                 h: 1.0,
                             },
                             fold_clip: (0.0, 0.0),
+                            margin_geometry: None,
                         },
                     ],
                     detected: true,
@@ -3233,6 +3238,7 @@ mod tests {
                             h: 1.0,
                         },
                         fold_clip: (0.0, 0.0),
+                        margin_geometry: None,
                     }],
                     detected: true,
                 });
@@ -3340,6 +3346,7 @@ mod tests {
                     h: 1.0,
                 },
                 fold_clip: (0.0, 0.0),
+                margin_geometry: None,
             }],
             detected: true,
         };
@@ -3703,6 +3710,7 @@ mod tests {
                             h: 0.8,
                         },
                         fold_clip: (0.0, 0.0),
+                        margin_geometry: None,
                     }],
                     detected: true,
                 }));
@@ -4088,6 +4096,7 @@ mod tests {
                         h: 0.8,
                     },
                     fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
                 };
                 let outputs = vec![make_half(Half::Left, 0.0), make_half(Half::Right, 0.5)];
                 assert_eq!(
@@ -4552,9 +4561,7 @@ mod tests {
                         doc.tiles.delivered(200, true, &mut viewer.ledger),
                         crate::tiles::Delivery::Ready(scan_key0.clone())
                     );
-                    let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                        image::RgbaImage::new(4, 4),
-                    )]));
+                    let img = crate::viewport::page_picture(image::RgbaImage::new(4, 4)).unwrap();
                     doc.tiles.uploaded(&scan_key0, img, &mut viewer.ledger);
                     doc.tiles.painted(&scan_key0, &mut viewer.ledger);
                 }
@@ -4602,9 +4609,7 @@ mod tests {
                             break;
                         };
                         let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
-                        let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                            image::RgbaImage::new(4, 4),
-                        )]));
+                        let img = crate::viewport::page_picture(image::RgbaImage::new(4, 4)).unwrap();
                         doc.tiles.uploaded(&k, img, &mut viewer.ledger);
                         if k == turned_180 {
                             delivered_180 = true;
@@ -4666,6 +4671,7 @@ mod tests {
                                 h: 1.0,
                             },
                             fold_clip: (0.0, 0.0),
+                            margin_geometry: None,
                         }],
                         detected: true,
                     })

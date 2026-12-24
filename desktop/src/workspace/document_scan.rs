@@ -1363,11 +1363,28 @@ mod tests {
                 .unwrap();
                 assert!(doc.scan.has_queued_run());
 
-                // Edit margins, exclusion, and layout while the run waits in the queue.
+                // A margin-only live edit changes the frame, not the queued detection or settings.
+                doc.edit_scan(2, |o| o.set_document_margins(Margins::all(15.0)), cx);
+                assert_eq!(
+                    doc.scan.options.detection_signature(),
+                    frozen_options.detection_signature()
+                );
+                assert_ne!(
+                    crate::scan::job::matched_size_signature(&doc.scan.options),
+                    crate::scan::job::matched_size_signature(&frozen_options)
+                );
+                assert_eq!(
+                    doc.scan.queued_run.as_ref().unwrap().options,
+                    frozen_options
+                );
+                assert!(!detect_stop.stopped());
+
+                assert_eq!(doc.scan.detecting.as_ref().unwrap().serial, detect_serial);
+
+                // A later exclusion and layout edit still changes what the live panel must detect.
                 doc.edit_scan(
                     2,
                     |o| {
-                        o.margins_mm = Margins::all(15.0);
                         o.edit_page(2, |p| p.excluded = true);
                         o.layout_mode = LayoutMode::ForceSingle;
                     },

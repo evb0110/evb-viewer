@@ -560,9 +560,9 @@ mod tests {
             doc.tiles.frame_painted(&mut viewer.ledger);
             doc.tiles.frame_painted(&mut viewer.ledger);
             for key in same_keys {
-                let disk_img = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                    image::RgbaImage::new(key.rect[2], key.rect[3]),
-                )]));
+                let disk_img =
+                    crate::viewport::page_picture(image::RgbaImage::new(key.rect[2], key.rect[3]))
+                        .unwrap();
                 assert!(
                     doc.tiles
                         .insert_cached_thumbnail(key, disk_img, &mut viewer.ledger)

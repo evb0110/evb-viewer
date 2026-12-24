@@ -1413,16 +1413,13 @@ impl Viewer {
                                     if let Some(key) = &item.key
                                         && let Some((painted_key, image)) =
                                             document.tiles.thumbnail_image(key)
-                                        && window
-                                            .paint_image(
-                                                item.bounds,
-                                                item.bounds,
-                                                Default::default(),
-                                                image.clone(),
-                                                0,
-                                                false,
-                                            )
-                                            .is_ok()
+                                        && super::super::paint_page_picture(
+                                            window,
+                                            item.bounds,
+                                            Default::default(),
+                                            image.clone(),
+                                        )
+                                        .is_ok()
                                     {
                                         painted.push(painted_key.clone());
                                     }

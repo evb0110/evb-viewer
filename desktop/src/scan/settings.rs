@@ -630,7 +630,6 @@ impl Options {
                 "layoutMode": self.layout_mode,
                 "preserveOriginalQuality": lossless,
                 "crop": self.crop,
-                "marginsMm": self.margins_mm,
                 "normalizeIllumination": !lossless && self.normalize_illumination,
                 "autoDewarp": !lossless && self.auto_dewarp,
                 "autoDewarpDepth": self.auto_dewarp_depth,

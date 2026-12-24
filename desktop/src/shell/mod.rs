@@ -46,6 +46,7 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &commands::ShowLog, cx| {
         crate::app_log::reveal(cx);
     });
+    cx.on_action(|_: &commands::SaveLog, cx| session::save_log(cx));
     // Windowless app-level actions (W21 on macOS when all windows are closed):
     // open workspace windows consume these first; these global fallbacks run
     // only when no workspace window is active.
