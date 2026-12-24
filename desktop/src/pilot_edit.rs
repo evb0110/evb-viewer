@@ -532,10 +532,6 @@ pub struct PreparedNote {
     style: serde_json::Map<String, Value>,
     /// The box the field opened on, if a grip or the shaper changed it.
     rect_before: Option<geometry::Rect>,
-    /// The page on which this note was shaped, for border rounding on `rect_before` and recovered styles.
-    page: PageBox,
-    /// Style keys populated by crash recovery that have not been reconciled against the file yet.
-    recovered_style_keys: BTreeSet<String>,
     appearance: Arc<Appearance>,
     #[cfg_attr(
         not(test),
@@ -612,8 +608,10 @@ pub struct NoteDraft {
     grows: Option<geometry::Rect>,
     /// True for a draft decoded from crash recovery until reconciled with the file read (Border 2).
     recovered: bool,
-    /// Style keys populated by crash recovery (cleared on reconciliation or in-memory restyle).
+    /// Style keys populated from legacy fallback without `DRAFT_STYLE` (cleared on reconciliation or edit).
     recovered_style_keys: BTreeSet<String>,
+    /// Entity fields named in `changedFields` by the recovery envelope (preserved during Border 2 reconciliation).
+    recovered_changed_fields: BTreeSet<String>,
     pub text: String,
 }
 
@@ -663,6 +661,7 @@ impl NoteDraft {
             style: Default::default(),
             recovered: false,
             recovered_style_keys: BTreeSet::new(),
+            recovered_changed_fields: BTreeSet::new(),
             text: String::new(),
         }
     }
@@ -730,7 +729,12 @@ impl NoteDraft {
             return;
         }
         let rounding = Some(crate::history::semantic::PageRounding::for_page(page));
-        let adopted = crate::history::semantic::adopt_file_fields(&self.base, file, rounding);
+        let adopted = crate::history::semantic::adopt_file_fields_matching(
+            &self.base,
+            file,
+            rounding,
+            |key| !self.recovered_changed_fields.contains(key),
+        );
         self.base = Arc::new(adopted);
         let kind = file.kind;
         self.style.retain(|key, value| {
@@ -745,6 +749,7 @@ impl NoteDraft {
         });
         self.recovered = false;
         self.recovered_style_keys.clear();
+        self.recovered_changed_fields.clear();
     }
 
     pub(crate) fn style_snapshot(&self) -> serde_json::Map<String, Value> {
@@ -845,6 +850,7 @@ impl NoteDraft {
             style: Default::default(),
             recovered: false,
             recovered_style_keys: BTreeSet::new(),
+            recovered_changed_fields: BTreeSet::new(),
             text: String::new(),
         })
     }
@@ -864,6 +870,7 @@ impl NoteDraft {
             grows: None,
             recovered: false,
             recovered_style_keys: BTreeSet::new(),
+            recovered_changed_fields: BTreeSet::new(),
         })
     }
 
@@ -1215,7 +1222,7 @@ impl PilotEdit {
                 )?
             };
             edits.generation = recovered.generation;
-            Arc::make_mut(&mut edits.history).recover(recovered.entities);
+            Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
         }
@@ -1697,7 +1704,6 @@ impl PilotEdit {
         note.fields.extend(draft.style.clone());
         let mut prepared = preview(note, page, changed)?;
         prepared.style = draft.style;
-        prepared.recovered_style_keys = draft.recovered_style_keys;
         if prepared.style.remove("rect").is_some() {
             prepared.rect_before = before;
         }
@@ -1717,22 +1723,9 @@ impl PilotEdit {
         let id = note.entity.identity.id.clone();
         let next_key = if let Some(current) = self.get(&id) {
             let mut patch = note.style;
-            if !note.recovered_style_keys.is_empty() {
-                let rounding = Some(crate::history::semantic::PageRounding::for_page(note.page));
-                patch.retain(|key, value| {
-                    !(note.recovered_style_keys.contains(key)
-                        && crate::history::semantic::same_field_within(
-                            current.kind,
-                            key,
-                            current.fields.get(key),
-                            Some(value),
-                            rounding,
-                        ))
-                });
-            }
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.rect_before {
-                if !kinds::bounds(current).is_some_and(|now| now.same_place_on(before, note.page)) {
+                if kinds::bounds(current) != Some(before) {
                     return Err(Error::new(
                         "changed",
                         "The text box moved. Your draft was kept.",
@@ -2410,8 +2403,6 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
         entity: note,
         style: Default::default(),
         rect_before: grew_from,
-        page,
-        recovered_style_keys: BTreeSet::new(),
         appearance: Arc::new(Appearance { digest, document }),
         bytes,
     })

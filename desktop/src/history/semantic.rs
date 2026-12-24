@@ -68,7 +68,7 @@ impl PageRounding {
 
 /// Compares two marker-space `[left, top, width, height]` rectangles. Under file rounding, edges
 /// `[left, top, right, bottom]` are compared independently so opposite-edge rounding never doubles.
-pub fn same_rect_within(a: [f64; 4], b: [f64; 4], rounding: Option<PageRounding>) -> bool {
+fn same_rect_within(a: [f64; 4], b: [f64; 4], rounding: Option<PageRounding>) -> bool {
     match rounding {
         None => a == b,
         Some(r) => {
@@ -558,13 +558,23 @@ pub fn preserve_authored_fields_matching(
 }
 
 /// Border 2 (crash recovery): returns `envelope` while adopting `file`'s exact numeric fields
-/// wherever `envelope` equals `file` within `rounding`.
+/// wherever `envelope` equals `file` within `rounding` and `adopt(key)` is true.
+pub fn adopt_file_fields_matching(
+    envelope: &Entity,
+    file: &Entity,
+    rounding: Option<PageRounding>,
+    adopt: impl Fn(&str) -> bool,
+) -> Entity {
+    keep_numeric_within(envelope, file, rounding, adopt)
+}
+
+#[cfg(test)]
 pub fn adopt_file_fields(
     envelope: &Entity,
     file: &Entity,
     rounding: Option<PageRounding>,
 ) -> Entity {
-    keep_numeric_within(envelope, file, rounding, |_| true)
+    adopt_file_fields_matching(envelope, file, rounding, |_| true)
 }
 
 /// An owned, unquantized semantic snapshot of one annotation: what `SavedEntry`, original-label

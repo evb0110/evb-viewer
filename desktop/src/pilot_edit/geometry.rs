@@ -90,16 +90,6 @@ impl Rect {
         })
     }
 
-    /// Border comparison: whether two marker rectangles name the same place on `page` within
-    /// that page's PDF `f32` rounding.
-    pub(crate) fn same_place_on(self, other: Self, page: PageBox) -> bool {
-        crate::history::semantic::same_rect_within(
-            [self.left, self.top, self.width, self.height],
-            [other.left, other.top, other.width, other.height],
-            Some(crate::history::semantic::PageRounding::for_page(page)),
-        )
-    }
-
     pub(crate) fn valid(&self) -> bool {
         self.width > 0.
             && self.height > 0.
