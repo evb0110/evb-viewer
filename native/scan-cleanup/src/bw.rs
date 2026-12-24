@@ -6426,6 +6426,108 @@ mod tests {
     use super::*;
 
     #[test]
+    fn barcode_code128_is_not_a_stroke_weight_offender() {
+        let runs = [
+            2usize, 1, 1, 2, 3, 2, 1, 1, 2, 2, 3, 2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 2, 4, 1, 2, 3, 3,
+            1, 1, 1, 2,
+        ];
+        let mut expected = BinaryImage::new(384, 240);
+        let mut x = 96usize;
+        for (i, n) in runs.into_iter().enumerate() {
+            if i % 2 == 0 {
+                for y in 80..140 {
+                    for col in x..x + n * 2 {
+                        expected.set(col, y, true);
+                    }
+                }
+            }
+            x += n * 2;
+        }
+        let source = binary_to_gray(&expected);
+        let options = CleanupOptions {
+            dpi: 300.,
+            normalize_illumination: false,
+            binarization: BinarizationMode::Otsu,
+            ..CleanupOptions::default()
+        };
+        let calibration =
+            PageCalibration::estimate(&source, options.dpi, CalibrationConfig::default());
+        let smoothed = smooth_for_binarization(&source, options.dpi);
+        let thresholded = threshold_with_mode(
+            Some(&smoothed),
+            &source,
+            None,
+            &options,
+            BinarizationMode::Otsu,
+            calibration,
+            None,
+        );
+        let differences = |a: &BinaryImage, b: &BinaryImage| {
+            (95..125)
+                .filter_map(|y| {
+                    let xs = (0..384)
+                        .filter(|&x| a.get(x, y) != b.get(x, y))
+                        .collect::<Vec<_>>();
+                    (!xs.is_empty()).then_some((y, xs))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            differences(&thresholded, &expected).is_empty(),
+            "actual threshold must retain the valid central bars before postprocess"
+        );
+        let (actual, _, interventions) = finish_thresholded_with_line_budget(
+            &thresholded,
+            &source,
+            &source,
+            &options,
+            calibration,
+            None,
+            None,
+            None,
+            None,
+            options.binarization,
+            BinarizationMode::Otsu,
+            false,
+            None,
+            None,
+            None,
+            false,
+        );
+        let changed = differences(&actual, &expected);
+        eprintln!("barcode actual stroke-budget interventions {interventions:?}; changed central pixels {changed:?}");
+        assert_eq!(
+            interventions.source_components_normalized, 0,
+            "the machine-readable bar is not an overweight glyph"
+        );
+        assert!(changed.is_empty());
+
+        // Same valid framing and symbol widths, wrong checksum (81, not 82).
+        let mut invalid_checksum = expected.clone();
+        let mut invalid_start = expected.clone();
+        for y in 80..140 {
+            for x in 172..174 {
+                invalid_checksum.set(x, y, true);
+            }
+            for x in 180..182 {
+                invalid_checksum.set(x, y, false);
+            }
+            for x in 94..96 {
+                invalid_start.set(x, y, true);
+            }
+            for x in 98..100 {
+                invalid_start.set(x, y, false);
+            }
+        }
+        for bad in [invalid_checksum, invalid_start] {
+            let (normalized, _, interventions) =
+                establish_line_stroke_budget_with_map(&bad, None, 300.);
+            assert!(interventions.source_components_normalized > 0);
+            assert_ne!(normalized, bad);
+        }
+    }
+
+    #[test]
     fn capture_conservation_reconnects_only_reference_supported_stem_tips() {
         for gap in [1, 2] {
             let mut stems = BinaryImage::new(20, 12);
