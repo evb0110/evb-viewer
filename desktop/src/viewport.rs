@@ -1839,6 +1839,7 @@ impl Viewer {
         let document = self.document.take()?;
         let Document {
             session,
+            _pump: replies,
             tiles,
             mut rotated_stand_ins,
             mut dropped_stand_ins,
@@ -1846,6 +1847,8 @@ impl Viewer {
             id,
             ..
         } = document;
+        // Nobody waits for what the old session still answers.
+        drop(replies);
         drop(session);
         self.retired_stand_ins
             .extend(rotated_stand_ins.drain().map(|(_, image)| image));
