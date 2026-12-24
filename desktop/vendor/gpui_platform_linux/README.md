@@ -64,4 +64,6 @@ from `desktop/` on Linux.
 **X11 window placement (EVB Viewer).** `src/linux/x11/window.rs` asks for the
 given position, starts maximized or fullscreen through `_NET_WM_STATE` before
 the window appears, and reports the visible frame without the client-side
-shadow, so a stored frame opens the same window again.
+shadow. It announces the shadow only after the window has appeared, because a
+window manager that reads the shadow earlier cuts it out of the window. A
+stored frame therefore opens the same window again.

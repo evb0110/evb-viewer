@@ -916,10 +916,14 @@ impl X11Client {
             }
             Event::MapNotify(event) => {
                 let mut state = self.0.borrow_mut();
-                if let Some(window_ref) = state.windows.get_mut(&event.window) {
+                let window = state.windows.get_mut(&event.window).map(|window_ref| {
                     window_ref.is_mapped = true;
-                }
+                    window_ref.window.clone()
+                });
                 handle_visibility_changed(state, event.window);
+                if let Some(window) = window {
+                    window.set_appeared();
+                }
             }
             Event::VisibilityNotify(event) => {
                 let mut state = self.0.borrow_mut();

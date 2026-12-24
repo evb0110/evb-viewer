@@ -309,7 +309,9 @@ pub struct X11WindowState {
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
     mapped: bool,
-    opens_at_frame: bool,
+    /// The shadow to announce once the window has appeared.
+    awaited_inset: Option<Pixels>,
+    appeared: bool,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -881,7 +883,8 @@ impl X11WindowState {
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
                 mapped: false,
-                opens_at_frame: params.kind == WindowKind::Normal,
+                awaited_inset: None,
+                appeared: params.kind != WindowKind::Normal,
                 edge_constraints: None,
                 accesskit_adapter: None,
                 counter_id: sync_request_counter,
@@ -1035,29 +1038,6 @@ impl X11Window {
         )?;
         xcb_flush(&self.0.xcb);
         Ok(())
-    }
-
-    /// The opening bounds are the visible frame. The window manager keeps that
-    /// frame when the shadow is announced after mapping, but cuts the shadow out
-    /// of the window when it is announced before.
-    fn grow_before_mapping(&self, from: [u32; 4], to: [u32; 4]) -> anyhow::Result<()> {
-        let geometry = get_reply(
-            || "X11 GetGeometry before mapping failed.",
-            self.0.xcb.get_geometry(self.0.x_window),
-        )?;
-        let [left, right, top, bottom] =
-            std::array::from_fn(|side| to[side] as i32 - from[side] as i32);
-        check_reply(
-            || "X11 ConfigureWindow before mapping failed.",
-            self.0.xcb.configure_window(
-                self.0.x_window,
-                &xproto::ConfigureWindowAux::new()
-                    .x(i32::from(geometry.x) - left)
-                    .y(i32::from(geometry.y) - top)
-                    .width((i32::from(geometry.width) + left + right).max(1) as u32)
-                    .height((i32::from(geometry.height) + top + bottom).max(1) as u32),
-            ),
-        )
     }
 
     fn get_root_position(
@@ -1444,6 +1424,72 @@ impl X11WindowStatePtr {
         if let Some(mut fun) = callback {
             fun(focus);
             self.callbacks.borrow_mut().hovered_status_change = Some(fun);
+        }
+    }
+
+    /// The opening bounds are the visible frame. The window manager keeps that
+    /// frame when the shadow is announced after it took over the window, but
+    /// cuts the shadow out of the window when it reads the shadow at takeover.
+    /// It has read the window's properties once the window is mapped.
+    pub fn set_appeared(&self) {
+        let awaited = {
+            let mut state = self.state.borrow_mut();
+            state.appeared = true;
+            state.awaited_inset.take()
+        };
+        if let Some(inset) = awaited {
+            self.set_client_inset(inset);
+        }
+    }
+
+    fn set_client_inset(&self, inset: Pixels) {
+        let mut state = self.state.borrow_mut();
+        if !state.appeared {
+            state.awaited_inset = Some(inset);
+            return;
+        }
+
+        let dp = (f32::from(inset) * state.scale_factor) as u32;
+
+        let insets = if state.fullscreen {
+            [0, 0, 0, 0]
+        } else if let Some(edge_constraints) = &state.edge_constraints {
+            let left = if edge_constraints.left_tiled { 0 } else { dp };
+            let top = if edge_constraints.top_tiled { 0 } else { dp };
+            let right = if edge_constraints.right_tiled { 0 } else { dp };
+            let bottom = if edge_constraints.bottom_tiled { 0 } else { dp };
+
+            [left, right, top, bottom]
+        } else {
+            let (left, right) = if state.maximized_horizontal {
+                (0, 0)
+            } else {
+                (dp, dp)
+            };
+            let (top, bottom) = if state.maximized_vertical {
+                (0, 0)
+            } else {
+                (dp, dp)
+            };
+            [left, right, top, bottom]
+        };
+
+        if state.last_insets != insets {
+            state.last_insets = insets;
+
+            check_reply(
+                || "X11 ChangeProperty for _GTK_FRAME_EXTENTS failed.",
+                self.xcb.change_property(
+                    xproto::PropMode::REPLACE,
+                    self.x_window,
+                    state.atoms._GTK_FRAME_EXTENTS,
+                    xproto::AtomEnum::CARDINAL,
+                    size_of::<u32>() as u8 * 8,
+                    4,
+                    bytemuck::cast_slice::<u32, u8>(&insets),
+                ),
+            )
+            .log_err();
         }
     }
 
@@ -1971,54 +2017,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn set_client_inset(&self, inset: Pixels) {
-        let mut state = self.0.state.borrow_mut();
-
-        let dp = (f32::from(inset) * state.scale_factor) as u32;
-
-        let insets = if state.fullscreen {
-            [0, 0, 0, 0]
-        } else if let Some(edge_constraints) = &state.edge_constraints {
-            let left = if edge_constraints.left_tiled { 0 } else { dp };
-            let top = if edge_constraints.top_tiled { 0 } else { dp };
-            let right = if edge_constraints.right_tiled { 0 } else { dp };
-            let bottom = if edge_constraints.bottom_tiled { 0 } else { dp };
-
-            [left, right, top, bottom]
-        } else {
-            let (left, right) = if state.maximized_horizontal {
-                (0, 0)
-            } else {
-                (dp, dp)
-            };
-            let (top, bottom) = if state.maximized_vertical {
-                (0, 0)
-            } else {
-                (dp, dp)
-            };
-            [left, right, top, bottom]
-        };
-
-        if state.last_insets != insets {
-            if !state.mapped && state.opens_at_frame {
-                self.grow_before_mapping(state.last_insets, insets)
-                    .log_err();
-            }
-            state.last_insets = insets;
-
-            check_reply(
-                || "X11 ChangeProperty for _GTK_FRAME_EXTENTS failed.",
-                self.0.xcb.change_property(
-                    xproto::PropMode::REPLACE,
-                    self.0.x_window,
-                    state.atoms._GTK_FRAME_EXTENTS,
-                    xproto::AtomEnum::CARDINAL,
-                    size_of::<u32>() as u8 * 8,
-                    4,
-                    bytemuck::cast_slice::<u32, u8>(&insets),
-                ),
-            )
-            .log_err();
-        }
+        self.0.set_client_inset(inset);
     }
 
     fn request_decorations(&self, mut decorations: gpui::WindowDecorations) {
