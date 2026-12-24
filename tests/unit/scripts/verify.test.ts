@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -240,6 +240,19 @@ describe('verify CLI and plan selection', () => {
         const mixedPlan = buildDependencyPlan(['pnpm-lock.yaml', 'native/evb-engine/src/lib.rs']);
         expect(mixedPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(testRust?.args);
         expect(mixedPlan.ciGated).not.toContain('rust');
+
+        const hasRustLane = (file: string) => buildDependencyPlan([file]).checks.some((step) => step.group === 'rust');
+        expect(hasRustLane('packages/contracts/readerCommands.ts')).toBe(false);
+        // Every contract that Rust names must keep the local Rust lane.
+        const rustContracts = new Set(
+            globSync('native/**/*.rs', { exclude: ['**/target/**', '**/node_modules/**'] }).flatMap((file) =>
+                [...readFileSync(file, 'utf8').matchAll(/\.\.\/(packages\/contracts\/[\w./-]+)/gu)].map(([, contract]) => contract ?? ''),
+            ),
+        );
+        expect(rustContracts.size).toBeGreaterThanOrEqual(4);
+        for (const contract of [...rustContracts, 'packages/contracts/pdfPageOpsWire.generated.ts']) {
+            expect(hasRustLane(contract), contract).toBe(true);
+        }
 
         const workspaceRustPlan = verifyModule.buildVerifyPlan({
             env: {},
