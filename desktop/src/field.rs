@@ -407,6 +407,20 @@ impl Field {
         }
     }
 
+    pub(crate) fn set_paragraph_direction(
+        &mut self,
+        direction: BaseDirection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.direction != direction {
+            self.direction = direction;
+            self.layout = None;
+            self.laid_out.clear();
+            self.goal_x = None;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
     }

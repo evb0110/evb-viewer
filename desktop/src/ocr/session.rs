@@ -269,7 +269,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
 }
 
 /// The profile's model store, one per process.
-struct Shared(Models);
+pub(crate) struct Shared(Models, u64);
 
 impl Global for Shared {}
 
@@ -279,8 +279,18 @@ pub fn models(cx: &mut App) -> Models {
     }
     let profile: Option<PathBuf> = crate::workspace::session::profile(cx);
     let models = Models::new(super::models::default_dir(profile.as_deref()));
-    cx.set_global(Shared(models.clone()));
+    cx.set_global(Shared(models.clone(), 0));
     models
+}
+
+/// Revision of the process-wide model inventory.
+pub(crate) fn model_generation(cx: &App) -> u64 {
+    cx.global::<Shared>().1
+}
+
+pub(crate) fn models_changed(cx: &mut App) {
+    let _ = models(cx);
+    cx.global_mut::<Shared>().1 += 1;
 }
 
 /// Each model's state, read off the interface thread.

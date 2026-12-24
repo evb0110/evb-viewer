@@ -93,7 +93,8 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            // Text recognized in a file another program put there must not join these edits.
+            // OCR can reopen this mutable path between preflight, recognition and writing.
+            // Equal destination bytes at adoption do not establish what the engine read.
             if engine::file_revision(&destination)? != *read
                 || self.document.destination(document)?.is_none()
             {

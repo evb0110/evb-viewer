@@ -769,25 +769,30 @@ impl Viewer {
             }
         });
         if let Some(field) = field {
-            let draft = self.review_draft(&page, cx);
-            if let Some(paragraph) = draft.paragraphs.get(index) {
-                let next_dir = match review::direction_of(paragraph) {
-                    Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
-                    Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
-                };
-                field.update(cx, |f, cx| {
-                    if f.direction != next_dir {
-                        f.direction = next_dir;
-                        let w = f.width;
-                        f.set_composer_width(w + 1.0);
-                        f.set_composer_width(w);
-                        cx.notify();
-                    }
-                });
-            }
+            self.sync_review_field_direction(&page, index, &field, cx);
         }
-        self.sync_direction_select(cx);
-        cx.notify();
+    }
+
+    fn sync_review_field_direction(
+        &self,
+        page: &Page,
+        index: usize,
+        field: &Entity<Field>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(direction) = self
+            .shared()
+            .and_then(|shared| shared.read(cx).review.applicable(page))
+            .and_then(|draft| draft.paragraphs.get(index))
+            .map(review::direction_of)
+        else {
+            return;
+        };
+        let direction = match direction {
+            Direction::Rtl => crate::text_layout::BaseDirection::Rtl,
+            Direction::Ltr => crate::text_layout::BaseDirection::Ltr,
+        };
+        field.update(cx, |field, cx| field.set_paragraph_direction(direction, cx));
     }
 
     pub(super) fn clear_review_selection(
@@ -906,6 +911,7 @@ impl Viewer {
                                 draft.edit(index, text, paragraph.direction);
                             }
                         });
+                        viewer.sync_review_field_direction(&page, index, &field, cx);
                     }));
                 field
             })
@@ -3137,6 +3143,65 @@ pub(super) mod tests {
         match viewer.review.content.shown() {
             Some(Content::Ready { fields, .. }) => fields.clone(),
             _ => panic!("expected review state to be Ready"),
+        }
+    }
+
+    #[gpui::test]
+    fn replacing_review_text_reflows_auto_but_respects_explicit_direction(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+        let (_dir, view, cx) = tab::tests::editable_tab("review-direction-edit", cx);
+        let page = seeded_paragraphs_page(&["ABC"]);
+        view.update(cx, |viewer, cx| {
+            open_seeded_review(viewer, page.clone(), cx)
+        });
+        cx.run_until_parked();
+        let field = view.read_with(cx, |viewer, _| paragraph_fields(viewer)[0].clone());
+
+        for (choice, text, expected_right) in [
+            (Choice::Auto, "שלום", true),
+            (Choice::Auto, "Abc", false),
+            (Choice::Ltr, "שלום", false),
+            (Choice::Rtl, "Abc", true),
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.review.active = Some(0);
+                    viewer.apply_review_direction(choice, cx);
+                });
+                field.update(cx, |field, cx| {
+                    field.select_everything(window, cx);
+                    field.replace_text_in_range(None, text, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    let width = field.width;
+                    let bounds =
+                        Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(width), px(80.)));
+                    let rects = field.selection_bounds_for_range(
+                        0..text.encode_utf16().count(),
+                        bounds,
+                        window,
+                        cx,
+                    );
+                    assert!(!rects.is_empty());
+                    let left = rects
+                        .iter()
+                        .map(|r| f32::from(r.left()))
+                        .fold(width, f32::min);
+                    assert_eq!(
+                        left > width / 2.,
+                        expected_right,
+                        "selected glyphs: {choice:?}, left={left}, width={width}"
+                    );
+                });
+                let draft = view.read(cx).review_draft(&page, cx);
+                assert_eq!(draft.paragraphs[0].direction, choice);
+                assert_eq!(draft.paragraphs[0].text, text);
+            });
         }
     }
 

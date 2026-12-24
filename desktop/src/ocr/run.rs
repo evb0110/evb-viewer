@@ -358,7 +358,9 @@ fn recognize(
     // Early-print models are best effort: a run continues without one that cannot be had.
     let mut ready = Vec::new();
     for code in optional {
-        match models.ensure(&[code], &handle.cancel, &mut |_| {}) {
+        match models.ensure(&[code], &handle.cancel, &mut |progress| {
+            events(Event::Phase(Phase::Models(Some(progress.clone()))))
+        }) {
             Ok(()) => ready.push(code),
             Err(_) if handle.cancelled() => return Finish::Cancelled,
             Err(_) => {}
@@ -425,8 +427,11 @@ fn validate(source: &Path, candidate: &Path, report: &Value, handle: &Handle) ->
     {
         return None;
     }
-    let before = engine::read_page_sizes(source).ok()?;
-    let after = engine::read_page_sizes(candidate).ok()?;
+    let before = engine::read_page_sizes_cancellable(source, &|| handle.cancelled()).ok()?;
+    if handle.cancelled() {
+        return None;
+    }
+    let after = engine::read_page_sizes_cancellable(candidate, &|| handle.cancelled()).ok()?;
     (before.page_count == after.page_count && before.pages == after.pages).then_some(())
 }
 
@@ -518,5 +523,98 @@ mod tests {
             "a blank page after a written run is no warning"
         );
         assert_eq!(outline.warnings(false).count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ocr_p10_stopping_during_geometry_does_not_read_the_candidate() {
+        use std::{
+            env, fs,
+            os::unix::fs::PermissionsExt,
+            process::Command,
+            time::{Duration, Instant},
+        };
+        const CHILD: &str = "EVB_TEST_OCR_STOP_SOURCE_GEOMETRY";
+        if let Some(dir) = env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            let handle = Handle {
+                cancel: Cancel::default(),
+                job: jobs::Stop::default(),
+            };
+            let other = handle.clone();
+            let signal = dir.join("started");
+            let release = dir.join("release");
+            let driver = thread::spawn(move || {
+                let start = Instant::now();
+                while !signal.exists() {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(5),
+                        "source size read did not begin"
+                    );
+                    thread::sleep(Duration::from_millis(2));
+                }
+                other.cancel();
+                fs::write(release, []).unwrap();
+            });
+            let input = dir.join("input.pdf");
+            fs::write(&input, b"%PDF-1.4\n%%EOF\n").unwrap();
+            let _ = validate(&input, &input, &json!({}), &handle);
+            driver.join().unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.join("calls"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1,
+                "Stop must not launch a second page-size read"
+            );
+            let uninterrupted = Handle {
+                cancel: Cancel::default(),
+                job: jobs::Stop::default(),
+            };
+            assert!(validate(&input, &input, &json!({}), &uninterrupted).is_some());
+            assert_eq!(
+                fs::read_to_string(dir.join("calls"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                3
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let runner = dir.path().join("ocr-check-test");
+        let me = env::current_exe().unwrap();
+        if fs::hard_link(&me, &runner).is_err() {
+            fs::copy(me, &runner).unwrap();
+        }
+        let helper = dir.path().join("evb-engine");
+        fs::write(&helper,r#"#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+json.load(sys.stdin)
+d=Path(__file__).parent
+with (d/"calls").open("a") as f: f.write("geometry\n")
+(d/"started").touch()
+for i in range(2500):
+    if (d/"release").exists(): break
+    time.sleep(.002)
+print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pages":[{"pageNumber":1,"xPoints":0,"yPoints":0,"widthPoints":500,"heightPoints":700,"rotation":0,"userUnit":1}]}}}}))
+"#).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(runner)
+            .args([
+                "--exact",
+                "ocr::run::tests::ocr_p10_stopping_during_geometry_does_not_read_the_candidate",
+                "--nocapture",
+            ])
+            .env(CHILD, dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

@@ -83,6 +83,18 @@ pub fn read_page_sizes(pdf: &Path) -> Result<PageSizes, Error> {
     validate_page_sizes(report.data)
 }
 
+/// Reads and validates page sizes while allowing a stopped job to reap its child.
+pub fn read_page_sizes_cancellable(
+    pdf: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<PageSizes, Error> {
+    let scratch = Scratch::create()?;
+    let job = json!({ "kind": "pdf-operation", "options": { "operation": "readPageSizes" } });
+    let report =
+        run_cancellable_typed::<PageSizesReport>(&[pdf], &scratch, job, stopped, |_, _| {})?.report;
+    validate_page_sizes(report.data)
+}
+
 /// The PDF catalog is optional. Failure to resolve an opening destination
 /// must not make an otherwise readable document fail to open.
 #[derive(Deserialize)]
@@ -198,15 +210,37 @@ pub fn run_cancellable(
     scratch: &Scratch,
     job: Value,
     stopped: &dyn Fn() -> bool,
-    mut on_progress: impl FnMut(u32, u32),
+    on_progress: impl FnMut(u32, u32),
 ) -> Result<Outcome, Error> {
+    let outcome = run_cancellable_typed::<Value>(inputs, scratch, job, stopped, on_progress)?;
+    Ok(Outcome {
+        output: outcome.output,
+        report: outcome.report,
+    })
+}
+
+/// The same cancellable process, with a typed report decoded directly from its pipe.
+fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
+    inputs: &[&Path],
+    scratch: &Scratch,
+    job: Value,
+    stopped: &dyn Fn() -> bool,
+    mut on_progress: impl FnMut(u32, u32),
+) -> Result<TypedOutcome<R>, Error> {
     if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
-    let process = RunProcess::spawn(&engine_path()?, inputs, &scratch.0, &job, move |event| {
-        let _ = sender.send(event);
-    })?;
+    let process = RunProcess::spawn_typed_with_budget::<R>(
+        &engine_path()?,
+        inputs,
+        &scratch.0,
+        &job,
+        job_budget(1),
+        move |event| {
+            let _ = sender.send(event);
+        },
+    )?;
     let result = loop {
         if stopped() {
             let _ = process.kill();
@@ -233,7 +267,7 @@ pub fn run_cancellable(
         }
     }
     let result = result?;
-    Ok(Outcome {
+    Ok(TypedOutcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
@@ -300,10 +334,10 @@ pub struct Progress {
 }
 
 #[derive(Debug)]
-pub enum RunEvent {
+pub enum RunEvent<R = Value> {
     Progress(Progress),
     /// The last event: the job's result, its error, or a broken stream.
-    Finished(Result<JobResult, Error>),
+    Finished(Result<JobResult<R>, Error>),
 }
 
 /// Per-job resource budget passed on `evb-engine run` requests (PR-P08).
@@ -392,7 +426,18 @@ impl RunProcess {
         scratch: &Path,
         job: &Value,
         budget: JobBudget,
-        mut events: impl FnMut(RunEvent) + Send + 'static,
+        events: impl FnMut(RunEvent) + Send + 'static,
+    ) -> Result<Self, Error> {
+        Self::spawn_typed_with_budget::<Value>(engine, inputs, scratch, job, budget, events)
+    }
+
+    fn spawn_typed_with_budget<R: DeserializeOwned + Send + 'static>(
+        engine: &Path,
+        inputs: &[&Path],
+        scratch: &Path,
+        job: &Value,
+        budget: JobBudget,
+        mut events: impl FnMut(RunEvent<R>) + Send + 'static,
     ) -> Result<Self, Error> {
         let request = build_run_request(inputs, scratch, job, budget)?;
         let mut line =
@@ -407,8 +452,9 @@ impl RunProcess {
             .name("evb-run-events".into())
             .spawn(move || {
                 let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-                let result =
-                    parse_reply(reader, &mut |progress| events(RunEvent::Progress(progress)));
+                let result = parse_reply_typed::<R>(reader, &mut |progress| {
+                    events(RunEvent::Progress(progress))
+                });
                 events(RunEvent::Finished(result));
             })?;
         Ok(Self { engine })
@@ -460,6 +506,7 @@ struct PageSizesReport {
 
 /// The trust boundary for engine replies (W2): one check, here. An output
 /// is a relative path inside the job's scratch (`<job>/output`).
+#[cfg(test)]
 fn parse_reply(
     reader: impl BufRead,
     progress: &mut dyn FnMut(Progress),

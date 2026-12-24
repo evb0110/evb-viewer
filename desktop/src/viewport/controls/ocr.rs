@@ -149,6 +149,7 @@ pub(in crate::viewport) struct OcrDialog {
     page: Page,
     /// What the languages or options page stages until Done (`useOcrPopupEditor`).
     draft: Option<Choice>,
+    edited: Vec<Act>,
     search: Entity<Field>,
     custom: Entity<Field>,
     search_frame: Entity<ui::SearchField>,
@@ -158,10 +159,10 @@ pub(in crate::viewport) struct OcrDialog {
     /// Each model's state keyed by `Some(generation)` (`None` when seeded from
     /// `document.ocr.cached_states` on reopen so installed languages never flash
     /// as downloads during the background refresh).
-    states: Kept<Option<u64>, HashMap<&'static str, State>>,
+    states: Kept<Option<(u64, u64)>, HashMap<&'static str, State>>,
     /// Whether this dialog has already refreshed at least once (returning to old
     /// results on reopen is silent; a run finishing while open announces).
-    has_refreshed: bool,
+    refreshed_generation: Option<u64>,
     /// A run finished while this panel was open. Returning to old results is silent.
     announce_result: bool,
     /// A refusal to start, as a message key.
@@ -169,6 +170,7 @@ pub(in crate::viewport) struct OcrDialog {
     /// Whether the user has started keyboard navigation on the current page.
     /// Keeps the initial open state visually calm (no focus ring until Tab/Arrows).
     keyboard_nav: bool,
+    reveal_language: std::cell::Cell<bool>,
     _changes: Vec<Subscription>,
 }
 
@@ -222,7 +224,9 @@ impl Viewer {
                 (act, select)
             })
             .collect();
+        let _ = session::models(cx);
         let mut changes = vec![
+            cx.observe_global::<session::Shared>(|viewer, cx| viewer.refresh_ocr_states(cx)),
             cx.observe(&search, |viewer, _, cx| {
                 if let Some(dialog) = &mut viewer.controls.dialog {
                     dialog.selected = 0;
@@ -256,6 +260,13 @@ impl Viewer {
                         "ocr",
                         serde_json::json!({"act": act.id().to_string(), "choice": index}),
                     );
+                    if let Some(dialog) = viewer.ocr_dialog_mut()
+                        && dialog.draft.is_some()
+                        && matches!(act, Act::Quality | Act::Preprocessing | Act::Segmentation)
+                        && !dialog.edited.contains(&act)
+                    {
+                        dialog.edited.push(act);
+                    }
                     viewer.edit_ocr(cx, |s| choose(act, s, index));
                     viewer.focus_custom_range(act, window, cx);
                 },
@@ -280,16 +291,18 @@ impl Viewer {
             Panel::Ocr(Box::new(OcrDialog {
                 page: Page::Main,
                 draft: None,
+                edited: Vec::new(),
                 search,
                 custom,
                 search_frame,
                 choices,
                 logs_copied: false,
                 states,
-                has_refreshed: false,
+                refreshed_generation: None,
                 announce_result: false,
                 refusal: None,
                 keyboard_nav: false,
+                reveal_language: Default::default(),
                 _changes: changes,
             })),
             window,
@@ -305,8 +318,8 @@ impl Viewer {
             return;
         };
         let generation = document.read(cx).ocr.generation;
-        let key = Some(generation);
         let models = session::models(cx);
+        let key = Some((generation, session::model_generation(cx)));
         let started = {
             let Some(dialog) = self.ocr_dialog_mut() else {
                 return;
@@ -329,8 +342,10 @@ impl Viewer {
         if !started {
             return;
         }
-        if let Some(dialog) = self.ocr_dialog_mut() {
-            dialog.announce_result = std::mem::replace(&mut dialog.has_refreshed, true);
+        if let Some(dialog) = self.ocr_dialog_mut()
+            && dialog.refreshed_generation != Some(generation)
+        {
+            dialog.announce_result = dialog.refreshed_generation.replace(generation).is_some();
             dialog.logs_copied = false;
         }
         // An outcome displayed in this dialog does not need a second
@@ -542,7 +557,21 @@ impl Viewer {
         if let Some(dialog) = self.ocr_dialog_mut()
             && let Some(draft) = &mut dialog.draft
         {
+            let before = draft.clone();
             change(draft);
+            for (act, changed) in [
+                (Act::Languages, before.languages != draft.languages),
+                (Act::Quality, before.quality != draft.quality),
+                (
+                    Act::Preprocessing,
+                    before.preprocessing != draft.preprocessing,
+                ),
+                (Act::Segmentation, before.segmentation != draft.segmentation),
+            ] {
+                if changed && !dialog.edited.contains(&act) {
+                    dialog.edited.push(act);
+                }
+            }
             self.sync_ocr_choices(cx);
             cx.notify();
             return;
@@ -568,6 +597,7 @@ impl Viewer {
         dialog.page = page;
         dialog.announce_result = false;
         dialog.keyboard_nav = false;
+        dialog.edited.clear();
         dialog.draft = (page != Page::Main).then_some(settings);
         let search = dialog.search.clone();
         search.update(cx, |field, cx| {
@@ -589,19 +619,31 @@ impl Viewer {
     /// Commits only the fields owned by the closed subpage so linked views editing
     /// Languages and Options concurrently never revert each other's changes.
     fn close_ocr_editor(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (draft, page) = match self.ocr_dialog_mut() {
-            Some(dialog) => (dialog.draft.take(), dialog.page),
+        let (draft, edited, page) = match self.ocr_dialog_mut() {
+            Some(dialog) => (
+                dialog.draft.take(),
+                std::mem::take(&mut dialog.edited),
+                dialog.page,
+            ),
             None => return,
         };
         if save && let Some(draft) = draft {
             self.edit_ocr(cx, |settings| match page {
                 Page::Languages => {
-                    settings.languages = draft.languages;
+                    if edited.contains(&Act::Languages) {
+                        settings.languages = draft.languages;
+                    }
                 }
                 Page::Options => {
-                    settings.quality = draft.quality;
-                    settings.preprocessing = draft.preprocessing;
-                    settings.segmentation = draft.segmentation;
+                    if edited.contains(&Act::Quality) {
+                        settings.quality = draft.quality;
+                    }
+                    if edited.contains(&Act::Preprocessing) {
+                        settings.preprocessing = draft.preprocessing;
+                    }
+                    if edited.contains(&Act::Segmentation) {
+                        settings.segmentation = draft.segmentation;
+                    }
                 }
                 Page::Main => {}
             });
@@ -663,7 +705,14 @@ impl Viewer {
                 }
             }
             Act::CopyLogs => self.copy_ocr_logs(cx),
-            Act::Defaults => self.edit_ocr(cx, Choice::reset_options),
+            Act::Defaults => {
+                if let Some(dialog) = self.ocr_dialog_mut()
+                    && dialog.draft.is_some()
+                {
+                    dialog.edited = vec![Act::Quality, Act::Preprocessing, Act::Segmentation];
+                }
+                self.edit_ocr(cx, Choice::reset_options);
+            }
             Act::Promote(_) | Act::Remove(_) | Act::Toggle(_) => {
                 self.edit_ocr(cx, |s| match act {
                     Act::Promote(code) => s.promote(code),
@@ -793,6 +842,17 @@ impl Viewer {
             }
             "tab" | "down" | "up" if len > 0 && !(in_field && key != "tab") => {
                 let back = key == "up" || (key == "tab" && shift);
+                if key == "tab"
+                    && page == Page::Languages
+                    && !in_field
+                    && ((back && state.selected == 0) || (!back && state.selected + 1 >= len))
+                {
+                    if let Panel::Ocr(ocr) = &state.panel {
+                        window.focus(&ocr.search.focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
                 state.selected = if in_field {
                     if back { len - 1 } else { 0 }
                 } else if back {
@@ -800,9 +860,9 @@ impl Viewer {
                 } else {
                     (state.selected + 1) % len
                 };
-                state.scroll.scroll_to_item(state.selected);
                 if let Panel::Ocr(ocr) = &mut state.panel {
                     ocr.keyboard_nav = true;
+                    ocr.reveal_language.set(page == Page::Languages);
                 }
                 window.focus(&state.focus, cx);
                 cx.notify();
@@ -1784,9 +1844,12 @@ impl Viewer {
 
                     // Bounded scrollable available list with real Checkboxes and muted codes.
                     let mut available = ui::focus_ring_scroll_y("ocr-language-available", scale)
+                        .track_scroll(&dialog.scroll)
                         .debug_selector(|| "ocr-language-available".into())
                         .max_h(pad(tokens::OCR_LANGUAGE_LIST_HEIGHT + tokens::SPACE_19XL))
                         .when(at_limit, |el| el.pt(ui::focus_ring_bleed(scale)));
+                    let reveal = ocr.reveal_language.replace(false);
+                    let mut child_index = 0;
                     let mut any = false;
                     let subtle_hover = rgba(palette.chrome_subtle_hover);
                     for (group, heading_key) in [
@@ -1800,6 +1863,7 @@ impl Viewer {
                         }
                         any = true;
                         if !at_limit {
+                            child_index += 1;
                             available = available.child(
                                 div()
                                     .pt(pad(tokens::SPACE_9XL))
@@ -1816,6 +1880,10 @@ impl Viewer {
                             let code = item.code;
                             let toggle_act = Act::Toggle(code);
                             let row_selected = !item.disabled && active_target == Some(toggle_act);
+                            if reveal && row_selected {
+                                dialog.scroll.scroll_to_item(child_index);
+                            }
+                            child_index += 1;
                             let entity = cx.entity();
                             let state_badge =
                                 matches!(item.display, Display::Error | Display::Downloading).then(
@@ -2540,6 +2608,312 @@ mod tests {
             frames[0].iter().all(|&seen| seen) && frames.last().unwrap().iter().all(|&seen| seen),
             "expected OCR language picker rows present on first and last frame: {frames:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_done_in_an_untouched_options_view_keeps_the_other_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (pair, cx) = linked(cx, "ocr-linked-same-options");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        open(&a, cx);
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx)
+            })
+        });
+        open(&b, cx);
+        cx.update(|window, cx| {
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx);
+                viewer.edit_ocr(cx, |s| s.segmentation = Segmentation::SparseText);
+                viewer.ocr_activate(Act::EditorDone, window, cx);
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::SparseText
+        );
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::EditorDone, window, cx)
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::SparseText,
+            "untouched linked view must retain the confirmed layout choice"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_keyboard_scrolls_an_available_language_into_view(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-keyboard-reveal", cx);
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let targets = cx.read(|cx| view.read(cx).ocr_targets(cx));
+        let (last, code) = targets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| match a {
+                Act::Toggle(code) => Some((i, *code)),
+                _ => None,
+            })
+            .next_back()
+            .expect("available languages loaded");
+        press("tab", cx);
+        for _ in 0..last {
+            press("down", cx);
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            assert_eq!(
+                viewer.ocr_targets(cx)[viewer.controls.dialog.as_ref().unwrap().selected],
+                Act::Toggle(code)
+            );
+        });
+        let clip = cx.debug_bounds("ocr-language-available").unwrap();
+        let row = cx
+            .debug_bounds(format!("ocr-avail-row-{code}").leak())
+            .expect("the selected row should be visible");
+        assert!(
+            row.top() >= clip.top() && row.bottom() <= clip.bottom(),
+            "keyboard left {code} outside list: {row:?} vs {clip:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_shift_tab_returns_to_a_search_with_no_matches(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-no-matches-tab", cx);
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Languages, window, cx)
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_input("nonexistentzzz");
+        press("tab", cx);
+        press("shift-tab", cx);
+        cx.update(|window, cx| {
+            assert!(
+                view.read(cx)
+                    .ocr_dialog()
+                    .unwrap()
+                    .search
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "Shift-Tab must return to the search to correct a miss"
+            )
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_cancelling_in_another_document_refreshes_a_downloading_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-shared-inventory", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        let other = cx.update(|_, cx| {
+            let path = dir.join("other.pdf");
+            std::fs::write(&path, b"%PDF-1.4\n%%EOF\n").unwrap();
+            let edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            cx.new(|cx| SharedDocument::new(path, "rev-2".into(), Some(edits), cx))
+        });
+        let status = |view: &Entity<Viewer>, cx: &App| {
+            let dialog = view.read(cx).ocr_dialog().unwrap();
+            dialog
+                .states
+                .shown()
+                .and_then(|rows| rows.get("syr"))
+                .copied()
+        };
+        assert_eq!(cx.read(|cx| status(&view, cx)), Some(State::Missing));
+        cx.update(|_, cx| {
+            // Replay the inventory returned while this other document is downloading.
+            view.update(cx, |viewer, cx| {
+                let key = Some((
+                    viewer.ocr_document().unwrap().read(cx).ocr.generation,
+                    session::model_generation(cx),
+                ));
+                let states = &mut viewer.ocr_dialog_mut().unwrap().states;
+                let mut rows = states.shown().unwrap().clone();
+                rows.insert("syr", State::Downloading);
+                states.set_ready(key, rows);
+            });
+            other.update(cx, |doc, cx| {
+                doc.start_ocr(chooser::Pages::All { count: 1 }, cx).unwrap();
+                doc.cancel_ocr(cx);
+            });
+        });
+        let start = std::time::Instant::now();
+        while cx.read(|cx| other.read(cx).ocr.active())
+            && start.elapsed() < std::time::Duration::from_secs(4)
+        {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| other.read(cx).ocr.status.clone()),
+            Status::Finished(Outcome::Cancelled)
+        );
+        assert_eq!(
+            cx.read(|cx| status(&view, cx)),
+            Some(State::Missing),
+            "second document should no longer present the cancelled download"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_review_unreadable_pack_is_visible_and_start_can_repair(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-review-start-unavailable", cx);
+        open(&view, cx);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let required = viewer
+                    .ocr_document()
+                    .unwrap()
+                    .read(cx)
+                    .ocr
+                    .settings
+                    .languages[0];
+                assert_ne!(required, "syr");
+                let key = *viewer.ocr_dialog().unwrap().states.shown_key().unwrap();
+                let mut rows = viewer.ocr_dialog().unwrap().states.shown().unwrap().clone();
+                rows.insert("syr", State::Unreadable);
+                rows.insert("ita_old", State::Unreadable);
+                viewer
+                    .ocr_dialog_mut()
+                    .unwrap()
+                    .states
+                    .set_ready(key, rows.clone());
+                assert!(
+                    viewer.ocr_targets(cx).contains(&Act::Start),
+                    "unselected unreadable pack affected this job"
+                );
+                rows.insert(required, State::Unreadable);
+                viewer.ocr_dialog_mut().unwrap().states.set_ready(key, rows);
+                assert!(
+                    viewer.ocr_targets(cx).contains(&Act::Start),
+                    "Start must offer the existing repair path for the required model"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_review_explicit_defaults_overrides_later_draft_segmentation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (pair, cx) = linked(cx, "ocr-linked-use-defaults");
+        let (shared, a, b, dir) = cx.update(|_, cx| {
+            let pair = pair.read(cx);
+            (
+                pair.shared.clone(),
+                pair.a.clone(),
+                pair.b.clone(),
+                pair.dir.clone(),
+            )
+        });
+        open(&a, cx);
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx)
+            })
+        });
+        open(&b, cx);
+        cx.update(|window, cx| {
+            b.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Options, window, cx);
+                viewer.edit_ocr(cx, |s| s.segmentation = Segmentation::SparseText);
+                viewer.ocr_activate(Act::EditorDone, window, cx);
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::SparseText
+        );
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.ocr_activate(Act::Defaults, window, cx);
+                viewer.ocr_activate(Act::EditorDone, window, cx);
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| shared.read(cx).ocr.settings.segmentation),
+            Segmentation::Auto
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn ocr_p10_repair_unreadable_required_pack_keeps_start_available(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-repair-required", cx);
+        cx.executor().allow_parking();
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let document = viewer.ocr_document().unwrap();
+                let required = document.read(cx).ocr.settings.languages[0];
+                let key = *viewer.ocr_dialog().unwrap().states.shown_key().unwrap();
+                let mut rows = viewer.ocr_dialog().unwrap().states.shown().unwrap().clone();
+                for row in rows.values_mut() {
+                    *row = State::Installed;
+                }
+                rows.insert(required, State::Unreadable);
+                viewer
+                    .ocr_dialog_mut()
+                    .unwrap()
+                    .states
+                    .set_ready(key, rows.clone());
+                assert!(
+                    viewer.ocr_targets(cx).contains(&Act::Start),
+                    "required model repair must remain accessible"
+                );
+                assert_eq!(
+                    document
+                        .read(cx)
+                        .ocr
+                        .settings
+                        .download_count(&|code| rows[code]),
+                    1
+                );
+                viewer.start_ocr(window, cx);
+                assert!(
+                    document.read(cx).ocr.active(),
+                    "Start must reach OCR's existing model repair path"
+                );
+                document.update(cx, |doc, cx| doc.cancel_ocr(cx));
+            });
+        });
+        cx.run_until_parked();
         let _ = std::fs::remove_dir_all(dir);
     }
 }
