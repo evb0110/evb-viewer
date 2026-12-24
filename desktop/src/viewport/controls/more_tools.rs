@@ -106,8 +106,6 @@ pub(in crate::viewport) struct MoreToolsDialog {
     document_title: Option<String>,
     document_details: Option<String>,
     list_scroll: ScrollHandle,
-    /// Opened in a narrow window: the sheet fills it.
-    compact: bool,
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -417,7 +415,6 @@ impl Viewer {
             document_title,
             document_details,
             list_scroll: ScrollHandle::new(),
-            compact,
         };
         let initial_selected = MoreToolsDialog::enabled_indices(&sheet.rows())
             .first()
@@ -1244,9 +1241,10 @@ impl Viewer {
             .with_priority(100)
             .into_any_element()
         };
+        let compact = f32::from(ui::content_size(window).width) <= COMPACT_WIDTH;
         let modal = ui::Dialog::new(&dialog.focus, title)
             .width(SHEET_WIDTH)
-            .fullscreen(sheet.compact)
+            .fullscreen(compact)
             .flush_body()
             .keyboard(false)
             .close_ring(false)
@@ -1260,7 +1258,6 @@ impl Viewer {
                 })
             });
 
-        let compact = sheet.compact;
         // Stable's inset of rows from their list, and of the list from the dialog's edges
         // (its scrollbar gutter, which the narrow sheet has none of).
         let inset = px(if compact {
@@ -1691,6 +1688,58 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).controls.dialog_kind(), None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn more_tools_sheet_follows_window_width_when_widened_and_narrowed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("more-tools-resize-width", cx);
+        cx.simulate_resize(gpui::size(px(600.), px(900.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // Compact width: sheet fills the window.
+        let narrow = cx
+            .debug_bounds("more-tools-list")
+            .expect("compact sheet list is drawn");
+        assert!(
+            narrow.size.width >= px(580.),
+            "narrow sheet should fill the 600 px window, got {narrow:?}"
+        );
+
+        // Widening past COMPACT_WIDTH: sheet shrinks to SHEET_WIDTH instead of staying full width.
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let widened = cx
+            .debug_bounds("more-tools-list")
+            .expect("sheet remains open after widening");
+        assert!(
+            widened.size.width <= px(SHEET_WIDTH),
+            "widened window must not leave a full-width sheet, got {widened:?}"
+        );
+
+        // Narrowing back restores the full-width compact sheet.
+        cx.simulate_resize(gpui::size(px(600.), px(900.)));
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let narrow_again = cx
+            .debug_bounds("more-tools-list")
+            .expect("sheet remains open after narrowing back");
+        assert!(
+            narrow_again.size.width >= px(580.),
+            "narrowing back must restore full-width compact sheet, got {narrow_again:?}"
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

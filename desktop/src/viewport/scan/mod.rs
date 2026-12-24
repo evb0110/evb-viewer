@@ -731,6 +731,20 @@ impl Viewer {
         self.scan.measured = None;
     }
 
+    /// Escape during a drag on the preview ends only that drag: nothing is committed on
+    /// release, and a dragged view returns to where it was.
+    fn scan_cancel_drag(&mut self) -> bool {
+        let pan = self.scan.preview_ui.pan_drag.take();
+        if let Some(pan) = pan {
+            self.scan.pan = pan.start_pan;
+        }
+        pan.is_some()
+            | self.scan.drag.take().is_some()
+            | self.scan.cutter_drag.take().is_some()
+            | self.scan.zone_drag.take().is_some()
+            | self.scan.placement_drag.take().is_some()
+    }
+
     /// Follows a page move or deletion for the open Scan Cleanup workspace using the
     /// same `PageMap` as the reader, dropping running gestures and clamping when the
     /// identity history was forgotten.
@@ -863,6 +877,10 @@ impl Viewer {
         }
         if m.control || m.platform || m.alt {
             return false;
+        }
+        if key == "escape" && self.scan_cancel_drag() {
+            cx.notify();
+            return true;
         }
         if key == "c" && !m.shift && !self.scan_options(cx).preserve_original_quality {
             if !self.scan.compare_original_held {
@@ -3629,6 +3647,31 @@ mod tests {
                     click_count: 1,
                     first_mouse: false,
                 };
+                assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
+                let move_ev = gpui::MouseMoveEvent {
+                    position: point(px(172.), px(350.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::none(),
+                };
+                assert!(viewer.scan_cleaned_crop_move(&move_ev, cx));
+                // Escape ends only the drag: Scan Cleanup stays open and nothing is written.
+                let escape = gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                assert!(viewer.scan_key(&escape, window, cx));
+                assert!(viewer.scan_open());
+                assert!(!viewer.scan_cleaned_crop_release(cx));
+                assert!(
+                    viewer
+                        .scan_options(cx)
+                        .page(1)
+                        .manual_content_boxes
+                        .get(Half::Full)
+                        .is_none()
+                );
+
                 assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),

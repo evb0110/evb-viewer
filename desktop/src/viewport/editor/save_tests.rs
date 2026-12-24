@@ -371,6 +371,7 @@ fn draft_commands_keep_a_refused_comment_and_do_not_publish(cx: &mut gpui::TestA
 fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
     cx: &mut gpui::TestAppContext,
 ) {
+    cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("draft-page-turn", cx);
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {

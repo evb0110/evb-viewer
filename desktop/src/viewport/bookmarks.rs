@@ -2457,7 +2457,11 @@ impl Viewer {
             };
             return div()
                 .id("bookmarks-empty")
+                .debug_selector(|| "bookmarks-empty".into())
                 .role(Role::Status)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .text_sm()
                 .text_color(theme.muted)
                 .children(message.map(|key| strings.text(key).to_owned()))
@@ -2659,13 +2663,18 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_1()
-            .min_h_0();
+            .min_h_0()
+            .overflow_hidden();
 
         let body = if count == 0 {
             let mut empty = div()
                 .id("bookmarks-empty")
+                .debug_selector(|| "bookmarks-empty".into())
                 .flex()
                 .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .gap_2()
                 .px(px(12.0 * scale))
                 .py(px(14.0 * scale))

@@ -2486,7 +2486,8 @@ impl Viewer {
         let preview_output_mode =
             self.scan_preview_output_mode(options, &options.page(self.scan.page), cx);
 
-        let stacked_rows = self.scan_narrow() || self.scan.settings_width < 304.0;
+        let (_, settings_width) = self.scan_effective_panel_widths();
+        let stacked_rows = self.scan_narrow() || settings_width < 304.0 * scale;
         let has_doc_overrides = *options != Options::default();
 
         let matched_size_summary = options
@@ -2659,13 +2660,15 @@ impl Viewer {
         let doc_rotation_row = setting_row(
             stacked_rows,
             div()
+                .debug_selector(|| "scan-doc-rotation-label".into())
                 .text_size(s(tokens::TEXT_SIZE_SECONDARY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .truncate()
+                .whitespace_normal()
                 .child(t("scanCleanup.settings.rotation"))
                 .into_any_element(),
             div()
+                .debug_selector(|| "scan-doc-rotation-control".into())
                 .when(stacked_rows, |el| el.w_full())
                 .when(!stacked_rows, |el| el.flex_none().min_w(s(164.0)))
                 .child(doc_rotation_control)
@@ -2853,10 +2856,11 @@ impl Viewer {
                 .child(setting_row(
                     stacked_rows,
                     div()
+                        .debug_selector(|| "scan-doc-margins-label".into())
                         .text_size(s(tokens::TEXT_SIZE_SECONDARY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
-                        .truncate()
+                        .whitespace_normal()
                         .child(t("scanCleanup.margins.title"))
                         .into_any_element(),
                     control,
@@ -3580,7 +3584,8 @@ impl Viewer {
             }
         }
 
-        let stacked_rows = is_multi || self.scan_narrow() || self.scan.settings_width < 304.0;
+        let (_, settings_width) = self.scan_effective_panel_widths();
+        let stacked_rows = is_multi || self.scan_narrow() || settings_width < 304.0 * scale;
 
         // --- 3. Output override (matches Stable order: Output -> Layout -> Crop and size) ---
         if !lossless {
@@ -3724,8 +3729,14 @@ impl Viewer {
         });
         let page_rotation_row = setting_row(
             stacked_rows,
-            page_rotation_label,
             div()
+                .debug_selector(|| "scan-page-rotation-label".into())
+                .w_full()
+                .min_w_0()
+                .child(page_rotation_label)
+                .into_any_element(),
+            div()
+                .debug_selector(|| "scan-page-rotation-control".into())
                 .when(stacked_rows, |el| el.w_full())
                 .when(!stacked_rows, |el| el.flex_none().min_w(s(164.0)))
                 .child(page_rotation_seg)
@@ -5520,6 +5531,94 @@ mod tests {
                 view.read(cx).closing.is_empty(),
                 "scan rail paint must drain viewer.closing caches"
             );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn scan_settings_labels_are_never_cut_from_100_to_150_percent_scale(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::uneditable_tab("scan-labels-scale-100-150", cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.toggle_scan(window, cx);
+                v.scan.settings_width = super::super::SETTINGS_WIDTH_DEFAULT;
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+
+        for scale in [1.0_f32, 1.25, 1.5] {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                view.update(cx, |v, cx| {
+                    v.scan.settings_tab = super::SettingsTab::Document;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+
+            let rot_label = cx
+                .debug_bounds("scan-doc-rotation-label")
+                .expect("doc rotation label drawn");
+            let rot_ctrl = cx
+                .debug_bounds("scan-doc-rotation-control")
+                .expect("doc rotation control drawn");
+            let margins_label = cx
+                .debug_bounds("scan-doc-margins-label")
+                .expect("doc margins label drawn");
+            let min_needed = px(56.0 * scale);
+            assert!(
+                rot_label.size.width >= min_needed,
+                "Rotation label must not be cut at scale {scale}: {rot_label:?}"
+            );
+            assert!(
+                margins_label.size.width >= min_needed,
+                "Margins label must not be cut at scale {scale}: {margins_label:?}"
+            );
+            if scale >= 1.25 {
+                assert!(
+                    rot_label.bottom() <= rot_ctrl.top() + px(1.0),
+                    "Rotation row must stack at scale {scale} in default 320 px panel: label={rot_label:?} ctrl={rot_ctrl:?}"
+                );
+            }
+
+            // Switch to This Page tab and check its Rotation row too.
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    v.scan.settings_tab = super::SettingsTab::Page;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            let page_rot_label = cx
+                .debug_bounds("scan-page-rotation-label")
+                .expect("page rotation label drawn");
+            let page_rot_ctrl = cx
+                .debug_bounds("scan-page-rotation-control")
+                .expect("page rotation control drawn");
+            assert!(
+                page_rot_label.size.width >= min_needed,
+                "Page Rotation label must not be cut at scale {scale}: {page_rot_label:?}"
+            );
+            if scale >= 1.25 {
+                assert!(
+                    page_rot_label.bottom() <= page_rot_ctrl.top() + px(1.0),
+                    "Page Rotation row must stack at scale {scale} in default 320 px panel: label={page_rot_label:?} ctrl={page_rot_ctrl:?}"
+                );
+            }
+        }
+        cx.update(|_, cx| {
+            cx.global_mut::<Settings>()
+                .active
+                .set_scale_override_for_test(None);
         });
         let _ = std::fs::remove_dir_all(dir);
     }

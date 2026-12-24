@@ -2825,6 +2825,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
 
 #[gpui::test]
 fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch("left-menu-edit-field");
     let pdf = root.join("sample.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
@@ -5999,6 +6000,7 @@ fn seed_dirty_for_restart(
 
 #[gpui::test]
 fn workspace_controls_stay_accessible_after_redraw(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch("workspace-a11y");
     cx.update(|cx| {
         let options = test_session(cx);
@@ -9416,6 +9418,205 @@ fn tab_switch_does_not_restart_or_revive_tab_toast_and_shows_new_outcome(
         vec![toast_id],
         "a new export outcome on tab 0 must show even with the same message"
     );
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Moving a tab with an open text box to another window does not carry field
+/// typing history, so Ctrl+Z / Cmd+Z on the empty field must fall through to
+/// document Undo immediately rather than doing nothing until the box is left.
+#[gpui::test]
+fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("undo-after-tab-move-textbox");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let (shared_label, shared_sticky) = cx.update(|cx| {
+        let options = test_session(cx);
+        let path_a = root.join("doc-a.pdf");
+        let path_b = root.join("doc-b.pdf");
+        std::fs::write(&path_a, b"%PDF-1.4\n").unwrap();
+        std::fs::write(&path_b, b"%PDF-1.4\n").unwrap();
+        let rev_a = crate::engine::file_revision(&path_a).unwrap();
+        let rev_b = crate::engine::file_revision(&path_b).unwrap();
+        let mut edits_a = crate::pilot_edit::PilotEdit::new(path_a.clone(), None);
+        edits_a.import(vec![], &rev_a).unwrap();
+        // Put a committed text box in history on doc-a so document Undo has an entry.
+        let mut base_box = crate::pilot_edit::NoteDraft::label(
+            0,
+            crate::pilot_edit::geometry::Rect {
+                left: 120.,
+                top: 620.,
+                width: 140.,
+                height: 40.,
+            },
+            14.,
+            0,
+        )
+        .annotation()
+        .clone();
+        base_box.fields["text"] = serde_json::json!("Committed text box");
+        let box_id = base_box.identity.id.clone();
+        edits_a.import(vec![base_box], &rev_a).unwrap();
+        edits_a
+            .restyle(&box_id, "fontSize", serde_json::json!(18.))
+            .unwrap();
+        let shared_a = cx.new(|cx| SharedDocument::new(path_a.clone(), rev_a, Some(edits_a), cx));
+        let mut edits_b = crate::pilot_edit::PilotEdit::new(path_b.clone(), None);
+        edits_b.import(vec![], &rev_b).unwrap();
+        let shared_b = cx.new(|cx| SharedDocument::new(path_b.clone(), rev_b, Some(edits_b), cx));
+        let mut seed_a = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_a, page)));
+        seed_a.tab.shared = Some(shared_a.clone());
+        let mut seed_b = Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path_b, page)));
+        seed_b.tab.shared = Some(shared_b.clone());
+        window::open(options, vec![seed_a, seed_b], None, cx);
+        (shared_a, shared_b)
+    });
+    cx.run_until_parked();
+
+    let win1 = cx.read(|cx| workspaces(cx)[0]);
+    let (tab_a, viewer_a, tab_b, viewer_b) = win1
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (
+                tabs[0].0.clone(),
+                tabs[0].3.clone(),
+                tabs[1].0.clone(),
+                tabs[1].3.clone(),
+            )
+        })
+        .unwrap();
+
+    // Case 1: Existing text box opened in Window 1, then tab moved to Window 2.
+    win1.update(cx, |w, window, cx| {
+        assert!(w.activate_tab(&tab_a, window, cx));
+        let saved = shared_label
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .next()
+            .unwrap()
+            .clone();
+        viewer_a.update(cx, |v, cx| {
+            let draft = crate::pilot_edit::NoteDraft::editing(&saved).expect("edit text box");
+            v.restore_note_for_test(draft, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Move tab A to a new window.
+    win1.update(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::MoveTabToNewWindow), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| workspaces(cx).len()), 2);
+
+    let win2 = cx.read(|cx| workspaces(cx)[1]);
+    let viewer2 = win2
+        .update(cx, |w, window, _| {
+            window.activate_window();
+            w.agent_tabs().1[0].3.clone()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Committed text box".to_owned()),
+        "moved tab must keep the open text box"
+    );
+
+    // Typing new text in Window 2 still undoes locally first, then a second
+    // Undo (empty field stack) falls through to document Undo immediately.
+    let undo_key = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    {
+        let mut visual = gpui::VisualTestContext::from_window(win2.window(), cx);
+        visual.refresh().unwrap();
+        visual.simulate_input("!");
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Committed text box!".to_owned())
+    );
+    // First Undo: field-local undo removes "!", keeping the box open.
+    cx.simulate_keystrokes(win2.window(), undo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer2.read(cx).note_draft(cx).map(|d| d.text)),
+        Some("Committed text box".to_owned()),
+        "first Undo must undo local field typing"
+    );
+    // Second Undo: field undo stack is now empty, so Undo must fall through to document Undo.
+    cx.simulate_keystrokes(win2.window(), undo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| shared_label
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .next()
+            .unwrap()
+            .fields["fontSize"]
+            .clone()),
+        serde_json::json!(14.),
+        "Undo with empty field history must fall through to document Undo immediately"
+    );
+    assert!(
+        cx.read(|cx| shared_label.read(cx).edits.as_ref().unwrap().can_redo()),
+        "undone document edit must be redoable"
+    );
+
+    // Case 2: Unsaved draft moved with no prior document edits: Undo is still never dead.
+    win1.update(cx, |w, window, cx| {
+        window.activate_window();
+        assert!(w.activate_tab(&tab_b, window, cx));
+        viewer_b.update(cx, |v, cx| {
+            let mut draft = crate::pilot_edit::NoteDraft::sticky(0, page, [120., 620.], "#f59e0b")
+                .expect("sticky draft");
+            draft.text = "Unsaved moved draft".into();
+            v.restore_note_for_test(draft, cx);
+            let focus = v.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    {
+        let mut visual = gpui::VisualTestContext::from_window(win1.window(), cx);
+        visual.refresh().unwrap();
+    }
+    cx.simulate_keystrokes(win1.window(), undo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| viewer_b.read(cx).note_draft(cx)),
+        None,
+        "Undo on an unsaved draft with empty field history must commit and undo it"
+    );
+    assert_eq!(
+        cx.read(|cx| shared_sticky
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .count()),
+        0
+    );
+    assert!(cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
 
     std::fs::remove_dir_all(root).unwrap();
 }

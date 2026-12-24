@@ -463,6 +463,7 @@ impl Rig {
 
 #[gpui::test]
 fn the_first_frame_after_a_change_is_the_settled_one(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch("first-frame");
     let mut rig = Rig::new(root.clone(), cx);
     let (pdf, djvu, scan) = (rig.pdf.clone(), rig.djvu.clone(), rig.scan.clone());

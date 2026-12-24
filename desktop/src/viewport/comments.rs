@@ -847,59 +847,72 @@ impl Viewer {
             return panel
                 .child(
                     div()
-                        .id("notes-empty")
-                        .role(Role::Status)
-                        .aria_label(strings.text(title).to_owned())
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .gap(px(tokens::SPACE_3XL * scale))
-                        .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
-                            + tokens::TOOLBAR_ICON_SIZE
-                            + tokens::SPACE_3XL)
-                            * scale))
-                        .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                        .pt(px(tokens::SPACE_12XL * scale))
-                        .text_sm()
-                        .child(
-                            gpui::svg()
-                                .path("ph:note")
-                                .absolute()
-                                .left(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
-                                .top(px(tokens::SPACE_12XL * scale))
-                                .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
-                                .text_color(theme.primary),
-                        )
+                        .id("notes-empty-scroll")
+                        .debug_selector(|| "notes-empty-scroll".into())
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(strings.text(title).to_owned()),
-                        )
-                        .when(!filtered, |d| {
-                            d.child(
-                                div().text_color(theme.muted).child(
-                                    strings.text("annotations.noAnnotationsHint").to_owned(),
-                                ),
-                            )
-                        })
-                        .when(filtered, |d| {
-                            d.child(
-                                div()
-                                    .id("notes-clear-search")
-                                    .role(Role::Button)
-                                    .aria_label(strings.text("search.clearSearchLabel").to_owned())
-                                    .keyboard_control(theme)
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .px_2()
-                                    .py_1()
-                                    .child(strings.text("search.clearSearchLabel").to_owned())
-                                    .on_click(move |_, window, cx| {
-                                        field.update(cx, |field, cx| field.clear(window, cx))
-                                    }),
-                            )
-                        }),
+                                .id("notes-empty")
+                                .debug_selector(|| "notes-empty".into())
+                                .role(Role::Status)
+                                .aria_label(strings.text(title).to_owned())
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .gap(px(tokens::SPACE_3XL * scale))
+                                .pl(px((tokens::SIDEBAR_ROW_PADDING_INLINE
+                                    + tokens::TOOLBAR_ICON_SIZE
+                                    + tokens::SPACE_3XL)
+                                    * scale))
+                                .pr(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                .pt(px(tokens::SPACE_12XL * scale))
+                                .pb(px(tokens::SPACE_3XL * scale))
+                                .text_sm()
+                                .child(
+                                    gpui::svg()
+                                        .path("ph:note")
+                                        .absolute()
+                                        .left(px(tokens::SIDEBAR_ROW_PADDING_INLINE * scale))
+                                        .top(px(tokens::SPACE_12XL * scale))
+                                        .size(px(tokens::TOOLBAR_ICON_SIZE * scale))
+                                        .text_color(theme.primary),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(strings.text(title).to_owned()),
+                                )
+                                .when(!filtered, |d| {
+                                    d.child(div().text_color(theme.muted).child(
+                                        strings.text("annotations.noAnnotationsHint").to_owned(),
+                                    ))
+                                })
+                                .when(filtered, |d| {
+                                    d.child(
+                                        div()
+                                            .id("notes-clear-search")
+                                            .role(Role::Button)
+                                            .aria_label(
+                                                strings.text("search.clearSearchLabel").to_owned(),
+                                            )
+                                            .keyboard_control(theme)
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .px_2()
+                                            .py_1()
+                                            .child(
+                                                strings.text("search.clearSearchLabel").to_owned(),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                field
+                                                    .update(cx, |field, cx| field.clear(window, cx))
+                                            }),
+                                    )
+                                }),
+                        ),
                 )
                 .into_any_element();
         }
