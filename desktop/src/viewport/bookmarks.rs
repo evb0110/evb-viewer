@@ -1466,7 +1466,7 @@ impl Viewer {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Vec<Value>) -> Option<EditOutcome>,
     ) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         let Some((doc, mut edits)) = self.edit_snapshot() else {

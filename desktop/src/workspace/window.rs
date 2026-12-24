@@ -3428,7 +3428,10 @@ impl WorkspaceWindow {
         let Some(viewer) = self.interactive_viewer(tab).cloned() else {
             return;
         };
-        let Some(snapshot) = viewer.read(cx).snapshot(cx) else {
+        // The document carries the picture to the other window.
+        let applied = viewer.update(cx, |viewer, cx| viewer.finish_image(true, cx));
+        let snapshot = viewer.read(cx).snapshot(cx).filter(|_| applied);
+        let Some(snapshot) = snapshot else {
             self.notice("tabs.transferErrors.rolledBack", "", cx);
             return;
         };

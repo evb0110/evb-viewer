@@ -218,7 +218,9 @@ impl Viewer {
                     }
                     window.prevent_default();
                     window.focus(&viewer.focus, cx);
-                    viewer.begin_eraser(event.position, event.button, &sample);
+                    if viewer.finish_image(true, cx) {
+                        viewer.begin_eraser(event.position, event.button, &sample);
+                    }
                     cx.notify();
                     return;
                 }
@@ -303,12 +305,18 @@ impl Viewer {
                         .as_ref()
                         .and_then(|doc| doc.note_entity_at(event.position))
                         .is_some();
+                let placing = viewer.editor.image.is_some();
                 // The wheel's zoom modifier drags out an area (#2510).
-                if (viewer.editor.image.is_some() || (!draw && !viewer.area_armed && !viewer.hand))
+                if !viewer.area_armed
+                    && (placing || (!draw && !viewer.hand))
                     && viewer.frame_pointer(event.position)
                 {
                     viewer.input("annotation-frame", json!({}));
-                } else if !viewer.area_armed
+                } else if placing && !viewer.area_armed && !viewer.hand && !modifier {
+                    // Beside the picture, as beside an open label. Panning and zooming leave it.
+                    viewer.finish_image(true, cx);
+                } else if !placing
+                    && !viewer.area_armed
                     && (event.modifiers.shift || modifier)
                     && viewer.toggle_annotation(event.position, cx)
                 {
@@ -317,6 +325,7 @@ impl Viewer {
                     viewer.input("area-start", json!({}));
                     viewer.drag = Some(Drag::Area(event.position, event.position));
                 } else if viewer.hand
+                    && !placing
                     && on_note_marker
                     && viewer.annotation_pointer(event.position, event.click_count, window, cx)
                 {

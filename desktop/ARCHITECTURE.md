@@ -49,6 +49,7 @@ A save can change the bytes both panes read while the user continues editing.
 
 - `selection::layer::Layer` owns per-view text reads, placement, links and selection. Use its hit and copy paths. `selection::Inventory` supplies text semantics. `search::Pool` belongs to the shared document. Each view's `search::Search` owns its query stream.
 - `viewport::editor::Editor` owns the active tool and transient intent. Commit through `SharedDocument` and its `pilot_edit::PilotEdit`. The view's copy paints previews. `viewport::annotations::Settling` keeps appearances across a save until replacement pixels arrive.
+- `Viewer::finish_note` finishes an open note, label or picture before a command. It applies a picture through `Viewer::finish_image`, which tab changes, moves and closing call too. Only Escape and Cancel throw a picture away. `Editor::busy` means a running job, never an open editor.
 - `history::document::DocumentHistory` orders commands through `history::ledger::Ledger` over annotations, metadata and file checkpoints. Use `history::pages::PageMap` for structural changes. Apply undo once to the shared history.
 - `PilotEdit::dirty` includes unpublished work. `SharedDocument::unsaved` includes note drafts too. Close accounts for the particular note and surviving views. Never infer changed state from the tab title.
 - `SharedDocument::begin_save` captures a `pilot_edit::SaveTicket`. Settle `SaveDone` through `finish_save` against the captured frontier. Later changes stay dirty. Preserve Save versus Save As on failure.

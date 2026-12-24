@@ -649,7 +649,12 @@ impl Viewer {
                 if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
                     window.focus(&viewer.focus, cx);
                 }
-                viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
+                // Looking around leaves a picture being placed as it is.
+                if viewer.editor.composing() {
+                    viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
+                } else {
+                    viewer.jump_edge(last, cx);
+                }
             }))
             .into_any_element()
     }

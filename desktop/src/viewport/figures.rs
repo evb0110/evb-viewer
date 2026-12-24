@@ -536,15 +536,15 @@ impl Viewer {
         true
     }
 
-    /// A paste or file choice opens a placement draft. The document
-    /// and its linked views see only the final geometry, on Apply.
+    /// A paste or file choice opens a placement draft. The document and its linked views see only
+    /// the final geometry, once `finish_image` applies it.
     pub(super) fn place_prepared_image(
         &mut self,
         prepared: crate::pilot_edit::PreparedImage,
         target: Option<(usize, [f64; 2])>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.blocked() || !self.can_annotate() {
+        if self.editor.busy() || !self.can_annotate() || !self.finish_image(true, cx) {
             return;
         }
         let Some(doc) = &mut self.document else {
@@ -578,27 +578,35 @@ impl Viewer {
         }
     }
 
-    pub(super) fn finish_image(&mut self, apply: bool, cx: &mut Context<Self>) {
-        let Some(image) = self.editor.image.take() else {
-            return;
+    /// Ends placing a picture. Leaving the view or a command that needs the document applies it
+    /// (`finish_note`); only Escape and Cancel throw it away. False when it could not be applied:
+    /// it stays as it was, with the reason shown, and what asked for it must not go on.
+    pub(crate) fn finish_image(&mut self, apply: bool, cx: &mut Context<Self>) -> bool {
+        let Some(image) = self.editor.image.clone() else {
+            return true;
         };
         self.editor.carry = None;
-        if apply && let Some((_, mut edits)) = self.edit_snapshot() {
-            edits.set_author(crate::shell::settings::Settings::author_name(cx));
-            let page = image.page_index + 1;
-            let bytes = image.fields["image"]["byteLength"].as_u64();
-            match edits.accept_image(image) {
-                // Apply is the end of placing: no frame stays around the picture.
-                Ok(_) => {
-                    self.commit_edits(edits, cx);
-                    self.record(json!({"event":"image-added","page":page,"bytes":bytes}));
-                }
-                Err(error) => self.editor.feedback(error.message),
-            }
-        } else {
-            self.record(json!({"event":"image-cancelled"}));
-        }
         cx.notify();
+        if !apply {
+            self.editor.image = None;
+            self.record(json!({"event":"image-cancelled"}));
+            return true;
+        }
+        let Some((_, mut edits)) = self.edit_snapshot().filter(|_| !self.editor.busy()) else {
+            return false;
+        };
+        edits.set_author(crate::shell::settings::Settings::author_name(cx));
+        let page = image.page_index + 1;
+        let bytes = image.fields["image"]["byteLength"].as_u64();
+        if let Err(error) = edits.accept_image(image) {
+            self.editor.feedback(error.message);
+            return false;
+        }
+        // Apply is the end of placing: no frame stays around the picture.
+        self.editor.image = None;
+        self.commit_edits(edits, cx);
+        self.record(json!({"event":"image-added","page":page,"bytes":bytes}));
+        true
     }
 
     /// The image command: a picture file from the system picker.
@@ -613,7 +621,7 @@ impl Viewer {
         target: Option<(usize, [f64; 2])>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.blocked() || !self.can_annotate() {
+        if self.editor.busy() || !self.can_annotate() {
             return;
         }
         let paths = crate::shell::picker::Files::Image.pick(cx);
@@ -657,7 +665,7 @@ impl Viewer {
         target: Option<(usize, [f64; 2])>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.blocked() || !self.can_annotate() {
+        if self.editor.busy() || !self.can_annotate() {
             return false;
         }
         let Some(item) = cx.read_from_clipboard() else {
