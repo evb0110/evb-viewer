@@ -198,8 +198,10 @@ pub(super) const SWATCHES: [&str; 9] = [
 enum BusyKind {
     /// A Save / Save As publish is running on a worker (`SharedDocument::saving` is true).
     Saving,
-    /// Finishing a text label on a worker or an open native Save As file picker.
+    /// Finishing a text label on a worker.
     Other,
+    /// The system dialog of Save As is open.
+    Picker,
 }
 
 #[derive(Default)]
@@ -370,7 +372,11 @@ impl Editor {
     /// Busy for a local operation other than an in-flight `publish` Save (e.g.
     /// shaping a committed FreeText label or an open native Save As picker).
     pub(super) fn busy_non_save(&self) -> bool {
-        self.busy == Some(BusyKind::Other)
+        matches!(self.busy, Some(BusyKind::Other | BusyKind::Picker))
+    }
+
+    pub(super) fn picking(&self) -> bool {
+        self.busy == Some(BusyKind::Picker)
     }
 
     #[cfg(test)]
@@ -1623,7 +1629,7 @@ impl Viewer {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
-        self.editor.busy = Some(BusyKind::Other);
+        self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
         self.sync_loading_delays(cx);
         cx.spawn(async move |this, cx| {
