@@ -1894,6 +1894,7 @@ fn late_label_text_does_not_republish_paint_in_the_old_color() {
     let mut proposal = original;
     proposal.fields["text"] = "After".into();
     let held = PreparedNote {
+        existing: true,
         document: edits.document.clone(),
         byte_revision: edits.bytes,
         entity: proposal,
@@ -1966,4 +1967,45 @@ fn preview_cache_invalidates_on_a_one_point_move_on_a_14400_pt_page() {
     assert!(edits.undo());
     assert!(!edits.stale_previews());
     assert_eq!(edits.appearances()[0].digest, "shaped");
+}
+
+#[test]
+fn late_text_box_commit_keeps_deletion_until_undo_restores_host() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let original = entity(
+        Kind::TextBox,
+        0,
+        None,
+        json!({"text":"Old","rect":{"left":0.1,"top":0.2,"width":0.4,"height":0.3},"fontSize":14,"rotation":0,"color":"#111827"}),
+    );
+    let id = original.identity.id.clone();
+    edits.push(original.clone()).unwrap();
+    let document = edits.document.clone();
+    let byte_revision = edits.bytes;
+    let prepared = || {
+        let mut proposal = original.clone();
+        proposal.fields["text"] = "Typed in pane A".into();
+        PreparedNote {
+            existing: true,
+            document: document.clone(),
+            byte_revision,
+            entity: proposal,
+            style: Default::default(),
+            rect_before: None,
+            appearance: Arc::new(Appearance {
+                digest: "paint".into(),
+                document: "prepared".into(),
+            }),
+            bytes: Vec::new(),
+        }
+    };
+    // The editor started its shape before the other view deleted the host.
+    let held = prepared();
+    edits.remove(&id).unwrap();
+    assert!(edits.accept_note(held).is_err());
+    assert!(edits.get(&id).is_none());
+    assert!(edits.undo());
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "Old");
+    edits.accept_note(prepared()).unwrap();
+    assert_eq!(edits.get(&id).unwrap().fields["text"], "Typed in pane A");
 }
