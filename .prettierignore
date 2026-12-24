@@ -28,6 +28,7 @@ pnpm-lock.yaml
 
 # Native-owned crates, vendor payloads, public assets, and bundled resources
 native/
+desktop/target/
 vendor/
 public/
 resources/
