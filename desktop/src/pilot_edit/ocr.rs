@@ -110,7 +110,8 @@ impl PilotEdit {
         }
         let drafts = if self.history.dirty() || !notes.is_empty() {
             let next = document.snapshot().next;
-            DraftsAfter::Replace(recovery::encode(self, notes, document.id(), next)?)
+            recovery::encode(self, notes, document.id(), next)?
+                .map_or(DraftsAfter::Clear, DraftsAfter::Replace)
         } else {
             DraftsAfter::Clear
         };

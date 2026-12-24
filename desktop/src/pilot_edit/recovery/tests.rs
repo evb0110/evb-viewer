@@ -62,7 +62,7 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
         text: "draft comment".into(),
     };
     let notes = NoteDrafts::from([("tab".into(), draft)]);
-    let mut output = encode(&edits, &notes, "book", 2).unwrap();
+    let mut output = encode(&edits, &notes, "book", 2).unwrap().unwrap();
     let read = decode(&output, &directory(), &manifest(), "claimed", |_| {
         Some(page(0))
     })
@@ -107,7 +107,7 @@ fn electron_capture_replays_into_one_highlight_and_an_uncommitted_field() {
     edits.generation = read.generation;
     assert!(edits.note_edits(&[page(0)]).added.is_empty());
     assert_eq!(edits.overlays().count(), 1);
-    let output = encode(&edits, &read.notes, "book", 2).unwrap();
+    let output = encode(&edits, &read.notes, "book", 2).unwrap().unwrap();
     let replay = decode(&output, &directory(), &manifest(), "other", |_| {
         Some(page(0))
     })
@@ -260,7 +260,9 @@ fn an_undone_saved_highlight_reopens_as_one_deletion() {
         )
         .unwrap();
     assert!(edits.undo());
-    let output = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    let output = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         output["annotationRecovery"]["payload"]["changedFields"][&id],
         json!(["deleted"])
@@ -340,7 +342,9 @@ fn only_the_next_reader_upgrades_the_old_native_envelope() {
     );
     let recovered = legacy(&legacy_record, "tab", |_| Some(page(0))).unwrap();
     let edits = PilotEdit::new("unused.pdf".into(), None);
-    let output = encode(&edits, &recovered.notes, "book", 2).unwrap();
+    let output = encode(&edits, &recovered.notes, "book", 2)
+        .unwrap()
+        .unwrap();
     let read = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(read.notes["tab"].text, "legacy");
 }
@@ -409,7 +413,9 @@ fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
     assert_eq!(shapes[0]["annotationId"], "15 0 R");
     assert_eq!(payload["markup"]["hints"].as_array().unwrap().len(), 2);
     // The native draft of the same state reads back the same, with the predecessor's changed fields.
-    let output = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    let output = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         output["annotationRecovery"]["payload"]["changedFields"],
         value["annotationRecovery"]["payload"]["changedFields"]
@@ -608,7 +614,7 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
     Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
     edits.import(read_of_the_same_bytes(), "2").unwrap();
-    let output = encode(&edits, &read.notes, "book", 2).unwrap();
+    let output = encode(&edits, &read.notes, "book", 2).unwrap().unwrap();
     let payload = &output["annotationRecovery"]["payload"];
     assert_eq!(
         payload["changedFields"],
@@ -644,7 +650,7 @@ fn label_grips_recover_a_move_separately_from_the_saved_or_pending_box() {
         let moved = json!({"left":0.15,"top":0.22,"width":0.5,"height":0.18});
         note.restyle_label("rect", moved.clone());
         let notes = NoteDrafts::from([("tab".into(), note)]);
-        let record = encode(&edits, &notes, "book", 2).unwrap();
+        let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
         let recovered = decode(&record, &directory(), &manifest(), "tab", |_| {
             Some(square_page())
         })
@@ -681,7 +687,7 @@ fn an_open_label_recovers_whether_it_still_grows_with_its_text() {
             note.text = "Still typing".into();
             note.grow_from(grows);
             let notes = NoteDrafts::from([("tab".into(), note)]);
-            let record = encode(&edits, &notes, "book", 2).unwrap();
+            let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
             let recovered = decode(&record, &directory(), &manifest(), "tab", |_| {
                 Some(square_page())
             })
@@ -701,7 +707,7 @@ fn an_open_label_keeps_its_style_in_v3_and_bad_paint_cannot_lose_text() {
     note.restyle_label("fontSize", json!(22.));
     note.restyle_label("color", json!("#a1b2c3"));
     let notes = NoteDrafts::from([("tab".into(), note)]);
-    let mut record = encode(&edits, &notes, "book", 2).unwrap();
+    let mut record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
     let read = |record: &Value| {
         let recovered = decode(record, &directory(), &manifest(), "tab", |_| {
             Some(square_page())
@@ -789,7 +795,9 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
         opening: Some(Opening(None)),
     });
     assert!(edits.dirty() && edits.labels_dirty());
-    let output = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    let output = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
     assert_eq!(output["metadata"]["openingPage"]["page"], 3);
     assert_eq!(output["metadata"]["bookmarks"]["items"][0]["pageIndex"], 2);
     assert_eq!(
@@ -889,7 +897,7 @@ fn a_turned_label_recovers_if_its_painted_frame_is_on_the_page() {
     let mut draft = NoteDraft::label(0, displayed.label_in(turned, page), 12., 270);
     draft.text = "Turned".into();
     let notes = NoteDrafts::from([("tab".into(), draft)]);
-    let mut output = encode(&edits, &notes, "book", 2).unwrap();
+    let mut output = encode(&edits, &notes, "book", 2).unwrap().unwrap();
     let read = decode(&output, &directory(), &manifest(), "claimed", |_| {
         Some(page)
     })
@@ -1024,7 +1032,7 @@ fn reopened_unsaved_bad_editor_keeps_the_committed_text_and_other_edits() {
         ),
         ("generation", json!(MAX_SAFE + 1)),
     ] {
-        let mut data = encode(&edits, &notes, "book", 2).unwrap();
+        let mut data = encode(&edits, &notes, "book", 2).unwrap().unwrap();
         data["annotationRecovery"]["payload"]["drafts"][0][key] = bad;
         let read = decode(&data, &directory(), &manifest(), "left", |_| Some(page)).unwrap();
         assert_eq!(read.entities, [edits.get(note.id()).unwrap().clone()]);
@@ -1044,7 +1052,9 @@ fn reopened_unsaved_label_keeps_its_first_style_when_the_draft_paint_is_invalid(
     draft.text = "After".into();
     draft.restyle_label("fontSize", json!(19.));
     draft.restyle_label("color", json!("#123456"));
-    let mut data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let mut data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
+        .unwrap()
+        .unwrap();
     let read = |data: &Value| {
         let mut read = decode(data, &directory(), &manifest(), "tab", |_| {
             Some(square_page())
@@ -1073,7 +1083,9 @@ fn reopening_a_changed_saved_label_restores_the_unsaved_revision_over_the_pdf() 
         .unwrap();
     let mut draft = NoteDraft::editing(edits.get("anno_t1").unwrap()).unwrap();
     draft.text = "Second".into();
-    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
+        .unwrap()
+        .unwrap();
     let read = decode(&data, &directory(), &manifest(), "tab", |_| {
         Some(square_page())
     })
@@ -1100,7 +1112,9 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
     draft.text = "Second".into();
     draft.restyle_label("fontSize", json!(19.));
     draft.restyle_label("color", json!("#123456"));
-    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
+        .unwrap()
+        .unwrap();
     let read = decode(&data, &directory(), &manifest(), "tab", |_| {
         Some(square_page())
     })
@@ -1145,7 +1159,9 @@ fn unopened_style_on_saved_label_does_not_put_font_size_into_recovered_style_pat
 
     // Open label without changing fontSize or color; encode + decode leaves style empty.
     let draft = NoteDraft::editing(edits.get("anno_t1").unwrap()).unwrap();
-    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
+        .unwrap()
+        .unwrap();
     let read = decode(&data, &directory(), &manifest(), "tab", |_| {
         Some(square_page())
     })
@@ -1195,7 +1211,9 @@ fn one_point_move_on_a_14400_pt_page_records_changed_fields_in_v3_recovery() {
     assert!(edits.move_by("anno_t1", 1.0 / 14_400.0, 0.0).unwrap());
     assert!(edits.dirty());
 
-    let data = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    let data = encode(&edits, &NoteDrafts::new(), "book", 2)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         data["annotationRecovery"]["payload"]["changedFields"]["anno_t1"],
         json!(["rect"])

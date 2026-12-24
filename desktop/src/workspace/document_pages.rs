@@ -484,6 +484,73 @@ mod draft_receipts {
     }
 
     #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn a_crash_after_a_note_and_a_page_change_brings_both_back(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        cx.update(|cx| {
+            shared.update(cx, |doc, _| {
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = "Before the page change".into();
+                doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+            })
+        });
+        let deleted = delete_second_page(&shared, cx);
+        finish_delete(&shared, deleted, cx);
+        let receipt = write_receipt(&shared, cx);
+        deliver(&shared, receipt, cx);
+
+        // The app is killed here: only the disk speaks for the document.
+        let id = cx.read(|cx| shared.read(cx).edits.as_ref().unwrap().directory_id());
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let recover = || {
+            let directory =
+                crate::store::directory::DocumentDirectory::open(&store, id.as_ref().unwrap())
+                    .unwrap();
+            PilotEdit::recover(
+                root.path().join("Combined.pdf"),
+                &store,
+                directory,
+                "tab",
+                |_| Some(PAGE),
+            )
+        };
+        let check = |edits: PilotEdit| {
+            assert!(edits.dirty());
+            let path = edits.working().unwrap().path.clone();
+            assert_eq!(crate::engine::read_page_sizes(&path).unwrap().page_count, 1);
+            let notes = PilotEdit::read_annotations(&path).unwrap();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].fields["contents"], "Before the page change");
+        };
+        check(recover().unwrap().0);
+
+        // Earlier versions left a record without edits beside the finished working copy.
+        let mut directory =
+            crate::store::directory::DocumentDirectory::open(&store, id.as_ref().unwrap()).unwrap();
+        assert!(directory.drafts().unwrap().is_none());
+        let revision = directory.snapshot().current.as_ref().unwrap().id;
+        let empty = serde_json::json!({"annotationRecovery": {
+            "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
+            "workingByteRevision": revision.to_string(), "annotationMutationGeneration": 4,
+            "payload": {
+                "version": 3, "annotationReadRevision": revision.to_string(),
+                "annotationMutationGeneration": 4, "changedFields": {}, "heldFields": {},
+                "metadata": {}, "entities": [], "drafts": []
+            }
+        }});
+        directory
+            .set_drafts(
+                Some(revision),
+                Some(empty),
+                crate::store::directory::DraftGuard::default(),
+            )
+            .unwrap();
+        drop(directory);
+        check(recover().unwrap().0);
+    }
+
+    #[gpui::test]
     fn ordinary_draft_receipt_keeps_the_same_generation_and_existing_private_lease(
         cx: &mut TestAppContext,
     ) {

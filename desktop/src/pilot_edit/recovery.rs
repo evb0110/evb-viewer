@@ -417,12 +417,15 @@ fn portable(mut entity: Entity) -> Entity {
     entity
 }
 
+/// The record a crash leaves of the edits the working bytes lack.
+/// `None` when they hold every edit, as after a page change that wrote them: the
+/// document is unsaved, but there is nothing to replay.
 pub(super) fn encode(
     edits: &PilotEdit,
     notes: &NoteDrafts,
     id: &str,
     revision: u64,
-) -> Result<Value, Error> {
+) -> Result<Option<Value>, Error> {
     let mut entities = Vec::new();
     let mut drafts = Vec::new();
     let mut changes = Map::new();
@@ -514,6 +517,9 @@ pub(super) fn encode(
             json!({"revision": generation, "dirty": true, "page": index.map(|index| index + 1)}),
         );
     }
+    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
+        return Ok(None);
+    }
     let mut record = json!({"annotationRecovery": {
         "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
         "workingByteRevision": token, "annotationMutationGeneration": edits.generation,
@@ -526,7 +532,7 @@ pub(super) fn encode(
     if !metadata.is_empty() {
         record["metadata"] = Value::Object(metadata);
     }
-    Ok(record)
+    Ok(Some(record))
 }
 
 pub(super) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
@@ -810,6 +816,9 @@ pub(crate) fn decode(
         metadata,
         ..Default::default()
     };
+    // Versions up to 24 December 2026 wrote a record without edits after a page change; the
+    // working bytes hold the work then.
+    let recorded_edits = !payload.entities.is_empty();
     let mut editors = BTreeMap::new();
     for draft in payload.drafts {
         if editors.insert(draft.annotation_id, draft.fields).is_some() {
@@ -978,7 +987,8 @@ pub(crate) fn decode(
     }
     if !payload.changed_fields.is_empty()
         || !editors.is_empty()
-        || (recovered.entities.is_empty()
+        || (recorded_edits
+            && recovered.entities.is_empty()
             && recovered.notes.is_empty()
             && recovered.metadata.is_empty())
     {

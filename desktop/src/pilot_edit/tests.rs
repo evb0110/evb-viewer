@@ -1726,7 +1726,9 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
     let small_draft = PilotEdit::image_draft(0, page(), &small_png).unwrap();
     let small_b64 = small_draft.image_data_base64().unwrap().to_owned();
     let small_id = small_edits.accept_image(small_draft).unwrap();
-    let encoded = recovery::encode(&small_edits, &Default::default(), "doc-img", 1).unwrap();
+    let encoded = recovery::encode(&small_edits, &Default::default(), "doc-img", 1)
+        .unwrap()
+        .unwrap();
     let manifest = crate::store::manifest::Manifest::new("pdf".to_owned(), None);
     let dir = std::path::PathBuf::from("/tmp/doc-img");
     let decoded = recovery::decode(&encoded, &dir, &manifest, "tab", |_| Some(page())).unwrap();

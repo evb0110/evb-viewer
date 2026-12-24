@@ -2326,9 +2326,11 @@ impl PilotEdit {
             .current
             .as_ref()
             .map(|current| current.id);
-        let drafts = pending
-            .then(|| recovery::encode(&self, notes, document.id(), expected.unwrap_or(1)))
-            .transpose()?;
+        let drafts = if pending {
+            recovery::encode(&self, notes, document.id(), expected.unwrap_or(1))?
+        } else {
+            None
+        };
         drop(self.history);
         match document
             .set_drafts(expected, drafts, DraftGuard::default())
