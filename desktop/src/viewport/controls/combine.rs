@@ -64,15 +64,6 @@ struct CombineNotice {
     error_id: Option<String>,
 }
 
-/// The row geometry measured by the actual list layout, not a window height breakpoint.
-#[derive(Clone, Copy, PartialEq)]
-struct ListMeasureKey {
-    pane_width: f32,
-    scale: f32,
-    device_scale: f32,
-    rows: [Option<u64>; 2],
-}
-
 pub(in crate::viewport) struct CombinePage {
     files: Vec<CombineFile>,
     next_id: u64,
@@ -92,7 +83,8 @@ pub(in crate::viewport) struct CombinePage {
     notice: Option<CombineNotice>,
     next_notice_seq: u64,
     scroll: ScrollHandle,
-    list_floor: Option<(ListMeasureKey, gpui::Pixels)>,
+    /// The height of the list's first two rows as last laid out: it never gets lower.
+    list_floor: Option<gpui::Pixels>,
 }
 
 impl Drop for CombinePage {
@@ -1108,18 +1100,12 @@ impl Viewer {
             let move_down_label = t("combinePdf.moveDown");
             let remove_label = t("combinePdf.removeFile");
             let row_inset = px(15.0 * scale);
-            let measure = ListMeasureKey {
-                pane_width,
-                scale,
-                device_scale: window.scale_factor(),
-                rows: std::array::from_fn(|i| page.files.get(i).map(|file| file.id)),
-            };
-            let floor = page
-                .list_floor
-                .filter(|(key, _)| *key == measure)
-                .map(|(_, h)| h);
             let bleed = ui::focus_ring_bleed(scale);
             let measured_rows = file_count.min(2);
+            // Rows are about this high; the first layout replaces the guess.
+            let floor = page
+                .list_floor
+                .unwrap_or(bleed * 2.0 + px(50.0 * scale) * measured_rows as f32);
             let list_entity = cx.entity();
             let mut list = div()
                 .id("combine-file-list")
@@ -1127,11 +1113,9 @@ impl Viewer {
                 .role(Role::List)
                 .flex()
                 .flex_col()
-                // Before measuring the current layout, let the list use its
-                // natural height inside the scrolling page. After measuring it,
-                // the preferred/minimum height includes two full rows.
-                .when_some(floor, |d, height| d.flex_auto().h(height).min_h(height))
-                .when(floor.is_none(), |d| d.flex_none())
+                .flex_auto()
+                .h(floor)
+                .min_h(floor)
                 .py(bleed)
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
@@ -1586,8 +1570,8 @@ impl Viewer {
                         else {
                             return;
                         };
-                        if page.list_floor != Some((measure, height)) {
-                            page.list_floor = Some((measure, height));
+                        if page.list_floor != Some(height) {
+                            page.list_floor = Some(height);
                             cx.notify();
                         }
                     });

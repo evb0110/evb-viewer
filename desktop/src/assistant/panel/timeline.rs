@@ -641,8 +641,6 @@ fn render_timeline_contents(
                 .when_some(presets, |el, presets| el.child(presets)),
         );
     } else if let Some(conversation) = conversation {
-        // Suggestions scroll away before the latest conversation. They never reserve
-        // space beside the fixed composer.
         if let Some(presets) = presets {
             content = content.child(div().flex_none().pb(px(tokens::SPACE_9XL)).child(presets));
         }
