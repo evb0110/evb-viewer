@@ -1549,14 +1549,25 @@ pub(crate) fn validate_stamp_image_graph<'a>(
     }
     // PDF stores /Rect and /BBox coordinates as f32 reals (and snaps values within 1e-6 of
     // integers). At large page coordinates or crop origins, independent f32 quantization of the
-    // four edges can shift rect_width and rect_height by up to 1 ULP, which would otherwise
-    // introduce spurious anisotropic scaling (sx != sy) and shear a rotated stamp's angle.
+    // four edges can shift rect_width and rect_height by up to half an f32 ULP per edge (plus the
+    // 1e-6 integer snap), which would otherwise introduce spurious anisotropic scaling (sx != sy)
+    // and shear a rotated stamp's angle.
+    let f32_half_step = |value: f64| -> f64 {
+        let abs = value.abs();
+        if !abs.is_finite() {
+            return 0.0;
+        }
+        let f = abs as f32;
+        if !f.is_finite() {
+            return 0.0;
+        }
+        0.5 * (f64::from(f.next_up()) - f64::from(f))
+    };
+    let edge_tol = |value: f64| f32_half_step(value) + 1e-6;
     let axis_scale = |rect_lo: f64, rect_hi: f64, bounds_lo: f64, bounds_hi: f64| {
         let rect_span = rect_hi - rect_lo;
         let bounds_span = bounds_hi - bounds_lo;
-        let tol = rect_lo.abs().max(rect_hi.abs()).max(1.0) * f64::from(f32::EPSILON)
-            + bounds_lo.abs().max(bounds_hi.abs()).max(1.0) * f64::from(f32::EPSILON)
-            + 2e-6;
+        let tol = edge_tol(rect_lo) + edge_tol(rect_hi) + edge_tol(bounds_lo) + edge_tol(bounds_hi);
         if (rect_span - bounds_span).abs() <= tol && tol < rect_span.min(bounds_span) * 0.01 {
             1.0
         } else {

@@ -633,6 +633,120 @@ fn free_turned_small_placed_images_survive_all_page_rotations_angles_and_large_c
 }
 
 #[test]
+fn stretched_rotated_stamp_past_f32_half_step_is_refused() {
+    // 45° stamp with /BBox [0 0 1.41 1.41] and /Rect [100000 10 100001.421875 11.41]:
+    // X span is stretched by 0.011875 while the f32 ULP step at 100000 is 0.0078125
+    // (half a step per edge = 0.0078125 total). The stretched stamp must be refused.
+    let _cleanup = PlacedImageTestCleanup;
+    let (mut document, page) = create_test_document();
+    {
+        let dict = document.get_dictionary_mut(page).unwrap();
+        dict.set(
+            "MediaBox",
+            vec![
+                Object::Integer(0),
+                Object::Integer(0),
+                Object::Integer(120_000),
+                Object::Integer(1_000),
+            ],
+        );
+        dict.set(
+            "CropBox",
+            vec![
+                Object::Integer(99_900),
+                Object::Integer(0),
+                Object::Integer(100_100),
+                Object::Integer(200),
+            ],
+        );
+    }
+    let mut image = placed_jpeg_mutation();
+    image.stable_key = Some("stretched-45".into());
+    image.x = 0.5;
+    image.y = 0.5;
+    image.width = 0.005;
+    image.height = 0.005;
+    image.rotation_degrees = Some(45.0);
+    document = recovery_save(
+        document,
+        &NativeMutationsFile {
+            placed_images: vec![image],
+            ..Default::default()
+        },
+        false,
+    );
+
+    let stamp_ref = get_page_annots(&document, page).unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let ap_ref = document
+        .get_dictionary(stamp_ref)
+        .unwrap()
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    // Set /BBox [0 0 1.41 1.41] and a 45° square image inside it, then stretch /Rect X span to 1.421875.
+    {
+        let ap_stream = document
+            .get_object_mut(ap_ref)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap();
+        ap_stream.dict.set(
+            "BBox",
+            vec![
+                Object::Real(0.0),
+                Object::Real(0.0),
+                Object::Real(1.41),
+                Object::Real(1.41),
+            ],
+        );
+        let existing = String::from_utf8(ap_stream.decompressed_content().unwrap()).unwrap();
+        let do_line = existing
+            .lines()
+            .find(|line| line.trim_end().ends_with(" Do"))
+            .expect("expected Do operator in stamp AP")
+            .trim()
+            .to_owned();
+        let s = 1.41_f64 / 2.0_f64.sqrt();
+        let half = 0.705_f64;
+        let cos45 = std::f64::consts::FRAC_1_SQRT_2;
+        let a = s * cos45;
+        let b = -s * cos45;
+        let c = s * cos45;
+        let d = s * cos45;
+        let tx = half - 0.5 * (a + c);
+        let ty = half - 0.5 * (b + d);
+        let content = format!("q\n{a:.6} {b:.6} {c:.6} {d:.6} {tx:.6} {ty:.6} cm\n{do_line}\nQ\n");
+        ap_stream.set_plain_content(content.into_bytes());
+    }
+    document.get_dictionary_mut(stamp_ref).unwrap().set(
+        "Rect",
+        vec![
+            Object::Real(100_000.0),
+            Object::Real(10.0),
+            Object::Real(100_001.421_875_f64 as f32),
+            Object::Real(11.41),
+        ],
+    );
+
+    let parsed = collect_parsed_annotations(&document, "").unwrap();
+    assert!(
+        matches!(
+            &parsed[0],
+            PdfAnnotationParseEntry::Foreign(entry) if entry.reason.contains("not rectangular")
+        ),
+        "expected stretched rotated stamp to be refused as not rectangular, got {:?}",
+        parsed[0]
+    );
+}
+
+#[test]
 fn markup_author_survives_creation_updates_and_omission_in_both_writers() {
     for append in [false, true] {
         let (document, _) = create_test_document();
