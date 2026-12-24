@@ -700,6 +700,11 @@ fn detect_content_at_analysis_scale(
         ) {
             bounds = union_crop_bounds(bounds, marks, trim_authority);
         }
+        let printed = rejected_strokes.map(|rejected| artifact_free_binary.subtract(rejected));
+        let ink = printed.as_ref().unwrap_or(&artifact_free_binary);
+        if let Some(number) = lone_page_numbers(body, ink, calibration) {
+            bounds = union_crop_bounds(bounds, number, trim_authority);
+        }
     }
     trim_authority.pin_rail_sides(bounds, rail_reach);
     if let Some(qualification) = early_picture_qualification.as_ref() {
@@ -839,6 +844,79 @@ fn detached_running_marks(
                 && mark.bottom + 1 < dropped.height()
             {
                 marks = Some(marks.map_or(rect, |current| current.union(rect)));
+            }
+        }
+    }
+    marks
+}
+
+/// A page number standing alone above or below the text is content, though
+/// one figure can weigh too little for the block rules. It is made of this
+/// page's print, characters of its height and stroke, and it stands on the
+/// axis of the text or on one of its outer edges. Dust of a figure's size is
+/// a solid dot, or stands anywhere.
+/// This is crop evidence only, like [`detached_running_marks`].
+fn lone_page_numbers(
+    body: PixelBounds,
+    ink: &BinaryImage,
+    calibration: PageCalibration,
+) -> Option<PixelBounds> {
+    // Without measured print there is nothing to compare a mark with.
+    if !calibration.valid {
+        return None;
+    }
+    let nominal = calibration.nominal_text_height();
+    let (group_x, group_y) = calibration.content_dilation();
+    let (reach, _) = calibration.content_block_gaps();
+    let tolerance = 2.0 * nominal;
+    let widest = (8.0 * nominal) as usize;
+    let above = body.top.saturating_sub(reach)..body.top;
+    let below = body.bottom + 1..(body.bottom + 1 + reach).min(ink.height());
+    let mut marks: Option<PixelBounds> = None;
+    for rows in [above, below].into_iter().filter(|rows| !rows.is_empty()) {
+        let strip = ink.crop_rect(0, rows.start, ink.width(), rows.len());
+        let map = ComponentMap::from_binary(&strip);
+        let radii = map.maximum_inscribed_radius_squared(&strip);
+        let groups = ComponentMap::from_binary(&dilate(&strip, group_x, group_y));
+        let mut numbers: Vec<Option<PixelBounds>> = vec![None; groups.components().len() + 1];
+        let mut foreign = vec![false; numbers.len()];
+        let mut figures = vec![false; numbers.len()];
+        for component in map.components() {
+            let group = content_block_label(&map, component, &groups);
+            let rect = PixelBounds {
+                left: component.left,
+                top: rows.start + component.top,
+                right: component.right,
+                bottom: rows.start + component.bottom,
+            };
+            let stroke = f64::from(radii[component.label as usize]).sqrt();
+            // Twice the page's usual stroke is still a figure, never a dot.
+            let printed = stroke < calibration.stroke_width_px;
+            let glyph = heading_glyph_like(component, nominal);
+            // A dot of an "i" or a dash belongs to the number beside it.
+            foreign[group] |= !printed
+                || (!glyph && rect.height() as f64 > nominal)
+                || component.left == 0
+                || component.right + 1 == strip.width()
+                || component.top == 0
+                || component.bottom + 1 == strip.height();
+            figures[group] |= glyph && component.area >= 2 * rect.height();
+            numbers[group] = Some(numbers[group].map_or(rect, |number| number.union(rect)));
+        }
+        for ((number, foreign), figure) in numbers.into_iter().zip(foreign).zip(figures) {
+            let Some(number) = number.filter(|_| figure && !foreign) else {
+                continue;
+            };
+            let offsets = [
+                (number.left + number.right).abs_diff(body.left + body.right) as f64 / 2.0,
+                number.left.abs_diff(body.left) as f64,
+                number.right.abs_diff(body.right) as f64,
+            ];
+            if number.width() <= widest
+                && number.height() as f64 <= 4.0 * nominal
+                && offsets.into_iter().any(|offset| offset <= tolerance)
+            {
+                marks = Some(marks.map_or(number, |current| current.union(number)));
             }
         }
     }
@@ -4551,6 +4629,88 @@ mod tests {
                 "detached print outside the column was lost at {dpi} DPI: {bounds:?}"
             );
         }
+    }
+
+    /// A made-up two-column page of 150 DPI print, its text from 120 to 1120
+    /// across and from 100 to 1505 down, with `marks` painted on it.
+    fn two_column_page(marks: &[(usize, usize, usize, usize)]) -> GrayImage {
+        let mut page = GrayImage::new(1240, 1650, 255);
+        let mut fill = |left: usize, top: usize, width: usize, height: usize| {
+            for y in top..top + height {
+                for x in left..left + width {
+                    page.set(x, y, 0);
+                }
+            }
+        };
+        for top in (100..1500).step_by(29) {
+            for column in [120, 660] {
+                for letter in 0..29 {
+                    let left = column + letter * 16;
+                    // An "n": two stems and a bar.
+                    fill(left, top, 3, 14);
+                    fill(left + 9, top, 3, 14);
+                    fill(left, top, 12, 3);
+                }
+            }
+        }
+        for &(left, top, width, height) in marks {
+            fill(left, top, width, height);
+        }
+        page
+    }
+
+    fn crop_of(page: &GrayImage) -> Rect {
+        detect_content_and_margins(page, 150.0, None, Some([0.0; 4]))
+            .content
+            .expect("a page of text establishes a crop")
+    }
+
+    /// A figure "1", 16 rows high, too light for the block rules.
+    fn one(left: usize, top: usize) -> [(usize, usize, usize, usize); 2] {
+        [(left + 2, top, 3, 16), (left, top + 2, 2, 2)]
+    }
+
+    #[test]
+    fn a_page_number_standing_alone_stays_in_the_crop() {
+        let foot = 1555;
+        let bare = crop_of(&two_column_page(&[]));
+        assert!(bare.bottom() < 1510.0, "{bare:?}");
+        // "vi" at the height of the text: a "v" as two legs, an "i" with a dot.
+        let roman = [
+            (610, foot, 3, 14),
+            (613, foot + 11, 3, 3),
+            (616, foot, 3, 14),
+            (624, foot, 3, 14),
+            (624, foot - 5, 3, 3),
+        ];
+        let twelve = [&one(607, foot)[..], &one(620, foot)[..]].concat();
+        for (name, marks) in [
+            ("1", one(616, foot).to_vec()),
+            ("12", twelve),
+            ("vi", roman.to_vec()),
+            ("1 at the left edge", one(108, foot).to_vec()),
+            ("1 at the right edge", one(1126, foot).to_vec()),
+        ] {
+            let top = marks.iter().map(|mark| mark.1).min().unwrap() as f64;
+            let bottom = marks.iter().map(|mark| mark.1 + mark.3).max().unwrap() as f64;
+            assert!(top > bare.bottom());
+            let content = crop_of(&two_column_page(&marks));
+            assert!(content.bottom() >= bottom, "{name}: {content:?}");
+            assert_eq!(content.y, bare.y, "{name}");
+        }
+        let head = crop_of(&two_column_page(&one(616, 40)));
+        assert!(head.y <= 40.0, "{head:?}");
+    }
+
+    #[test]
+    fn dust_of_a_figures_size_is_not_a_page_number() {
+        let bare = crop_of(&two_column_page(&[]));
+        // A solid dot where the number would stand.
+        let dot = [(613, 1555, 14, 14)];
+        // A thin fibre of a figure's height, off the axis and off both edges.
+        let stray = [(60, 1555, 3, 15), (63, 1555, 4, 3)];
+        assert_eq!(crop_of(&two_column_page(&dot)), bare, "dot");
+        assert_eq!(crop_of(&two_column_page(&stray)), bare, "stray");
     }
 
     #[test]
