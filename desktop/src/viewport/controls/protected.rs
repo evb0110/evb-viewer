@@ -86,6 +86,7 @@ pub(in crate::viewport) enum Saving {
 pub(in crate::viewport) struct UnprotectedDialog {
     saving: Saving,
     dont_show: bool,
+    receipt: Option<super::super::editor::SaveAsReceipt>,
 }
 
 fn text(cx: &App, key: &'static str) -> String {
@@ -549,6 +550,16 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.save_guarded_with_receipt(saving, None, window, cx);
+    }
+
+    pub(super) fn save_guarded_with_receipt(
+        &mut self,
+        saving: Saving,
+        receipt: Option<super::super::editor::SaveAsReceipt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A clean Save writes nothing, so it has nothing to warn about.
         let asks = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
@@ -556,21 +567,27 @@ impl Viewer {
                 && (!matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed())
         });
         if !asks {
-            return self.run_save(saving, cx);
+            return self.run_save(saving, receipt, cx);
         }
         self.record(json!({"event": "unprotected-notice"}));
         let dialog = UnprotectedDialog {
             saving,
             dont_show: false,
+            receipt,
         };
         self.show_panel(Panel::Unprotected(dialog), window, cx);
         self.controls.dialog.as_mut().unwrap().selected = CLOSE;
     }
 
-    fn run_save(&mut self, saving: Saving, cx: &mut Context<Self>) {
+    fn run_save(
+        &mut self,
+        saving: Saving,
+        receipt: Option<super::super::editor::SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         match saving {
             Saving::Save => self.save(cx),
-            Saving::SaveAs => self.save_as(cx),
+            Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
             Saving::Repair => self.repair_and_save(cx),
         }
     }
@@ -608,6 +625,7 @@ impl Viewer {
             DONT_SHOW => dialog.dont_show = !dialog.dont_show,
             CONTINUE => {
                 let (saving, dont_show) = (dialog.saving, dialog.dont_show);
+                let receipt = dialog.receipt.take();
                 if let Some(dialog) = self.controls.dialog.take() {
                     window.focus(&dialog.previous, cx);
                 }
@@ -619,7 +637,7 @@ impl Viewer {
                     Settings::suppress_unencrypted_notice(cx);
                 }
                 self.record(json!({"event": "unprotected-accepted", "dontShow": dont_show}));
-                self.run_save(saving, cx);
+                self.run_save(saving, receipt, cx);
             }
             _ => self.dismiss(window, cx),
         }
@@ -1227,6 +1245,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
             Panel::Unprotected(UnprotectedDialog {
                 saving: Saving::Save,
                 dont_show: false,
+                receipt: None,
             }),
             window,
             cx,
@@ -1272,6 +1291,7 @@ fn unencrypted_save_dialog_uses_checkbox_and_suppresses_notice_on_continue(
             Panel::Unprotected(UnprotectedDialog {
                 saving: Saving::Save,
                 dont_show: false,
+                receipt: None,
             }),
             window,
             cx,

@@ -204,8 +204,32 @@ enum BusyKind {
     Picker,
 }
 
+/// An Assistant Save As must settle on this request's publication, even if the tab is clean.
+pub(super) struct SaveAsReceipt(Option<super::agent::Answer>);
+
+impl SaveAsReceipt {
+    pub(super) fn new(answer: super::agent::Answer) -> Self {
+        Self(Some(answer))
+    }
+
+    fn finish(mut self, result: Result<serde_json::Value, String>) {
+        if let Some(answer) = self.0.take() {
+            answer.send(result);
+        }
+    }
+}
+
+impl Drop for SaveAsReceipt {
+    fn drop(&mut self) {
+        if let Some(answer) = self.0.take() {
+            answer.finish_if_pending(Err("Save As did not complete.".into()));
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
+    pub(super) pending_agent_save_as: Option<SaveAsReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
@@ -1589,6 +1613,14 @@ impl Viewer {
 
     /// The `save-as` command: a destination from the picker, which proposes the current name.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
+        self.save_as_with_receipt(None, cx);
+    }
+
+    pub(super) fn save_as_with_receipt(
+        &mut self,
+        mut receipt: Option<SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             self.settle_close(false, cx);
             return;
@@ -1625,17 +1657,32 @@ impl Viewer {
                 }
                 match choice {
                     Ok(Some(path)) => match path_fact(&path) {
-                        Ok(fact) => viewer.publish(FailedSave::SaveAs { path, fact }, cx),
+                        Ok(fact) => viewer.publish_with_receipt(
+                            FailedSave::SaveAs { path, fact },
+                            receipt.take(),
+                            cx,
+                        ),
                         Err(error) => {
+                            if let Some(receipt) = receipt.take() {
+                                receipt.finish(Err(error.to_string()));
+                            }
                             viewer.save_refused_intent(error.into(), FailedSave::PickSaveAs, cx)
                         }
                     },
                     Ok(None) => {
+                        if let Some(receipt) = receipt.take() {
+                            receipt.finish(Err("Save As cancelled.".into()));
+                        }
                         viewer.settle_close(false, cx);
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx),
+                    Err(error) => {
+                        if let Some(receipt) = receipt.take() {
+                            receipt.finish(Err(error.to_string()));
+                        }
+                        viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1648,6 +1695,15 @@ impl Viewer {
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
     fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
+        self.publish_with_receipt(intent, None, cx);
+    }
+
+    fn publish_with_receipt(
+        &mut self,
+        intent: FailedSave,
+        mut receipt: Option<SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             self.settle_close(false, cx);
             return;
@@ -1699,6 +1755,9 @@ impl Viewer {
                 return;
             }
             Some(Err(error)) => {
+                if let Some(receipt) = receipt.take() {
+                    receipt.finish(Err(error.to_string()));
+                }
                 self.save_refused_intent(error, intent, cx);
                 cx.notify();
                 return;
@@ -1712,6 +1771,11 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let done = work.await;
             let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
+            if result.is_ok()
+                && let Some(receipt) = receipt.take()
+            {
+                receipt.finish(Ok(json!({})));
+            }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
@@ -1740,7 +1804,7 @@ impl Viewer {
                             && path_fact(path).is_ok_and(|current| current != *fact) =>
                     {
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
-                        viewer.save_as(cx);
+                        viewer.save_as_with_receipt(receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as && !repair => {
                         shared.update(cx, |shared, cx| {
@@ -1750,7 +1814,12 @@ impl Viewer {
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
                     }
-                    Err(error) => viewer.save_refused_intent(error, intent, cx),
+                    Err(error) => {
+                        if let Some(receipt) = receipt.take() {
+                            receipt.finish(Err(error.to_string()));
+                        }
+                        viewer.save_refused_intent(error, intent, cx);
+                    }
                 }
                 cx.notify();
             });

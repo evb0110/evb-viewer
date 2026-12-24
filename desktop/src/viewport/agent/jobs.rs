@@ -278,7 +278,7 @@ impl Viewer {
         Ok(self.agent_page_wait(answer, cx))
     }
 
-    /// Waits for a Save, Save As or Repair this step started, until nothing of it runs any more.
+    /// Waits for a Save or Repair this step started, until nothing of it runs any more.
     fn agent_save_wait(
         &self,
         done: impl Fn(&Viewer, &App) -> Result<Value, String> + Send + 'static,
@@ -594,17 +594,13 @@ impl Viewer {
             "ocr.cancel" => done(self.agent_ocr_cancel(cx)),
             "document.capture_page_image" => self.agent_capture(input, cx),
             "file.save_as" => {
-                self.agent_dispatch(Action::Reader(Reader::SaveAs), window, cx)?;
-                Ok(self.agent_save_wait(
-                    |view, cx| {
-                        if view.agent_tab(cx).dirty {
-                            Err("Save As did not complete.".into())
-                        } else {
-                            Ok(json!({}))
-                        }
-                    },
-                    cx,
-                ))
+                let (answer, wait) = later(SAVE_TIMEOUT);
+                self.editor.pending_agent_save_as =
+                    Some(super::super::editor::SaveAsReceipt::new(answer));
+                let dispatched = self.agent_dispatch(Action::Reader(Reader::SaveAs), window, cx);
+                drop(self.editor.pending_agent_save_as.take());
+                dispatched?;
+                Ok(Run::Wait(wait))
             }
             "file.repair_save" => {
                 let before = self.agent_revision(cx);
