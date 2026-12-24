@@ -865,6 +865,7 @@ pub enum Affinity {
 #[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub page: usize,
+    /// Beyond 0 to 1 beside the page, where a wider page is in view too.
     pub page_x_fraction: f64,
     pub page_y_fraction: f64,
     pub viewport_x_fraction: f64,
@@ -1515,7 +1516,7 @@ impl Geometry {
             0.0
         };
         let left = clamp(
-            page.left + clamp(anchor.page_x_fraction, 0.0, 1.0) * page.width
+            page.left + anchor.page_x_fraction * page.width
                 - clamp(anchor.viewport_x_fraction, 0.0, 1.0) * self.viewport_width,
             0.0,
             (self.content_width - self.viewport_width).max(0.0),
@@ -1614,7 +1615,7 @@ impl Geometry {
         let rect = self.page_rects[page - 1];
         let above = rect.top - top;
         let start = Anchor {
-            page_x_fraction: clamp((x - rect.left) / rect.width.max(1.0), 0.0, 1.0),
+            page_x_fraction: (x - rect.left) / rect.width.max(1.0),
             ..Anchor::page_start(page)
         };
         if above <= 0.0 {
@@ -2177,6 +2178,30 @@ mod tests {
         }
         assert_eq!((scroll.left, scroll.slack.x), (0.0, 0.0));
         assert_eq!(after.scrolled(scroll, 500.0, 0.0).left, 0.0);
+    }
+
+    /// The page at the top edge may be narrower than what the view shows below it.
+    #[test]
+    fn the_top_edge_keeps_the_place_across_beside_a_narrow_page() {
+        let pages = [(300.0, 400.0), PLAN, (300.0, 400.0)];
+        for view_mode in [ViewMode::Single, ViewMode::Facing] {
+            let geometry = zoom_layout(&pages, view_mode, 1.5);
+            let across = geometry.vertical_range();
+            for top in [geometry.page_rects[0].bottom() - 10.0, across.max / 2.0] {
+                let (min, max) = geometry.visible_horizontal_bounds(top, None);
+                assert!(max - min > 1000.0);
+                for left in [min, min + 200.0, max - 200.0, max] {
+                    let scroll = Scroll {
+                        left,
+                        top,
+                        ..Scroll::default()
+                    };
+                    let back = geometry.scroll_for_anchor(&geometry.top_anchor(scroll), None);
+                    assert!((back.left - left).abs() < 1e-6, "{back:?} != {scroll:?}");
+                    assert!((back.top - top).abs() < 1e-6, "{back:?} != {scroll:?}");
+                }
+            }
+        }
     }
 
     #[test]

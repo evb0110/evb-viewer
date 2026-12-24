@@ -10,7 +10,8 @@ const PAGE: PageBox = PageBox {
 };
 
 /// What a view shows: its zoom, the page at its top edge, the share of that page above the edge
-/// (zero in a gap), the space above the page in a gap, that gap, and the height of the page area.
+/// (zero in a gap), the space above the page in a gap, that gap, the height of the page area,
+/// and how far the view can still scroll down.
 #[derive(Clone, Copy, Debug)]
 struct Seen {
     zoom: f64,
@@ -19,6 +20,7 @@ struct Seen {
     above: f64,
     gap: f64,
     height: f64,
+    below: f64,
 }
 
 impl Seen {
@@ -41,7 +43,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(name: &str, cx: &mut TestAppContext) -> Self {
+    fn new(name: &str, pages: Vec<PageBox>, cx: &mut TestAppContext) -> Self {
         crate::viewport::NO_LOADING_INDICATORS.set(true);
         let root = crate::store::testing::scratch(name);
         cx.update(|cx| {
@@ -49,7 +51,7 @@ impl Rig {
             let path = root.join("book.pdf");
             std::fs::write(&path, b"%PDF-1.4\n").unwrap();
             let readers = &cx.global::<Session>().readers;
-            let opened = readers.inert_pdf_pages(path, vec![PAGE; 9]);
+            let opened = readers.inert_pdf_pages(path, pages);
             open(options, vec![Seed::opened(Ok(opened))], None, cx);
         });
         cx.run_until_parked();
@@ -98,9 +100,16 @@ impl Rig {
         self.with(|w, _, _| w.tabs[w.model.pane(pane).unwrap().active.as_ref().unwrap()].clone())
     }
 
+    /// The share of page 2 left of the middle of the view.
+    fn middle(&mut self, pane: &str) -> f64 {
+        let viewer = self.viewer(pane);
+        self.view
+            .read(|cx| viewer.read(cx).middle_across_for_test(2))
+    }
+
     fn seen(&mut self, pane: &str) -> Seen {
         let viewer = self.viewer(pane);
-        let ([zoom, down, above, gap, height], page) =
+        let ([zoom, down, above, gap, height, below], page) =
             self.view.read(|cx| viewer.read(cx).place_for_test());
         Seen {
             zoom,
@@ -109,6 +118,7 @@ impl Rig {
             above,
             gap,
             height,
+            below,
         }
     }
 }
@@ -119,7 +129,7 @@ fn everywhere(
     cx: &mut TestAppContext,
     check: impl Fn(&mut Rig, &str, &str, Option<f64>),
 ) {
-    let mut rig = Rig::new(name, cx);
+    let mut rig = Rig::new(name, vec![PAGE; 9], cx);
     let pane = rig.front();
     let viewer = rig.viewer(&pane);
     for continuous in [true, false] {
@@ -190,16 +200,29 @@ fn closing_a_pane_and_moving_a_divider_keep_the_place(cx: &mut TestAppContext) {
         let start = rig.seen(first);
         for direction in [Down, Right] {
             let new = rig.split(first, direction);
-            let id = rig.with(|w, _, _| w.split_ids_for_test()[0].clone());
+            // The bounds of joined splits stay known: take the split that is in the layout.
+            let id = rig.with(|w, _, _| {
+                let mut ids = w.split_ids_for_test();
+                ids.retain(|id| w.split_ratio_for_test(id).is_some());
+                assert_eq!(ids.len(), 1);
+                ids.remove(0)
+            });
             for ratio in [0.7, 0.4, 0.5] {
                 rig.with(|w, _, cx| {
                     w.set_split_ratio_for_test(&id, ratio);
                     cx.notify();
                 });
                 rig.draw();
-                for pane in [first, &new] {
-                    let what = format!("{what}, {direction:?} at {ratio}");
-                    rig.seen(pane).same_place(&start, &what);
+                let seen = [first, &new].map(|pane| rig.seen(pane));
+                if direction == Down {
+                    let even = (seen[0].height - seen[1].height).abs() <= 1.0;
+                    assert_eq!(even, ratio == 0.5, "the divider moved");
+                }
+                for now in seen {
+                    // The end of the pages may not reach the top edge of a taller view.
+                    if now.below > 0.5 || now.down > start.down {
+                        now.same_place(&start, &format!("{what}, {direction:?} at {ratio}"));
+                    }
                 }
             }
             rig.with(|w, window, cx| {
@@ -211,4 +234,46 @@ fn closing_a_pane_and_moving_a_divider_keep_the_place(cx: &mut TestAppContext) {
                 .same_place(&start, &format!("{what}: closed"));
         }
     });
+}
+
+/// A sliver of a narrow page at the top edge does not pull a wide page back to the middle.
+#[gpui::test]
+fn a_narrow_page_at_the_top_edge_leaves_the_place_across(cx: &mut TestAppContext) {
+    use Direction::{Down, Right};
+    const WIDE: PageBox = PageBox {
+        view_box: [0., 0., 2384., 1684.],
+        ..PAGE
+    };
+    let mut rig = Rig::new("narrow-top", vec![PAGE, WIDE, PAGE], cx);
+    let first = rig.front();
+    let viewer = rig.viewer(&first);
+    rig.view.update(|_, cx| {
+        viewer.update(cx, |viewer, cx| {
+            viewer.show_place_for_test(true, Zoom::Manual(1.5), 2, -30.0, cx)
+        })
+    });
+    rig.draw();
+    rig.view.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(px(700.), px(500.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(-900.), px(0.))),
+        ..Default::default()
+    });
+    rig.draw();
+    let start = rig.middle(&first);
+    assert!(start > 0.7, "{start}");
+    for direction in [Right, Down] {
+        let new = rig.split(&first, direction);
+        for pane in [&first, &new] {
+            let now = rig.middle(pane);
+            assert!((now - start).abs() < 0.001, "{direction:?}: {now} {start}");
+        }
+        rig.join(&first);
+        let now = rig.middle(&first);
+        assert!((now - start).abs() < 0.001, "joined: {now} {start}");
+    }
+    rig.view.simulate_resize(size(px(1100.), px(700.)));
+    rig.draw();
+    let now = rig.middle(&first);
+    assert!((now - start).abs() < 0.001, "resized: {now} {start}");
+    let _ = std::fs::remove_dir_all(&rig.root);
 }
