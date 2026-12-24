@@ -2602,9 +2602,8 @@ impl Viewer {
             return;
         }
         if let Some(drag) = self.drag.take() {
-            if let Drag::Thumb(axis, grab) = drag {
-                self.drag_thumb(event.position, axis, grab);
-            } else if let Drag::Area(start, _) = drag {
+            // A thumb is where the last move put it.
+            if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
                 self.area_armed = false;
                 if self.zoom_to_area(start, event.position) {

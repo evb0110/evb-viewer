@@ -417,6 +417,67 @@ mod tests {
         });
     }
 
+    /// The thumb follows the mouse only while it moves: letting go moves nothing.
+    #[gpui::test]
+    fn letting_go_of_a_thumb_leaves_the_view(cx: &mut gpui::TestAppContext) {
+        use super::super::Zoom::Manual;
+        use gpui::{Modifiers, MouseButton::Left};
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("thumb-release", cx);
+        for continuous in [true, false] {
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                view.update(cx, |viewer, cx| {
+                    viewer.set_continuous(continuous);
+                    viewer.zoom_to(Manual(0.1), viewer.centre());
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                // Zooming in at the last corner leaves slack on both axes.
+                view.update(cx, |viewer, cx| {
+                    let page = *viewer.geometry.as_ref().unwrap().page_rects.last().unwrap();
+                    let corner = (
+                        page.left + page.width - viewer.scroll.left,
+                        page.bottom() - viewer.scroll.top,
+                    );
+                    viewer.zoom_to(Manual(0.9), corner);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let (from, to) = view.update(cx, |viewer, _| {
+                    let bar = viewer.scrollbar(axis).unwrap();
+                    let at = |along: f64| match axis {
+                        Axis::Horizontal => (along, viewer.viewport.1 - 5.0),
+                        Axis::Vertical => (viewer.viewport.0 - 5.0, along),
+                    };
+                    let window = |(x, y): (f64, f64)| {
+                        point(
+                            px(x as f32 + viewer.origin.0),
+                            px(y as f32 + viewer.origin.1),
+                        )
+                    };
+                    let middle = bar.top + bar.length / 2.0;
+                    (window(at(middle)), window(at(middle - bar.top / 2.0)))
+                });
+                let start = view.update(cx, |viewer, _| viewer.scroll);
+                cx.simulate_mouse_down(from, Left, Modifiers::none());
+                cx.simulate_mouse_move(to, Left, Modifiers::none());
+                let held = view.update(cx, |viewer, _| viewer.scroll);
+                let what = format!("{axis:?}, continuous {continuous}");
+                let (moved, slack) = match axis {
+                    Axis::Horizontal => (start.left - held.left, held.slack.x),
+                    Axis::Vertical => (start.top - held.top, held.slack.y),
+                };
+                assert!(moved > 20.0 && slack > 20.0, "{what}: {start:?} {held:?}");
+                cx.simulate_mouse_up(to, Left, Modifiers::none());
+                cx.run_until_parked();
+                view.update(cx, |viewer, _| {
+                    assert!(viewer.drag.is_none());
+                    assert_eq!(viewer.scroll, held, "{what}");
+                });
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[gpui::test]
     fn scrollbar_page_bubble_tracks_live_drag_page_localized_and_hides_on_release(
         cx: &mut gpui::TestAppContext,
