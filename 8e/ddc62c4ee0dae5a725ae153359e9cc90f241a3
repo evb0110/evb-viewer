@@ -1,0 +1,28 @@
+tests/unit/scripts/changedAreaClassifier.test.ts
+  ai_agent 2162,2165-2178
+scripts/ci/ci-health.mjs
+  s_40fad1840e12e8::t_c041bc1df274b8 1609-1634,1638,1640-1641,1645
+  s_40fad1840e12e8::t_fd7da69c218d48 1635-1637,1639
+scripts/ci/lanes.ts
+  s_40fad1840e12e8::t_c041bc1df274b8 550-556
+.github/workflows/ci-nightly.yml
+  s_40fad1840e12e8::t_c041bc1df274b8 532-576,579,592,613,623-630,633-634,636-638,905-907,1089,1113-1127,1355
+tests/unit/scripts/ciHealth.test.ts
+  ai_agent 536-590
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "8eddc62c4ee0dae5a725ae153359e9cc90f241a3",
+  "prompts": {},
+  "sessions": {
+    "s_40fad1840e12e8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "495e72c0-0975-47f3-a229-425d64697716",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
