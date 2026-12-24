@@ -257,6 +257,7 @@ pub(super) fn pinch_factor(delta: f32) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::point;
 
     fn held(control: bool, platform: bool, shift: bool) -> Modifiers {
         Modifiers {
@@ -375,6 +376,72 @@ mod tests {
             viewer.turn(true);
             assert_eq!(viewer.page, 3, "held keys use the pending target");
         });
+    }
+
+    /// The owner's case: a page narrower than the window, the pointer near
+    /// its right edge, every packet and frame through the window.
+    #[gpui::test]
+    fn a_zoom_wheel_keeps_the_point_under_the_pointer_on_a_narrow_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::viewport::Zoom;
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("zoom-pointer", cx);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        // The point near the first page's right top corner, in the window.
+        let corner = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let page = viewer.geometry.as_ref().unwrap().page_rects[0];
+                (
+                    f64::from(viewer.origin.0) + page.left + page.width * 0.95 - viewer.scroll.left,
+                    f64::from(viewer.origin.1) + page.top + page.height * 0.1 - viewer.scroll.top,
+                )
+            })
+        };
+        view.update(cx, |viewer, cx| {
+            viewer.zoom_to(Zoom::Manual(0.22), viewer.centre());
+            cx.notify();
+        });
+        draw(cx);
+        let (start, home) = (corner(cx), cx.read(|cx| view.read(cx).scroll));
+        let spin = |dy: f32, cx: &mut gpui::VisualTestContext| {
+            for _ in 0..10 {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position: point(px(start.0 as f32), px(start.1 as f32)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    modifiers: Modifiers {
+                        platform: cfg!(target_os = "macos"),
+                        control: !cfg!(target_os = "macos"),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                draw(cx);
+                let now = corner(cx);
+                assert!(
+                    (now.0 - start.0).abs() < 0.6 && (now.1 - start.1).abs() < 0.6,
+                    "{start:?} moved to {now:?}"
+                );
+            }
+        };
+        spin(20., cx);
+        let zoomed = cx.read(|cx| view.read(cx).zoom_scale_for_test());
+        assert!(zoomed > 0.3, "{zoomed}");
+        spin(-20., cx);
+        let end = cx.read(|cx| view.read(cx).scroll);
+        assert!((end.left - home.left).abs() < 0.6 && (end.top - home.top).abs() < 0.6);
+        // A fit has a place of its own.
+        spin(20., cx);
+        view.update(cx, |viewer, _| {
+            viewer.zoom_to(Zoom::FitWidth, viewer.centre());
+            assert_eq!(viewer.scroll.slack, Default::default());
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

@@ -2078,6 +2078,10 @@ impl Viewer {
                 geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None)
             }
         };
+        self.show_relayout(geometry);
+    }
+
+    fn show_relayout(&mut self, geometry: Arc<Geometry>) {
         self.geometry = Some(geometry);
         self.resize_anchor = None;
         self.hold_picture(true);
@@ -2205,7 +2209,16 @@ impl Viewer {
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
         self.zoom_timer = None;
-        self.relayout_around(focus, |viewer| viewer.zoom = zoom);
+        match (zoom, self.geometry.clone()) {
+            (Zoom::Manual(_), Some(before)) => {
+                self.zoom = zoom;
+                let geometry = self.layout(self.viewport, self.scale_factor);
+                self.scroll = before.zoomed(self.scroll, &geometry, focus);
+                self.show_relayout(geometry);
+            }
+            // A fit has a place of its own.
+            _ => self.relayout_around(focus, |viewer| viewer.zoom = zoom),
+        }
     }
 
     fn centre(&self) -> (f64, f64) {
@@ -2434,9 +2447,7 @@ impl Viewer {
             }
         }
         let before = self.scroll;
-        self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
-        let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
-        self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
+        self.scroll = geometry.scrolled(self.scroll, dx, dy);
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -2798,6 +2809,7 @@ impl Viewer {
     fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         if first_layout {
+            let same_area = viewport == self.viewport;
             self.viewport = viewport;
             self.scale_factor = scale_factor;
             self.position_page(self.page);
@@ -2808,7 +2820,10 @@ impl Viewer {
                     page: self.geometry_page(anchor.page.clamp(1, self.pages().len().max(1))),
                     ..anchor
                 };
-                self.scroll = geometry.scroll_for_anchor(&anchor, None);
+                self.scroll = match self.tab.reopen_at.take().filter(|_| same_area) {
+                    Some(scroll) => geometry.settled(scroll),
+                    None => geometry.scroll_for_anchor(&anchor, None),
+                };
                 self.geometry = Some(geometry);
             }
         } else {
@@ -2883,10 +2898,7 @@ impl Viewer {
             }
         }
         let geometry = self.layout(viewport, scale_factor);
-        let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
-        self.scroll.top = self.scroll.top.clamp(0.0, max_top);
-        let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
-        self.scroll.left = self.scroll.left.max(min_left).min(max_left);
+        self.scroll = geometry.settled(self.scroll);
         if first_layout {
             self.last_scroll = self.scroll;
         } else {
@@ -3285,12 +3297,8 @@ impl Viewer {
                     viewport,
                     scale_factor,
                 );
-                let mut target_scroll = target_geom.scroll_for_anchor(&Anchor::page_start(1), None);
-                let max_top = (target_geom.content_height - target_geom.viewport_height).max(0.0);
-                target_scroll.top = target_scroll.top.clamp(0.0, max_top);
-                let (min_left, max_left) =
-                    target_geom.visible_horizontal_bounds(target_scroll.top, None);
-                target_scroll.left = target_scroll.left.max(min_left).min(max_left);
+                let target_scroll = target_geom
+                    .settled(target_geom.scroll_for_anchor(&Anchor::page_start(1), None));
                 let cache = self.layout_cache.borrow();
                 for (index, rect) in target_geom.page_rects.iter().enumerate() {
                     let page = first + index;
@@ -3375,7 +3383,7 @@ impl Viewer {
                 if (probe_left - self.scroll.left).abs() > 1.0 {
                     let probe_scroll = Scroll {
                         left: probe_left,
-                        top: self.scroll.top,
+                        ..self.scroll
                     };
                     let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
                     horiz.sort_by_key(|page| page.page);
@@ -8199,6 +8207,7 @@ mod tests {
             viewer.scroll = Scroll {
                 left: 0.0,
                 top: 200.0,
+                ..Default::default()
             };
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 1);
@@ -8226,6 +8235,7 @@ mod tests {
             viewer.scroll = Scroll {
                 left: 0.0,
                 top: 200.0,
+                ..Default::default()
             };
             viewer.prepare(bounds, 1.0, false, cx);
             let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];

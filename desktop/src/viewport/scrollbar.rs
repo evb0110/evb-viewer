@@ -1,6 +1,7 @@
 //! Scrollbars overlay the pane without changing page layout.
 use super::{Drag, Viewer};
 use crate::{
+    layout::{AxisRange, Scroll},
     shell::{settings::Settings, theme::Theme},
     ui::tokens,
 };
@@ -74,22 +75,33 @@ impl Bar {
 impl Viewer {
     fn scrollbar(&self, axis: Axis) -> Option<Bar> {
         let g = self.geometry.as_ref()?;
-        let vertical_range = g.content_height - g.viewport_height;
+        let range = |along: Axis, range: AxisRange, position: f64, slack: f64| {
+            // A held thumb keeps the range it was taken in, so it stays under the pointer.
+            let held = matches!(self.drag, Some(Drag::Thumb(axis, _)) if axis == along);
+            range.widened(if held || slack == 0.0 {
+                slack
+            } else {
+                range.excess(position)
+            })
+        };
+        let Scroll { left, top, slack } = self.scroll;
+        let (first, last) = range(Axis::Vertical, g.vertical_range(), top, slack.y);
         match axis {
             Axis::Vertical => Bar::new(
                 g.viewport_height,
                 g.viewport_height,
-                vertical_range,
-                self.scroll.top,
+                last - first,
+                top - first,
             ),
             Axis::Horizontal => {
-                let (min, max) = g.visible_horizontal_bounds(self.scroll.top, None);
-                let track = if vertical_range > 0.0 && g.viewport_height > MIN_THUMB {
+                let across = g.horizontal_range(top, None);
+                let (min, max) = range(Axis::Horizontal, across, left, slack.x);
+                let track = if last > first && g.viewport_height > MIN_THUMB {
                     g.viewport_width - f64::from(WIDTH)
                 } else {
                     g.viewport_width
                 };
-                Bar::new(g.viewport_width, track, max - min, self.scroll.left - min)
+                Bar::new(g.viewport_width, track, max - min, left - min)
             }
         }
     }
@@ -121,6 +133,10 @@ impl Viewer {
         };
         let delta = bar.page_delta(along);
         if delta == 0.0 {
+            // What a zoom left unused is not part of the range it is taken in.
+            if let Some(geometry) = &self.geometry {
+                self.scroll = geometry.scrolled(self.scroll, 0.0, 0.0);
+            }
             self.drag = Some(Drag::Thumb(axis, along - bar.top));
         } else {
             match axis {
@@ -138,9 +154,16 @@ impl Viewer {
                 Axis::Horizontal => (position.x, self.origin.0),
             };
             let delta = bar.scroll_at(f64::from(f32::from(position) - origin), grab) - bar.offset;
+            let held = self.scroll.slack;
             match axis {
-                Axis::Vertical => self.scroll_by(0.0, delta),
-                Axis::Horizontal => self.scroll_by(delta, 0.0),
+                Axis::Vertical => {
+                    self.scroll_by(0.0, delta);
+                    self.scroll.slack.y = held.y;
+                }
+                Axis::Horizontal => {
+                    self.scroll_by(delta, 0.0);
+                    self.scroll.slack.x = held.x;
+                }
             }
         }
     }
@@ -356,6 +379,41 @@ mod tests {
             viewer.drag = None;
             assert!(viewer.scrollbar_down(point(px(480.), px(389.))));
             assert_eq!(viewer.scroll.left, (left + 400.).min(right));
+        });
+    }
+
+    /// A zoom around a point can leave a narrow page off centre: the thumb
+    /// moves it back evenly, and past the centre there is nothing.
+    #[gpui::test]
+    fn a_thumb_uses_up_the_slack_a_zoom_left(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            use super::super::Zoom::Manual;
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(700.)));
+            viewer.zoom = Manual(0.3);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let page = viewer.geometry.as_ref().unwrap().page_rects[0];
+            let edge = page.left + page.width - viewer.scroll.left;
+            viewer.zoom_to(Manual(1.2), (edge, 40.0));
+            viewer.prepare(bounds, 1.0, false, cx);
+            let start = viewer.scroll;
+            assert!(start.slack.x > 100.0);
+            let bar = viewer.scrollbar(Axis::Horizontal).unwrap();
+            let x = (bar.top + bar.length / 2.0) as f32;
+            assert!(viewer.scrollbar_down(point(px(x), px(695.))));
+            let Some(Drag::Thumb(axis, grab)) = viewer.drag else {
+                panic!("expected a thumb drag");
+            };
+            for _ in 0..5 {
+                viewer.drag_thumb(point(px(x - 20.0), px(695.)), axis, grab);
+                viewer.prepare(bounds, 1.0, false, cx);
+            }
+            let step = 20.0 * bar.range / (bar.track - bar.length);
+            assert!((start.left - viewer.scroll.left - step).abs() < 0.5);
+            viewer.drag_thumb(point(px(-500.), px(695.)), axis, grab);
+            viewer.drag = None;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.scroll.left.abs() < 1e-6);
+            assert!(viewer.scrollbar(Axis::Horizontal).is_none());
         });
     }
 

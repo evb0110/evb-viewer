@@ -410,6 +410,8 @@ pub(super) struct Tab {
     _observe: Option<Subscription>,
     generation: u64,
     reopening: bool,
+    /// Where a view beyond its normal scroll range returns to when the same pages reopen.
+    pub(super) reopen_at: Option<crate::layout::Scroll>,
     /// Present when this tab's engine session and tiles were released to save memory (W22).
     cold: Option<ColdTab>,
     /// The version a cold tab was released at, until its reopen has compared it.
@@ -1400,6 +1402,8 @@ impl Viewer {
                 ..centre
             });
         }
+        self.tab.reopen_at = Some(self.scroll)
+            .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
         // M18: then the view follows its pages through the operation that moved them.
         if let Ok(Some(map)) = &moved {
             Self::follow(&mut view, map);
