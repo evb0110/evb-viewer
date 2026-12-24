@@ -75,6 +75,20 @@ describe('build-fixture-codec caching', () => {
             expect(rebuilt.status).toBe('built');
             expect(rebuilt.cacheKey).not.toBe(first.cacheKey);
             expect(cargoInvocations).toBe(2);
+
+            // Builds from other worktrees must not evict inputs that an older branch still uses.
+            for (let version = 3; version <= 10; version += 1) {
+                writeFileSync(
+                    path.join(worktreeB, 'native', 'evb-raster-io', 'examples', 'fixture-codec.rs'),
+                    `fn main() { /* v${version} */ }\n`,
+                );
+                const other = await buildFixtureCodecModule.buildFixtureCodec({ env, root: worktreeB, runCommand: fakeCargo });
+                expect(other.status).toBe('built');
+            }
+            const olderBranch = path.join(sandbox, 'wt-older');
+            createMinimalFixtureCodecRepo(olderBranch);
+            const restored = await buildFixtureCodecModule.buildFixtureCodec({ env, root: olderBranch, runCommand: fakeCargo });
+            expect(restored.status).toBe('restored-cache');
         } finally {
             removeTemporaryDirectorySync(sandbox);
         }

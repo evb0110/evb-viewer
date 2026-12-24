@@ -383,7 +383,7 @@ async function buildSimdOracle(spec, { env = process.env, root = projectRoot } =
         // observe a newly written `.wasm` without its companion `.sha256` file.
         if (writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`) && writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes)) {
             pruneLocalCacheDirectory(oracleCacheDir, {
-                keepCount: 3,
+                keepCount: 32,
                 relatedExtensions: ['.sha256'],
                 suffix: '.wasm',
             });
