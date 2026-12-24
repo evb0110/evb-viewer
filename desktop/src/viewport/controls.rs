@@ -739,7 +739,7 @@ impl Viewer {
             && !self.converting()
     }
 
-    fn saved_path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
+    pub(super) fn saved_path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
         match self.shared() {
             Some(shared) => shared.read(cx).saved_path(),
             None => Some(&self.document.as_ref()?.grant.path),
@@ -768,23 +768,26 @@ impl Viewer {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
-            focus.busy = matches!(self.status, Status::Opening);
+            focus.busy =
+                matches!(self.status, Status::Opening) && !self.keeping_start_while_opening(cx);
         }
         focus.modal = false;
         focus
     }
 
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
-        let document = self.document.as_ref();
+        // Until an open over Start commits, menus and shortcuts see Start.
+        let kept = self.keeping_start_while_opening(cx);
+        let document = self.document.as_ref().filter(|_| !kept);
         let edits = document.and_then(|doc| doc.edits.as_ref());
         let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         Focus {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
-            editable: self.editable(),
-            can_annotate: self.can_annotate(),
+            editable: !kept && self.editable(),
+            can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
-            has_path: self.saved_path(cx).is_some(),
+            has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
             dirty: self.unsaved(cx),
@@ -809,7 +812,7 @@ impl Viewer {
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
             busy: self.editor.busy_non_save()
                 || self.controls.picker
-                || matches!(self.status, Status::Opening),
+                || (!kept && matches!(self.status, Status::Opening)),
             modal: self.controls.dialog.is_some() || self.converting(),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,

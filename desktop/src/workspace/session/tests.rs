@@ -2769,6 +2769,16 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
             .unwrap();
     });
     cx.run_until_parked();
+    // The tab showed Start, so the menus wait for the first page.
+    cx.update(|cx| {
+        win_a
+            .update(cx, |workspace, _, cx| {
+                let viewer = workspace.active_viewer().unwrap();
+                viewer.update(cx, |viewer, cx| viewer.commit_open_for_test(cx));
+            })
+            .unwrap();
+    });
+    cx.run_until_parked();
     let names = cx.read(menu_names);
     assert!(
         names.iter().any(|n| n == "Pages")
@@ -9619,4 +9629,122 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     assert!(cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("open-commit");
+    let [older, newer, next] = ["older.pdf", "newer.pdf", "next.pdf"].map(|name| {
+        let path = root.join(name);
+        std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+        path
+    });
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let options = Options {
+        pilot: false,
+        file: None,
+        tile: 512,
+        log: None,
+        cycles: None,
+        script: Vec::new(),
+        pause: std::time::Duration::ZERO,
+        edits: None,
+        memory: None,
+    };
+    let _keep = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::field::install(cx);
+        crate::ui::install(cx);
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        install(
+            Some(root.clone()),
+            None,
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        opened_file(&older, cx);
+        opened_file(&newer, cx);
+        let reader = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(next.clone(), vec![page; 2]);
+        window::open(options.clone(), vec![], None, cx);
+        reader
+    });
+    cx.run_until_parked();
+    let window = cx.read(|cx| workspaces(cx)[0]);
+    let draw = |cx: &mut gpui::TestAppContext| {
+        // Through the untyped handle: a draw renders the root view.
+        cx.update_window(window.window(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let open = |cx: &mut gpui::TestAppContext, path: &PathBuf| {
+        cx.update(|cx| {
+            window
+                .update(cx, |workspace, window, cx| {
+                    workspace.open_prepared(path.clone(), false, None, window, cx);
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+        draw(cx);
+    };
+    // Tab name, window title, menu names and Recent Files.
+    let shown = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            let (tab, title) = window
+                .update(cx, |workspace, _, cx| {
+                    let viewer = workspace.active_viewer().unwrap();
+                    (
+                        viewer.read(cx).shown_title(cx),
+                        workspace.title().to_owned(),
+                    )
+                })
+                .unwrap();
+            let menus: Vec<String> = cx
+                .get_menus()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|menu| menu.name.to_string())
+                .collect();
+            let recent: Vec<String> = recent_files(cx).into_iter().map(|file| file.0).collect();
+            (tab, title, menus, recent)
+        })
+    };
+    draw(cx);
+    let start = shown(cx);
+    assert_eq!(start.3, ["newer.pdf", "older.pdf"]);
+
+    // A file already in Recent that does not open keeps its place.
+    std::fs::remove_file(&older).unwrap();
+    open(cx, &older);
+    assert_eq!(shown(cx), start);
+
+    open(cx, &next);
+    assert_eq!(shown(cx), start, "attached, but no page to paint yet");
+
+    cx.update(|cx| {
+        window
+            .update(cx, |workspace, _, cx| {
+                let viewer = workspace.active_viewer().unwrap();
+                viewer.update(cx, |viewer, cx| viewer.upload_planned_tiles_for_test(cx));
+            })
+            .unwrap();
+    });
+    draw(cx);
+    let (tab, title, menus, recent) = shown(cx);
+    assert_eq!(tab, "next.pdf");
+    assert!(title.contains("next.pdf"), "{title}");
+    assert!(menus.iter().any(|name| name == "Pages"), "{menus:?}");
+    assert_eq!(recent, ["next.pdf", "newer.pdf", "older.pdf"]);
 }

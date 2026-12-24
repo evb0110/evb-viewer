@@ -1216,6 +1216,7 @@ impl Viewer {
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
+        self.tab.record_recent = false;
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
@@ -1280,12 +1281,6 @@ impl Viewer {
         };
         self.controls.recent_click = None;
         self.planned.clear();
-        if matches!(self.status, Status::Opening) {
-            let opened_path = self
-                .owner()
-                .map_or_else(|| path.clone(), |owner| owner.read(cx).destination());
-            cx.emit(TabEvent::FileOpened(opened_path));
-        }
         let (session, replies) = reader.subscribe();
         #[cfg(not(test))]
         let pump = self.pump(id, replies, cx);
@@ -1431,6 +1426,7 @@ impl Viewer {
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
+        self.commit_open_if_ready(cx);
         cx.notify();
     }
 
@@ -4197,7 +4193,7 @@ impl Viewer {
         }
         if refused || document.source.unavailable(self.page) {
             if matches!(self.status, Status::Presenting) {
-                self.status = Status::Open;
+                self.commit_open(cx);
                 return;
             }
             self.rested_unavailable = true;
@@ -4227,8 +4223,7 @@ impl Viewer {
         // false keeps `busy()` true and triggers the dismissal repaint via
         // `request_animation_frame()`.
         if matches!(self.status, Status::Presenting) {
-            self.status = Status::Open;
-            self.dismiss_start_after_open();
+            self.commit_open(cx);
             return;
         }
         self.rested_unavailable = false;
@@ -4483,8 +4478,64 @@ impl Viewer {
         document.tiles.all_ready(&self.planned)
     }
 
-    fn dismiss_start_after_open(&mut self) {
+    /// The one commit of an open, as a browser commits a navigation. Until it
+    /// runs, a Start page and the window around it stay as they were; then the
+    /// page, the names, the menus and Recent Files change together.
+    fn commit_open(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.status, Status::Presenting) {
+            return;
+        }
+        self.status = Status::Open;
         self.controls.dismiss_start_after_open();
+        cx.notify();
+        let Some(path) = self.saved_path(cx).map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        if std::mem::take(&mut self.tab.record_recent) {
+            crate::workspace::session::opened_file(&path, cx);
+            // A position sent before the entry existed was dropped.
+            self.remember(cx);
+        }
+        cx.emit(TabEvent::FileOpened(path));
+    }
+
+    /// Stands in for the first painted page: inert test readers never deliver one.
+    #[cfg(test)]
+    pub(crate) fn commit_open_for_test(&mut self, cx: &mut Context<Self>) {
+        self.commit_open(cx);
+    }
+
+    /// Delivers the planned tiles, as the reader's replies would.
+    #[cfg(test)]
+    pub(crate) fn upload_planned_tiles_for_test(&mut self, cx: &mut Context<Self>) {
+        let image = Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255])),
+        )]));
+        let ledger = &mut self.ledger;
+        let doc = self.document.as_mut().expect("document");
+        // Ids do not start at zero; only the latest ones can be outstanding.
+        for id in self.tile_request_id.saturating_sub(64)..=self.tile_request_id {
+            if let tiles::Delivery::Ready(key) = doc.tiles.delivered(id, true, ledger) {
+                doc.tiles.uploaded(&key, Arc::clone(&image), ledger);
+            }
+        }
+        for _ in 0..self.planned.len() {
+            self.tile_request_id = self.tile_request_id.wrapping_add(1);
+            let Some(key) = doc.tiles.next_visible_request(self.tile_request_id, ledger) else {
+                break;
+            };
+            let _ = doc.tiles.delivered(self.tile_request_id, true, ledger);
+            doc.tiles.uploaded(&key, Arc::clone(&image), ledger);
+        }
+        cx.notify();
+    }
+
+    /// Commits once the first page can be painted, or an error stands in for it.
+    /// A view that is not on screen has nobody watching and does not wait.
+    pub(crate) fn commit_open_if_ready(&mut self, cx: &mut Context<Self>) {
+        if !self.pane_visible || !self.presenting_first_picture() {
+            self.commit_open(cx);
+        }
     }
 
     /// Whether this view is waiting on the first visible tiles of a newly opened
@@ -4521,7 +4572,7 @@ impl Viewer {
         self.controls.start_page_shown
             && ((self.document.is_none()
                 && (matches!(self.status, Status::Opening) || application::pending(cx) > 0))
-                || self.presenting_first_picture())
+                || matches!(self.status, Status::Presenting))
     }
 
     pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
@@ -4615,13 +4666,10 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
-        // Dismiss Presenting BEFORE building toolbar, status bar, and opening
-        // overlay on the exact frame the visible tiles are ready to paint, so
-        // the opening indicator is never drawn on top of the painted page.
-        if matches!(self.status, Status::Presenting) && self.opening_page_ready() {
-            self.status = Status::Open;
-            self.dismiss_start_after_open();
-        }
+        // Commit BEFORE building toolbar, status bar, and opening overlay on the
+        // exact frame the visible tiles are ready to paint, so the opening
+        // indicator is never drawn on top of the painted page.
+        self.commit_open_if_ready(cx);
         self.sync_loading_delays(cx);
         self.load_pictures(cx);
         if self.controls.take_menu_stale() {
@@ -8306,12 +8354,12 @@ mod tests {
                 viewer
                     .opening_delay
                     .force_elapsed_for_test(LOADING_REVEAL_DELAY);
-                assert!(viewer.opening_indicator(cx).is_some());
                 cx.notify();
             });
             window.draw(cx).clear(cx);
         });
         assert!(cx.debug_bounds("start-page").is_some());
+        assert!(cx.debug_bounds("opening-document").is_some());
 
         // 3. Failure returns to the same Start page cleanly.
         cx.update(|window, cx| {
@@ -8379,12 +8427,13 @@ mod tests {
         });
         assert!(cx.debug_bounds("start-page").is_some());
         assert!(cx.read(|cx| view.read(cx).can_reuse_for_open()));
+        let hint = cx.debug_bounds("start-hint").expect("hint line");
+        let search = cx.debug_bounds("recent-search");
 
         // 2. Opening completes metadata parse (accept -> Status::Presenting), but the
         //    first page's tiles are delayed: Start must stay painted (never a white page),
         //    while the underlying canvas plans the first page's tiles. Before 300ms, no
         //    loading mark shows.
-        let req_id_before = cx.read(|cx| view.read(cx).tile_request_id);
         cx.update(|window, cx| {
             let opened = cx
                 .global::<crate::workspace::session::Session>()
@@ -8429,38 +8478,19 @@ mod tests {
             cx.debug_bounds("start-page").is_some(),
             "Start must still be painted after 300ms while waiting for the first tile"
         );
-        assert!(
-            cx.debug_bounds("opening-document").is_some(),
-            "one loading mark must show over Start after 300ms"
+        assert_eq!(
+            cx.debug_bounds("opening-document"),
+            Some(hint),
+            "after 300ms the loading line takes the hint's place"
         );
+        assert_eq!(cx.debug_bounds("recent-search"), search, "nothing moves");
 
         // 4. Once the delayed first tiles upload, Start and the loading mark leave on
         //    that exact frame and the painted document takes over.
-        let tile_image = Arc::new(RenderImage::new([image::Frame::new(
-            image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255])),
-        )]));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let ledger = &mut viewer.ledger;
-                let doc = viewer.document.as_mut().expect("document");
-                for req_id in (req_id_before + 1)..=viewer.tile_request_id {
-                    if let tiles::Delivery::Ready(key) = doc.tiles.delivered(req_id, true, ledger) {
-                        doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
-                    }
-                }
-                for _ in 0..planned_keys.len() {
-                    viewer.tile_request_id = viewer.tile_request_id.wrapping_add(1);
-                    let Some(key) = doc
-                        .tiles
-                        .next_visible_request(viewer.tile_request_id, ledger)
-                    else {
-                        break;
-                    };
-                    let _ = doc.tiles.delivered(viewer.tile_request_id, true, ledger);
-                    doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
-                }
+                viewer.upload_planned_tiles_for_test(cx);
                 assert!(viewer.opening_page_ready());
-                cx.notify();
             });
             window.draw(cx).clear(cx);
         });

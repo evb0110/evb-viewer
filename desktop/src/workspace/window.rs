@@ -861,7 +861,10 @@ impl WorkspaceWindow {
             .map(|(id, viewer)| (viewer.clone(), visible.contains(id.as_str())))
             .collect();
         for (viewer, shown) in visibility_updates {
-            viewer.update(cx, |v, _| v.set_pane_visible(shown));
+            viewer.update(cx, |v, cx| {
+                v.set_pane_visible(shown);
+                v.commit_open_if_ready(cx);
+            });
         }
         let inputs: Vec<TabLifecycleInput<'_>> = self
             .tabs
@@ -1127,7 +1130,7 @@ impl WorkspaceWindow {
                     (command, row)
                 })
                 .unzip();
-        let mut title = self.tabs[tab].read(cx).title(cx);
+        let mut title = self.tabs[tab].read(cx).shown_title(cx);
         if title.is_empty() {
             title = settings.active.strings.text("emptyState.start").to_owned();
         }
@@ -1423,7 +1426,7 @@ impl WorkspaceWindow {
             .model
             .active_tab()
             .and_then(|tab| self.tabs.get(tab))
-            .map(|viewer| viewer.read(cx).title(cx))
+            .map(|viewer| viewer.read(cx).shown_title(cx))
             .unwrap_or_default();
         let title = window_title(&name);
         if title != self.title {
@@ -2706,7 +2709,7 @@ impl WorkspaceWindow {
             .filter(|tab| pane.active.as_deref() != Some(tab.as_str()) && !self.moving(tab))
             .filter_map(|tab| {
                 let viewer = self.tabs.get(tab)?;
-                let mut title = viewer.read(cx).title(cx);
+                let mut title = viewer.read(cx).shown_title(cx);
                 if title.is_empty() {
                     title = strings.text("emptyState.start").to_owned();
                 }
@@ -4001,7 +4004,7 @@ impl WorkspaceWindow {
             let divider = !shown && !previous_shown;
             previous_shown = shown;
             let reader = viewer.read(cx);
-            let mut title = reader.title(cx);
+            let mut title = reader.shown_title(cx);
             if title.is_empty() {
                 title = strings.text("emptyState.start").to_owned();
             }
@@ -4966,6 +4969,10 @@ impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
+        // Before the chrome is built, so it names a document on the frame it appears.
+        for viewer in self.tabs.values() {
+            viewer.update(cx, |viewer, cx| viewer.commit_open_if_ready(cx));
+        }
         self.sync_title(window, cx);
         self.reconcile_maximized_pane();
         self.tab_focuses.retain(|id, _| self.tabs.contains_key(id));

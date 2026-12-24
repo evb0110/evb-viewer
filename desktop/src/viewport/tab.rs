@@ -410,6 +410,8 @@ pub(super) struct Tab {
     _observe: Option<Subscription>,
     generation: u64,
     reopening: bool,
+    /// An explicit open that Recent Files has not recorded yet: `commit_open` does.
+    pub(super) record_recent: bool,
     /// Present when this tab's engine session and tiles were released to save memory (W22).
     cold: Option<ColdTab>,
     /// The version a cold tab was released at, until its reopen has compared it.
@@ -791,6 +793,16 @@ impl Viewer {
         self.tab.context = context;
     }
 
+    /// The name the window shows. An open over Start has not happened for the
+    /// window until it commits, so the tab keeps the Start page's empty name.
+    pub fn shown_title(&self, cx: &gpui::App) -> String {
+        if self.keeping_start_while_opening(cx) {
+            String::new()
+        } else {
+            self.title(cx)
+        }
+    }
+
     pub fn title(&self, cx: &gpui::App) -> String {
         if self.is_settings_page() {
             return cx
@@ -937,6 +949,10 @@ impl Viewer {
         &self,
         cx: &gpui::App,
     ) -> Option<crate::workspace::session::ClosedTab> {
+        // A tab closed while Start was still up never showed the file.
+        if self.keeping_start_while_opening(cx) {
+            return None;
+        }
         let shared = self.shared().map(|shared| shared.read(cx));
         if shared.is_some_and(|s| s.requires_save_as) {
             return None;
@@ -1169,7 +1185,7 @@ impl Viewer {
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
                 }
-                session::opened_file(path, cx);
+                self.tab.record_recent = true;
             }
         }
         let edits = self
@@ -1571,7 +1587,7 @@ impl Viewer {
         self.tab.settle_task = None;
     }
 
-    fn remember(&self, cx: &gpui::App) {
+    pub(super) fn remember(&self, cx: &gpui::App) {
         let Some(document) = &self.document else {
             return;
         };
@@ -2559,6 +2575,7 @@ pub(super) mod tests {
                 .inert_pdf_pages(working.clone(), vec![PAGE; 4]);
             viewer.set_owner(shared);
             viewer.accept(opened, cx);
+            viewer.commit_open_for_test(cx);
         };
         view.update_in(cx, |viewer, _, cx| open(viewer, cx));
         cx.run_until_parked();
@@ -2820,6 +2837,38 @@ pub(super) mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// Nobody watches a tab off screen: it commits once read. A restored one
+    /// still leaves Recent Files alone.
+    #[gpui::test]
+    fn a_tab_off_screen_opens_and_is_recorded_without_a_painted_page(cx: &mut TestAppContext) {
+        let dir = crate::store::testing::scratch("open-hidden");
+        install(cx, Some(dir.clone()), None);
+        let [opened, restored] = ["opened.pdf", "restored.pdf"].map(|name| {
+            let path = dir.join(name);
+            fs::write(&path, b"%PDF-1.4\n").unwrap();
+            path
+        });
+        let (view, cx) = cx
+            .add_window_view(|window, cx| Viewer::new(test_options(), "hidden".into(), window, cx));
+        let _readers = cx.update(|_, cx| {
+            let readers = cx.global::<session::Session>().readers.clone();
+            [&opened, &restored].map(|path| readers.inert_pdf_pages(path.clone(), vec![PAGE; 4]))
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.set_pane_visible(false);
+            viewer.open_path(opened.clone(), cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.shown_title(cx), "opened.pdf");
+            let saved = viewer.capture_view(false);
+            viewer.open_path_with_view(restored.clone(), saved, cx);
+        });
+        cx.run_until_parked();
+        let recent = cx.update(|_, cx| session::recent_files(cx));
+        assert_eq!(recent, [("opened.pdf".to_owned(), opened.clone())]);
+    }
+
     #[gpui::test]
     fn failed_tab_restore_opens_the_next_file_on_its_own_first_page(cx: &mut TestAppContext) {
         let dir = crate::store::testing::scratch("failed-restore");
@@ -2844,6 +2893,8 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.open_path(next.clone(), cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.commit_open_for_test(cx)));
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert!(!view.read(cx).vacant());
@@ -4554,6 +4605,8 @@ pub(super) mod tests {
                 cx,
             )
         });
+        cx.run_until_parked();
+        cx.update(|_, cx| viewer.update(cx, |v, cx| v.commit_open_for_test(cx)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
