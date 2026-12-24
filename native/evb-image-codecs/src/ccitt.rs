@@ -870,6 +870,36 @@ pub fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
     }
 }
 
+/// Decode a Group 4 stream using the same checked transition decoder as
+/// decode_g4_rows, without allocating the full image. Early permitted EOFB
+/// retains the existing trailing-white-row interpretation.
+pub fn decode_g4_rows_stream(
+    bytes: impl Iterator<Item = io::Result<u8>>,
+    width: u32,
+    height: u32,
+    mut on_row: impl FnMut(&mut [u8]) -> Result<()>,
+) -> Result<usize> {
+    if width == 0 || height == 0 {
+        return Err("Invalid Group 4 stream dimensions".into());
+    }
+    let mut row = vec![0u8; (width as usize).div_ceil(8)];
+    let decoded = decode_g4_rows_with(
+        IterSource::new(bytes),
+        width,
+        height as usize,
+        |_, changes| {
+            row.fill(0);
+            fill_black_runs_i32(&mut row, changes, width as usize);
+            on_row(&mut row)
+        },
+    )?;
+    for _ in decoded..height as usize {
+        row.fill(0);
+        on_row(&mut row)?;
+    }
+    Ok(decoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

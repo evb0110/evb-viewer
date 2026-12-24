@@ -456,3 +456,106 @@ mod tests {
         );
     }
 }
+
+#[test]
+fn streaming_g4_matches_existing_encoder_bytes_and_decodes_exact_rows() {
+    for width in [1u32, 7, 8, 9, 63, 64, 65, 133, 1024] {
+        let stride = (width as usize).div_ceil(8);
+        let h = 19u32;
+        let mut bitmap = vec![0u8; stride * h as usize];
+        for y in 0..h as usize {
+            for x in 0..width as usize {
+                if (x / 5 + y / 3) % 2 == 0 && y > 1 {
+                    bitmap[y * stride + x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+        }
+        let expected = encode_ccitt_g4_unverified(&bitmap, width, h).unwrap();
+        let mut streaming = G4RowEncoder::new(Vec::new(), width, h).unwrap();
+        for row in bitmap.chunks_exact(stride) {
+            streaming.write_row(row).unwrap();
+        }
+        let actual = streaming.finish().unwrap();
+        assert_eq!(actual, expected, "width {width}");
+        let mut decoded = Vec::new();
+        crate::ccitt::decode_g4_rows_stream(actual.iter().copied().map(Ok), width, h, |row| {
+            decoded.extend_from_slice(row);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(decoded, bitmap);
+    }
+}
+
+/// Continuous Group 4 encoder accepting one canonical packed black-is-one
+/// row at a time. The reference line, partial output bits, and identical-row
+/// shortcut survive strip boundaries; only completed bytes leave the writer.
+pub struct G4RowEncoder<W: std::io::Write> {
+    output: W,
+    writer: FastBitWriter,
+    reference: Vec<i32>,
+    current: Vec<i32>,
+    previous: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: usize,
+    rows: u32,
+    ref_len: usize,
+}
+
+impl<W: std::io::Write> G4RowEncoder<W> {
+    pub fn new(output: W, width: u32, height: u32) -> Result<Self> {
+        if width == 0 || height == 0 || u16::try_from(width).is_err() {
+            return Err("Invalid Group 4 stream dimensions".into());
+        }
+        let cap = (width as usize / 4).max(64) + 3;
+        let mut reference = Vec::with_capacity(cap);
+        reference.extend_from_slice(&[width as i32, width as i32, width as i32]);
+        Ok(Self {
+            output,
+            writer: FastBitWriter::with_capacity(4096),
+            reference,
+            current: Vec::with_capacity(cap),
+            previous: Vec::new(),
+            width,
+            height,
+            stride: (width as usize).div_ceil(8),
+            rows: 0,
+            ref_len: 0,
+        })
+    }
+
+    pub fn write_row(&mut self, row: &[u8]) -> Result<()> {
+        if row.len() != self.stride || self.rows >= self.height {
+            return Err("Group 4 stream row does not match dimensions".into());
+        }
+        if self.rows > 0 && self.previous == row {
+            self.writer.write_ones(self.ref_len + 1);
+        } else if self.rows == 0 && row.iter().all(|&b| b == 0) {
+            self.writer.write(0b1, 1);
+        } else {
+            collect_row_transitions(row, self.width as usize, &mut self.current);
+            self.ref_len = self.current.len();
+            let width = self.width as i32;
+            self.current.extend_from_slice(&[width, width, width]);
+            encode_g4_row(&mut self.writer, &self.reference, &self.current, width);
+            std::mem::swap(&mut self.reference, &mut self.current);
+        }
+        self.previous.clear();
+        self.previous.extend_from_slice(row);
+        self.rows += 1;
+        self.output.write_all(&self.writer.data)?;
+        self.writer.data.clear();
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<W> {
+        if self.rows != self.height {
+            return Err("Group 4 stream is missing rows".into());
+        }
+        self.writer.write(EDFB_HALF.data, EDFB_HALF.len);
+        self.writer.write(EDFB_HALF.data, EDFB_HALF.len);
+        self.output.write_all(&self.writer.finish())?;
+        Ok(self.output)
+    }
+}

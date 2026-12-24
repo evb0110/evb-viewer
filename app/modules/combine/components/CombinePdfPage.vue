@@ -148,7 +148,7 @@
                 >
                     <div class="combine-progress-copy">
                         <span>{{ phase === 'opening' ? t('combinePdf.openingTitle') : t('combinePdf.progressTitle') }}</span>
-                        <span v-if="phase !== 'opening'">
+                        <span v-if="phase !== 'opening' && progress.total > 0">
                             {{
                                 t('combinePdf.progressDetail', {
                                     processed: progress.processed,
@@ -157,7 +157,7 @@
                             }}
                         </span>
                     </div>
-                    <AppProgressBar :value="phase === 'opening' ? null : progress.percent" />
+                    <AppProgressBar :value="phase === 'opening' || progress.total === 0 ? null : progress.percent" />
                 </div>
 
                 <CombinePdfOptions

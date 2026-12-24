@@ -6272,7 +6272,352 @@ mod tests {
         assert_eq!(count, 3);
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
-        assert_eq!(host.progress.into_inner(), vec![(1, 2), (2, 2)]);
+        assert_eq!(host.progress.into_inner(), vec![(1, 3), (2, 3), (3, 3)]);
+    }
+
+    struct TiffProgressHost {
+        bytes: Vec<u8>,
+        progress: RefCell<Vec<(u32, u32)>>,
+        cancel_after: Option<u32>,
+    }
+
+    impl evb_native_support::job::Host for TiffProgressHost {
+        fn input_len(&self, index: usize) -> std::io::Result<u64> {
+            if index != 0 {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            Ok(self.bytes.len() as u64)
+        }
+
+        fn read_at(&self, index: usize, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+            if index != 0 {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            let start = usize::try_from(offset).map_err(IoError::other)?;
+            let end = start
+                .checked_add(buffer.len())
+                .ok_or(std::io::ErrorKind::UnexpectedEof)?;
+            buffer.copy_from_slice(
+                self.bytes
+                    .get(start..end)
+                    .ok_or(std::io::ErrorKind::UnexpectedEof)?,
+            );
+            Ok(())
+        }
+
+        fn create(&self, _name: &str) -> std::io::Result<Box<dyn Write + '_>> {
+            Err(IoError::other("unused"))
+        }
+
+        fn scratch(&self, _name: &str) -> std::io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn rename(&self, _from: &str, _to: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn remove(&self, _name: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn progress(&self, completed: u32, total: u32) -> std::io::Result<()> {
+            self.progress.borrow_mut().push((completed, total));
+            if self.cancel_after == Some(completed) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        }
+
+        fn workers(&self) -> usize {
+            1
+        }
+
+        fn memory_mb(&self) -> Option<usize> {
+            Some(2048)
+        }
+    }
+
+    #[test]
+    fn job_write_images_cancels_between_tiff_frames() {
+        let host = TiffProgressHost {
+            bytes: two_page_tiff(),
+            progress: RefCell::new(Vec::new()),
+            cancel_after: Some(1),
+        };
+        let mut output = Vec::new();
+        assert!(job::write_images(&host, &mut output, &["multi.tiff".into()], 0, 1, None).is_err());
+        assert_eq!(host.progress.into_inner(), vec![(1, 2)]);
+        assert!(!output.windows(5).any(|part| part == b"%%EOF"));
+    }
+
+    #[test]
+    fn job_write_images_broken_second_tiff_frame_names_input_and_page() {
+        let mut bytes = two_page_tiff();
+        assert_eq!(&bytes[..2], b"II");
+        let mut decoder = tiff::decoder::Decoder::new(Cursor::new(&bytes)).unwrap();
+        decoder.next_image().unwrap();
+        let ifd = decoder.ifd_pointer().unwrap().0 as usize;
+        drop(decoder);
+        let entry_count = u16::from_le_bytes(bytes[ifd..ifd + 2].try_into().unwrap()) as usize;
+        let strip = (0..entry_count)
+            .map(|entry| ifd + 2 + 12 * entry)
+            .find(|entry| u16::from_le_bytes(bytes[*entry..*entry + 2].try_into().unwrap()) == 273)
+            .expect("second frame strip offset");
+        assert_eq!(
+            u32::from_le_bytes(bytes[strip + 4..strip + 8].try_into().unwrap()),
+            1
+        );
+        bytes[strip + 8..strip + 12].copy_from_slice(&(u32::MAX - 1).to_le_bytes());
+        let host = TiffProgressHost {
+            bytes,
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        };
+        let mut output = Vec::new();
+        let error = job::write_images(&host, &mut output, &["book.tiff".into()], 0, 1, None)
+            .unwrap_err()
+            .to_string();
+        let attribution: serde_json::Value = serde_json::from_str(
+            error
+                .strip_prefix("EVB_COMBINE_INPUT\n")
+                .expect("typed input attribution"),
+        )
+        .unwrap();
+        assert_eq!(attribution["input"], 0);
+        assert_eq!(attribution["name"], "book.tiff");
+        assert_eq!(attribution["page"], 2);
+        assert!(attribution["detail"]
+            .as_str()
+            .is_some_and(|detail| !detail.is_empty()));
+        assert!(!output.windows(5).any(|part| part == b"%%EOF"));
+    }
+
+    #[test]
+    fn job_write_images_big_tiff_progress_counts_every_frame() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = TiffEncoder::new_big(Cursor::new(&mut bytes)).unwrap();
+            for frame in 1..=5u8 {
+                encoder
+                    .write_image::<colortype::Gray8>(4, 3, &[frame * 31; 12])
+                    .unwrap();
+            }
+        }
+        let host = TiffProgressHost {
+            bytes,
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        };
+        let mut output = Vec::new();
+        let pages = job::write_images(&host, &mut output, &["book.tiff".into()], 0, 1, Some(595.0))
+            .unwrap();
+        assert_eq!(pages, 5);
+        assert_eq!(
+            host.progress.into_inner(),
+            (1..=5).map(|page| (page, 5)).collect::<Vec<_>>()
+        );
+        assert!(String::from_utf8_lossy(&output).contains("/Count 5"));
+    }
+
+    #[test]
+    fn job_write_images_rejects_changed_tiff_frame_count_at_same_length() {
+        let two = two_page_tiff();
+        let mut decoder = tiff::decoder::Decoder::new(Cursor::new(&two)).unwrap();
+        let first = decoder.ifd_pointer().unwrap().0 as usize;
+        drop(decoder);
+        assert_eq!(&two[..2], b"II");
+        let entries = u16::from_le_bytes(two[first..first + 2].try_into().unwrap()) as usize;
+        let next = first + 2 + entries * 12;
+        let mut one = two.clone();
+        one[next..next + 4].fill(0);
+        for (before, after) in [(one.clone(), two.clone()), (two.clone(), one.clone())] {
+            let mut host = TiffProgressHost {
+                bytes: before,
+                progress: RefCell::new(Vec::new()),
+                cancel_after: None,
+            };
+            let names = ["book.tiff".into()];
+            let plan = job::plan_images(&host, &names, 0, 1).unwrap();
+            assert_eq!(host.bytes.len(), after.len());
+            host.bytes = after;
+            let mut output = Vec::new();
+            let error = job::write_images_planned(&host, &mut output, &names, 0, &plan, None)
+                .unwrap_err()
+                .to_string();
+            let input: serde_json::Value =
+                serde_json::from_str(error.strip_prefix("EVB_COMBINE_INPUT\n").unwrap()).unwrap();
+            assert_eq!(input["input"], 0);
+            assert_eq!(input["page"], 1);
+            assert!(input["detail"]
+                .as_str()
+                .unwrap()
+                .contains("frame count changed"));
+            assert!(!output.windows(5).any(|bytes| bytes == b"%%EOF"));
+        }
+    }
+
+    #[test]
+    fn job_write_images_attributes_failure_while_emitting_a_tiff_frame() {
+        struct FailingOutput;
+        impl Write for FailingOutput {
+            fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
+                Err(IoError::other("forced PDF write failure"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let host = TiffProgressHost {
+            bytes: two_page_tiff(),
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        };
+        let error = job::write_images(&host, FailingOutput, &["book.tiff".into()], 0, 1, None)
+            .unwrap_err()
+            .to_string();
+        let input: serde_json::Value =
+            serde_json::from_str(error.strip_prefix("EVB_COMBINE_INPUT\n").unwrap()).unwrap();
+        assert_eq!(input["input"], 0);
+        assert_eq!(input["page"], 1);
+        assert_eq!(input["detail"], "forced PDF write failure");
+        assert!(host.progress.into_inner().is_empty());
+    }
+
+    #[test]
+    fn job_write_images_attributes_private_tiff_spill_failure() {
+        struct SpillFailureHost(TiffProgressHost);
+        impl evb_native_support::job::Host for SpillFailureHost {
+            fn input_len(&self, index: usize) -> std::io::Result<u64> {
+                evb_native_support::job::Host::input_len(&self.0, index)
+            }
+            fn read_at(&self, index: usize, offset: u64, bytes: &mut [u8]) -> std::io::Result<()> {
+                evb_native_support::job::Host::read_at(&self.0, index, offset, bytes)
+            }
+            fn create(&self, _name: &str) -> std::io::Result<Box<dyn Write + '_>> {
+                Err(IoError::other("unused"))
+            }
+            fn scratch(&self, _name: &str) -> std::io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn rename(&self, _from: &str, _to: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn remove(&self, _name: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn progress(&self, done: u32, total: u32) -> std::io::Result<()> {
+                evb_native_support::job::Host::progress(&self.0, done, total)
+            }
+            fn workers(&self) -> usize {
+                1
+            }
+            fn worker_reader(
+                &self,
+                _index: usize,
+            ) -> std::io::Result<Option<Box<dyn evb_native_support::job::ReadSeek + Send>>>
+            {
+                Ok(Some(Box::new(Cursor::new(self.0.bytes.clone()))))
+            }
+            fn worker_spool(
+                &self,
+                _name: &str,
+            ) -> std::io::Result<Option<Box<dyn evb_native_support::job::ReadWriteSeek + Send>>>
+            {
+                Err(IoError::other("forced private TIFF spill failure"))
+            }
+        }
+        let mut bytes = Vec::new();
+        TiffEncoder::new(Cursor::new(&mut bytes))
+            .unwrap()
+            .write_image::<colortype::Gray8>(4, 3, &[77; 12])
+            .unwrap();
+        let host = SpillFailureHost(TiffProgressHost {
+            bytes,
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        });
+        let error = job::write_images(&host, Vec::new(), &["book.tiff".into()], 0, 1, None)
+            .unwrap_err()
+            .to_string();
+        let input: serde_json::Value =
+            serde_json::from_str(error.strip_prefix("EVB_COMBINE_INPUT\n").unwrap()).unwrap();
+        assert_eq!(input["input"], 0);
+        assert_eq!(input["page"], 1);
+        assert_eq!(input["detail"], "forced private TIFF spill failure");
+        assert!(host.0.progress.into_inner().is_empty());
+    }
+
+    #[test]
+    fn job_write_images_preflights_ten_thousand_tiff_frames() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = TiffEncoder::new_big(Cursor::new(&mut bytes)).unwrap();
+            for _ in 0..10_000 {
+                encoder
+                    .write_image::<colortype::Gray8>(1, 1, &[77])
+                    .unwrap();
+            }
+        }
+        let host = TiffProgressHost {
+            bytes,
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        };
+        let plan = job::plan_images(&host, &["book.tiff".into()], 0, 1).unwrap();
+        assert_eq!(plan.total(), 10_000);
+        assert!(host.progress.into_inner().is_empty());
+    }
+
+    #[test]
+    fn job_write_images_combines_512mp_single_g4_bigtiff_at_2gb() {
+        use tiff::tags::Tag;
+        let (width, height) = (12_800u32, 40_000u32);
+        let mut g4 =
+            evb_image_codecs::bilevel::G4RowEncoder::new(Vec::new(), width, height).unwrap();
+        let row = vec![0u8; (width as usize).div_ceil(8)];
+        for _ in 0..height {
+            g4.write_row(&row).unwrap();
+        }
+        let stored = g4.finish().unwrap();
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut encoder = TiffEncoder::new_big(&mut cursor).unwrap();
+            let mut dir = encoder.image_directory().unwrap();
+            let offset = dir.write_data(stored.as_slice()).unwrap();
+            dir.write_tag(Tag::ImageWidth, width).unwrap();
+            dir.write_tag(Tag::ImageLength, height).unwrap();
+            dir.write_tag(Tag::BitsPerSample, 1u16).unwrap();
+            dir.write_tag(Tag::Compression, 4u16).unwrap();
+            dir.write_tag(Tag::PhotometricInterpretation, 0u16).unwrap();
+            dir.write_tag(Tag::SamplesPerPixel, 1u16).unwrap();
+            dir.write_tag(Tag::RowsPerStrip, height).unwrap();
+            dir.write_tag(Tag::StripOffsets, offset).unwrap();
+            dir.write_tag(Tag::StripByteCounts, stored.len() as u64)
+                .unwrap();
+            dir.write_tag(Tag::ResolutionUnit, 2u16).unwrap();
+            dir.write_tag(Tag::XResolution, Rational { n: 300, d: 1 })
+                .unwrap();
+            dir.write_tag(Tag::YResolution, Rational { n: 300, d: 1 })
+                .unwrap();
+            dir.finish().unwrap();
+        }
+        let host = TiffProgressHost {
+            bytes: cursor.into_inner(),
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        };
+        let mut pdf = Vec::new();
+        let count = job::write_images(&host, &mut pdf, &["book.tiff".into()], 0, 1, None).unwrap();
+        assert_eq!(count, 1);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/Subtype /Image").count(), 1);
+        assert!(text.contains("/Width 12800"));
+        assert!(text.contains("/Height 40000"));
+        assert!(text.contains("/BitsPerComponent 1"));
+        assert!(text.contains("/MediaBox [0 0 3072.0000 9600.0000]"));
+        assert!(pdf.windows(stored.len()).any(|bytes| bytes == stored));
+        assert_eq!(host.progress.into_inner(), [(1, 1)]);
     }
 
     #[test]
@@ -6324,6 +6669,19 @@ mod tests {
 
             fn workers(&self) -> usize {
                 self.workers
+            }
+
+            fn worker_reader(
+                &self,
+                index: usize,
+            ) -> std::io::Result<Option<Box<dyn evb_native_support::job::ReadSeek + Send>>>
+            {
+                Ok(Some(Box::new(Cursor::new(
+                    self.inputs
+                        .get(index)
+                        .ok_or(std::io::ErrorKind::NotFound)?
+                        .clone(),
+                ))))
             }
         }
 

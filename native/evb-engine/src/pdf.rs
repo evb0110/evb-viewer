@@ -3,7 +3,7 @@ use crate::{
     Result,
 };
 use evb_native_support::job::Host;
-use evb_pdf_image_combine::job::write_images;
+use evb_pdf_image_combine::job::{input_error, plan_images, write_images_planned};
 use evb_pdf_page_ops::structure::{self, Operation, Report};
 use evb_pdf_reader::pdf_source::ByteSource;
 use std::{
@@ -93,14 +93,25 @@ fn is_document(name: &str) -> bool {
 }
 
 pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageReport> {
+    let result = combine_inner(host, options);
+    if result.is_err() {
+        // The job owns only private scratch. Do not confuse a cleanup failure
+        // with the original rejected input, and never return a partial output.
+        let _ = host.remove("output");
+    }
+    result
+}
+
+fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport> {
     let names = &options.names;
     let width = options.image_page_width_points;
+    let plan = plan_images(host, names, 0, names.len())?;
+    if plan.has_tiff() {
+        host.progress(0, plan.total())?;
+    }
     if !names.iter().any(|name| is_document(name)) {
         let output = LazyOutput { host, file: None };
-        let result = write_images(host, output, names, 0, names.len(), width);
-        if result.is_err() {
-            host.remove("output")?;
-        }
+        let result = write_images_planned(host, output, names, 0, &plan, width);
         return result.map(|page_count| ImageReport {
             page_count,
             source_text_not_preserved: None,
@@ -114,32 +125,37 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
     while at < names.len() {
         let name = format!("part-{}", parts.len());
         if is_document(&names[at]) && !is_djvu(&names[at]) {
-            parts.push((CombinePart::Host { host, index: at }, host.input_len(at)?));
+            let len = host
+                .input_len(at)
+                .map_err(|error| input_error(at, &names[at], None, error.into()))?;
+            parts.push((CombinePart::Host { host, index: at }, len));
+            host.progress(plan.done_after(at), plan.total())?;
             at += 1;
-            host.progress(at as u32, names.len() as u32)?;
             continue;
         }
         if is_djvu(&names[at]) {
+            let before = if at == 0 { 0 } else { plan.done_after(at - 1) };
             source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |_, _| {
-                host.progress(at as u32, names.len() as u32).is_ok()
-            })?;
+                host.progress(before, plan.total()).is_ok()
+            })
+            .map_err(|error| input_error(at, &names[at], None, error.into()))?;
+            host.progress(plan.done_after(at), plan.total())?;
             at += 1;
-            host.progress(at as u32, names.len() as u32)?;
         } else {
             let first = at;
             while at < names.len() && !is_document(&names[at]) {
                 at += 1;
             }
-            let mut part = host.create(&name)?;
-            write_images(
-                host,
-                &mut part,
-                &names[first..at],
-                first,
-                names.len(),
-                width,
-            )?;
-            part.flush()?;
+            let result = (|| -> Result<()> {
+                let mut part = host.create(&name)?;
+                write_images_planned(host, &mut part, &names[first..at], first, &plan, width)?;
+                part.flush()?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = host.remove(&name);
+            }
+            result?;
         }
         let len = host
             .scratch_len(&name)?
@@ -149,6 +165,12 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
     let mut output = LazyOutput { host, file: None };
     let page_count = evb_pdf_page_ops::merge_sources(&parts, &mut output)?;
     output.flush()?;
+    if host
+        .cancellation()
+        .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Relaxed))
+    {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+    }
     Ok(ImageReport {
         page_count: page_count as usize,
         source_text_not_preserved: (options.report_source_text == Some(true)
