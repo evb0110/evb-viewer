@@ -169,7 +169,12 @@ export function getCargoFingerprintEnvironment(env) {
     // EVB_CARGO_NODE is only the host Node executable path used to launch the
     // rustc wrapper script (which varies between hostedtoolcache and toolchain-v1
     // cache hits) and is not a compiler input.
-    const ignoredKeys = new Set(['EVB_CARGO_NODE']);
+    // CARGO_BUILD_JOBS and RUST_TEST_THREADS only limit parallelism. agent-env
+    // sets them to each job's worker count, so keying on them rebuilt identical
+    // sources whenever the count changed.
+    const ignoredKeys = new Set(['EVB_CARGO_NODE', 'CARGO_BUILD_JOBS', 'RUST_TEST_THREADS']);
+    // Fingerprinted builds use the release profile, which reads neither of these.
+    const ignoredPrefixes = ['CARGO_PROFILE_DEV_', 'CARGO_PROFILE_TEST_'];
     // Cargo's release profile defaults to incremental=false, so CARGO_INCREMENTAL=0
     // (exported by Swatinem/rust-cache on CI cache misses) is a no-op unless
     // release incremental compilation is explicitly configured.
@@ -177,7 +182,11 @@ export function getCargoFingerprintEnvironment(env) {
     return Object.fromEntries(
         Object.entries(env)
             .filter(([key, value]) => {
-                if (ignoredKeys.has(key)) {
+                if (ignoredKeys.has(key) || ignoredPrefixes.some((prefix) => key.startsWith(prefix))) {
+                    return false;
+                }
+                // getCargoBuildEnvironment treats an empty wrapper as unset.
+                if (key === 'RUSTC_WRAPPER' && !value) {
                     return false;
                 }
                 if (ignoreDefaultNoIncremental && key === 'CARGO_INCREMENTAL' && value === '0') {
