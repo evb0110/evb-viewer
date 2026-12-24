@@ -68,8 +68,7 @@ mod tests {
         viewport::tab::tests::{PAGE, editable_tab},
         workspace::session::Session,
     };
-    use gpui::{RenderImage, VisualTestContext, size};
-    use std::sync::Arc;
+    use gpui::{VisualTestContext, size};
 
     /// The reader the reopen joins, and what lets it start.
     type Gated = (
@@ -96,7 +95,7 @@ mod tests {
             if let Delivery::Ready(key) = doc.tiles.delivered(generation, true, &mut viewer.ledger)
             {
                 let pixels = image::RgbaImage::new(key.rect[2], key.rect[3]);
-                let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
+                let image = crate::viewport::page_picture(pixels).unwrap();
                 doc.tiles.uploaded(&key, image, &mut viewer.ledger);
             }
         }

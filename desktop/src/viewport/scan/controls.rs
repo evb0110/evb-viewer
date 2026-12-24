@@ -5507,12 +5507,12 @@ mod tests {
                     raster: (64, 64),
                     rect: [0, 0, 64, 64],
                 };
-                let frame = image::Frame::new(image::RgbaImage::from_pixel(
+                let img = crate::viewport::page_picture(image::RgbaImage::from_pixel(
                     2,
                     2,
                     image::Rgba([255, 255, 255, 255]),
-                ));
-                let img = Arc::new(gpui::RenderImage::new(vec![frame]));
+                ))
+                .unwrap();
                 assert!(closing.insert_cached_thumbnail(key.clone(), img, &mut v.ledger));
                 closing.painted(&key, &mut v.ledger);
                 closing.close(&mut v.ledger);

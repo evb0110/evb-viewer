@@ -3356,9 +3356,7 @@ pub(super) mod tests {
                     .as_mut()
                     .and_then(|doc| doc.tiles.next_request(generation, &viewer.ledger))
                 {
-                    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                        image::RgbaImage::new(1, 1),
-                    )]));
+                    let image = crate::viewport::page_picture(image::RgbaImage::new(1, 1)).unwrap();
                     let doc = viewer.document.as_mut().unwrap();
                     let delivered = doc.tiles.delivered(generation, true, &mut viewer.ledger);
                     assert!(matches!(delivered, crate::tiles::Delivery::Ready(_)));

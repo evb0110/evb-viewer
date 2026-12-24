@@ -1074,7 +1074,9 @@ impl Viewer {
                         rect: [0, 0, w, h],
                         ..disk_key
                     };
-                    let img = Arc::new(gpui::RenderImage::new([image::Frame::new(buffer)]));
+                    let Some(img) = super::page_picture(buffer) else {
+                        continue;
+                    };
                     if document
                         .tiles
                         .insert_cached_thumbnail(key, img, &mut self.ledger)
@@ -2141,16 +2143,13 @@ impl Viewer {
                                 window.paint_quad(
                                     fill(item.bounds, rgb(0xffffff)).corner_radii(thumb_radius),
                                 );
-                                if window
-                                    .paint_image(
-                                        item.bounds,
-                                        item.bounds,
-                                        thumb_radius,
-                                        image.clone(),
-                                        0,
-                                        false,
-                                    )
-                                    .is_ok()
+                                if super::paint_page_picture(
+                                    window,
+                                    item.bounds,
+                                    thumb_radius,
+                                    image.clone(),
+                                )
+                                .is_ok()
                                 {
                                     painted.push(painted_key.clone());
                                 } else {
@@ -2472,9 +2471,8 @@ mod tests {
             && let Some(key) = doc.tiles.next_rail_request(1, &viewer.ledger)
         {
             let _ = doc.tiles.delivered(1, true, &mut viewer.ledger);
-            let image = gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(4, 4))]);
-            doc.tiles
-                .uploaded(&key, Arc::new(image), &mut viewer.ledger);
+            let image = super::super::page_picture(image::RgbaImage::new(4, 4)).unwrap();
+            doc.tiles.uploaded(&key, image, &mut viewer.ledger);
             sent.push(key);
         }
         sent
@@ -3604,9 +3602,12 @@ mod tests {
                 doc.tiles.release_hidden(&mut viewer.ledger);
                 for item in viewer.rail.items.iter().filter(|item| item.page != 4) {
                     let key = item.key.clone().unwrap();
-                    let image = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                        image::RgbaImage::from_pixel(2, 2, image::Rgba([235, 235, 235, 255])),
-                    )]));
+                    let image = super::super::page_picture(image::RgbaImage::from_pixel(
+                        2,
+                        2,
+                        image::Rgba([235, 235, 235, 255]),
+                    ))
+                    .unwrap();
                     assert!(
                         doc.tiles
                             .insert_cached_thumbnail(key, image, &mut viewer.ledger)

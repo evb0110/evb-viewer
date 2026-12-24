@@ -28,6 +28,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod page_raster;
 mod pages;
 mod quiet;
 mod reader;
@@ -348,19 +349,33 @@ impl Document {
         ledger: &mut Ledger,
     ) -> Result<Option<TileKey>, Error> {
         match self.tiles.delivered(generation, true, ledger) {
-            Delivery::Ready(key) if key.rect[2] == width && key.rect[3] == height => {
-                let buffer =
-                    image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| {
-                        Error::new("protocol", "a tile payload does not match its size")
-                    })?;
-                let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                self.tiles.uploaded(&key, image, ledger);
-                Ok(Some(key))
+            Delivery::Ready(key) => {
+                let prepared = if key.rect[2] == width && key.rect[3] == height {
+                    image::RgbaImage::from_raw(width, height, pixels)
+                        .ok_or_else(|| {
+                            Error::new("protocol", "a tile payload does not match its size")
+                        })
+                        .and_then(|buffer| {
+                            page_picture(buffer)
+                                .ok_or_else(|| Error::new("memory", "cannot prepare page picture"))
+                        })
+                } else {
+                    Err(Error::new(
+                        "protocol",
+                        "a tile does not have the requested size",
+                    ))
+                };
+                match prepared {
+                    Ok(image) => {
+                        self.tiles.uploaded(&key, image, ledger);
+                        Ok(Some(key))
+                    }
+                    Err(error) => {
+                        self.tiles.discard_ready(&key, ledger);
+                        Err(error)
+                    }
+                }
             }
-            Delivery::Ready(_) => Err(Error::new(
-                "protocol",
-                "a tile does not have the requested size",
-            )),
             Delivery::Stale => Ok(None),
             Delivery::Unexpected => Err(Error::new("protocol", "a tile answers no request")),
         }
@@ -629,8 +644,7 @@ fn fading_picture(
                 |_, _, _| {},
                 move |_, _, window, _| {
                     for (bounds, image) in images {
-                        let _ =
-                            window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                        let _ = paint_page_picture(window, bounds, Corners::default(), image);
                     }
                 },
             )
@@ -3900,7 +3914,9 @@ impl Viewer {
                     rect: [0, 0, w, h],
                     ..disk_key
                 };
-                let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+                let Some(image) = page_picture(buffer) else {
+                    return;
+                };
                 if doc
                     .tiles
                     .insert_cached_thumbnail(key, image, &mut viewer.ledger)
@@ -4534,9 +4550,12 @@ impl Viewer {
     /// Delivers the planned tiles, as the reader's replies would.
     #[cfg(test)]
     pub(crate) fn upload_planned_tiles_for_test(&mut self, cx: &mut Context<Self>) {
-        let image = Arc::new(RenderImage::new([image::Frame::new(
-            image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255])),
-        )]));
+        let image = page_picture(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([240, 240, 240, 255]),
+        ))
+        .unwrap();
         let ledger = &mut self.ledger;
         let doc = self.document.as_mut().expect("document");
         // Ids do not start at zero; only the latest ones can be outstanding.
@@ -4657,6 +4676,41 @@ pub fn rgba_to_bgra(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
+}
+
+/// Upload a page raster with a repeated edge texel. Tiles and their keys
+/// still name the original unpadded logical rectangle.
+fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
+    let (width, height) = buffer.dimensions();
+    let (w, h, bytes) = page_raster::pad_bgra(width, height, buffer.into_raw())?;
+    let image = image::RgbaImage::from_raw(w, h, bytes)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(image)])))
+}
+
+fn paint_page_picture(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    corners: Corners<Pixels>,
+    image: Arc<RenderImage>,
+) -> Result<(), String> {
+    let frame = image.size(0);
+    if frame.width.0 < 3 || frame.height.0 < 3 {
+        return Err("page picture is missing its edge border".into());
+    }
+    let (x, w) = page_raster::outer_axis(
+        f32::from(bounds.origin.x),
+        f32::from(bounds.size.width),
+        (frame.width.0 - 2) as u32,
+    );
+    let (y, h) = page_raster::outer_axis(
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.height),
+        (frame.height.0 - 2) as u32,
+    );
+    let outer = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    window
+        .paint_image(bounds, outer, corners, image, 0, false)
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// Clones a BGRA `RenderImage` into a fresh `RenderImage` with its own
@@ -4905,17 +4959,10 @@ impl Render for Viewer {
                         // G08: a tile that cannot be painted is reported, not left white.
                         let mut failures = Vec::new();
                         for (bounds, image, key) in frame.images {
-                            match window.paint_image(
-                                bounds,
-                                bounds,
-                                Corners::default(),
-                                image,
-                                0,
-                                false,
-                            ) {
+                            match paint_page_picture(window, bounds, Corners::default(), image) {
                                 Ok(()) => keys.extend(key),
                                 Err(_) if entity.read(cx).pilot.is_some() => std::process::exit(74),
-                                Err(error) => failures.push(format!("{error:#}")),
+                                Err(error) => failures.push(error),
                             }
                         }
                         for picture in &mut fading {
@@ -6282,13 +6329,12 @@ mod tests {
                 .as_mut()
                 .and_then(|doc| doc.tiles.next_request(generation, &source.ledger))
             {
-                let image = Arc::new(RenderImage::new([image::Frame::new(
-                    image::RgbaImage::from_pixel(
-                        key.rect[2].max(1),
-                        key.rect[3].max(1),
-                        image::Rgba([220, 215, 210, 255]),
-                    ),
-                )]));
+                let image = page_picture(image::RgbaImage::from_pixel(
+                    key.rect[2].max(1),
+                    key.rect[3].max(1),
+                    image::Rgba([220, 215, 210, 255]),
+                ))
+                .unwrap();
                 let doc = source.document.as_mut().unwrap();
                 assert!(matches!(
                     doc.tiles.delivered(generation, true, &mut source.ledger),
@@ -6513,13 +6559,12 @@ mod tests {
                     doc.tiles.delivered(req_id, true, &mut viewer.ledger),
                     tiles::Delivery::Ready(key.clone())
                 );
-                let img = Arc::new(RenderImage::new([image::Frame::new(
-                    image::RgbaImage::from_pixel(
-                        key.rect[2].max(1),
-                        key.rect[3].max(1),
-                        image::Rgba([40, 40, 40, 255]),
-                    ),
-                )]));
+                let img = page_picture(image::RgbaImage::from_pixel(
+                    key.rect[2].max(1),
+                    key.rect[3].max(1),
+                    image::Rgba([40, 40, 40, 255]),
+                ))
+                .unwrap();
                 doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                 req_id += 1;
             }
@@ -6823,13 +6868,12 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = Arc::new(RenderImage::new([image::Frame::new(
-                        image::RgbaImage::from_pixel(
-                            key.rect[2].clamp(1, 4),
-                            key.rect[3].clamp(1, 4),
-                            image::Rgba([240, 240, 240, 255]),
-                        ),
-                    )]));
+                    let img = page_picture(image::RgbaImage::from_pixel(
+                        key.rect[2].clamp(1, 4),
+                        key.rect[3].clamp(1, 4),
+                        image::Rgba([240, 240, 240, 255]),
+                    ))
+                    .unwrap();
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
@@ -7069,13 +7113,12 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = Arc::new(RenderImage::new([image::Frame::new(
-                        image::RgbaImage::from_pixel(
-                            key.rect[2].clamp(1, 4),
-                            key.rect[3].clamp(1, 4),
-                            image::Rgba([220, 220, 220, 255]),
-                        ),
-                    )]));
+                    let img = page_picture(image::RgbaImage::from_pixel(
+                        key.rect[2].clamp(1, 4),
+                        key.rect[3].clamp(1, 4),
+                        image::Rgba([220, 220, 220, 255]),
+                    ))
+                    .unwrap();
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
@@ -7087,9 +7130,12 @@ mod tests {
             // Jump to cold page 25 (not prefetched) and also plant a cached thumbnail on page 25
             // to prove a normal page turn NEVER shows a blurred thumbnail stand-in.
             let thumb25_key = viewer.thumbnail_key_for(24, 128).expect("thumb25 key");
-            let thumb25_img = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::from_pixel(4, 4, image::Rgba([100, 100, 100, 255])),
-            )]));
+            let thumb25_img = page_picture(image::RgbaImage::from_pixel(
+                4,
+                4,
+                image::Rgba([100, 100, 100, 255]),
+            ))
+            .unwrap();
             viewer
                 .document
                 .as_mut()
@@ -7127,9 +7173,12 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = Arc::new(RenderImage::new([image::Frame::new(
-                        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
-                    )]));
+                    let img = page_picture(image::RgbaImage::from_pixel(
+                        4,
+                        4,
+                        image::Rgba([200, 200, 200, 255]),
+                    ))
+                    .unwrap();
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
@@ -7155,9 +7204,12 @@ mod tests {
                         doc.tiles.delivered(gen_id, true, &mut viewer.ledger),
                         tiles::Delivery::Ready(key.clone())
                     );
-                    let img = Arc::new(RenderImage::new([image::Frame::new(
-                        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 200, 200, 255])),
-                    )]));
+                    let img = page_picture(image::RgbaImage::from_pixel(
+                        4,
+                        4,
+                        image::Rgba([200, 200, 200, 255]),
+                    ))
+                    .unwrap();
                     doc.tiles.uploaded(&key, img, &mut viewer.ledger);
                     gen_id += 1;
                 }
@@ -7213,11 +7265,7 @@ mod tests {
                 // First paint a cached thumbnail, then hide this tab. It will not paint
                 // again during Free Memory. Retired stand-ins on that tab must go too.
                 viewer.set_pane_visible(true);
-                let make = || {
-                    Arc::new(RenderImage::new([image::Frame::new(
-                        image::RgbaImage::new(16, 16),
-                    )]))
-                };
+                let make = || page_picture(image::RgbaImage::new(16, 16)).unwrap();
                 let thumbnail = make();
                 let rotated = make();
                 let already_retired = make();
@@ -7265,9 +7313,7 @@ mod tests {
             document
                 .tiles
                 .delivered(*generation, true, &mut viewer.ledger);
-            let image = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::new(4, 4),
-            )]));
+            let image = page_picture(image::RgbaImage::new(4, 4)).unwrap();
             document.tiles.uploaded(&key, image, &mut viewer.ledger);
             *generation += 1;
         }
@@ -7635,9 +7681,7 @@ mod tests {
                     tiles.delivered(generation, true, &mut viewer.ledger);
                     tiles.uploaded(
                         &key,
-                        Arc::new(RenderImage::new([image::Frame::new(
-                            image::RgbaImage::new(4, 4),
-                        )])),
+                        page_picture(image::RgbaImage::new(4, 4)).unwrap(),
                         &mut viewer.ledger,
                     );
                     generation += 1;
@@ -7976,6 +8020,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tile_upload_reserves_and_repeats_a_texel_border(cx: &mut gpui::TestAppContext) {
+        tab::tests::with_reader(cx, |viewer, _, _| {
+            let doc = viewer.document.as_mut().unwrap();
+            let ledger = &mut viewer.ledger;
+            doc.tiles.close(ledger);
+            doc.tiles.frame_painted(ledger);
+            doc.tiles.frame_painted(ledger);
+            let (before_cpu, before_gpu) = (ledger.cpu(), ledger.gpu());
+            let key = TileKey {
+                document: doc.id,
+                revision: Arc::clone(&doc.revision),
+                appearance: 0,
+                page: 1,
+                rotation: 0,
+                scale: 1.0f64.to_bits(),
+                raster: (2, 3),
+                rect: [0, 0, 2, 3],
+            };
+            doc.tiles.plan(vec![key.clone()], ledger);
+            assert_eq!(doc.tiles.next_request(9001, ledger), Some(key.clone()));
+            let pixels: Vec<u8> = (0..24).collect();
+            assert_eq!(
+                doc.upload(9001, 2, 3, pixels.clone(), ledger).unwrap(),
+                Some(key.clone())
+            );
+            let image = doc.tiles.image(&key).unwrap();
+            assert_eq!((image.size(0).width.0, image.size(0).height.0), (4, 5));
+            for y in 0..5usize {
+                for x in 0..4usize {
+                    let src = (y.saturating_sub(1).min(2) * 2 + x.saturating_sub(1).min(1)) * 4;
+                    let dst = (y * 4 + x) * 4;
+                    assert_eq!(
+                        &image.as_bytes(0).unwrap()[dst..dst + 4],
+                        &pixels[src..src + 4]
+                    );
+                }
+            }
+            assert_eq!(ledger.cpu() - before_cpu, 80);
+            doc.tiles.painted(&key, ledger);
+            assert_eq!(ledger.gpu() - before_gpu, 80);
+        });
+    }
+
+    #[test]
+    fn rotated_page_picture_keeps_the_repeated_edge_and_inner_orientation() {
+        let img = image::RgbaImage::from_raw(2, 3, (0..24).collect()).unwrap();
+        let raw = page_picture(img.clone()).unwrap();
+        for (angle, rotated) in [
+            (90, image::imageops::rotate90(&img)),
+            (180, image::imageops::rotate180(&img)),
+            (270, image::imageops::rotate270(&img)),
+        ] {
+            let actual = rotate_render_image(&raw, angle).unwrap();
+            let expected = page_picture(rotated).unwrap();
+            assert_eq!(actual.size(0), expected.size(0));
+            assert_eq!(actual.as_bytes(0), expected.as_bytes(0));
+        }
+    }
+
+    #[gpui::test]
     fn main_view_never_settles_on_same_key_disk_preview_and_replaces_with_engine_pixels(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -8111,10 +8215,19 @@ mod tests {
             assert_eq!(sharp_frame.images.len(), 1);
             let final_image = Arc::clone(&sharp_frame.images[0].1);
             assert_eq!(
-                final_image.as_bytes(0).unwrap(),
-                lossless_bgra.as_slice(),
-                "final main-view pixels must be the lossless engine pixels"
+                (final_image.size(0).width.0, final_image.size(0).height.0),
+                (130, 194)
             );
+            let bytes = final_image.as_bytes(0).unwrap();
+            for y in 0..192usize {
+                let dst = ((y + 1) * 130 + 1) * 4;
+                let src = y * 128 * 4;
+                assert_eq!(
+                    &bytes[dst..dst + 128 * 4],
+                    &lossless_bgra[src..src + 128 * 4],
+                    "final main-view inner pixels must be lossless engine pixels"
+                );
+            }
             // Rail seamlessly upgrades to the same sharp image.
             {
                 let doc = viewer.document.as_ref().unwrap();
@@ -8677,9 +8790,7 @@ mod tests {
             assert!(!viewer.rail.wanted().is_empty());
 
             // Only the view's own tiles arrive.
-            let image = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::new(4, 4),
-            )]));
+            let image = page_picture(image::RgbaImage::new(4, 4)).unwrap();
             let ledger = &mut viewer.ledger;
             let tiles = &mut viewer.document.as_mut().unwrap().tiles;
             let mut id = 1;
@@ -9324,9 +9435,7 @@ mod tests {
             let doc = viewer.document.as_mut().unwrap();
             while let Some(k) = doc.tiles.next_rail_request(seq, &viewer.ledger) {
                 let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
-                let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                    image::RgbaImage::new(px_size, px_size),
-                )]));
+                let img = page_picture(image::RgbaImage::new(px_size, px_size)).unwrap();
                 doc.tiles.uploaded(&k, img, &mut viewer.ledger);
                 doc.tiles.painted(&k, &mut viewer.ledger);
                 seq += 1;
