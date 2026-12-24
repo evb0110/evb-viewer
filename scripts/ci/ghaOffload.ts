@@ -899,7 +899,7 @@ function formatLocalSuggestion(request: IValidatedLaneRequest): string {
     switch (request.lane) {
         case 'rust-native':
             return request.filter
-                ? `agent-env run --mem 6G --workers 4 -- node scripts/test-rust.mjs -p ${request.filter}`
+                ? `agent-env run --mem 6G --workers 4 -- node scripts/test-rust.mjs --cargo-profile test-fast -p ${request.filter}`
                 : 'agent-env run --mem 6G --workers 4 -- pnpm run test:rust';
         case 'desktop-build':
             return 'agent-env run --mem 6G --workers 4 -- bash -ec "cd desktop && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked"';
