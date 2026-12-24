@@ -217,6 +217,7 @@
       "launch-editor": "2.14.2",
       "nanoid": "3.3.19",
       "postcss": "8.5.28",
+      "postcss-selector-parser": "7.1.8",
       "stylelint-config-html": "2.0.0",
       "tar": "8.0.2",
       "tmp": "0.2.7",
