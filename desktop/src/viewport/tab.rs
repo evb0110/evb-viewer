@@ -887,13 +887,14 @@ impl Viewer {
         if !self.movable() {
             return None;
         }
-        let shared = self.shared().cloned();
-        if self.document.is_some() && shared.is_none() {
-            return None;
+        if self.document.is_some() {
+            let mut seed = self.document_seed(true, cx)?;
+            seed.tab_id = Some(self.tab.id.clone());
+            seed.export_outcome = self.export.outcome.clone();
+            return Some(seed);
         }
-        let (path, view) = if self.document.is_some() {
-            (None, Some(self.capture_view(true)))
-        } else if let Some(cold) = &self.tab.cold {
+        let shared = self.shared().cloned();
+        let (path, view) = if let Some(cold) = &self.tab.cold {
             (
                 shared.is_none().then(|| cold.path.clone()),
                 Some(cold.view.clone()),
@@ -903,13 +904,10 @@ impl Viewer {
         };
         Some(TabSeed {
             tab_id: Some(self.tab.id.clone()),
-            initial: self.opened_clone().map(Ok),
             path,
             shared,
             view,
             note: self.editor.note_draft(cx),
-            stand_ins: self.clone_visible_stand_ins(),
-            preview_seed: self.clone_preview_seed(),
             export_outcome: self.export.outcome.clone(),
             ..TabSeed::default()
         })
@@ -976,17 +974,39 @@ impl Viewer {
 
     /// A second view of this document for a split (`linkDocumentView`).
     pub fn linked_seed(&self, cx: &gpui::App) -> Option<TabSeed> {
+        let mut seed = self.document_seed(false, cx)?;
+        seed.note = None;
+        Some(seed)
+    }
+
+    /// What another view of the shown document starts from. A view that could not read the pages
+    /// after they moved hands over no reader: the other view reads them, at the places they have now.
+    fn document_seed(&self, history: bool, cx: &gpui::App) -> Option<TabSeed> {
         let shared = self.shared()?.clone();
         let owner = shared.read(cx);
         let current = self.tab.generation == owner.generation;
-        let mut view = self.capture_view(false);
-        if !current && let Ok(Some(map)) = owner.moves_since(self.tab.generation) {
-            Self::follow(&mut view, &map);
+        let mut view = self.capture_view(history);
+        let mut note = self.editor.note_draft(cx);
+        match owner.moves_since(self.tab.generation) {
+            Ok(None) => {}
+            Ok(Some(map)) => {
+                Self::follow(&mut view, &map);
+                note = note.and_then(|mut note| {
+                    match map.map(note.annotation().page_index) {
+                        Some(page) => note.set_page_index(page),
+                        None if !note.touched() => return None,
+                        None => {}
+                    }
+                    Some(note)
+                });
+            }
+            Err(document::Forgotten) => note = note.filter(NoteDraft::touched),
         }
         Some(TabSeed {
             initial: current.then(|| self.opened_clone()).flatten().map(Ok),
             shared: Some(shared),
             view: Some(view),
+            note,
             stand_ins: if current {
                 self.clone_visible_stand_ins()
             } else {
@@ -3501,6 +3521,38 @@ pub(super) mod tests {
             let seed = a.read(cx).linked_seed(cx).unwrap();
             assert!(seed.initial.is_none());
             assert_eq!(seed.view.unwrap().page, 4);
+        });
+        let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A tab that could not read its pages after they moved goes to another window: the pages, the
+    /// view and an open empty note arrive at their new places, a note of a deleted page does not.
+    #[gpui::test]
+    fn a_stale_tab_moves_to_another_window_with_its_note_on_the_moved_page(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::history::pages::PageMap;
+        let (linked, cx) = linked(cx, "stale-move");
+        cx.update(|_, cx| {
+            let linked = linked.read(cx);
+            let a = linked.a.clone();
+            let shared = linked.shared.clone();
+            a.update(cx, |viewer, cx| {
+                viewer.page = 2;
+                let note = NoteDraft::sticky(1, PAGE, [30., 150.], "#ffd400").unwrap();
+                viewer.editor.restore_note(note, cx);
+            });
+            let commit = |map: PageMap, cx: &mut gpui::App| {
+                shared.update(cx, |shared, cx| shared.commit_moved(map, cx));
+                a.read(cx).snapshot(cx).unwrap()
+            };
+            let seed = commit(PageMap::move_pages(4, &[1], 4).unwrap(), cx);
+            assert!(seed.initial.is_none(), "the old pages must not go along");
+            assert_eq!(seed.view.unwrap().page, 4);
+            assert_eq!(seed.note.unwrap().annotation().page_index, 3);
+            let seed = commit(PageMap::delete(4, &[3]).unwrap(), cx);
+            assert!(seed.note.is_none(), "the note left with its page");
         });
         let dir = cx.update(|_, cx| linked.read(cx).dir.clone());
         let _ = fs::remove_dir_all(dir);

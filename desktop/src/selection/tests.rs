@@ -2144,6 +2144,20 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
     let beside = Inventory::from_data(reply("monospace", widths.clone(), beside)).unwrap();
     assert_eq!(beside.hit([11., 94.]), Some(0));
 
+    // Lines that step down: the lower one starts under the last word, where the two are closest.
+    let falling = vec![
+        item("g", 10., 100.),
+        item("y", 110., 97.5),
+        item("g", 110., 71.5),
+        item("y", 210., 69.),
+    ];
+    let falling = Inventory::from_data(reply("monospace", widths.clone(), falling)).unwrap();
+    let bottom = falling.select(1, 2).unwrap().quads[0][5];
+    assert!(
+        (95.5..97.).contains(&bottom),
+        "the selection reaches {bottom}, into the letters of the line below"
+    );
+
     let mut tight = pairs();
     tight.extend([item("g", 10., 75.), item("y", 22., 75.)]);
     let tight = Inventory::from_data(reply("monospace", widths, tight)).unwrap();

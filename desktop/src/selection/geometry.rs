@@ -60,6 +60,18 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
     }
     let along = |up: [f64; 2], [x, y]: [f64; 2]| x * up[1] - y * up[0];
     let across = |up: [f64; 2], [x, y]: [f64; 2]| x * up[0] + y * up[1];
+    // Where the baseline of a row lies at a place along it.
+    let at = |row: &Row, place: f64| {
+        let start = along(row.up, row.origin);
+        let run = along(row.up, row.last) - start;
+        let rise = across(row.up, row.last) - across(row.up, row.origin);
+        let slope = if run == 0. { 0. } else { rise / run };
+        let [far, high] = [place - start, slope * (place - start)];
+        [
+            row.origin[0] + row.up[1] * far + row.up[0] * high,
+            row.origin[1] - row.up[0] * far + row.up[1] * high,
+        ]
+    };
     let mut rows: Vec<Row> = Vec::new();
     let mut ended = true;
     for (i, entry) in items.iter().enumerate() {
@@ -130,11 +142,20 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
             if across(row.up, next.up) < 0.99 {
                 continue;
             }
-            let below = across(row.up, row.origin) - across(row.up, next.origin);
+            // Lines that step or lean by different amounts come closest at an end of what they share.
+            let ends = [next.left, next.right].map(|place| at(next, place));
+            let [from, to] = ends.map(|end| along(row.up, end));
+            let [low, high] = ends.map(|end| across(row.up, end));
+            let shared = [row.left.max(from), row.right.min(to)];
+            let below = shared
+                .map(|place| {
+                    let next = low + (high - low) * (place - from) / (to - from);
+                    across(row.up, at(row, place)) - next
+                })
+                .into_iter()
+                .fold(f64::INFINITY, f64::min);
             let gap = below - next.cap;
-            let [from, to] = [next.left, next.right]
-                .map(|at| along(row.up, next.origin) + at - along(next.up, next.origin));
-            if below > 0. && row.left < to && from < row.right {
+            if below > 0. && shared[0] < shared[1] {
                 descent = descent.min((gap - 1.0_f64.min(gap.max(0.) * 0.5)).max(0.));
             }
         }

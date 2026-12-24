@@ -2553,6 +2553,13 @@ mod tests {
         assert_eq!(field("strokeColor", cx), "#0f766e");
         cx.read(|cx| assert!(!view.read(cx).unsaved(cx)));
 
+        // The assistant's Save writes what the toolbar's would.
+        type_width("9.5", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.agent_save(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(field("strokeWidth", cx), 9.5);
+        cx.read(|cx| assert!(!view.read(cx).unsaved(cx)));
+
         let _ = fs::remove_dir_all(dir);
     }
 }
