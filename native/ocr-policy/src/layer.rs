@@ -149,14 +149,8 @@ impl Layer {
                     !boxes.iter().any(|&other| {
                         let overlap = intersection(rect, other);
                         total += overlap;
-                        // If the painted region is more than eight times smaller
-                        // than the recognized word (under 36% linear scale for
-                        // similar shapes), its own overlap cannot establish a
-                        // duplicate. Several marks can still cover the word.
-                        let other_size = area(other);
                         overlap > 0.
-                            && (total / size >= 0.35
-                                || other_size >= size / 8. && overlap / size.min(other_size) >= 0.5)
+                            && (overlap / size.min(area(other)) >= 0.5 || total / size >= 0.35)
                     })
                 });
                 !line.words.is_empty()
