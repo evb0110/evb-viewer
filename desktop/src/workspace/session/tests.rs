@@ -9827,9 +9827,7 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
 
 /// The name the app gives a file: Windows temp folders are spelled `RUNNER~1`.
 fn full_name(path: &Path) -> PathBuf {
-    crate::application::grant::Grant::acquire(path.to_owned())
-        .unwrap()
-        .path
+    crate::store::fsio::resolve_destination(path).unwrap()
 }
 
 /// A generated file whose proposed filename exists on disk owns only its private revision.
