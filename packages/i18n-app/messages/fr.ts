@@ -2658,7 +2658,7 @@ export default {
         statusTiff: 'Export du TIFF...',
         renderingTiff: 'Rendu des pages TIFF…',
         combiningTiff: 'Assemblage des pages TIFF…',
-        loweredDpi: 'Pages à résolution réduite : {count} (demandée : {requested} PPP, minimale : {used} PPP)',
+        loweredDpi: 'Pages à résolution réduite : {count} (maximum demandé : {requested} PPP, minimale : {used} PPP)',
         tiffSplit: '{count} fichiers créés en raison de la limite de 4 Gio du TIFF classique',
         statusDocx: 'Export du DOCX...',
         savingBeforeExport: 'Enregistrement avant l’export…',

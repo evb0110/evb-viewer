@@ -2692,7 +2692,7 @@ export default {
         statusTiff: 'Идет экспорт TIFF...',
         renderingTiff: 'Отрисовка страниц TIFF…',
         combiningTiff: 'Объединение страниц TIFF…',
-        loweredDpi: 'Страниц с уменьшенным разрешением: {count} (запрошено {requested} DPI, минимум {used} DPI)',
+        loweredDpi: 'Страниц с уменьшенным разрешением: {count} (максимальное запрошенное разрешение: {requested} DPI, минимум {used} DPI)',
         tiffSplit: 'Создано файлов: {count} из-за ограничения классического TIFF в 4 ГиБ',
         statusDocx: 'Идет экспорт DOCX...',
         savingBeforeExport: 'Сохранение перед экспортом…',

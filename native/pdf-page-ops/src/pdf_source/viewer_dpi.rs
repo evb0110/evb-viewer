@@ -7,9 +7,13 @@
 //! image stream decoding.
 
 use super::{PageRead, ViewerSourceSession};
+use crate::page_sizes::FULL_PAGE_EDGE_FRACTION;
 use crate::pdf_source::ByteSource;
-use crate::scan_cleanup_pdf::{inspect_page_for_source_dpi, SourceDpiRasterUse};
+use crate::scan_cleanup_pdf::{
+    inspect_page_for_source_dpi, placement_bounds, SourceDpiPageInspection, SourceDpiRasterUse,
+};
 use crate::types::Result;
+use crate::PdfRect;
 use evb_native_support::{NativeError, NativeErrorCode};
 use serde_json::{json, Value};
 
@@ -149,6 +153,14 @@ fn inspect_dpi<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
 ) -> Result<Option<Option<u64>>> {
+    Ok(inspect_rasters(session, page_number)?
+        .map(|inspected| resolve_page_source_dpi(&inspected.raster_uses, inspected.user_unit)))
+}
+
+fn inspect_rasters<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+) -> Result<Option<SourceDpiPageInspection>> {
     let inspected = session
         .page(page_number, PageRead::SourceDpi)
         .and_then(|(pdf, page_id)| inspect_page_for_source_dpi(&pdf, page_id));
@@ -166,8 +178,112 @@ fn inspect_dpi<S: ByteSource>(
     if !inspected.raster_inventory_complete {
         return Ok(None);
     }
-    let dpi = resolve_page_source_dpi(&inspected.raster_uses, inspected.user_unit);
-    Ok(Some(dpi))
+    Ok(Some(inspected))
+}
+
+/// Page coverage facts for picture export. Only definite mixed evidence may
+/// replace the established document scan sampling; unknown coverage is not a
+/// new claim that the page is a scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportPageCoverage {
+    Mixed,
+    ScanOrUnknown,
+    CheckClippedXObjects,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ExportPageDpi {
+    pub source_dpi: Option<u64>,
+    pub picture_dpi: Option<u64>,
+    pub coverage: ExportPageCoverage,
+}
+
+/// Inspect only geometry and existing raster facts. Summed crop-clipped bounds
+/// are an upper bound, not a claim of painted coverage: intersecting pictures
+/// and clipped forms cannot make a page definitely a scan.
+fn export_dpi_evidence(inspected: &SourceDpiPageInspection, view: PdfRect) -> ExportPageDpi {
+    let uses = &inspected.raster_uses;
+    let source_dpi = resolve_page_source_dpi(uses, inspected.user_unit);
+    let page_area = view.width() * view.height();
+    let mut possible_area = 0.0;
+    let mut picture_dpi = source_dpi;
+    let mut measurable = page_area.is_finite() && page_area > 0.0;
+    for image in uses
+        .iter()
+        .filter(|row| matches!(row.kind, "image" | "stencil"))
+    {
+        let Some(bounds) = placement_bounds(image.placement) else {
+            measurable = false;
+            continue;
+        };
+        let width = (bounds.x2.min(view.x2) - bounds.x1.max(view.x1)).max(0.0);
+        let height = (bounds.y2.min(view.y2) - bounds.y1.max(view.y1)).max(0.0);
+        // Bounding rectangles can overcount sheared images. The original
+        // parallelogram's area is a second upper bound on the painted area.
+        let [a, b, c, d, _, _] = image.placement;
+        let placed_area = (a * d - b * c).abs();
+        let crop_area = width * height;
+        if !placed_area.is_finite() || !crop_area.is_finite() {
+            measurable = false;
+            continue;
+        }
+        let area = placed_area.min(crop_area);
+        possible_area += area;
+        if area > 0.0 && image.kind == "image" {
+            if let Some(dpi) = image_source_dpi(
+                image.width_px,
+                image.height_px,
+                image.placement,
+                inspected.user_unit,
+            ) {
+                picture_dpi = Some(picture_dpi.map_or(dpi, |old| old.max(dpi)));
+            }
+        }
+    }
+    let coverage = if uses.is_empty()
+        || (source_dpi.is_some()
+            && measurable
+            && possible_area < page_area * FULL_PAGE_EDGE_FRACTION.powi(2))
+    {
+        ExportPageCoverage::Mixed
+    } else if source_dpi.is_some() && inspected.coverage_complex && inspected.single_external_image
+    {
+        // The existing visibility walk already knows clipping; only ask it
+        // where the placement inventory can't decide and the DPI would change.
+        ExportPageCoverage::CheckClippedXObjects
+    } else {
+        ExportPageCoverage::ScanOrUnknown
+    };
+    ExportPageDpi {
+        source_dpi,
+        picture_dpi,
+        coverage,
+    }
+}
+
+pub fn page_export_dpi<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+    view: PdfRect,
+) -> Result<Option<ExportPageDpi>> {
+    Ok(inspect_rasters(session, page_number)?
+        .map(|inspected| export_dpi_evidence(&inspected, view)))
+}
+
+/// Existing clipped image coverage, for an ambiguous external-image page only.
+/// Incomplete inspection conservatively keeps the old export choice.
+pub fn export_page_is_mixed<S: ByteSource>(source: S, len: u64, page: u32) -> Result<bool> {
+    let bytes =
+        crate::ocr_layer::visibility::ocr_text_visibility_from_source(source, len, &[page], false)?;
+    let report: crate::ocr_layer::visibility::OcrTextVisibilityReport =
+        serde_json::from_slice(&bytes)?;
+    Ok(report.pages.first().is_some_and(|p| {
+        p.page_number == page
+            && p.uncertain.is_none()
+            && p.unsupported.is_none()
+            && p.image_coverage > 0.0
+            && p.image_coverage < FULL_PAGE_EDGE_FRACTION.powi(2)
+    }))
 }
 
 #[cfg(test)]

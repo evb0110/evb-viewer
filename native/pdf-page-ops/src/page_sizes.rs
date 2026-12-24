@@ -225,13 +225,16 @@ pub(crate) fn object_number(object: &Object) -> Option<f64> {
     object.as_float().ok().map(f64::from)
 }
 
+pub(crate) const FULL_PAGE_EDGE_FRACTION: f64 = 0.98;
+
 fn covers_page(matrix: Matrix, page_view: PdfRect) -> bool {
     let min_x = matrix.e + matrix.a.min(0.0) + matrix.c.min(0.0);
     let min_y = matrix.f + matrix.b.min(0.0) + matrix.d.min(0.0);
     let max_x = matrix.e + matrix.a.max(0.0) + matrix.c.max(0.0);
     let max_y = matrix.f + matrix.b.max(0.0) + matrix.d.max(0.0);
-    max_x.min(page_view.x2) - min_x.max(page_view.x1) >= page_view.width() * 0.98
-        && max_y.min(page_view.y2) - min_y.max(page_view.y1) >= page_view.height() * 0.98
+    max_x.min(page_view.x2) - min_x.max(page_view.x1) >= page_view.width() * FULL_PAGE_EDGE_FRACTION
+        && max_y.min(page_view.y2) - min_y.max(page_view.y1)
+            >= page_view.height() * FULL_PAGE_EDGE_FRACTION
 }
 
 /// A stream whose document holds its bytes.
@@ -358,8 +361,9 @@ fn form_bbox_covers_page(
         .iter()
         .map(|c| c.1)
         .fold(f64::NEG_INFINITY, f64::max);
-    max_x.min(page_view.x2) - min_x.max(page_view.x1) >= page_view.width() * 0.98
-        && max_y.min(page_view.y2) - min_y.max(page_view.y1) >= page_view.height() * 0.98
+    max_x.min(page_view.x2) - min_x.max(page_view.x1) >= page_view.width() * FULL_PAGE_EDGE_FRACTION
+        && max_y.min(page_view.y2) - min_y.max(page_view.y1)
+            >= page_view.height() * FULL_PAGE_EDGE_FRACTION
 }
 
 #[allow(clippy::too_many_arguments)]
