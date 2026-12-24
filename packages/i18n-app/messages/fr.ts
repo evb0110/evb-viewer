@@ -2394,6 +2394,19 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: 'Sélectionnez une zone plus petite ({limit} pixels maximum par côté).',
+            smallerFile: 'Sélectionnez une zone plus petite ({limit} Mio maximum au format PNG).',
+            failed: 'La capture d’écran n’a pas pu être copiée. Réessayez.',
+        },
+        copy: {
+            partial: 'Le reste du texte a été copié. Pages sélectionnées qui n’ont pas pu être lues : {count}.',
+            unreadable: 'Pages sélectionnées dont le texte n’a pas pu être lu : {count}.',
+            notLoaded: 'Certaines pages sélectionnées ne sont pas chargées et n’ont pas pu être copiées.',
+            truncated: 'La sélection a dépassé la capacité du presse-papiers. Seule la première partie a été copiée.',
+            partialTotal: 'Le reste du texte a été copié. Pages sélectionnées qui n’ont pas pu être lues : {count} sur {total}.',
+            failed: 'Le texte n’a pas pu être copié. Réessayez.',
+        },
         recent: {
             load: 'Échec du chargement des fichiers récents',
             remove: 'Échec de la suppression du fichier',
@@ -2509,6 +2522,7 @@ export default {
             unencryptedContinue: 'Continuer',
         },
         export: {
+            documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',
             images: 'Échec de l’export des images',
             multiPageTiff: 'Échec de l’export TIFF',
             alreadyRunning: 'Un export est déjà en cours',
@@ -2541,6 +2555,7 @@ export default {
             saveExtensionMismatch: 'Le fichier n’a pas été enregistré. Choisissez un nom de fichier se terminant par {extensions}.',
         },
         search: {
+            reopen: 'Le document a changé. Rouvrez-le avant de relancer la recherche.',
             browserTooLarge: 'La recherche n’est pas disponible dans le navigateur pour les très gros documents.',
             unavailable: 'La recherche est actuellement indisponible pour ce document.',
         },

@@ -3254,3 +3254,29 @@ fn annotation_parity_tooltip_description_and_one_active_button_after_a_click(
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn copy_failure_has_localized_description_and_details(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.controls.copy_notice = Some("COPY_SENTINEL".into());
+        let toasts = viewer.collect_toasts("tab-1", &cx.entity(), cx);
+        let toast = toasts
+            .iter()
+            .find(|t| t.id.as_ref() == "viewer-copy-tab-1")
+            .unwrap();
+        assert_eq!(
+            toast.description.as_deref(),
+            Some(strings.text("errors.copy.failed"))
+        );
+        assert!(
+            toast
+                .details
+                .as_ref()
+                .is_some_and(|d| d.contains("COPY_SENTINEL"))
+        );
+    });
+}

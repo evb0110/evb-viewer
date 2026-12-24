@@ -2373,6 +2373,20 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: "Seleziona un'area più piccola (al massimo {limit} pixel per lato).",
+            smallerFile: "Seleziona un'area più piccola (al massimo {limit} MiB in formato PNG).",
+            failed: "Impossibile copiare l'acquisizione dello schermo. Riprova.",
+        },
+        copy: {
+            partial: 'Il testo rimanente è stato copiato. Pagine selezionate di cui non è stato possibile leggere il testo: {count}.',
+            unreadable: 'Pagine selezionate di cui non è stato possibile leggere il testo: {count}.',
+            notLoaded: 'Alcune pagine selezionate non sono caricate e non è stato possibile copiarle.',
+            truncated: 'La selezione supera il limite di dimensione degli appunti. È stata copiata solo la prima parte.',
+            partialTotal:
+                'Il testo rimanente è stato copiato. Pagine selezionate di cui non è stato possibile leggere il testo: {count} su {total}.',
+            failed: 'Impossibile copiare il testo. Riprova.',
+        },
         recent: {
             load: 'Impossibile caricare i file recenti',
             remove: 'Impossibile rimuovere il file',
@@ -2487,6 +2501,7 @@ export default {
             unencryptedContinue: 'Continua',
         },
         export: {
+            documentChanged: 'Il documento è stato modificato prima dell’esportazione. Non è stato scritto nulla. Riaprilo e riprova.',
             images: 'Esportazione immagini non riuscita',
             multiPageTiff: 'Esportazione TIFF non riuscita',
             alreadyRunning: 'Un’esportazione è già in corso',
@@ -2518,6 +2533,7 @@ export default {
             saveExtensionMismatch: 'Il file non è stato salvato. Scegli un nome file che termini con {extensions}.',
         },
         search: {
+            reopen: 'Il documento è stato modificato. Riaprilo prima di continuare la ricerca.',
             browserTooLarge: 'La ricerca non è disponibile nel browser per documenti molto grandi.',
             unavailable: 'La ricerca non è attualmente disponibile per questo documento.',
         },

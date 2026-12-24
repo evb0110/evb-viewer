@@ -155,6 +155,13 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
         export(&source, &dst, Format::Png, &[1]),
         Outcome::Warning(message) if message.ends_with(&error.message)
     ));
+    let german = Strings::new(crate::shell::catalog::language("de"));
+    let result =
+        request(Format::Png, &[1]).run(&source, &dst, &Stop::default(), &german, &mut |_, _| {});
+    assert!(
+        matches!(result,Outcome::Warning(message) if message==german.text("errors.export.documentChanged")),
+        "localized primary must not contain diagnostics"
+    );
     assert!(!dst.exists());
     let word = docx::Request {
         source,

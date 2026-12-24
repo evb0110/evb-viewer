@@ -4875,3 +4875,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn optimize_failure_uses_the_active_language(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.optimize_open(window, cx);
+        let generation = viewer.shared().unwrap().read(cx).generation;
+        viewer.optimize_ran(
+            Err(Some(crate::engine::Error::new(
+                "protocol",
+                "OPTIMIZE_SENTINEL",
+            ))),
+            Choice::Preset(0),
+            generation,
+            cx,
+        );
+        let state = &viewer.optimize_dialog().unwrap().1.state;
+        assert!(
+            matches!(state,State::Notice("optimizePdf.notice.failedTitle",message,None) if message==strings.text("optimizePdf.notice.failed"))
+        );
+    });
+}

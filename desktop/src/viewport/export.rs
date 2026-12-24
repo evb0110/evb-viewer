@@ -1885,3 +1885,30 @@ mod tests {
         assert!(suggested.starts_with("ט"));
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::{Strings, language},
+        settings::Settings,
+    };
+    crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+        cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+        viewer.print_failure(crate::engine::Error::new("portal", "PRINT_SENTINEL"), cx);
+        let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+        let s = &cx.global::<Settings>().active.strings;
+        assert_eq!(toast.title.as_ref(), s.text("print.failed"));
+        assert_ne!(
+            toast.title.as_ref(),
+            Strings::new(language("en")).text("print.failed")
+        );
+        assert!(
+            toast
+                .details
+                .as_ref()
+                .is_some_and(|d| d.contains("PRINT_SENTINEL"))
+        );
+        assert!(!toast.title.contains("PRINT_SENTINEL"));
+    });
+}

@@ -2143,3 +2143,29 @@ impl Viewer {
         )
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn engine_search_failure_has_localized_reopen_advice(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{Strings, language};
+    crate::viewport::tab::tests::with_reader(cx, |viewer, window, cx| {
+        let strings = Strings::new(language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        viewer.toggle_sidebar(window, cx);
+        viewer.run_search("", cx);
+        let found = viewer.found().unwrap();
+        let (document, generation) = (found.document, found.generation);
+        viewer.search_event(
+            document,
+            Event::Failed {
+                generation,
+                message: "SEARCH_SENTINEL".into(),
+            },
+            cx,
+        );
+        assert_eq!(
+            viewer.found().unwrap().error.as_deref(),
+            Some(strings.text("errors.search.reopen"))
+        );
+    });
+}

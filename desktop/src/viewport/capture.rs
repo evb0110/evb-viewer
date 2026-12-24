@@ -622,3 +622,34 @@ mod tests {
         assert_eq!((area.right(), area.size.height), (pane.right(), px(8.)));
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn capture_size_refusal_shows_the_active_language(cx: &mut gpui::TestAppContext) {
+    crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+        let strings = Strings::new(crate::shell::catalog::language("de"));
+        cx.global_mut::<Settings>().active.strings = strings.clone();
+        let error = Plan::freeze(
+            [0, 0, 5000, 100],
+            [Page {
+                number: 1,
+                bounds: [0, 0, 5000, 100],
+                matrix: [1., 0., 0., 1., 0., 0.],
+            }]
+            .into_iter(),
+        )
+        .unwrap_err();
+        viewer.capture_result(
+            Err(error),
+            Bounds::from_corners(point(px(0.), px(0.)), point(px(50.), px(50.))),
+            cx,
+        );
+        let expected = strings
+            .text("errors.capture.smallerPixels")
+            .replace("{limit}", &strings.format_uint(4096));
+        assert_eq!(
+            viewer.capture.hint(&strings).as_deref(),
+            Some(expected.as_str())
+        );
+    });
+}

@@ -2395,6 +2395,19 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: 'Wählen Sie einen kleineren Bereich (höchstens {limit} Pixel pro Seite).',
+            smallerFile: 'Wählen Sie einen kleineren Bereich (höchstens {limit} MiB als PNG).',
+            failed: 'Der Screenshot konnte nicht kopiert werden. Versuchen Sie es erneut.',
+        },
+        copy: {
+            partial: 'Der übrige Text wurde kopiert. Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count}.',
+            unreadable: 'Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count}.',
+            notLoaded: 'Einige ausgewählte Seiten sind nicht geladen und konnten nicht kopiert werden.',
+            truncated: 'Die Auswahl überschreitet die Größenbeschränkung der Zwischenablage. Nur der erste Teil wurde kopiert.',
+            partialTotal: 'Der übrige Text wurde kopiert. Ausgewählte Seiten, deren Text nicht gelesen werden konnte: {count} von {total}.',
+            failed: 'Der Text konnte nicht kopiert werden. Versuchen Sie es erneut.',
+        },
         recent: {
             load: 'Zuletzt verwendete Dateien konnten nicht geladen werden',
             remove: 'Datei konnte nicht entfernt werden',
@@ -2517,6 +2530,8 @@ export default {
             unencryptedContinue: 'Fortfahren',
         },
         export: {
+            documentChanged:
+                'Das Dokument wurde vor dem Export geändert. Es wurde nichts geschrieben. Öffnen Sie es erneut und versuchen Sie es noch einmal.',
             images: 'Bilderexport fehlgeschlagen',
             multiPageTiff: 'TIFF-Export fehlgeschlagen',
             alreadyRunning: 'Ein Export läuft bereits',
@@ -2553,6 +2568,7 @@ export default {
             saveExtensionMismatch: 'Die Datei wurde nicht gespeichert. Wählen Sie einen Dateinamen mit der Endung {extensions}.',
         },
         search: {
+            reopen: 'Das Dokument wurde geändert. Öffnen Sie es erneut, bevor Sie weitersuchen.',
             browserTooLarge: 'Die Suche ist im Browser für sehr große Dokumente nicht verfügbar.',
             unavailable: 'Die Suche ist für dieses Dokument derzeit nicht verfügbar.',
         },

@@ -2368,6 +2368,19 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: 'Selecciona una zona más pequeña (máximo {limit} píxeles por lado).',
+            smallerFile: 'Selecciona una zona más pequeña (máximo {limit} MiB en formato PNG).',
+            failed: 'No se pudo copiar la captura de pantalla. Vuelve a intentarlo.',
+        },
+        copy: {
+            partial: 'Se copió el resto del texto. Páginas seleccionadas que no se pudieron leer: {count}.',
+            unreadable: 'Páginas seleccionadas cuyo texto no se pudo leer: {count}.',
+            notLoaded: 'Algunas páginas seleccionadas no están cargadas y no se pudieron copiar.',
+            truncated: 'La selección superó el límite de tamaño del portapapeles. Solo se copió la primera parte.',
+            partialTotal: 'Se copió el resto del texto. Páginas seleccionadas que no se pudieron leer: {count} de {total}.',
+            failed: 'No se pudo copiar el texto. Vuelve a intentarlo.',
+        },
         recent: {
             load: 'No se pudieron cargar los archivos recientes',
             remove: 'No se pudo eliminar el archivo',
@@ -2480,6 +2493,7 @@ export default {
             unencryptedContinue: 'Continuar',
         },
         export: {
+            documentChanged: 'El documento cambió antes de exportarlo. No se escribió nada. Vuelve a abrirlo e inténtalo de nuevo.',
             images: 'No se pudieron exportar las imágenes',
             multiPageTiff: 'No se pudo exportar el TIFF',
             alreadyRunning: 'Ya hay una exportación en curso',
@@ -2511,6 +2525,7 @@ export default {
             saveExtensionMismatch: 'El archivo no se ha guardado. Elija un nombre de archivo que termine en {extensions}.',
         },
         search: {
+            reopen: 'El documento ha cambiado. Vuelve a abrirlo antes de buscar de nuevo.',
             browserTooLarge: 'La búsqueda no está disponible en el navegador para documentos muy grandes.',
             unavailable: 'La búsqueda no está disponible actualmente para este documento.',
         },

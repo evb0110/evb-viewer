@@ -2346,6 +2346,24 @@ mod tests {
         assert_eq!(info_calls.load(Ordering::SeqCst), 1);
         assert_eq!(est_calls.load(Ordering::SeqCst), 0);
         assert!(cx.debug_bounds("djvu-convert-info-error").is_some());
+        cx.read(|cx| {
+            let Some(Dialog {
+                panel: Panel::Output(out),
+                ..
+            }) = &view.read(cx).controls.dialog
+            else {
+                panic!("DjVu dialog open")
+            };
+            assert_eq!(
+                out.djvu_info_error(),
+                Some(
+                    cx.global::<Settings>()
+                        .active
+                        .strings
+                        .text("errors.djvu.open")
+                )
+            );
+        });
         let body_open = cx.debug_bounds("dialog-body").expect("dialog body");
         let meta_open = cx.debug_bounds("djvu-convert-meta").expect("djvu meta");
         assert!(

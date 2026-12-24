@@ -64,3 +64,49 @@ describe('desktop visible text checks', () => {
         expect(checkDesktopLocaleSource(file, 'fn f(){ div().child("Open"); }', keys, new Set([file]))).toHaveLength(1);
     });
 });
+
+describe('desktop indirect visible literals and technical errors', () => {
+    const file = 'desktop/src/example.rs';
+    const keys = new Set(['errors.save.nativeFailure', 'menu.open']);
+    it('refuses local literals and literal conditional or match branches', () => {
+        for (const source of [
+            'fn f(){ let s="Please draw it again now"; d.child(s); }',
+            'fn f(){ d.child(if a {"Draw it again"} else {"Stop it"}); }',
+            'fn f(){ d.child(match x {1=>"Draw it again",_=>{"Stop it"}}); }',
+        ]) {
+            expect(checkDesktopLocaleSource(file, source, keys)).toContain(file + ':1: literal visible child text; use the catalogue');
+        }
+    });
+    it('refuses direct error constructors and one-hop technical error bindings', () => {
+        const expected = file + ':1: technical error text in visible title or description; use localized notice + Details';
+        expect(
+            checkDesktopLocaleSource(file, 'fn f(){ let title=error.message.clone(); ToastItem::new("id", Tone::Error, title); }', keys),
+        ).toEqual([expected]);
+        expect(checkDesktopLocaleSource(file, 'fn f(){ d.child(Error::new("io", "Untranslated failure").message); }', keys)).toEqual([
+            expected,
+        ]);
+        expect(
+            checkDesktopLocaleSource(
+                file,
+                'fn f(){ item.description(strings.text("errors.save.nativeFailure").replace("{reason}",&error.message)); }',
+                keys,
+            ),
+        ).toContain(file + ':1: raw error interpolation; use localized notice + Details');
+    });
+    it('rejects a typo root in a static key table and accepts localized branches, shadowing, Details', () => {
+        expect(
+            checkDesktopLocaleSource(
+                file,
+                'fn k(code:&str)->&\'static str {match code {"a"=>"erors.save.nativeFailure",_=>"errors.save.nativeFailure"}}',
+                keys,
+            ),
+        ).toEqual([file + ':1: unknown desktop locale key "erors.save.nativeFailure"']);
+        for (const source of [
+            'fn f(){ d.child(if yes {strings.text("errors.save.nativeFailure")} else {strings.text("menu.open")}); }',
+            'fn f(){ let s="Unlocalized"; {let s=strings.text("menu.open"); d.child(s);} item.details(s); }',
+            'fn f(){ let title=error.message; {let title=strings.text("menu.open"); d.child(title);} item.details(title); }',
+            'fn f(){ let detail=error.message; ToastItem::error("id", strings.text("menu.open"), None, Some(detail)); }',
+        ])
+            expect(checkDesktopLocaleSource(file, source, keys)).toEqual([]);
+    });
+});

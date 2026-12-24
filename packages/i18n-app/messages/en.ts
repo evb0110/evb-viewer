@@ -2345,6 +2345,19 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: 'Select a smaller region (at most {limit} pixels per side).',
+            smallerFile: 'Select a smaller region (at most {limit} MiB as PNG).',
+            failed: 'The screenshot could not be copied. Try again.',
+        },
+        copy: {
+            partial: 'The remaining text was copied. Selected pages that could not be read: {count}.',
+            unreadable: 'Selected pages whose text could not be read: {count}.',
+            notLoaded: 'Some selected pages are not loaded and could not be copied.',
+            truncated: 'The selection exceeded the clipboard size limit. Only the first part was copied.',
+            partialTotal: 'The remaining text was copied. Selected pages that could not be read: {count} of {total}.',
+            failed: 'Text could not be copied. Try again.',
+        },
         recent: {
             load: 'Failed to load recent files',
             remove: 'Failed to remove file',
@@ -2451,6 +2464,7 @@ export default {
             unencryptedContinue: 'Continue',
         },
         export: {
+            documentChanged: 'The document changed before export. Nothing was written. Reopen it and try again.',
             images: 'Failed to export images',
             multiPageTiff: 'Failed to export TIFF',
             alreadyRunning: 'An export is already running',
@@ -2480,6 +2494,7 @@ export default {
             saveExtensionMismatch: 'File was not saved. Choose a file name ending in {extensions}.',
         },
         search: {
+            reopen: 'The document changed. Reopen it before searching again.',
             browserTooLarge: 'Search is unavailable in the browser for very large documents.',
             unavailable: 'Search is currently unavailable for this document.',
         },

@@ -2378,6 +2378,20 @@ export default {
         },
     },
     errors: {
+        capture: {
+            smallerPixels: 'Selecteer een kleiner gebied (maximaal {limit} pixels per zijde).',
+            smallerFile: 'Selecteer een kleiner gebied (maximaal {limit} MiB als PNG).',
+            failed: 'De schermafbeelding kon niet worden gekopieerd. Probeer het opnieuw.',
+        },
+        copy: {
+            partial: "De overige tekst is gekopieerd. Geselecteerde pagina's waarvan de tekst niet kon worden gelezen: {count}.",
+            unreadable: "Geselecteerde pagina's waarvan de tekst niet kon worden gelezen: {count}.",
+            notLoaded: "Sommige geselecteerde pagina's zijn niet geladen en konden niet worden gekopieerd.",
+            truncated: 'De selectie overschrijdt de maximale grootte van het klembord. Alleen het eerste deel is gekopieerd.',
+            partialTotal:
+                "De overige tekst is gekopieerd. Geselecteerde pagina's waarvan de tekst niet kon worden gelezen: {count} van {total}.",
+            failed: 'De tekst kon niet worden gekopieerd. Probeer het opnieuw.',
+        },
         recent: {
             load: 'Kan recente bestanden niet laden',
             remove: 'Kan bestand niet verwijderen',
@@ -2492,6 +2506,8 @@ export default {
             unencryptedContinue: 'Doorgaan',
         },
         export: {
+            documentChanged:
+                'Het document is vóór het exporteren gewijzigd. Er is niets weggeschreven. Open het opnieuw en probeer het nog eens.',
             images: 'Afbeeldingsexport mislukt',
             multiPageTiff: 'TIFF-export mislukt',
             alreadyRunning: 'Er wordt al geëxporteerd',
@@ -2523,6 +2539,7 @@ export default {
             saveExtensionMismatch: 'Het bestand is niet opgeslagen. Kies een bestandsnaam die eindigt op {extensions}.',
         },
         search: {
+            reopen: 'Het document is gewijzigd. Open het opnieuw voordat je verder zoekt.',
             browserTooLarge: 'Zoeken is in de browser niet beschikbaar voor zeer grote documenten.',
             unavailable: 'Zoeken is momenteel niet beschikbaar voor dit document.',
         },
