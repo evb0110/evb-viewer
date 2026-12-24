@@ -2320,6 +2320,24 @@ impl Viewer {
         }
     }
 
+    /// A turn made by scrolling arrives at the near edge of the next row.
+    fn step_to_edge(&mut self, forward: bool) {
+        self.step_row(forward);
+        if !forward {
+            let geometry = self.layout(self.viewport, self.scale_factor);
+            self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+        }
+    }
+
+    /// The height of the row shown in single-page mode, at its own zoom.
+    fn row_height(&self) -> f64 {
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        geometry
+            .rows
+            .first()
+            .map_or(1.0, |row| row.rect.height.max(1.0))
+    }
+
     /// An area drawn on the picture a zoom still shows, in the view behind it.
     fn behind_held_picture(
         &self,
@@ -2409,7 +2427,7 @@ impl Viewer {
         self.scroll_delta(dx, dy, None);
     }
 
-    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, bool)>) {
+    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, Option<f64>)>) {
         let Some(geometry) = &self.geometry else {
             return;
         };
@@ -2428,14 +2446,28 @@ impl Viewer {
             if sideways && self.wheel.turned() {
                 return;
             }
+            if wheel.is_some() && !sideways {
+                self.wheel.travel(dy);
+            }
             if !sideways && (forward || backward) {
-                if wheel.is_some_and(|(now, discrete)| !self.wheel.turn(now, dy, discrete)) {
-                    return;
+                if let Some((_, Some(notches))) = wheel {
+                    self.wheel.notch(notches);
                 }
-                self.step_row(forward);
-                if backward {
-                    let geometry = self.layout(self.viewport, self.scale_factor);
-                    self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+                // More travel than one row steps several at once.
+                loop {
+                    let Some((_, notches)) = wheel else {
+                        self.step_to_edge(forward);
+                        break;
+                    };
+                    let height = self.row_height();
+                    if !self.wheel.turn(height, notches.is_some()) {
+                        break;
+                    }
+                    let page = self.page;
+                    self.step_to_edge(forward);
+                    if self.page == page {
+                        break;
+                    }
                 }
                 return;
             }
@@ -2486,7 +2518,8 @@ impl Viewer {
                 } else {
                     (-dx, -dy)
                 };
-                self.scroll_delta(dx, dy, Some((now, !event.delta.precise())));
+                let notches = wheel::notches(event.delta);
+                self.scroll_delta(dx, dy, Some((now, notches)));
             }
         }
         cx.notify();
@@ -2920,14 +2953,19 @@ impl Viewer {
         }
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.continuous && (self.dragging_pages() || self.motion().moving);
-        self.quiet.observe(
-            now,
-            self.scroll.top,
-            geometry.content_height,
-            viewport.1,
-            driven,
-        );
+        let driven = self.dragging_pages() || self.motion().moving;
+        let (top, height) = if self.continuous {
+            (self.scroll.top, geometry.content_height)
+        } else {
+            // A row counts as half a view, so that one turn alone is no fast run.
+            let (row, rows) = self.row_position(&geometry);
+            (row * viewport.1 / 2.0, rows * viewport.1 / 2.0)
+        };
+        self.quiet.observe(now, top, height, viewport.1, driven);
+        // As on a scroll: in a fast run the old page would look frozen.
+        if !self.continuous && self.quiet.fast {
+            self.clear_page_turn_hold();
+        }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
