@@ -589,6 +589,16 @@ pub fn unsaved(cx: &App) -> bool {
     documents(cx).any(|document| document.read(cx).unsaved())
 }
 
+/// Whether a quit or an update restart still under way was told to discard this note.
+pub(crate) fn discards_note(tab: &str, note: &crate::pilot_edit::NoteDraft, cx: &App) -> bool {
+    let session = cx.global::<Session>();
+    let quit = session.quitting.as_ref().map(|quit| &quit.answers);
+    let restart = session.restarting.as_ref().map(|restart| &restart.answers);
+    quit.into_iter()
+        .chain(restart)
+        .any(|answers| answers.covers_note(tab, note))
+}
+
 pub fn is_quitting(cx: &App) -> bool {
     cx.global::<Session>().quitting.is_some()
 }

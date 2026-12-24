@@ -584,8 +584,9 @@ pub struct NoteDraft {
     // Only the properties changed in this editor join the text command.
     style: serde_json::Map<String, Value>,
     generation: u64,
-    // A text box placed with a click widens with its text until the user chooses a size.
-    grows: bool,
+    // Where a click placed a text box. It widens from there with its text until the user chooses
+    // a size. Saving writes the grown box into `base` meanwhile.
+    grows: Option<geometry::Rect>,
     pub text: String,
 }
 
@@ -621,7 +622,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
-            grows: false,
+            grows: None,
             style: Default::default(),
             text: String::new(),
         }
@@ -644,13 +645,13 @@ impl NoteDraft {
         self
     }
 
-    /// Whether the box still takes its width from the text. The rect then only tells where it starts.
-    pub(crate) fn grows(&self) -> bool {
+    /// Where the box starts while its size still comes from the text.
+    pub(crate) fn grows(&self) -> Option<geometry::Rect> {
         self.grows
     }
 
-    pub(crate) fn set_grows(&mut self, grows: bool) {
-        self.grows = grows;
+    pub(crate) fn grow_from(&mut self, placed: Option<geometry::Rect>) {
+        self.grows = placed;
     }
 
     pub(crate) fn set_box_rect(&mut self, rect: geometry::Rect) {
@@ -750,7 +751,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
-            grows: false,
+            grows: None,
             style: Default::default(),
             text: String::new(),
         })
@@ -768,7 +769,7 @@ impl NoteDraft {
             base: Arc::new(entity.clone()),
             style: Default::default(),
             generation: 0,
-            grows: false,
+            grows: None,
         })
     }
 

@@ -618,8 +618,10 @@ impl WorkspaceWindow {
                 // re-entrant borrow and falls back to the no-document menu set.
                 workspace.sync_menus(window, cx);
                 cx.defer(shell::menus);
-            } else if let Some(viewer) = workspace.active_viewer().cloned() {
-                viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+            } else if let Some(tab) = workspace.model.active_tab()
+                && workspace.active_viewer().is_some()
+            {
+                workspace.share_note_of(tab, window, cx);
             }
         });
         let restored = !model.tabs().is_empty();
@@ -818,20 +820,29 @@ impl WorkspaceWindow {
 
     fn sync_chrome(&self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.active_viewer();
-        let left = self.chrome.viewer(cx).filter(|left| {
-            // A moving tab exists twice under one id until its destination answers. If only one copy
-            // shared the note, the two would contradict each other without end. The snapshot
-            // carries the note. A closed tab's note was dealt with when it closed.
-            Some(left) != active
-                && self
-                    .tabs
-                    .iter()
-                    .any(|(tab, viewer)| viewer == left && !self.moving(tab))
-        });
-        if let Some(left) = left {
-            left.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+        // A moving tab exists twice under one id until its destination answers. If only one copy
+        // shared the note, the two would contradict each other without end. The snapshot
+        // carries the note. A closed tab's note was dealt with when it closed.
+        let left = self.chrome.viewer(cx).filter(|left| Some(left) != active);
+        let left = left.and_then(|left| self.tabs.iter().find(|(_, viewer)| **viewer == left));
+        if let Some((tab, _)) = left
+            && !self.moving(tab)
+        {
+            self.share_note_of(tab, window, cx);
         }
         self.bind_chrome(window, cx);
+    }
+
+    /// The reader leaves `tab`: its open note joins the shared history, unless they chose to discard
+    /// it in a close that is still asking about other tabs.
+    fn share_note_of(&self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let viewer = &self.tabs[tab];
+        let discarded = viewer.read(cx).unsaved_note_draft(cx).is_some_and(|note| {
+            self.close_answers.covers_note(tab, &note) || session::discards_note(tab, &note, cx)
+        });
+        if !discarded {
+            viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+        }
     }
 
     /// Shows the active view's tools without treating the last one as left by the reader.

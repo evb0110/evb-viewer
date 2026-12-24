@@ -129,10 +129,13 @@ impl Draft {
         let page = *doc.pages.get(self.note.page() - 1)?;
         let rotation = self.note.label_field("rotation");
         let upright = label_page(page, rotation.and_then(|v| v.as_u64()).unwrap_or(0) as u16);
-        let rect = self.note.marker()?.label_in(page, upright);
+        let placed = self.note.grows();
+        let grows = placed.is_some();
+        let rect = placed
+            .or_else(|| self.note.marker())?
+            .label_in(page, upright);
         let size = self.note.label_field("fontSize")?.as_f64()?;
         let (_, w, h) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
-        let grows = self.note.grows();
         let (widest, lines) = self.field.read(cx).measure_note(
             window,
             room(rect, grows) * w / size - PADDING,
@@ -165,7 +168,7 @@ impl Viewer {
         };
         if let Some((rect, size)) = draft.dragged_label(carry, doc, window, cx) {
             // The user has chosen a box. Further typing wraps inside it.
-            draft.note.set_grows(false);
+            draft.note.grow_from(None);
             draft.note.restyle_label("rect", json!(rect));
             if draft.note.label_field("fontSize").and_then(|v| v.as_f64()) != Some(size) {
                 draft.note.restyle_label("fontSize", json!(size));
@@ -420,14 +423,10 @@ impl Viewer {
         }
         let label = self.editor.placing.take().unwrap();
         let color = self.tool_style(Action::TextBox, cx).0;
-        let mut note = NoteDraft::label(
-            label.number as u32 - 1,
-            label.layout(label.initial()),
-            label.size,
-            label.rotation,
-        )
-        .colored(color);
-        note.set_grows(label.end_x.is_none());
+        let rect = label.layout(label.initial());
+        let mut note = NoteDraft::label(label.number as u32 - 1, rect, label.size, label.rotation)
+            .colored(color);
+        note.grow_from(label.end_x.is_none().then_some(rect));
         self.open_draft(Ok(note), window, cx)
     }
 
@@ -531,7 +530,7 @@ mod tests {
                             let doc = viewer.document.as_ref().unwrap();
                             let mut note = viewer.editor.note_draft(cx).unwrap();
                             note.set_box_rect(draft.label_rect(doc, window, cx).unwrap());
-                            note.set_grows(false);
+                            note.grow_from(None);
                             viewer.cancel_note(window, cx);
                             viewer.edit_draft(note, window, cx);
                         })
@@ -612,6 +611,51 @@ mod tests {
         let longer = cx.debug_bounds("label-editor").unwrap();
         assert!(longer.size.width > frame.size.width, "it stopped growing");
         assert_eq!(longer.size.height, frame.size.height);
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Lines at the bottom edge push the box up. Saving them must not make that its new place.
+    #[test]
+    fn a_growing_label_returns_to_its_place_after_a_save_of_more_lines() {
+        use crate::viewport::{editor::Tool, tab::tests::editable_tab};
+        let mut app = gpui::TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            crate::field::test_text_system(),
+        );
+        let (dir, view, cx) = editable_tab("label-bottom", &mut app);
+        let page = PageBox {
+            view_box: [0., 0., 612., 792.],
+            user_unit: 1.,
+            rotation: 0,
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document.as_mut().unwrap().pages[0] = page;
+                let placed = Label::new(1, page, [100., 40.], point(px(0.), px(0.)), 22., 0);
+                viewer.editor.placing = Some(placed);
+                viewer.arm(Tool::Text, cx);
+                viewer.editor.placing = Some(placed);
+                assert!(viewer.finish_label(placed.press, window, cx));
+                let mut boxes = Vec::new();
+                for text in ["One", "One\nTwo\nThree\nFour", "One"] {
+                    let draft = viewer.editor.draft.as_ref().unwrap();
+                    draft.field.update(cx, |field, cx| {
+                        field.sync_text(text, false, None, cx);
+                    });
+                    let doc = viewer.document.as_ref().unwrap();
+                    let rect = draft.label_rect(doc, window, cx).unwrap();
+                    boxes.push(rect);
+                    let mut saved = draft.note.annotation().clone();
+                    saved.fields["rect"] = json!(rect);
+                    let draft = viewer.editor.draft.as_mut().unwrap();
+                    draft.note.sync_committed(&saved, &Default::default());
+                }
+                assert!(boxes[1].top < boxes[0].top);
+                assert_eq!(boxes[2], boxes[0]);
+            })
+        });
         app.quit();
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -1101,7 +1101,7 @@ impl Viewer {
                 draft.in_history = true;
                 draft.note.follow_entity(entity);
                 if place_changed {
-                    draft.note.set_grows(false);
+                    draft.note.grow_from(None);
                 }
                 if text_changed {
                     draft.field.update(cx, |field, cx| {
@@ -1321,7 +1321,7 @@ impl Viewer {
         let mut committed_style = note.style_snapshot();
         // A box in the history keeps its width and place. The writer adds the lines it needs.
         let written = edits.get(note.id()).is_some();
-        if (note.grows() || !written)
+        if (note.grows().is_some() || !written)
             && let Some(rect) = draft.label_rect(doc, window, cx)
         {
             if written {

@@ -22,7 +22,7 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_TEXT: usize = 1_000_000;
 /// On a changed saved label's identity: the colour and size its open editor proposes.
 const DRAFT_STYLE: &str = "draftStyle";
-/// On a text box's identity: its open editor still takes the width from the text.
+/// On a text box's identity: where its open editor was placed, while the text still sizes the box.
 const DRAFT_GROWS: &str = "draftGrows";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
 
@@ -475,12 +475,12 @@ pub(super) fn encode(
                 entity["identity"][DRAFT_STYLE] = json!(style);
             }
         }
-        if note.grows
+        if let Some(placed) = note.grows
             && let Some(entity) = entities
                 .iter_mut()
                 .find(|entity| entity["identity"]["id"] == note.id())
         {
-            entity["identity"][DRAFT_GROWS] = json!(true);
+            entity["identity"][DRAFT_GROWS] = json!(placed);
         }
         drafts.push(draft);
     }
@@ -912,8 +912,13 @@ pub(crate) fn decode(
                 .find(|saved| saved["identity"]["id"] == entity.identity.id)?["identity"]
                 .get(key)
         };
-        let grows =
-            entity.kind == Kind::TextBox && editing(DRAFT_GROWS) == Some(&Value::Bool(true));
+        let grows = editing(DRAFT_GROWS)
+            .filter(|_| entity.kind == Kind::TextBox)
+            .and_then(|placed| Rect::deserialize(placed).ok())
+            .filter(|placed| {
+                let rotation = entity.fields["rotation"].as_u64().unwrap_or(0) as u16;
+                placed.valid_label(page, rotation)
+            });
         if entity.kind == Kind::TextBox
             && pending
             && let Some(patch) = editor.style.as_ref().or_else(|| editing(DRAFT_STYLE))

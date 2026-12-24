@@ -346,11 +346,20 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// Closing a window asks about one tab after the other. Showing the next question must not hand a
-/// note the reader just discarded to another view of its document.
 #[gpui::test]
 fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch("close-discarded-note");
+    discarded_note_stays_private(false, cx);
+}
+
+#[gpui::test]
+fn quitting_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(true, cx);
+}
+
+/// Closing asks about one tab after the other. Neither the next question nor a look at the tabs
+/// meanwhile may hand a note the reader just discarded to another view of its document.
+fn discarded_note_stays_private(quitting: bool, cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch(&format!("close-discarded-note-{quitting}"));
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let (first, shared) = noted_tab(&root.join("first.pdf"), "Throw me away", false, cx);
@@ -360,13 +369,12 @@ fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::Test
     });
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
-    let viewers: Vec<_> = handle
+    let (tabs, viewers): (Vec<_>, Vec<_>) = handle
         .update(cx, |w, window, cx| {
-            let tabs = w.agent_tabs().1;
-            let first = tabs[0].0.clone();
-            let viewers = tabs.iter().map(|tab| tab.3.clone()).collect();
-            assert!(w.activate_tab(&first, window, cx));
-            viewers
+            let tabs = w.agent_tabs().1.into_iter();
+            let tabs: (Vec<_>, Vec<_>) = tabs.map(|tab| (tab.0.clone(), tab.3.clone())).unzip();
+            assert!(w.activate_tab(&tabs.0[0], window, cx));
+            tabs
         })
         .unwrap();
     cx.run_until_parked();
@@ -379,7 +387,21 @@ fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::Test
     let asked = |view: &gpui::VisualTestContext, tab: usize| {
         view.read(|cx| viewers[tab].read(cx).dialog_kind() == Some("confirm-close"))
     };
-    assert!(!view.simulate_close());
+    let look_at_both = |view: &mut gpui::VisualTestContext| {
+        for tab in &tabs {
+            handle
+                .update(view, |w, window, cx| {
+                    assert!(w.activate_tab(tab, window, cx))
+                })
+                .unwrap();
+            view.run_until_parked();
+        }
+    };
+    if quitting {
+        view.update(|_, cx| quit(cx));
+    } else {
+        assert!(!view.simulate_close());
+    }
     view.run_until_parked();
     assert!(asked(&view, 0));
     // The window loses the focus while the question is open.
@@ -398,6 +420,15 @@ fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::Test
         0,
         "the discarded note reached the other view"
     );
+    look_at_both(&mut view);
+    assert_eq!(written(&view), 0, "shared by a look at the discarded tab");
+    // Cancel ends the attempt and its answers. The note is an ordinary open note again.
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let cancel = view.debug_bounds("dialog-button-0").unwrap();
+    view.simulate_click(cancel.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    look_at_both(&mut view);
+    assert_eq!(written(&view), 1, "the kept note was not shared");
     std::fs::remove_dir_all(root).unwrap();
 }
 

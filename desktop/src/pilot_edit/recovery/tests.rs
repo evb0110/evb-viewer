@@ -52,7 +52,7 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
         .unwrap();
     let host = edits.live().next().unwrap().clone();
     let draft = NoteDraft {
-        grows: false,
+        grows: None,
         base: Arc::new(host.clone()),
         style: Default::default(),
         generation: 1,
@@ -657,7 +657,13 @@ fn label_grips_recover_a_move_separately_from_the_saved_or_pending_box() {
 
 #[test]
 fn an_open_label_recovers_whether_it_still_grows_with_its_text() {
-    for grows in [false, true] {
+    let placed = crate::pilot_edit::geometry::Rect {
+        left: 0.1,
+        top: 0.2,
+        width: 0.3,
+        height: 0.1,
+    };
+    for grows in [None, Some(placed)] {
         for written in [false, true] {
             let mut edits = PilotEdit::new("unused.pdf".into(), None);
             let mut note = NoteDraft::new(0, square_page(), [10., 10., 40., 30.], 14.).unwrap();
@@ -670,7 +676,7 @@ fn an_open_label_recovers_whether_it_still_grows_with_its_text() {
                 note = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
             }
             note.text = "Still typing".into();
-            note.set_grows(grows);
+            note.grow_from(grows);
             let notes = NoteDrafts::from([("tab".into(), note)]);
             let record = encode(&edits, &notes, "book", 2).unwrap();
             let recovered = decode(&record, &directory(), &manifest(), "tab", |_| {
