@@ -206,7 +206,8 @@ impl Platform for FakePlatform {
         &self,
         installer: &Path,
         args: &[String; 3],
-        _timeout: Duration,
+        _install_dir: &Path,
+        _timeouts: Timeouts,
     ) -> io::Result<InstallerExit> {
         assert_eq!(fs::read(installer).unwrap(), b"MZ staged installer");
         let staging = installer.parent().unwrap();
@@ -277,6 +278,7 @@ impl Platform for FakePlatform {
 /// `seal` does for an enrolled policy and records what it was asked.
 struct FakeSelector {
     refusal: Option<Refusal>,
+    retry_refusal: Option<Refusal>,
     policy: PublisherPolicy,
     artifact: Option<PathBuf>,
     requests: RefCell<Vec<(PathBuf, HandoffChannel, Option<String>)>>,
@@ -287,6 +289,7 @@ impl FakeSelector {
     fn new(policy: PublisherPolicy) -> Self {
         Self {
             refusal: None,
+            retry_refusal: None,
             policy,
             artifact: None,
             requests: RefCell::new(Vec::new()),
@@ -303,6 +306,7 @@ impl FakeSelector {
 }
 
 struct FakeStage {
+    digest: String,
     tag: ReleaseTag,
     path: PathBuf,
     alive: std::rc::Rc<Cell<bool>>,
@@ -316,6 +320,10 @@ impl StagedInstaller for FakeStage {
     fn installer(&self) -> &Path {
         assert!(self.alive.get());
         &self.path
+    }
+
+    fn sha256_hex(&self) -> String {
+        self.digest.clone()
     }
 }
 
@@ -341,6 +349,11 @@ impl Recheck for FakeSelector {
             handoff.channel,
             handoff.cohort.clone(),
         ));
+        if self.requests.borrow().len() == 2
+            && let Some(refusal) = &self.retry_refusal
+        {
+            return Err(refusal.clone());
+        }
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
@@ -354,7 +367,13 @@ impl Recheck for FakeSelector {
                 .map_err(Refusal::Publisher)?;
         }
         self.stage_alive.set(true);
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(fs::read(&path).unwrap())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         Ok(Box::new(FakeStage {
+            digest,
             tag: ReleaseTag::parse_version(VERSION).unwrap(),
             path,
             alive: self.stage_alive.clone(),
@@ -1321,6 +1340,50 @@ fn retry_timeout_is_left_running_and_not_repeated() {
     );
     assert_eq!(platform.installer_args.borrow().len(), 2);
     assert!(platform.launches.borrow().is_empty());
+}
+
+#[test]
+fn failed_job_or_live_child_blocks_retry() {
+    for exit in [
+        InstallerExit::UntrackedCode(2),
+        InstallerExit::TreeUnconfirmed(2),
+    ] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+        platform
+            .attempts
+            .borrow_mut()
+            .push(Attempt::new(exit, None));
+        let selector = FakeSelector::new(UNENROLLED);
+        fixture.run(&platform, &selector);
+        assert_eq!(platform.installer_args.borrow().len(), 1);
+        assert_eq!(selector.requests.borrow().len(), 1);
+        assert_eq!(fixture.result()["outcome"], "recovery-required");
+        assert!(
+            fixture.result()["installer"]
+                .as_str()
+                .unwrap()
+                .ends_with(&installer_name())
+        );
+        assert!(fixture.staging.join(installer_name()).is_file());
+    }
+}
+
+#[test]
+fn retry_publisher_refusal_blocks_retry_and_manual_offer() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    platform
+        .attempts
+        .borrow_mut()
+        .push(Attempt::new(InstallerExit::Code(2), None));
+    let mut selector = FakeSelector::new(ENROLLED);
+    selector.retry_refusal = Some(Refusal::Publisher("wrong publisher".into()));
+    fixture.run(&platform, &selector);
+    assert_eq!(platform.installer_args.borrow().len(), 1);
+    assert_eq!(selector.requests.borrow().len(), 2);
+    assert_eq!(fixture.result()["outcome"], "recovery-required");
+    assert!(fixture.result()["installer"].is_null());
 }
 
 #[test]
