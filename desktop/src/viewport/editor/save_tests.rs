@@ -2282,3 +2282,64 @@ fn text_typed_into_an_annotation_deleted_in_the_other_pane_is_never_lost(
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn raw_engine_save_failure_uses_localized_title_and_retains_details(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::{Strings, language},
+        settings::Settings,
+    };
+    let (dir, view, cx) = editable_tab("localized-save-failure", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+            let detail = "ENGINE_SENTINEL_UNTRANSLATED";
+            let key = "errors.save.nativeFailure";
+            viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let s = &cx.global::<Settings>().active.strings;
+            assert_eq!(toast.title.as_ref(), s.text(key));
+            assert_ne!(toast.title.as_ref(), key);
+            assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
+            assert!(toast.details.as_ref().is_some_and(|d| d.contains(detail)));
+            assert!(!toast.title.contains(detail));
+        })
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+#[gpui::test]
+fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::{Strings, language},
+        settings::Settings,
+    };
+    let (dir, view, cx) = editable_tab("localized-image-format", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+            let key = "errors.annotation.imageFormat";
+            viewer.place_image(vec![0, 1, 2], cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let s = &cx.global::<Settings>().active.strings;
+            assert_eq!(toast.title.as_ref(), s.text(key));
+            assert_ne!(toast.title.as_ref(), key);
+            assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
+            assert!(
+                toast
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d.contains("PNG, JPEG"))
+            );
+            assert!(!viewer.editor.picture_pending());
+        })
+    });
+    fs::remove_dir_all(dir).unwrap();
+}

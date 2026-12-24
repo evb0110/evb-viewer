@@ -6841,3 +6841,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn damaged_open_notice_is_localized_and_keeps_technical_reason(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::{Strings, language},
+        settings::Settings,
+    };
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("localized-open-failure", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+            viewer.status = super::super::Status::Failed("DAMAGED_XREF_SENTINEL".into());
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-open-t")
+                .unwrap();
+            let s = &cx.global::<Settings>().active.strings;
+            assert_eq!(toast.title.as_ref(), s.text("errors.file.open"));
+            assert_ne!(
+                toast.title.as_ref(),
+                Strings::new(language("en")).text("errors.file.open")
+            );
+            assert_eq!(
+                toast.description.as_ref().unwrap().as_ref(),
+                s.text("errors.file.openDescription")
+            );
+            assert!(
+                toast
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d.contains("DAMAGED_XREF_SENTINEL"))
+            );
+        })
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
