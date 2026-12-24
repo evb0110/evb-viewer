@@ -683,6 +683,14 @@ mod tests {
                     Some(140.0),
                 ),
                 row(
+                    "image-export",
+                    ProcessKind::ExportJob,
+                    "Export",
+                    Some("PrivateExport.pdf"),
+                    None,
+                    None,
+                ),
+                row(
                     "mcp:ext",
                     ProcessKind::AssistantServer,
                     "Assistant server",
@@ -718,6 +726,8 @@ mod tests {
         let fmt = |b: u64| format!("{b} B");
         let report = format_report(&snap, &ctx, fmt);
         assert!(!report.contains("SecretTaxReturn.pdf"));
+        assert!(!report.contains("PrivateExport.pdf"));
+        assert!(report.contains("Export (Document 2)"));
         assert!(report.contains("Document names omitted for privacy."));
         assert!(report.contains("commit abc123def456"));
         assert!(report.contains("Engine: evb-engine 0.1.0"));

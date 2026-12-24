@@ -308,11 +308,12 @@ fn collect_sampling_inputs(
     if let Some(supervisor) = jobs::existing_app() {
         for job in supervisor.active_jobs() {
             let (kind, title_key, cancellable) = classify_job(&job.kind);
-            let doc_name = job
-                .input
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned());
+            let doc_name = job.display_name.clone().or_else(|| {
+                job.input
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+            });
             let activity = match job.phase {
                 jobs::Phase::Queued => strings.text("taskManager.jobQueued").to_owned(),
                 jobs::Phase::Stopping => strings.text("taskManager.jobStopping").to_owned(),
