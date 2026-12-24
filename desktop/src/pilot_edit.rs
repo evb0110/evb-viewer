@@ -584,6 +584,8 @@ pub struct NoteDraft {
     // Only the properties changed in this editor join the text command.
     style: serde_json::Map<String, Value>,
     generation: u64,
+    // A text box placed with a click widens with its text until the user chooses a size.
+    grows: bool,
     pub text: String,
 }
 
@@ -619,6 +621,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
+            grows: false,
             style: Default::default(),
             text: String::new(),
         }
@@ -639,6 +642,15 @@ impl NoteDraft {
     pub fn authored(mut self, author: Option<String>) -> Self {
         Arc::make_mut(&mut self.base).author = author;
         self
+    }
+
+    /// Whether the box still takes its width from the text. The rect then only tells where it starts.
+    pub(crate) fn grows(&self) -> bool {
+        self.grows
+    }
+
+    pub(crate) fn set_grows(&mut self, grows: bool) {
+        self.grows = grows;
     }
 
     pub(crate) fn set_box_rect(&mut self, rect: geometry::Rect) {
@@ -738,6 +750,7 @@ impl NoteDraft {
                 }),
             )),
             generation: 0,
+            grows: false,
             style: Default::default(),
             text: String::new(),
         })
@@ -755,6 +768,7 @@ impl NoteDraft {
             base: Arc::new(entity.clone()),
             style: Default::default(),
             generation: 0,
+            grows: false,
         })
     }
 

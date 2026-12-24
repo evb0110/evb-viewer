@@ -641,7 +641,7 @@ impl Viewer {
                     )
                     .0;
                 let placed = NoteDraft::sticky(page as u32 - 1, page_box, page_point, color);
-                self.open_sticky_draft(placed, window, cx);
+                self.open_draft(placed, window, cx);
             }
             CanvasChoice::AddNoteToSelection { generation } => {
                 if !self.targets_current(generation, cx) {

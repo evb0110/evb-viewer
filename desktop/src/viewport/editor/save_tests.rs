@@ -1051,7 +1051,7 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
         window.activate_window();
         view.update(cx, |viewer, cx| {
             let fresh = NoteDraft::sticky(0, PAGE, [120., 620.], "#ffd400");
-            viewer.open_sticky_draft(fresh, window, cx);
+            viewer.open_draft(fresh, window, cx);
         });
     });
     cx.simulate_input("Hello");

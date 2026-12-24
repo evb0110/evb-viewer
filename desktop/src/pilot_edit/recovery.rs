@@ -22,6 +22,8 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_TEXT: usize = 1_000_000;
 /// On a changed saved label's identity: the colour and size its open editor proposes.
 const DRAFT_STYLE: &str = "draftStyle";
+/// On a text box's identity: its open editor still takes the width from the text.
+const DRAFT_GROWS: &str = "draftGrows";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
 
 /// A single engine read per document on a worker, only for a valid plan
@@ -473,6 +475,13 @@ pub(super) fn encode(
                 entity["identity"][DRAFT_STYLE] = json!(style);
             }
         }
+        if note.grows
+            && let Some(entity) = entities
+                .iter_mut()
+                .find(|entity| entity["identity"]["id"] == note.id())
+        {
+            entity["identity"][DRAFT_GROWS] = json!(true);
+        }
         drafts.push(draft);
     }
     let token = revision.to_string();
@@ -896,15 +905,18 @@ pub(crate) fn decode(
                 style.insert("rect".into(), json!(marker));
             }
         }
+        let editing = |key| {
+            value["annotationRecovery"]["payload"]["entities"]
+                .as_array()?
+                .iter()
+                .find(|saved| saved["identity"]["id"] == entity.identity.id)?["identity"]
+                .get(key)
+        };
+        let grows =
+            entity.kind == Kind::TextBox && editing(DRAFT_GROWS) == Some(&Value::Bool(true));
         if entity.kind == Kind::TextBox
             && pending
-            && let Some(patch) = editor.style.as_ref().or_else(|| {
-                value["annotationRecovery"]["payload"]["entities"]
-                    .as_array()?
-                    .iter()
-                    .find(|saved| saved["identity"]["id"] == entity.identity.id)?["identity"]
-                    .get(DRAFT_STYLE)
-            })
+            && let Some(patch) = editor.style.as_ref().or_else(|| editing(DRAFT_STYLE))
         {
             if rgb(patch.get("color")).is_some() {
                 style.insert("color".into(), patch["color"].clone());
@@ -920,6 +932,7 @@ pub(crate) fn decode(
                 style,
                 text: editor.text,
                 generation: editor.generation,
+                grows,
             },
         );
     }

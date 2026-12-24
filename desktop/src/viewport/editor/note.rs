@@ -965,7 +965,7 @@ mod tests {
                 draft.text = "Комментарий".into();
                 edits.accept_sticky(draft.clone()).unwrap();
                 viewer.commit_edits(edits, cx);
-                viewer.open_sticky_draft(Ok(draft), window, cx);
+                viewer.open_draft(Ok(draft), window, cx);
                 viewer.editor.feedback_key("noteWindow.writeNote");
             });
         });
@@ -1003,7 +1003,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
-                viewer.open_sticky_draft(draft, window, cx);
+                viewer.open_draft(draft, window, cx);
             });
         });
         cx.run_until_parked();
@@ -1052,7 +1052,7 @@ mod tests {
                     .unwrap()
                     .clone();
                 let draft = NoteDraft::editing(&saved).unwrap();
-                viewer.open_sticky_draft(Ok(draft), window, cx);
+                viewer.open_draft(Ok(draft), window, cx);
             });
         });
         cx.run_until_parked();
@@ -1089,7 +1089,7 @@ mod tests {
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
-                viewer.open_sticky_draft(draft, window, cx);
+                viewer.open_draft(draft, window, cx);
             });
         });
         cx.run_until_parked();
@@ -1145,7 +1145,7 @@ mod tests {
                     .get(&saved_id)
                     .unwrap()
                     .clone();
-                viewer.open_sticky_draft(Ok(NoteDraft::editing(&saved).unwrap()), window, cx);
+                viewer.open_draft(Ok(NoteDraft::editing(&saved).unwrap()), window, cx);
             });
         });
         cx.run_until_parked();
@@ -1188,7 +1188,7 @@ mod tests {
                     .clone();
                 ro.fields
                     .insert("readOnly".into(), serde_json::Value::Bool(true));
-                viewer.open_sticky_draft(Ok(NoteDraft::editing(&ro).unwrap()), window, cx);
+                viewer.open_draft(Ok(NoteDraft::editing(&ro).unwrap()), window, cx);
                 let controls = viewer.style_controls(cx).unwrap();
                 assert!(controls.read_only);
                 assert!(!controls.has_color);
@@ -1361,7 +1361,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let placed = NoteDraft::sticky(0, page, [120., 660.], "#f59e0b");
-                viewer.open_sticky_draft(placed, window, cx);
+                viewer.open_draft(placed, window, cx);
             });
             window.draw(cx).clear(cx);
             window.debug_a11y_tree_json().unwrap()
@@ -1979,7 +1979,7 @@ mod tests {
             view.update(cx, |viewer, cx| {
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let draft = NoteDraft::sticky(0, page, [80., 680.], "#f59e0b");
-                viewer.open_sticky_draft(draft, window, cx);
+                viewer.open_draft(draft, window, cx);
             });
         });
         let cursor = |cx: &mut gpui::VisualTestContext| {
@@ -2025,7 +2025,7 @@ mod tests {
                 viewer.tab.sidebar = None;
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let draft = NoteDraft::sticky(0, page, [80., 680.], "#f59e0b");
-                viewer.open_sticky_draft(draft, window, cx);
+                viewer.open_draft(draft, window, cx);
             });
             window.draw(cx).clear(cx);
         });
@@ -2166,7 +2166,7 @@ mod tests {
                 viewer.show_sidebar_panel(Panel::Annotations, window, cx);
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let first = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
-                viewer.open_sticky_draft(first, window, cx);
+                viewer.open_draft(first, window, cx);
             });
             window.draw(cx).clear(cx);
         });
@@ -2271,7 +2271,7 @@ mod tests {
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
                 let id = draft.as_ref().unwrap().id().to_owned();
-                viewer.open_sticky_draft(draft, window, cx);
+                viewer.open_draft(draft, window, cx);
                 id
             })
         });
@@ -2308,7 +2308,7 @@ mod tests {
                 viewer.tab.sidebar = None;
                 let page = viewer.document.as_ref().unwrap().pages[0];
                 let draft = NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
-                viewer.open_sticky_draft(draft, window, cx);
+                viewer.open_draft(draft, window, cx);
             });
             window.draw(cx).clear(cx);
         });

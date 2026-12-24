@@ -43,7 +43,6 @@ struct Draft {
     _changes: gpui::Subscription,
     blur: Option<gpui::Subscription>,
     note: NoteDraft,
-    label: Option<Label>,
     window: note::Position,
     /// Top ledger entry key for this writing session, so repeated Saves and
     /// closing the note coalesce into one Undo step.
@@ -414,7 +413,6 @@ impl Draft {
             field,
             note,
             blur: None,
-            label: None,
             window: note::Position::default(),
             session_undo_key: None,
             in_history: false,
@@ -934,22 +932,12 @@ impl Viewer {
             point,
             self.tool_style(tool.action(), cx).0,
         );
-        self.open_draft(placed, None, window, cx)
+        self.open_draft(placed, window, cx)
     }
 
-    pub(super) fn open_sticky_draft(
-        &mut self,
-        placed: Result<NoteDraft, super::Error>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.open_draft(placed, None, window, cx)
-    }
-
-    fn open_draft(
+    pub(super) fn open_draft(
         &mut self,
         placed: Result<NoteDraft, Error>,
-        label: Option<Label>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -970,13 +958,12 @@ impl Viewer {
         let number = note.page();
         let note_id = note.id().to_owned();
         let mut draft = Draft::new(note, cx);
-        if label.is_none()
+        if draft.note.sticky_note()
             && let Some(&(anchor, size)) = self.editor.note_placements.get(&note_id)
         {
             draft.window.anchor = Some(anchor);
             draft.window.size = size;
         }
-        draft.label = label;
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
         self.sync_note_lock(cx);
@@ -1097,7 +1084,6 @@ impl Viewer {
                 && let Some(draft) = &mut self.editor.draft
             {
                 draft.note.set_page_index(new_page);
-                draft.label = None;
             }
             self.sync_note(cx);
             return;
@@ -1115,7 +1101,7 @@ impl Viewer {
                 draft.in_history = true;
                 draft.note.follow_entity(entity);
                 if place_changed {
-                    draft.label = None;
+                    draft.note.set_grows(false);
                 }
                 if text_changed {
                     draft.field.update(cx, |field, cx| {
@@ -1145,7 +1131,6 @@ impl Viewer {
                     Some(new_page) => {
                         if let Some(draft) = &mut self.editor.draft {
                             draft.note.set_page_index(new_page);
-                            draft.label = None;
                         }
                     }
                     None => self.close_draft_silently(cx),
@@ -1334,8 +1319,12 @@ impl Viewer {
             return;
         };
         let mut committed_style = note.style_snapshot();
-        if let Some(rect) = draft.new_label_rect(window, doc.label_scale(&note).unwrap_or(1.), cx) {
-            if edits.get(note.id()).is_some() {
+        // A box in the history keeps its width and place. The writer adds the lines it needs.
+        let written = edits.get(note.id()).is_some();
+        if (note.grows() || !written)
+            && let Some(rect) = draft.label_rect(doc, window, cx)
+        {
+            if written {
                 note.restyle_label("rect", json!(rect));
                 committed_style.insert("rect".into(), json!(rect));
             } else {

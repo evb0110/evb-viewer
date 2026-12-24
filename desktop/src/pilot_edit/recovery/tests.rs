@@ -52,6 +52,7 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
         .unwrap();
     let host = edits.live().next().unwrap().clone();
     let draft = NoteDraft {
+        grows: false,
         base: Arc::new(host.clone()),
         style: Default::default(),
         generation: 1,
@@ -650,6 +651,34 @@ fn label_grips_recover_a_move_separately_from_the_saved_or_pending_box() {
         assert!(draft.style_changed(base));
         if pending {
             assert_eq!(recovered.entities[0].fields["rect"], base.fields["rect"]);
+        }
+    }
+}
+
+#[test]
+fn an_open_label_recovers_whether_it_still_grows_with_its_text() {
+    for grows in [false, true] {
+        for written in [false, true] {
+            let mut edits = PilotEdit::new("unused.pdf".into(), None);
+            let mut note = NoteDraft::new(0, square_page(), [10., 10., 40., 30.], 14.).unwrap();
+            if written {
+                let mut entity = note.annotation().clone();
+                entity.fields["text"] = json!("Written");
+                entity.persisted_revision = -1;
+                let id = entity.identity.id.clone();
+                edits.push(entity).unwrap();
+                note = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
+            }
+            note.text = "Still typing".into();
+            note.set_grows(grows);
+            let notes = NoteDrafts::from([("tab".into(), note)]);
+            let record = encode(&edits, &notes, "book", 2).unwrap();
+            let recovered = decode(&record, &directory(), &manifest(), "tab", |_| {
+                Some(square_page())
+            })
+            .unwrap();
+            assert_eq!(recovered.entities.len(), usize::from(written));
+            assert_eq!(recovered.notes["tab"].grows(), grows, "written: {written}");
         }
     }
 }
