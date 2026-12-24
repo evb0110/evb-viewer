@@ -34,29 +34,40 @@ fn combine_limits(host: &impl Host) -> (u64, u64) {
     }
 }
 
-fn decoded_image_weight(name: &str, data: &[u8], max_pixels: u64) -> u64 {
+fn decoded_image_weight(
+    name: &str,
+    data: &[u8],
+    max_pixels: u64,
+    budget_bytes: u64,
+) -> Option<u64> {
     #[cfg(target_family = "wasm")]
     {
-        let _ = (name, max_pixels);
-        data.len() as u64
+        let _ = (name, max_pixels, budget_bytes);
+        Some(data.len() as u64)
     }
     #[cfg(not(target_family = "wasm"))]
     {
         if name_has_extension(name, &["tif", "tiff"]) {
-            return tiff_io::probe_tiff_decoded_bytes(data, tiff_io::DEFAULT_MAX_TIFF_FRAMES);
+            let (weight, profile_bytes) =
+                tiff_io::probe_tiff_decoded_bytes(data, tiff_io::DEFAULT_MAX_TIFF_FRAMES);
+            // A small TIFF may reference the same ICC data in many frames.
+            // Stream such a book rather than retain copies beyond the batch budget.
+            return (profile_bytes == 0 || weight <= budget_bytes).then_some(weight);
         }
         let ext = Path::new(name)
             .extension()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        image::estimate_image_bytes_decode_bytes(
-            ext,
-            data,
-            image::PdfImageCompression::Auto,
-            max_pixels,
+        Some(
+            image::estimate_image_bytes_decode_bytes(
+                ext,
+                data,
+                image::PdfImageCompression::Auto,
+                max_pixels,
+            )
+            // The packed bytes stay in memory next to the unpacked ones.
+            .saturating_add(data.len() as u64),
         )
-        // The packed bytes stay in memory next to the unpacked ones.
-        .saturating_add(data.len() as u64)
     }
 }
 
@@ -97,7 +108,10 @@ pub fn write_images(
                     )));
                 }
                 let data = host.input(index)?;
-                let weight = decoded_image_weight(name, &data, max_pixels);
+                let Some(weight) = decoded_image_weight(name, &data, max_pixels, budget_bytes)
+                else {
+                    return Ok(BatchStep::Ready((index, name.as_str())));
+                };
                 Ok(BatchStep::Work {
                     input: (index, name.as_str(), data),
                     weight,

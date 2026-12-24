@@ -137,3 +137,6 @@ fn jpeg_rejects_resolution_pointers_to_header_directory_or_truncated_values() {
 
 #[path = "metadata/orientation.rs"]
 mod orientation;
+
+#[path = "metadata/tiff_profile.rs"]
+mod tiff_profile;

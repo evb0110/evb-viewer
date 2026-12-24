@@ -1250,7 +1250,7 @@ fn color_space_channels(color_space: &str) -> usize {
     }
 }
 
-fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> bool {
+pub(crate) fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> bool {
     if profile.len() < 128 || profile.get(36..40) != Some(b"acsp") {
         return false;
     }

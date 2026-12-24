@@ -6,7 +6,7 @@ use std::{
 
 use tiff::{
     decoder::{ifd::Value as TiffIfdValue, ChunkType, Decoder, DecodingResult, Limits},
-    tags::Tag,
+    tags::{Tag, Type},
     ColorType as TiffColorType,
 };
 
@@ -18,7 +18,7 @@ use evb_image_codecs::{
 use crate::{
     bilevel_image_page,
     flate::{deflate_up_filtered_rgb_grayscale, deflate_up_filtered_slices},
-    image::assert_pixel_limit,
+    image::{assert_pixel_limit, icc_profile_matches_channels},
     netpbm::{is_rgb_data_grayscale, PbmP4Image},
     pdf::{ImagePage, ImagePayload},
     Result, DEFAULT_DPI,
@@ -26,6 +26,7 @@ use crate::{
 
 /// T4Options, which says whether Group 3 rows may be two-dimensional.
 const T4_OPTIONS_TAG: u16 = 292;
+const MAX_TIFF_ICC_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Default frame ceiling for multipage TIFFs, matching the path-backed PDF page ceiling.
 pub const DEFAULT_MAX_TIFF_FRAMES: usize = 200_000;
@@ -327,14 +328,15 @@ fn flate_worst_case_overhead(raw_bytes: u64) -> u64 {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn probe_tiff_decoded_bytes(bytes: &[u8], max_tiff_frames: usize) -> u64 {
+pub(crate) fn probe_tiff_decoded_bytes(bytes: &[u8], max_tiff_frames: usize) -> (u64, u64) {
     if verify_tiff_ifd_chain(&mut Cursor::new(bytes), "in-memory TIFF", max_tiff_frames).is_err() {
-        return bytes.len() as u64;
+        return (bytes.len() as u64, 0);
     }
     let Ok(mut decoder) = Decoder::new(BufReader::new(Cursor::new(bytes))) else {
-        return bytes.len() as u64;
+        return (bytes.len() as u64, 0);
     };
     let mut max_frame = bytes.len() as u64;
+    let mut profile_total = 0u64;
     let mut frames = 0usize;
     while frames < max_tiff_frames {
         let Ok((width, height)) = decoder.dimensions() else {
@@ -346,12 +348,13 @@ pub(crate) fn probe_tiff_decoded_bytes(bytes: &[u8], max_tiff_frames: usize) -> 
         };
         let decoded = estimate_tiff_frame_decode_bytes(width, height, color_type, orientation);
         max_frame = max_frame.max(decoded);
+        profile_total = profile_total.saturating_add(tiff_profile_len(&mut decoder));
         frames += 1;
         if !decoder.more_images() || decoder.next_image().is_err() {
             break;
         }
     }
-    max_frame
+    (max_frame.saturating_add(profile_total), profile_total)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -626,13 +629,15 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
             break;
         }
         let is_planar = is_tiff_planar(&mut decoder);
+        let profile_len = tiff_profile_len(&mut decoder);
         let frame_peak = estimate_tiff_pdf_frame_peak_bytes_for_layout(
             width,
             height,
             color_type,
             orientation,
             is_planar,
-        );
+        )
+        .saturating_add(profile_len);
         if frame_count == 0 {
             peak = frame_peak;
             first_retained_upper = estimate_tiff_pdf_encoded_stream_upper_bound(
@@ -640,7 +645,8 @@ pub(crate) fn probe_tiff_pdf_peak_bytes_from_bytes(
                 height,
                 color_type,
                 orientation,
-            );
+            )
+            .saturating_add(profile_len);
         } else {
             // While counting subsequent frames in ExactlyOne mode, frame 0's
             // compressed ImagePage remains retained alongside the next frame.
@@ -689,6 +695,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
         let associated_alpha =
             matches!(color_type, TiffColorType::GrayA(8) | TiffColorType::RGBA(8))
                 && read_tiff_associated_alpha(&mut decoder)?;
+        let profile_len = tiff_profile_len(&mut decoder);
         #[cfg(not(target_family = "wasm"))]
         let (mut standalone_reservation, page_base_bytes) = {
             let estimated = estimate_tiff_pdf_frame_peak_bytes_for_layout(
@@ -697,7 +704,8 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
                 color_type,
                 orientation,
                 is_planar,
-            );
+            )
+            .saturating_add(profile_len);
             match budget.as_mut() {
                 Some(TiffBudget::Standalone(pipeline_budget, seq)) => (
                     Some(pipeline_budget.reserve_standalone_bytes(*seq, estimated)?),
@@ -711,12 +719,15 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
                 None => (None, None),
             }
         };
+        let profile = read_tiff_icc_profile(&mut decoder, profile_len, color_type);
         let page = if color_type == TiffColorType::Gray(1) {
             let image = orient_tiff_bilevel(
                 read_tiff_bilevel_frame(&mut decoder, width, height)?,
                 orientation,
             )?;
-            bilevel_image_page(image, dpi_x, dpi_y)?
+            let mut page = bilevel_image_page(image, dpi_x, dpi_y)?;
+            page.icc_profile = profile;
+            page
         } else {
             // tiff 0.11.3 computes tiled bottom-row padding from the global chunk
             // index instead of the per-plane index (image-rs/image-tiff#403), which
@@ -751,6 +762,7 @@ pub(crate) fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
                 layout.plane_stride.map(NonZeroUsize::get),
                 layout.row_stride.map(NonZeroUsize::get),
                 layout.complete_len,
+                profile,
             )?
         };
         #[cfg(not(target_family = "wasm"))]
@@ -1294,6 +1306,7 @@ fn build_tiff_pdf_page(
         None,
         None,
         complete_len,
+        None,
     )
 }
 
@@ -1310,6 +1323,7 @@ fn build_tiff_pdf_page_from_layout(
     plane_stride: Option<usize>,
     row_stride: Option<usize>,
     complete_len: usize,
+    icc_profile: Option<Vec<u8>>,
 ) -> Result<ImagePage> {
     let pixels = match decoded {
         DecodingResult::U8(pixels) => pixels,
@@ -1368,30 +1382,32 @@ fn build_tiff_pdf_page_from_layout(
 
     let (oriented_width, oriented_height, pixels) =
         orient_tiff_pixels(opaque_pixels, width, height, output_channels, orientation)?;
-    let (colors, color_space, compressed) =
-        if compress_neutral_rgb_as_gray && is_rgb_data_grayscale(&pixels, pixel_count) {
-            (
-                1usize,
-                "DeviceGray",
-                deflate_up_filtered_rgb_grayscale(
-                    &pixels,
-                    oriented_width as usize,
-                    oriented_height as usize,
-                )?,
-            )
+    let (colors, color_space, compressed) = if compress_neutral_rgb_as_gray
+        && icc_profile.is_none()
+        && is_rgb_data_grayscale(&pixels, pixel_count)
+    {
+        (
+            1usize,
+            "DeviceGray",
+            deflate_up_filtered_rgb_grayscale(
+                &pixels,
+                oriented_width as usize,
+                oriented_height as usize,
+            )?,
+        )
+    } else {
+        let color_space = if output_channels == 1 {
+            "DeviceGray"
         } else {
-            let color_space = if output_channels == 1 {
-                "DeviceGray"
-            } else {
-                "DeviceRGB"
-            };
-            let bytes_per_row = oriented_width as usize * output_channels;
-            (
-                output_channels,
-                color_space,
-                deflate_up_filtered_slices(&pixels, bytes_per_row, oriented_height as usize)?,
-            )
+            "DeviceRGB"
         };
+        let bytes_per_row = oriented_width as usize * output_channels;
+        (
+            output_channels,
+            color_space,
+            deflate_up_filtered_slices(&pixels, bytes_per_row, oriented_height as usize)?,
+        )
+    };
     let decode_params = format!(
         "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {oriented_width} >>"
     );
@@ -1402,11 +1418,77 @@ fn build_tiff_pdf_page_from_layout(
         dpi_x,
         dpi_y,
         color_space,
-        icc_profile: None,
+        icc_profile,
         payload: ImagePayload::RawFlate {
             data: compressed,
             decode_params,
         },
+    })
+}
+
+// The IFD entry exposes its length without allocating or reading the profile.
+fn tiff_profile_len<R: Read + Seek>(decoder: &mut Decoder<R>) -> u64 {
+    decoder
+        .image_ifd()
+        .find_entry(Tag::IccProfile)
+        .filter(|entry| matches!(entry.field_type(), Type::BYTE | Type::UNDEFINED))
+        .map_or(0, |entry| {
+            let size = entry.count();
+            if (128..=MAX_TIFF_ICC_PROFILE_BYTES).contains(&size) {
+                size
+            } else {
+                0
+            }
+        })
+}
+
+fn read_tiff_icc_profile<R: Read + Seek>(
+    decoder: &mut Decoder<R>,
+    profile_len: u64,
+    color_type: TiffColorType,
+) -> Option<Vec<u8>> {
+    if profile_len == 0 {
+        return None;
+    }
+    let channels = match color_type {
+        TiffColorType::Gray(_) | TiffColorType::GrayA(_) => 1,
+        TiffColorType::RGB(_) | TiffColorType::RGBA(_) => 3,
+        _ => return None,
+    };
+    let mut profile = vec![0; profile_len as usize];
+    let read = decoder
+        .image_ifd()
+        .find_tag_bytes(Tag::IccProfile, &mut profile, 0)
+        .ok()??;
+    (read == profile.len()
+        && icc_profile_matches_channels(&profile, channels)
+        && has_bounded_icc_tag_table(&profile))
+    .then_some(profile)
+}
+
+// A channel-matched ICC header is insufficient: a truncated or out-of-bounds tag
+// table must not replace the TIFF's ordinary color space. Tags may share data
+// (including optimized profiles), so validate only the table and each range.
+fn has_bounded_icc_tag_table(profile: &[u8]) -> bool {
+    let word = |at: usize| -> Option<usize> {
+        Some(u32::from_be_bytes(profile.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
+    };
+    let Some(declared) = word(0) else {
+        return false;
+    };
+    let Some(table_end) = word(128).and_then(|count| count.checked_mul(12)?.checked_add(132))
+    else {
+        return false;
+    };
+    if table_end == 132 || table_end > declared || declared > profile.len() {
+        return false;
+    }
+    profile[132..table_end].chunks_exact(12).all(|entry| {
+        let offset = u32::from_be_bytes(entry[4..8].try_into().unwrap()) as usize;
+        let size = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize;
+        offset >= table_end
+            && size >= 8
+            && offset.checked_add(size).is_some_and(|end| end <= declared)
     })
 }
 
