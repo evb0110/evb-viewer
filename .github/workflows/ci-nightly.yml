@@ -529,9 +529,9 @@ jobs:
             native/pdf-search/fuzz/target
           key: ${{ steps.fuzz-target-cache.outputs.cache-primary-key }}
 
-  # One producer for the browser WASM that the macOS and Android builds share.
-  # A main push that reuses its pull request's proof builds no WASM, and a cold
-  # build in each consumer took them past their own time limits.
+  # Builds the browser WASM for the macOS build. A main push that reuses its pull
+  # request's proof builds no WASM, and a cold build inside the macOS job took it
+  # past its own time limit.
   nightly_browser_wasm:
     name: Build Browser WASM (Nightly)
     if: ${{ inputs.warm_caches_only != true }}
