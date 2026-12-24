@@ -718,6 +718,229 @@ impl Viewer {
 mod tests {
     use super::*;
     use crate::viewport::tab::tests::editable_tab;
+    use crate::viewport::tab::tests::linked;
+    use crate::workspace::close::{Confirmations, Decision, Scope};
+
+    fn test_png() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(16, 8, image::Rgba([42, 90, 121, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    }
+
+    #[gpui::test]
+    fn pending_picture_keeps_its_requested_page_after_leaving_and_blocks_linked_page_ops(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (views, cx) = linked(cx, "pending-picture-linked-page-op");
+        let (a, b, shared, dir) = cx.read(|cx| {
+            let views = views.read(cx);
+            (
+                views.a.clone(),
+                views.b.clone(),
+                views.shared.clone(),
+                views.dir.clone(),
+            )
+        });
+        let file = dir.join("picture.png");
+        std::fs::write(&file, test_png()).unwrap();
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.set_view_for_test(2, crate::viewport::Zoom::FitWidth);
+                viewer.pick_image(cx);
+                // The actual native picker is still awaiting its answer.
+                viewer.leave_toolbar_transients(window, cx);
+                viewer.set_view_for_test(4, crate::viewport::Zoom::FitWidth);
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.update(|window, cx| {
+            b.update(cx, |viewer, cx| {
+                viewer.run_page_op(crate::pilot_edit::PageOp::Delete { pages: vec![0] }, viewer.shown_generation(), cx);
+            });
+            assert!(!shared.read(cx).paging, "a linked deletion cannot be admitted while the picture target is outstanding");
+            assert_eq!(b.read(cx).editor.feedback_state().1, "Finish or cancel the picture being placed first.");
+            assert!(a.read(cx).snapshot(cx).is_none(), "transfer cannot discard the pending picture");
+            assert_eq!(a.update(cx, |viewer, cx| viewer.may_close(Scope::Tab, true, &Confirmations::default(), window, cx)), Decision::Blocked);
+            let refused = shared.update(cx, |doc,cx| doc.begin_save(crate::workspace::document::FailedSave::Save, "unused", Arc::from([crate::viewport::tab::tests::PAGE;4]), cx));
+            assert!(matches!(refused, Some(Err(error)) if error.code=="busy" && error.message=="Finish or cancel the picture being placed first."));
+        });
+        cx.simulate_path_prompt_response(move |_| Some(vec![file]));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = shared.read(cx).edits.as_ref().unwrap();
+            let picture = edits
+                .live()
+                .next()
+                .expect("leaving keeps the decoded picture");
+            assert_eq!(picture.page_index, 1, "the request named original page 2");
+            assert!(picture.image_data_base64().is_some());
+            assert!(
+                a.read(cx).editor.image.is_none(),
+                "leaving applied it once ready"
+            );
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn linked_picture_drafts_block_page_ops_and_file_undo_but_cancel_and_apply_release_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (views, cx) = linked(cx, "picture-draft-linked-page-op");
+        let (a, b, shared, dir) = cx.read(|cx| {
+            let views = views.read(cx);
+            (
+                views.a.clone(),
+                views.b.clone(),
+                views.shared.clone(),
+                views.dir.clone(),
+            )
+        });
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.ocr_adopted(crate::pilot_edit::Adopted {
+                    before: 1,
+                    after: 2,
+                });
+                viewer.commit_edits(edits, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| viewer.place_image(test_png(), cx));
+            b.update(cx, |viewer, cx| {
+                viewer.history(false, cx);
+                assert_eq!(
+                    viewer.editor.feedback_state().1,
+                    "Finish or cancel the picture being placed first."
+                );
+                viewer.place_image(test_png(), cx);
+            });
+            a.update(cx, |viewer, cx| assert!(viewer.finish_image(false, cx)));
+            // B's independent picture still reserves its target; A cannot move it.
+            a.update(cx, |viewer, cx| {
+                viewer.run_page_op(
+                    crate::pilot_edit::PageOp::Delete { pages: vec![0] },
+                    viewer.shown_generation(),
+                    cx,
+                );
+            });
+            assert!(!shared.read(cx).paging);
+            assert_eq!(
+                a.read(cx).editor.feedback_state().1,
+                "Finish or cancel the picture being placed first."
+            );
+            let generation = shared.read(cx).generation;
+            let revision = shared.read(cx).edits.as_ref().unwrap().bytes();
+            b.update(cx, |viewer, cx| assert!(viewer.finish_image(true, cx)));
+            assert_eq!(shared.read(cx).generation, generation);
+            assert_eq!(shared.read(cx).edits.as_ref().unwrap().bytes(), revision);
+            assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 1);
+        });
+        cx.run_until_parked();
+        // Now the ordinary page-op admission is free again. This fixture has no native store,
+        // so only admission, not a successful native rewrite, is tested here.
+        cx.update(|_, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.run_page_op(
+                    crate::pilot_edit::PageOp::Delete { pages: vec![0] },
+                    viewer.shown_generation(),
+                    cx,
+                );
+            });
+            assert!(shared.read(cx).paging);
+        });
+        cx.run_until_parked();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn refused_shared_picture_apply_keeps_the_bytes_and_blocks_a_linked_close(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (views, cx) = linked(cx, "picture-refused-apply");
+        let (a, shared, dir) = cx.read(|cx| {
+            let views = views.read(cx);
+            (views.a.clone(), views.shared.clone(), views.dir.clone())
+        });
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| viewer.place_image(test_png(), cx));
+            let before = a.read(cx).editor.image.clone().unwrap();
+            // Exercise the actual shared admission against an intentionally stale view projection.
+            shared.update(cx, |doc, _| doc.paging = true);
+            assert_eq!(
+                a.update(cx, |viewer, cx| viewer.may_close(
+                    Scope::Tab,
+                    true,
+                    &Confirmations::default(),
+                    window,
+                    cx
+                )),
+                Decision::Blocked
+            );
+            assert_eq!(a.read(cx).editor.image.as_ref(), Some(&before));
+            assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
+            shared.update(cx, |doc, _| doc.paging = false);
+            assert!(a.update(cx, |viewer, cx| viewer.finish_image(true, cx)));
+            assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 1);
+        });
+        cx.run_until_parked();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn cancelling_pending_native_picture_ignores_late_selection_and_allows_next_insertion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (views, cx) = linked(cx, "cancel-pending-picture");
+        let (a, b, shared, dir) = cx.read(|cx| {
+            let views = views.read(cx);
+            (
+                views.a.clone(),
+                views.b.clone(),
+                views.shared.clone(),
+                views.dir.clone(),
+            )
+        });
+        let path = dir.join("old.png");
+        std::fs::write(&path, test_png()).unwrap();
+        cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.pick_image(cx)));
+        cx.run_until_parked();
+        assert!(cx.did_prompt_for_paths());
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                assert!(viewer.annotation_key("escape", false, window, cx))
+            });
+        });
+        cx.simulate_path_prompt_response(move |_| Some(vec![path]));
+        cx.run_until_parked();
+        let invalid = dir.join("invalid.png");
+        std::fs::write(&invalid, b"not an image").unwrap();
+        cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.pick_image(cx)));
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(move |_| Some(vec![invalid]));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                a.read(cx).editor.image.is_none(),
+                "a cancelled request cannot resurrect"
+            );
+            assert!(!a.read(cx).editor.busy());
+            b.update(cx, |viewer, cx| {
+                viewer.place_image(test_png(), cx);
+                assert!(viewer.finish_image(true, cx));
+            });
+            assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 1);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// A saved picture that is moved stays on its page until the view can paint it, and never vanishes
     /// when its pixels cannot be read.
