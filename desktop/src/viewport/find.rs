@@ -1440,6 +1440,15 @@ impl Viewer {
         } else {
             None
         };
+        let failure = if let Event::Failed { message, .. } = &event {
+            let key = match message.code.as_str() {
+                "stale" | "stale-revision" | "revision" => "errors.search.reopen",
+                _ => "errors.search.unavailable",
+            };
+            Some(cx.global::<Settings>().active.strings.text(key).to_owned())
+        } else {
+            None
+        };
         let Some(found) = self
             .found_mut()
             .filter(|found| found.document == document && !found.cancelled)
@@ -1458,7 +1467,8 @@ impl Viewer {
                 message,
             } if generation == found.generation => {
                 found.searching = false;
-                found.error = Some(message);
+                crate::app_log::error(&format!("search failed: {message}"));
+                found.error = failure;
             }
             Event::Results {
                 generation,
@@ -2159,7 +2169,7 @@ fn engine_search_failure_has_localized_reopen_advice(cx: &mut gpui::TestAppConte
             document,
             Event::Failed {
                 generation,
-                message: "SEARCH_SENTINEL".into(),
+                message: crate::engine::Error::new("stale", "SEARCH_SENTINEL"),
             },
             cx,
         );

@@ -1384,18 +1384,17 @@ impl Viewer {
                 )
             }
             Err(None) => (State::Choosing, json!({"event": "optimize-cancelled"})),
-            Err(Some(error)) => (
-                State::Notice(
-                    "optimizePdf.notice.failedTitle",
-                    format!(
-                        "{}\n{}",
-                        strings.text("optimizePdf.notice.failed"),
-                        error.message
+            Err(Some(error)) => {
+                crate::app_log::error(&format!("optimization failed: {error}"));
+                (
+                    State::Notice(
+                        "optimizePdf.notice.failedTitle",
+                        strings.text("optimizePdf.notice.failed").to_owned(),
+                        None,
                     ),
-                    None,
-                ),
-                json!({"event": "optimize-failed", "code": error.code}),
-            ),
+                    json!({"event": "optimize-failed", "code": error.code}),
+                )
+            }
         };
         let retain = matches!(state, State::Ready(..) | State::Notice(..));
         dialog.state = state;

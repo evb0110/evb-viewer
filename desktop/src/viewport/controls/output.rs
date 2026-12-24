@@ -764,15 +764,13 @@ impl Viewer {
             Ok(info) => Some(Ok(info)),
             Err(error) if error.code == "cancelled" => None,
             Err(error) => {
-                let msg = if error.message.trim().is_empty() {
-                    cx.global::<Settings>()
-                        .active
-                        .strings
-                        .text("errors.djvu.open")
-                        .to_owned()
-                } else {
-                    error.message
-                };
+                crate::app_log::error(&format!("DjVu information failed: {error}"));
+                let msg = cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .text("errors.djvu.open")
+                    .to_owned();
                 Some(Err(msg))
             }
         };

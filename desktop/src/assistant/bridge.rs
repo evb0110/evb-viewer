@@ -669,7 +669,7 @@ fn run_search(
                 Ok(crate::search::Event::Failed {
                     generation: got,
                     message,
-                }) if got == generation => return Err(message),
+                }) if got == generation => return Err(message.message),
                 Ok(_) => {}
                 Err(error) if error.is_closed() => {
                     return Err("Search ended without a reply.".into());

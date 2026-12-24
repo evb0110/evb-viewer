@@ -2162,16 +2162,20 @@ impl Viewer {
             );
         }
 
-        if let Some(reason) = self.controls.copy_notice.clone() {
+        if let Some((reason, detail)) = self.controls.copy_notice.clone() {
             let dismiss_viewer = weak.clone();
             let expire_viewer = weak.clone();
             items.push(
-                ToastItem::new(
-                    format!("viewer-copy-{tab_id}"),
-                    ToastTone::Warning,
-                    text(cx, "assistant.copyFailed"),
-                )
-                .description(reason)
+                {
+                    let mut item = ToastItem::error(
+                        format!("viewer-copy-{tab_id}"),
+                        text(cx, "assistant.copyFailed"),
+                        Some(reason.render(&cx.global::<Settings>().active.strings)),
+                        detail,
+                    );
+                    item.tone = ToastTone::Warning;
+                    item
+                }
                 .lifetime(ToastLifetime::Failure)
                 .on_dismiss(move |_, cx| {
                     let _ = dismiss_viewer.update(cx, |viewer, cx| {

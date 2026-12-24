@@ -1829,17 +1829,37 @@ impl Viewer {
                 }
                 let page = viewer.page;
                 match result {
-                    Ok(saved)=>{
+                    Ok(saved) => {
                         use crate::pilot_edit::Saved;
-                        viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,"kept":matches!(&saved,Saved::KeptOriginal(_)),"repair":repair}));
+                        viewer.record(json!({
+                            "event": "saved",
+                            "saveAs": save_as,
+                            "page": page,
+                            "kept": matches!(&saved, Saved::KeptOriginal(_)),
+                            "repair": repair,
+                        }));
                         match saved {
-                            Saved::Done if viewer.retained_output()=>viewer.editor.reset_tools(),
-                            Saved::Done=>viewer.editor.feedback_key(""),
-                            Saved::KeptOriginal(kept)=>viewer.editor.feedback_notice(NoticeText::FileName("errors.save.savedOtherKept",kept.file_name().unwrap_or_default().to_string_lossy().into_owned()),None,true),
-                            Saved::Unacknowledged=>viewer.editor.feedback_key("errors.save.savedUnacknowledged"),
-                            Saved::Unadopted=>viewer.editor.feedback_key("errors.save.savedUnadopted"),
+                            Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
+                            Saved::Done => viewer.editor.feedback_key(""),
+                            Saved::KeptOriginal(kept) => viewer.editor.feedback_notice(
+                                NoticeText::FileName(
+                                    "errors.save.savedOtherKept",
+                                    kept.file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                ),
+                                None,
+                                true,
+                            ),
+                            Saved::Unacknowledged => viewer
+                                .editor
+                                .feedback_key("errors.save.savedUnacknowledged"),
+                            Saved::Unadopted => {
+                                viewer.editor.feedback_key("errors.save.savedUnadopted")
+                            }
                         }
-                        viewer.settle_close(true,cx);
+                        viewer.settle_close(true, cx);
                     }
                     Err(error)
                         if error.code == "conflict"

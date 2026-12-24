@@ -189,7 +189,7 @@ pub enum Event {
     },
     Failed {
         generation: u64,
-        message: String,
+        message: Error,
     },
 }
 
@@ -547,7 +547,7 @@ impl Index {
                         {
                             let _ = work.events.unbounded_send(Event::Failed {
                                 generation: request.generation,
-                                message: error.message,
+                                message: error,
                             });
                         }
                         continue;
@@ -571,7 +571,7 @@ impl Index {
                 },
                 Err(error) => Event::Failed {
                     generation,
-                    message: error.message,
+                    message: error,
                 },
             };
             let _ = work.events.unbounded_send(event);

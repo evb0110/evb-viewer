@@ -70,6 +70,8 @@ pub enum UserReason {
     BookmarkDepth(usize),
     RecoveryNoteTooLong,
     PublicationUncertain,
+    CapturePixels(usize),
+    CaptureMiB(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]

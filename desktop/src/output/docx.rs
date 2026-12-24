@@ -1,7 +1,7 @@
 //! A05. Read every catalog window from a single checked PDF. Apply the reviewed
 //! text by page digest and stream Word XML into the guarded export destination.
 use super::{
-    Source,
+    OutputNotice, Source,
     publication::{Destination, Failure},
     snapshot,
 };
@@ -61,30 +61,36 @@ impl Request {
         stop: &Stop,
         strings: &Strings,
         progress: &dyn Fn(u32, u32),
-    ) -> Result<Outcome, String> {
+    ) -> Result<Outcome, OutputNotice> {
         if !supported(path) {
-            return Err(strings
-                .text("errors.browser.imageExtensionMismatch")
-                .replace("{extensions}", ".docx"));
+            return Err(OutputNotice::plain(
+                strings
+                    .text("errors.browser.imageExtensionMismatch")
+                    .replace("{extensions}", ".docx"),
+            ));
         }
         if self.source.components.is_some() {
-            return Err(strings.text("errors.ocr.exportDocx").to_owned());
+            return Err(OutputNotice::plain(
+                strings.text("errors.ocr.exportDocx").to_owned(),
+            ));
         }
         let destination =
             Destination::select(path, &self.source.protected(), self.source.store.root())
-                .map_err(|error| Failure::from(error).notice(strings))?;
+                .map_err(|error| Failure::from(error).report(strings))?;
         let snapshot = match self.source.snapshot(stop) {
             Ok(snapshot) => snapshot,
             Err(_) if stop.stopped() => return Ok(Outcome::Cancelled),
             Err(error) if error.code == "revision" => {
-                return Err(strings.text("errors.save.documentChanged").to_owned());
+                return Err(OutputNotice::diagnostic(
+                    strings.text("errors.export.documentChanged").to_owned(),
+                    error,
+                )
+                .with_receipt(strings.text("errors.save.documentChanged").to_owned()));
             }
             Err(error) => {
-                return Err(format!(
-                    "{} · {}",
-                    strings.text("errors.ocr.exportDocx"),
-                    error.message
-                ));
+                let title = strings.text("errors.ocr.exportDocx");
+                let receipt = format!("{title} · {}", error.message);
+                return Err(OutputNotice::diagnostic(title.to_owned(), error).with_receipt(receipt));
             }
         };
         match self.export(&snapshot.inputs[0], destination, stop, progress) {
@@ -94,7 +100,7 @@ impl Request {
             {
                 Ok(Outcome::Cancelled)
             }
-            Err(failure) => Err(failure.notice(strings)),
+            Err(failure) => Err(failure.report(strings)),
         }
     }
 

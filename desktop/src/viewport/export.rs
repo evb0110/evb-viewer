@@ -259,9 +259,10 @@ impl Viewer {
                     Ok(Outcome::Saved { .. }) => Ok(()),
                     Ok(Outcome::NoText) => Err(strings.text("errors.ocr.noText").to_owned()),
                     Ok(Outcome::Cancelled) => Err("DOCX export was cancelled.".into()),
-                    Err(message) => Err(message.clone()),
+                    Err(message) => Err(message.receipt_text()),
                 });
                 let mut description = None;
+                let mut detail = None;
                 let (event, outcome) = match result {
                     Ok(Outcome::Saved { unavailable }) if unavailable.is_empty() => {
                         description = Some(fill(
@@ -318,10 +319,18 @@ impl Viewer {
                         )),
                     ),
                     Err(message) => {
-                        crate::app_log::error(&format!("DOCX export failed: {message}"));
+                        crate::app_log::error(&format!(
+                            "DOCX export failed: {}",
+                            message.diagnostic_text()
+                        ));
+                        detail = message.detail;
                         (
                             "failed",
-                            Some((message, true, Some(Action::Reader(Command::ExportDocx)))),
+                            Some((
+                                message.line,
+                                true,
+                                Some(Action::Reader(Command::ExportDocx)),
+                            )),
                         )
                     }
                 };
@@ -330,7 +339,7 @@ impl Viewer {
                 viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
                     seq: next_export_outcome_seq(),
                     description,
-                    detail: None,
+                    detail,
                     line,
                     warn,
                     retry,
@@ -1080,9 +1089,10 @@ impl Viewer {
                 let strings = &cx.global::<Settings>().active.strings;
                 viewer.export.last_result = Some(match &result {
                     output::Outcome::Saved { .. } => Ok(()),
-                    output::Outcome::Warning(message) => Err(message.clone()),
+                    output::Outcome::Warning(message) => Err(message.receipt_text()),
                     output::Outcome::Cancelled => Err("The export was cancelled.".into()),
                 });
+                let mut detail = None;
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
                         paths,
@@ -1129,13 +1139,17 @@ impl Viewer {
                         ("saved", Some((summary, warn, None)), first)
                     }
                     output::Outcome::Warning(message) => {
-                        crate::app_log::error(&format!("export failed: {message}"));
+                        crate::app_log::error(&format!(
+                            "export failed: {}",
+                            message.diagnostic_text()
+                        ));
+                        detail = message.detail;
                         let retry = match format {
                             output::Format::Pdf => Action::ConvertDjvu,
                             output::Format::MultipageTiff => Action::ExportTiff,
                             _ => Action::ExportImages,
                         };
-                        ("failed", Some((message, true, Some(retry))), None)
+                        ("failed", Some((message.line, true, Some(retry))), None)
                     }
                     output::Outcome::Cancelled => ("cancelled", None, None),
                 };
@@ -1143,7 +1157,7 @@ impl Viewer {
                     seq: next_export_outcome_seq(),
                     description: (reveal.is_some() && format != output::Format::Pdf)
                         .then(|| strings.count("export.pageCount", count as usize)),
-                    detail: None,
+                    detail,
                     line,
                     warn,
                     retry,
@@ -1321,9 +1335,7 @@ impl Viewer {
         let message = match error.code.as_str() {
             "no-service" => strings.text("print.noService").to_owned(),
             "denied" => strings.text("print.denied").to_owned(),
-            _ => strings
-                .text("print.failedWithReason")
-                .replace("{reason}", &error.message),
+            _ => strings.text("print.failed").to_owned(),
         };
         self.export.outcome = Some(ExportOutcome {
             seq: next_export_outcome_seq(),

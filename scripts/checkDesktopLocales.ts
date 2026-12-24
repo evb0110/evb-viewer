@@ -34,7 +34,7 @@ const WIDGET_CALLS = new Set([
     'title_meta',
     'close_label',
 ]);
-const NOTICE_VARIANTS = new Set(['Key', 'Limit', 'Count', 'FileName']);
+const NOTICE_VARIANTS = new Set(['Key', 'Limit', 'Count', 'CountTotal', 'FileName']);
 const WORDS_ALLOWED =
     /^(?:EVB Viewer(?: Next)?|EVB|PDFs?|DJVU|DjVu|OCR|MCP|GPUI|JPEG|JPG|PNG|WebP|TIFF?|GIF|BMP|DOCX|SVG|RGB|RGBA|sRGB|CMYK|CPU|GPU|RAM|DPI|MiB|GiB|KB|MB|GB|B|mm|cm|in|pt|px|ms|s|Ctrl|Shift|Alt|Cmd|Enter|Escape|Tab|Space|Backspace|Delete|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/u;
 
@@ -203,12 +203,109 @@ function literalAllowed(value: string): boolean {
     const clean = literal.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
     return !/[\p{L}]/u.test(literal) || WORDS_ALLOWED.test(clean) || (FILE_EXTENSION.test(literal) && !literal.includes(' '));
 }
-export function checkDesktopLocaleSource(
-    file: string,
-    source: string,
-    keys: ReadonlySet<string>,
-    legacy: ReadonlySet<string> = new Set(),
-): string[] {
+
+function expression(tokens: readonly Token[]): string {
+    return tokens.map((t) => (t.string ? '""' : t.value)).join('');
+}
+function rawError(tokens: readonly Token[]): boolean {
+    const expr = expression(tokens);
+    return /\b(?:error|err|reason)\.(?:message|to_string)\b|\bError::new\(/u.test(expr) || /^(?:Some\()?raw_message\b/u.test(expr);
+}
+function expressionEnd(items: readonly Token[], start: number): number {
+    let i = start;
+    while (i < items.length) {
+        const t = items[i]!;
+        if (!t.string && [';', '}', ','].includes(t.value)) break;
+        if (!t.string && CLOSERS.has(t.value)) i = endGroup(items, i);
+        i++;
+    }
+    return i;
+}
+type Binding = { raw: boolean; literal: Token[] };
+function localBinding(items: readonly Token[], start: number): [string, Binding] | undefined {
+    if (['if', 'while', '&'].includes(items[start - 1]?.value ?? '')) return undefined;
+    let i = start + 1;
+    if (items[i]?.value === 'mut') i++;
+    const name = items[i]?.value;
+    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) return undefined;
+    i++;
+    if (items[i]?.value === ':') {
+        i++;
+        while (i < items.length && !['=', ';', ',', '}'].includes(items[i]!.value)) i++;
+    }
+    if (items[i]?.value !== '=') return undefined;
+    const value = items.slice(i + 1, expressionEnd(items, i + 1));
+    return [name, { raw: rawError(value), literal: visibleTexts(value) }];
+}
+function bareLocal(arg: readonly Token[]): string | undefined {
+    return /^(?:Some\()?&?([A-Za-z_][A-Za-z0-9_]*)(?:\.(?:clone|as_str|as_ref|to_owned|to_string|into)\(\))*\)?$/u.exec(
+        expression(arg),
+    )?.[1];
+}
+function terminalText(block: readonly Token[]): Token | undefined {
+    let last = 0;
+    for (let i = 0; i < block.length; i++) {
+        const t = block[i]!;
+        if (!t.string && CLOSERS.has(t.value)) {
+            i = endGroup(block, i);
+            continue;
+        }
+        if (!t.string && t.value === ';') last = i + 1;
+    }
+    return firstText(block.slice(last));
+}
+function visibleTexts(arg: readonly Token[]): Token[] {
+    const direct = firstText(arg);
+    if (direct) return [direct];
+    if (arg[0]?.value !== 'if' && arg[0]?.value !== 'match') return [];
+    const result: Token[] = [];
+    for (let i = 1; i < arg.length; i++) {
+        const t = arg[i]!;
+        if (t.string || !CLOSERS.has(t.value)) continue;
+        const end = endGroup(arg, i);
+        if (t.value === '{') {
+            const block = arg.slice(i + 1, end);
+            if (arg[0]?.value === 'if') {
+                const value = terminalText(block);
+                if (value) result.push(value);
+            } else {
+                for (let j = 0; j < block.length; j++) {
+                    const arm = block[j]!;
+                    if (!arm.string && arm.value === '=>') {
+                        const start = j + 1;
+                        const value =
+                            block[start]?.value === '{'
+                                ? terminalText(block.slice(start + 1, endGroup(block, start)))
+                                : firstText(block.slice(start));
+                        if (value) result.push(value);
+                    }
+                    if (!arm.string && CLOSERS.has(arm.value)) j = endGroup(block, j);
+                }
+            }
+        }
+        i = end;
+    }
+    return result;
+}
+function siblingKeys(items: readonly Token[], keys: ReadonlySet<string>, checkKey: (token: Token) => void): void {
+    for (let i = 0; i < items.length; i++) {
+        const start = items[i]!;
+        if (start.string || !['{', '['].includes(start.value)) continue;
+        const end = endGroup(items, i);
+        const siblings: Token[] = [];
+        for (let j = i + 1; j < end; j++) {
+            const t = items[j]!;
+            if (!t.string && CLOSERS.has(t.value)) {
+                j = endGroup(items, j);
+                continue;
+            }
+            if (t.string && (start.value === '[' || items[j - 1]?.value === '=>')) siblings.push(t);
+        }
+        if (siblings.some((t) => keys.has(t.value))) for (const t of siblings) if (DOTTED.test(t.value)) checkKey(t);
+    }
+}
+
+export function checkDesktopLocaleSource(file: string, source: string, keys: ReadonlySet<string>): string[] {
     if (TEST_FILE.test(file)) return [];
     const items = production(tokens(source));
     const errors = new Set<string>();
@@ -219,10 +316,17 @@ export function checkDesktopLocaleSource(
     const checkKey = (at: Token) => {
         if (at.value !== '' && !keys.has(at.value)) diagnose(at, `unknown desktop locale key ${JSON.stringify(at.value)}`);
     };
-    const allowLegacy = legacy.has(file);
     const diagnostic = DIAGNOSTIC.test(file);
+    if (!TECHNICAL_KEYS.test(file) && !diagnostic) siblingKeys(items, keys, checkKey);
+    const localScopes: Map<string, Binding>[] = [new Map()];
     for (let i = 0; i < items.length; i++) {
         const t = items[i]!;
+        if (!t.string && t.value === '{') localScopes.push(new Map());
+        if (!t.string && t.value === '}' && localScopes.length > 1) localScopes.pop();
+        if (!t.string && t.value === 'let') {
+            const binding = localBinding(items, i);
+            if (binding) localScopes.at(-1)!.set(...binding);
+        }
         // Static key tables: includes values passed dynamically to catalogue calls.
         if (
             t.string &&
@@ -254,9 +358,8 @@ export function checkDesktopLocaleSource(
                 checkKey(key);
         }
         if (diagnostic) continue;
-        if (!allowLegacy && method && t.value === 'feedback') diagnose(t, 'raw feedback is not allowed; use the typed notice owner');
+        if (method && t.value === 'feedback') diagnose(t, 'raw feedback is not allowed; use the typed notice owner');
         if (
-            !allowLegacy &&
             method &&
             t.value === 'replace' &&
             callArgs[0]?.[0]?.value === '{reason}' &&
@@ -272,23 +375,30 @@ export function checkDesktopLocaleSource(
         else if (owner === 'ToastItem' && t.value === 'error') visible = callArgs.slice(1, 3);
         else if (owner === 'Dialog' && t.value === 'new') visible = callArgs.slice(1, 2);
         for (const arg of visible) {
-            const literal = firstText(arg);
-            if (literal && !literalAllowed(literal.value)) diagnose(literal, `literal visible ${t.value} text; use the catalogue`);
-            const expr = arg.map((token) => (token.string ? '""' : token.value)).join('');
-            if (!allowLegacy && (/\b(?:error|err|reason)\.(?:message|to_string)\b/u.test(expr) || /^(?:Some\()?raw_message\b/u.test(expr)))
+            const local = bareLocal(arg);
+            const binding = local
+                ? localScopes
+                      .slice()
+                      .reverse()
+                      .find((scope) => scope.has(local))
+                      ?.get(local)
+                : undefined;
+            for (const literal of [...visibleTexts(arg), ...(binding?.literal ?? [])])
+                if (!literalAllowed(literal.value)) diagnose(literal, `literal visible ${t.value} text; use the catalogue`);
+            if (rawError(arg) || binding?.raw)
                 diagnose(t, 'technical error text in visible title or description; use localized notice + Details');
         }
     }
     return [...errors];
 }
-export function checkDesktopLocaleTree(root: string, keys: ReadonlySet<string>, legacy: ReadonlySet<string>): string[] {
+export function checkDesktopLocaleTree(root: string, keys: ReadonlySet<string>): string[] {
     const errors: string[] = [];
     const walk = (dir: string) => {
         for (const entry of readdirSync(path.join(root, dir), { withFileTypes: true })) {
             const file = `${dir}/${entry.name}`;
             if (entry.isDirectory()) walk(file);
             else if (entry.isFile() && file.endsWith('.rs'))
-                errors.push(...checkDesktopLocaleSource(file, readFileSync(path.join(root, file), 'utf8'), keys, legacy));
+                errors.push(...checkDesktopLocaleSource(file, readFileSync(path.join(root, file), 'utf8'), keys));
         }
     };
     walk('desktop/src');

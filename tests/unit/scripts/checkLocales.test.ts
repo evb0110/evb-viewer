@@ -61,7 +61,6 @@ describe('desktop visible text checks', () => {
             ),
         ).toHaveLength(1);
         expect(checkDesktopLocaleSource(file, 'fn f(){ text(value,"id"); div().child(format!("v{version}")); }', keys)).toEqual([]);
-        expect(checkDesktopLocaleSource(file, 'fn f(){ div().child("Open"); }', keys, new Set([file]))).toHaveLength(1);
     });
 });
 

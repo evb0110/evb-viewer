@@ -39,14 +39,17 @@ pub(crate) enum NoticeText {
     Key(&'static str),
     Limit(&'static str, usize),
     Count(&'static str, usize),
+    CountTotal(&'static str, usize, usize),
     FileName(&'static str, String),
 }
 impl NoticeText {
     pub(crate) fn key(&self) -> &'static str {
         match self {
-            Self::Key(key) | Self::Limit(key, _) | Self::Count(key, _) | Self::FileName(key, _) => {
-                key
-            }
+            Self::Key(key)
+            | Self::Limit(key, _)
+            | Self::Count(key, _)
+            | Self::CountTotal(key, _, _)
+            | Self::FileName(key, _) => key,
         }
     }
     pub(crate) fn render(&self, strings: &Strings) -> String {
@@ -56,6 +59,9 @@ impl NoticeText {
                 .text(key)
                 .replace("{limit}", &strings.format_uint(*n as u64)),
             Self::Count(key, n) => strings.count(key, *n),
+            Self::CountTotal(key, n, total) => strings
+                .count(key, *n)
+                .replace("{total}", &strings.format_uint(*total as u64)),
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
@@ -96,6 +102,8 @@ impl NoticeText {
             }
             UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
             UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
+            UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
+            UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
         }
     }
 }
@@ -505,6 +513,8 @@ mod tests {
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
             UserReason::PublicationUncertain,
+            UserReason::CapturePixels(4096),
+            UserReason::CaptureMiB(16),
         ];
         let notices = reasons
             .iter()
@@ -538,6 +548,15 @@ mod tests {
                 ),
                 NoticeText::Count("errors.file.renderMemoryTiles", 7),
                 NoticeText::Count("errors.file.renderUndrawnTiles", 7),
+                NoticeText::Count("errors.copy.partial", 3),
+                NoticeText::Count("errors.copy.unreadable", 3),
+                NoticeText::Key("errors.copy.notLoaded"),
+                NoticeText::Key("errors.copy.truncated"),
+                NoticeText::CountTotal("errors.copy.partialTotal", 3, 7),
+                NoticeText::Key("errors.copy.failed"),
+                NoticeText::Key("errors.capture.failed"),
+                NoticeText::Key("errors.search.reopen"),
+                NoticeText::Key("errors.export.documentChanged"),
             ])
             .collect::<Vec<_>>();
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
@@ -552,7 +571,8 @@ mod tests {
                 assert!(
                     !rendered.contains("{fileName}")
                         && !rendered.contains("{limit}")
-                        && !rendered.contains("{count}"),
+                        && !rendered.contains("{count}")
+                        && !rendered.contains("{total}"),
                     "{code}: {}",
                     notice.key()
                 );

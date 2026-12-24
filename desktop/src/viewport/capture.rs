@@ -6,7 +6,11 @@ use crate::{
     layout::page_transform,
     output::capture::{Captured, Page, Plan},
     pilot_edit::PilotEdit,
-    shell::{catalog::Strings, settings::Settings, theme::Theme},
+    shell::{
+        catalog::{NoticeText, Strings},
+        settings::Settings,
+        theme::Theme,
+    },
     ui::{Button, ButtonSize, ButtonVariants, Sizable, tokens},
 };
 use gpui::{
@@ -33,7 +37,7 @@ pub(super) enum Capture {
     },
     Copying,
     Result {
-        failure: Option<String>,
+        failure: Option<NoticeText>,
         area: Rect,
         _timer: Task<()>,
     },
@@ -72,9 +76,7 @@ impl Capture {
             Self::Result {
                 failure: Some(reason),
                 ..
-            } => strings
-                .text("toolbar.captureFailureReason")
-                .replace("{message}", reason),
+            } => reason.render(strings),
         })
     }
 
@@ -490,7 +492,10 @@ impl Viewer {
         self.record(serde_json::json!({"event":"capture-finished","copied":result.is_ok()}));
         let delay = if result.is_ok() { 850 } else { 4500 };
         self.capture = Capture::Result {
-            failure: result.err().map(|error| error.to_string()),
+            failure: result.err().map(|error| {
+                crate::app_log::error(&format!("capture failed: {error}"));
+                NoticeText::from_error(&error, "errors.capture.failed")
+            }),
             area,
             _timer: cx.spawn(async move |viewer, cx| {
                 cx.background_executor()

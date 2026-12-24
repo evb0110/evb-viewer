@@ -9,19 +9,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import desktopSchema from '@i18n-app/messages/en';
 import { checkDesktopLocaleTree } from './checkDesktopLocales';
 
-// Remove these as the second slice migrates output, search and capture notices.
-// Literal widget text and catalogue key checks still apply to every file.
-const pendingRawNoticeFiles = new Set([
-    'desktop/src/output.rs',
-    'desktop/src/output/docx.rs',
-    'desktop/src/viewport/controls/output.rs',
-    'desktop/src/viewport/controls/optimize.rs',
-    'desktop/src/viewport/export.rs',
-    'desktop/src/viewport/capture.rs',
-    'desktop/src/viewport/controls.rs',
-    'desktop/src/viewport/find.rs',
-]);
-
 interface ILocaleDefinitionLike {
     code: string;
     file: string;
@@ -342,7 +329,7 @@ async function main() {
         }
 
         errors.push(...checkLocaleParity('desktop', desktopSchema, desktopLocaleMessages));
-        errors.push(...checkDesktopLocaleTree(projectRoot, new Set(collectLeafPaths(desktopSchema)), pendingRawNoticeFiles));
+        errors.push(...checkDesktopLocaleTree(projectRoot, new Set(collectLeafPaths(desktopSchema))));
     }
 
     if (target === 'landing' || target === 'all') {
