@@ -1614,7 +1614,11 @@ impl Viewer {
                         .h(px(0.0))
                         .overflow_hidden()
                 }))
-                .child(list.vertical_scrollbar(&page.scroll))
+                .child(ui::nested_vertical_wheel(
+                    "combine-list-wheel",
+                    &page.scroll,
+                    list.vertical_scrollbar(&page.scroll),
+                ))
                 .children(progress_el)
                 .child(options_el)
                 .child(footer);
