@@ -23,7 +23,7 @@ use crate::{
     image::{assert_pixel_limit, icc_profile_matches_channels},
     netpbm::{is_rgb_data_grayscale, PbmP4Image},
     pdf::{
-        spill_smallest_tiff_bilevel, ImagePage, ImagePayload, StreamData, StreamedTiffPage,
+        spill_tiff_bilevel_payload, ImagePage, ImagePayload, StreamData, StreamedTiffPage,
         TiffAlpha, TiffColorSpace, TiffStreamCodec,
     },
     Result, DEFAULT_DPI,
@@ -35,6 +35,95 @@ const MAX_TIFF_ICC_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Default frame ceiling for multipage TIFFs, matching the path-backed PDF page ceiling.
 pub const DEFAULT_MAX_TIFF_FRAMES: usize = 200_000;
+
+/// One bounded source window. Logical seeks (including length queries) do not
+/// discard nearby bytes. TIFF walks IFDs and strip tables with many small seeks.
+const TIFF_READ_BLOCK: usize = 64 * 1024;
+
+pub(crate) struct TiffReader<R> {
+    inner: R,
+    len: u64,
+    position: u64,
+    block_start: u64,
+    valid: usize,
+    block: Vec<u8>,
+}
+
+impl<R: Read + Seek> TiffReader<R> {
+    pub(crate) fn new(mut inner: R) -> std::io::Result<Self> {
+        let len = inner.seek(SeekFrom::End(0))?;
+        Ok(Self {
+            inner,
+            len,
+            position: 0,
+            block_start: 0,
+            valid: 0,
+            block: vec![0; TIFF_READ_BLOCK],
+        })
+    }
+    fn cached_remaining(&self) -> usize {
+        usize::try_from(self.position.saturating_sub(self.block_start))
+            .ok()
+            .filter(|_| self.position >= self.block_start)
+            .map_or(0, |offset| self.valid.saturating_sub(offset))
+    }
+}
+impl<R: Read + Seek> Read for TiffReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() || self.position >= self.len {
+            return Ok(0);
+        }
+        // Large strip reads already own their bounded destination. Avoid an
+        // intermediate cache copy unless the requested prefix is resident.
+        if out.len() >= TIFF_READ_BLOCK && self.cached_remaining() == 0 {
+            self.inner.seek(SeekFrom::Start(self.position))?;
+            let n = out
+                .len()
+                .min(usize::try_from(self.len - self.position).unwrap_or(usize::MAX));
+            let read = self.inner.read(&mut out[..n])?;
+            self.position += read as u64;
+            return Ok(read);
+        }
+        let source = self.fill_buf()?;
+        let n = out.len().min(source.len());
+        out[..n].copy_from_slice(&source[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+impl<R: Read + Seek> BufRead for TiffReader<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.position >= self.len {
+            return Ok(&[]);
+        }
+        if self.cached_remaining() == 0 {
+            let start = self.position / (TIFF_READ_BLOCK as u64) * (TIFF_READ_BLOCK as u64);
+            let n = usize::try_from((self.len - start).min(TIFF_READ_BLOCK as u64))
+                .expect("bounded TIFF window");
+            self.valid = 0;
+            self.inner.seek(SeekFrom::Start(start))?;
+            self.inner.read_exact(&mut self.block[..n])?;
+            self.block_start = start;
+            self.valid = n;
+        }
+        let at = (self.position - self.block_start) as usize;
+        Ok(&self.block[at..self.valid])
+    }
+    fn consume(&mut self, amount: usize) {
+        self.position += amount.min(self.cached_remaining()) as u64;
+    }
+}
+impl<R: Read + Seek> Seek for TiffReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.position = match pos {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
+            SeekFrom::End(delta) => self.len.checked_add_signed(delta),
+        }
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.position)
+    }
+}
 
 /// Walks the TIFF/BigTIFF IFD offset chain before decoding to reject cyclic IFDs
 /// immediately and enforce `max_tiff_frames` without decoding a single frame.
@@ -2096,11 +2185,14 @@ pub(crate) use export::{combine_tiff_pages, combine_tiff_pages_with_limits};
 
 #[cfg(test)]
 mod tests;
+/// 64KiB encoded data plus ample room for the fixed-chunk spool descriptors.
+pub(crate) const TINY_TIFF_RAM_SPOOL_BUDGET: u64 = 65 * 1024;
 pub(crate) struct TiffFrameDescriptor {
     pub index: usize,
     pub estimated_peak_bytes: u64,
     pub streamed: bool,
     pub raw_spill_bytes: u64,
+    pub tiny_ram_spill: bool,
 }
 struct TiffStreamPlan {
     width: u32,
@@ -2126,11 +2218,16 @@ struct TiffStreamPlan {
     counts: Vec<u64>,
     estimated_peak_bytes: u64,
     compare_bilevel: bool,
+    compact_gray8: bool,
+    prefer_flate: bool,
 }
+
+const MAX_COMPACT_GRAY8_BYTES: u64 = 64 * 1024;
 
 fn tiff_stream_plan<R: BufRead + Seek>(
     decoder: &mut Decoder<R>,
     limit: u64,
+    mut cancel: impl FnMut() -> Result<()>,
 ) -> Result<Option<TiffStreamPlan>> {
     let (width, height) = decoder.dimensions()?;
     let color_type = match decoder.colortype()? {
@@ -2258,13 +2355,9 @@ fn tiff_stream_plan<R: BufRead + Seek>(
     let chunks = chunks_per_plane
         .checked_mul(if planar { u32::from(channels) } else { 1 })
         .ok_or("TIFF plane chunk count overflow")?;
-    let big_endian = {
-        let reader = decoder.inner();
-        reader.seek(SeekFrom::Start(0))?;
-        let mut order = [0u8; 2];
-        reader.read_exact(&mut order)?;
-        order == *b"MM"
-    };
+    // The decoder already validated the header. Do not return to byte zero
+    // for every IFD: that evicts the bounded window around the current frame.
+    let big_endian = decoder.byte_order() == tiff::tags::ByteOrder::BigEndian;
     let metadata = u64::from(chunks)
         .saturating_mul(64)
         .saturating_add(tiff_profile_len(decoder))
@@ -2356,13 +2449,21 @@ fn tiff_stream_plan<R: BufRead + Seek>(
         && offsets.len() == 1
         && ((matches!(compression, 8 | 32946) && predictor == 1 && (bits < 16 || big_endian))
             || (compression == 4 && fill_order == 1 && photometric == 0));
-    let trial_peak = estimate_bilevel_encode_peak_bytes(ow, oh).saturating_mul(2);
-    let compare_bilevel = matches!(color_type, TiffColorType::Gray(1) | TiffColorType::Gray(8))
+    // Trial depth reduction for a large Gray8 page costs a second full decode
+    // even if every sample is exactly representable. Keep source depth; only
+    // compact a small, explicitly admitted raw page that can be decoded once.
+    let raw_gray8_bytes = u64::from(width).saturating_mul(u64::from(height));
+    let compact_gray8 = color_type == TiffColorType::Gray(8)
+        && orientation == 1
         && !direct_compatible
-        && packed <= 2 * 1024 * 1024
-        && metadata.saturating_add(peak).saturating_add(trial_peak) <= limit;
-    if compare_bilevel {
-        peak = peak.saturating_add(trial_peak);
+        && tiff_profile_len(decoder) == 0
+        && raw_gray8_bytes <= MAX_COMPACT_GRAY8_BYTES
+        && metadata
+            .saturating_add(peak)
+            .saturating_add(raw_gray8_bytes)
+            <= limit;
+    if compact_gray8 {
+        peak = peak.saturating_add(raw_gray8_bytes);
     }
     let estimated_peak_bytes = metadata.saturating_add(peak);
     if estimated_peak_bytes > limit {
@@ -2373,7 +2474,7 @@ fn tiff_stream_plan<R: BufRead + Seek>(
         .unwrap_or(0)
         & 1
         != 0;
-    Ok(Some(TiffStreamPlan {
+    let mut plan = TiffStreamPlan {
         width,
         height,
         bits,
@@ -2396,8 +2497,70 @@ fn tiff_stream_plan<R: BufRead + Seek>(
         offsets,
         counts,
         estimated_peak_bytes,
-        compare_bilevel,
-    }))
+        compare_bilevel: false,
+        compact_gray8,
+        prefer_flate: false,
+    };
+    // A few independently decodable full G4 strips can reveal a strong
+    // packed-Flate advantage. Never use the sample to infer page pixels.
+    let sample_peak = estimated_peak_bytes.saturating_add(FLATE_ENCODER_FIXED_OVERHEAD_BYTES);
+    if color_type == TiffColorType::Gray(1)
+        && compression == 4
+        && orientation == 1
+        && !planar
+        && strips
+        && !direct_compatible
+        && u16::try_from(width).is_ok()
+        && packed > 64 * 1024
+        && packed <= 2 * 1024 * 1024
+        && height / rows_per_strip >= 4
+        && row_bytes.saturating_mul(u64::from(rows_per_strip)) <= 64 * 1024
+        && sample_peak <= limit
+    {
+        plan.prefer_flate = sampled_tiff_g4_prefers_flate(decoder, &plan, &mut cancel)?;
+        plan.estimated_peak_bytes = sample_peak;
+    }
+    // Weak samples retain the existing full compact comparator if admitted.
+    // Sample and trial allocations are sequential, not simultaneous.
+    let trial_peak = estimated_peak_bytes
+        .saturating_add(estimate_bilevel_encode_peak_bytes(ow, oh).saturating_mul(2));
+    plan.compare_bilevel = (color_type == TiffColorType::Gray(1) || compact_gray8)
+        && !plan.prefer_flate
+        && !direct_compatible
+        && packed <= 2 * 1024 * 1024
+        && trial_peak <= limit;
+    if plan.compare_bilevel {
+        plan.estimated_peak_bytes = plan.estimated_peak_bytes.max(trial_peak);
+    }
+    Ok(Some(plan))
+}
+
+/// Restrict the optimization to exactly bounded unrotated Gray8 strip streams.
+/// The full-depth filtered input is an upper bound for 2/4-bit Flate output;
+/// a 1-bit trial retains at most the fallback Flate bytes. Direct Deflate may
+/// be larger than recompression, so include its known stored length.
+fn tiny_ram_spill(plan: &TiffStreamPlan, orientation: u16) -> bool {
+    if orientation != 1
+        || plan.alpha
+        || plan.planar
+        || !plan.strips
+        || plan.color_type != TiffColorType::Gray(8)
+        || plan.compression == 7
+    {
+        return false;
+    }
+    let direct =
+        plan.offsets.len() == 1 && matches!(plan.compression, 8 | 32946) && plan.predictor == 1;
+    // Other bilevel streaming G4 can have a larger encoded bound.
+    if !direct && !plan.compare_bilevel {
+        return false;
+    }
+    let input = (u64::from(plan.width) + 1).saturating_mul(u64::from(plan.height));
+    let mut bound = input.saturating_add(flate_worst_case_overhead(input));
+    if direct {
+        bound = bound.max(plan.counts[0]);
+    }
+    bound <= 64 * 1024
 }
 
 pub(crate) fn legacy_tiff_frame_peak_bytes<R: BufRead + Seek>(
@@ -2431,17 +2594,23 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
     mut cancel: impl FnMut() -> Result<()>,
 ) -> Result<Vec<TiffFrameDescriptor>> {
     cancel()?;
-    verify_tiff_ifd_chain_progress(
-        &mut reader,
-        source_label,
-        max_frames,
-        true,
-        &mut on_frame,
-        &mut cancel,
-    )?;
-    cancel()?;
     on_frame(0);
-    let mut decoder = Decoder::new(BufReader::with_capacity(256 * 1024, reader))?;
+    cancel()?;
+    let mut decoder = match Decoder::new(TiffReader::new(&mut reader)?) {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            verify_tiff_ifd_chain_progress(
+                &mut reader,
+                source_label,
+                max_frames,
+                true,
+                &mut on_frame,
+                &mut cancel,
+            )?;
+            on_frame(0);
+            return Err(error.into());
+        }
+    };
     let mut frames = Vec::new();
     loop {
         cancel()?;
@@ -2458,25 +2627,33 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
         } else {
             None
         };
-        let (estimated_peak_bytes, streamed, raw_spill_bytes) = if photo == 3 {
+        let (estimated_peak_bytes, streamed, raw_spill_bytes, tiny_ram_spill) = if photo == 3 {
             let plan = palette_stream_plan(&mut decoder, limit)?;
-            (plan.estimated_peak_bytes, true, plan.raw_spill_bytes)
+            (plan.estimated_peak_bytes, true, plan.raw_spill_bytes, false)
         } else if let Some(plan) = jpeg {
-            (plan.estimated_peak_bytes, true, plan.raw_spill_bytes)
-        } else if let Some(plan) = tiff_stream_plan(&mut decoder, limit)? {
-            let raw = if read_tiff_orientation(&mut decoder) != 1 {
+            (plan.estimated_peak_bytes, true, plan.raw_spill_bytes, false)
+        } else if let Some(plan) = tiff_stream_plan(&mut decoder, limit, &mut cancel)? {
+            let orientation = read_tiff_orientation(&mut decoder);
+            let raw = if orientation != 1 {
                 (u64::from(plan.width) * u64::from(plan.bits) * u64::from(plan.channels))
                     .div_ceil(8)
                     .saturating_mul(u64::from(plan.height))
             } else {
                 0
             };
-            (plan.estimated_peak_bytes, true, raw)
+            let tiny = tiny_ram_spill(&plan, orientation);
+            let peak = plan.estimated_peak_bytes.saturating_add(if tiny {
+                TINY_TIFF_RAM_SPOOL_BUDGET
+            } else {
+                0
+            });
+            (peak, true, raw, tiny)
         } else {
             (
                 legacy_tiff_frame_peak_bytes(&mut decoder, max_pixels, source_label)?,
                 false,
                 0,
+                false,
             )
         };
         frames.push(TiffFrameDescriptor {
@@ -2484,12 +2661,32 @@ pub(crate) fn probe_tiff_frames<R: Read + Seek>(
             estimated_peak_bytes,
             streamed,
             raw_spill_bytes,
+            tiny_ram_spill,
         });
         if !decoder.more_images() {
             break;
         }
-        on_frame(frames.len());
-        decoder.next_image()?;
+        let next = frames.len();
+        on_frame(next);
+        cancel()?;
+        if next >= max_frames {
+            return Err(
+                format!("TIFF frame count is capped at {max_frames}: {source_label}").into(),
+            );
+        }
+        if let Err(error) = decoder.next_image() {
+            drop(decoder);
+            verify_tiff_ifd_chain_progress(
+                &mut reader,
+                source_label,
+                max_frames,
+                true,
+                &mut on_frame,
+                &mut cancel,
+            )?;
+            on_frame(next);
+            return Err(error.into());
+        }
     }
     Ok(frames)
 }
@@ -2919,6 +3116,70 @@ fn stream_tiff_tile_rows<R: BufRead + Seek>(
     Ok(())
 }
 
+fn stream_tiff_g4_strip<R: BufRead + Seek>(
+    decoder: &mut Decoder<R>,
+    plan: &TiffStreamPlan,
+    offset: u64,
+    count: u64,
+    rows: u32,
+    mut emit: impl FnMut(&mut [u8]) -> Result<()>,
+) -> Result<()> {
+    let r = decoder.inner();
+    r.seek(SeekFrom::Start(offset))?;
+    let bytes = r.take(count).bytes().map(|v| {
+        v.map(|b| {
+            if plan.fill_order == 2 {
+                b.reverse_bits()
+            } else {
+                b
+            }
+        })
+    });
+    decode_g4_rows_stream(bytes, plan.width, rows, |row| {
+        if plan.photometric == 0 {
+            row.iter_mut().for_each(|v| *v = !*v);
+        }
+        emit(row)
+    })?;
+    Ok(())
+}
+
+fn sampled_tiff_g4_prefers_flate<R: BufRead + Seek>(
+    decoder: &mut Decoder<R>,
+    plan: &TiffStreamPlan,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<bool> {
+    let full = (plan.height / plan.rows_per_strip) as usize;
+    for index in [full / 4, full / 2, full - full.div_ceil(4)] {
+        cancel()?;
+        let mut z =
+            flate2::write::ZlibEncoder::new(std::io::sink(), flate2::Compression::default());
+        let mut rows_done = 0u32;
+        stream_tiff_g4_strip(
+            decoder,
+            plan,
+            plan.offsets[index],
+            plan.counts[index],
+            plan.rows_per_strip,
+            |row| {
+                rows_done += 1;
+                if rows_done.is_multiple_of(256) {
+                    cancel()?;
+                }
+                z.write_all(row)?;
+                Ok(())
+            },
+        )?;
+        z.try_finish()?;
+        // Strong savings on each sample compensate for separate source
+        // reference-line resets versus the continuous output G4 alternative.
+        if z.total_out() > plan.counts[index] / 2 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The callback receives native-format grayscale bytes normalized to
 /// BlackIsZero. For one bit, zero is black; PDF G4 encoder is fed the inverted
 /// canonical black-is-one rows separately.
@@ -2992,25 +3253,7 @@ fn stream_tiff_rows<R: BufRead + Seek>(
                     _ => deflate_tiff_rows(input, &mut row, rows, normalized)?,
                 }
             }
-            4 => {
-                let r = decoder.inner();
-                r.seek(SeekFrom::Start(offset))?;
-                let bytes = r.take(count).bytes().map(|v| {
-                    v.map(|b| {
-                        if plan.fill_order == 2 {
-                            b.reverse_bits()
-                        } else {
-                            b
-                        }
-                    })
-                });
-                decode_g4_rows_stream(bytes, plan.width, rows, |row| {
-                    if plan.photometric == 0 {
-                        row.iter_mut().for_each(|v| *v = !*v);
-                    }
-                    emit_checked(row)
-                })?;
-            }
+            4 => stream_tiff_g4_strip(decoder, plan, offset, count, rows, emit_checked)?,
             2 | 3 => {
                 let mut stored = vec![0; usize::try_from(count)?];
                 let r = decoder.inner();
@@ -3130,54 +3373,59 @@ fn write_tiff_alpha_or_color<R: BufRead + Seek, W: Write + Seek>(
     Ok(StreamData { offset, len })
 }
 
-#[derive(Debug)]
-struct FullGrayDepth;
-impl std::fmt::Display for FullGrayDepth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Gray samples require their original depth")
-    }
-}
-impl std::error::Error for FullGrayDepth {}
-
-fn exact_gray_depth<R: BufRead + Seek>(
-    decoder: &mut Decoder<R>,
-    plan: &TiffStreamPlan,
-    cancel: impl FnMut() -> Result<()>,
-) -> Result<u8> {
+fn exact_gray_depth(samples: &[u8]) -> u8 {
     let mut bits = 1;
-    match stream_tiff_rows(decoder, plan, cancel, |row| {
-        for &sample in row.iter() {
-            let needed = if matches!(sample, 0 | 255) {
-                1
-            } else if sample % 85 == 0 {
-                2
-            } else if sample % 17 == 0 {
-                4
-            } else {
-                8
-            };
-            bits = bits.max(needed);
-            if bits == 8 {
-                return Err(Box::new(FullGrayDepth));
-            }
-        }
-        Ok(())
-    }) {
-        Ok(()) => Ok(bits),
-        Err(error) if error.downcast_ref::<FullGrayDepth>().is_some() => Ok(8),
-        Err(error) => Err(error),
+    for &sample in samples {
+        let needed = if matches!(sample, 0 | 255) {
+            1
+        } else if sample.is_multiple_of(85) {
+            2
+        } else if sample.is_multiple_of(17) {
+            4
+        } else {
+            return 8;
+        };
+        bits = bits.max(needed);
     }
+    bits
 }
 
 fn pack_exact_gray_row(row: &[u8], bits: u8, packed: &mut [u8]) {
-    debug_assert!(matches!(bits, 1 | 2 | 4));
-    packed.fill(0);
-    let step = 255 / ((1u8 << bits) - 1);
-    let per_byte = 8 / usize::from(bits);
-    for (index, &sample) in row.iter().enumerate() {
-        debug_assert_eq!(sample % step, 0);
-        let shift = (per_byte - index % per_byte - 1) * usize::from(bits);
-        packed[index / per_byte] |= (sample / step) << shift;
+    fn pack<const BITS: u8, const GROUP: usize>(row: &[u8], packed: &mut [u8]) {
+        debug_assert_eq!(packed.len(), row.len().div_ceil(GROUP));
+        for (dst, src) in packed.iter_mut().zip(row.chunks(GROUP)) {
+            let mut byte = 0u8;
+            for &sample in src {
+                byte = (byte << BITS) | (sample >> (8 - BITS));
+            }
+            *dst = byte << ((GROUP - src.len()) * usize::from(BITS));
+        }
+    }
+    match bits {
+        1 => pack::<1, 8>(row, packed),
+        2 => pack::<2, 4>(row, packed),
+        4 => pack::<4, 2>(row, packed),
+        _ => unreachable!("validated compact gray depth"),
+    }
+}
+
+fn stream_tiff_output_rows<R: BufRead + Seek>(
+    decoder: &mut Decoder<R>,
+    plan: &TiffStreamPlan,
+    compact: Option<&mut [u8]>,
+    mut cancel: impl FnMut() -> Result<()>,
+    mut emit: impl FnMut(&mut [u8]) -> Result<()>,
+) -> Result<()> {
+    if let Some(pixels) = compact {
+        for (index, row) in pixels.chunks_exact_mut(plan.width as usize).enumerate() {
+            if index.is_multiple_of(256) {
+                cancel()?;
+            }
+            emit(row)?;
+        }
+        Ok(())
+    } else {
+        stream_tiff_rows(decoder, plan, cancel, emit)
     }
 }
 
@@ -3395,7 +3643,7 @@ fn encode_physical_tiff_stream<W: Read + Write + Seek>(
             row_stride: stride,
             bitmap,
         };
-        let (codec, data) = spill_smallest_tiff_bilevel(&mask, sink, &mut cancel)?;
+        let (codec, data) = spill_tiff_bilevel_payload(&mask, sink, &mut cancel)?;
         return Ok((ow, oh, codec, data));
     }
     let end = Cell::new(raw_end);
@@ -3563,7 +3811,7 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
     {
         return decode_jpeg_tiff_frame(decoder, sink, default_dpi, limit, cancel);
     }
-    let plan = tiff_stream_plan(decoder, limit)?
+    let plan = tiff_stream_plan(decoder, limit, &mut cancel)?
         .ok_or("TIFF frame does not fit bounded stream conversion")?;
     let orientation = read_tiff_orientation(decoder);
     let (dpi_x, dpi_y) = read_tiff_raw_dpi_axes(decoder).unwrap_or_else(|| {
@@ -3732,20 +3980,23 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
     } else {
         false
     };
+    let mut compact = None;
     let mut output_bits = plan.bits;
-    if !direct_deflate
-        && !direct_g4
-        && plan.color_type == TiffColorType::Gray(8)
-        && icc_profile.is_none()
-    {
-        output_bits = exact_gray_depth(decoder, &plan, &mut cancel)?;
-        if output_bits == 1
-            && (u64::from(plan.width) * u64::from(plan.height) > crate::DEFAULT_MAX_BILEVEL_PIXELS
-                || u64::from(plan.width).div_ceil(8) * u64::from(plan.height) > 64 * 1024 * 1024)
-        {
-            // A reduced 1-bit image must still obey the reader's 1-bit ceiling.
-            output_bits = 8;
+    if !direct_deflate && !direct_g4 && plan.compact_gray8 && icc_profile.is_none() {
+        let len = usize::try_from(u64::from(plan.width) * u64::from(plan.height))?;
+        let mut pixels = Vec::with_capacity(len);
+        stream_tiff_rows(decoder, &plan, &mut cancel, |row| {
+            if row.len() > len - pixels.len() {
+                return Err("TIFF compact gray page exceeds admitted size".into());
+            }
+            pixels.extend_from_slice(row);
+            Ok(())
+        })?;
+        if pixels.len() != len {
+            return Err("TIFF compact gray page is incomplete".into());
         }
+        output_bits = exact_gray_depth(&pixels);
+        compact = Some(pixels);
     }
 
     let codec = if direct_deflate || direct_g4 {
@@ -3770,7 +4021,7 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
             .ok_or(" TIFF bitmap too large")?;
         let mut bitmap = Vec::with_capacity(len);
         let mut packed = vec![0u8; stride];
-        stream_tiff_rows(decoder, &plan, &mut cancel, |row| {
+        stream_tiff_output_rows(decoder, &plan, compact.as_deref_mut(), &mut cancel, |row| {
             let row = if output_bits != plan.bits {
                 pack_exact_gray_row(row, output_bits, &mut packed);
                 packed.as_mut_slice()
@@ -3791,13 +4042,13 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
             row_stride: stride,
             bitmap,
         };
-        let (codec, _) = spill_smallest_tiff_bilevel(&mask, sink, &mut cancel)?;
+        let (codec, _) = spill_tiff_bilevel_payload(&mask, sink, &mut cancel)?;
         codec
-    } else if output_bits == 1 && u16::try_from(plan.width).is_ok() {
+    } else if output_bits == 1 && !plan.prefer_flate && u16::try_from(plan.width).is_ok() {
         let output = std::io::BufWriter::with_capacity(64 * 1024, &mut *sink);
         let mut g4 = evb_image_codecs::bilevel::G4RowEncoder::new(output, plan.width, plan.height)?;
         let mut packed = vec![0u8; (plan.width as usize).div_ceil(8)];
-        stream_tiff_rows(decoder, &plan, &mut cancel, |row| {
+        stream_tiff_output_rows(decoder, &plan, compact.as_deref_mut(), &mut cancel, |row| {
             let row = if output_bits != plan.bits {
                 pack_exact_gray_row(row, output_bits, &mut packed);
                 packed.as_mut_slice()
@@ -3823,7 +4074,7 @@ pub(crate) fn decode_streamed_tiff_frame<R: BufRead + Seek, W: Read + Write + Se
         let mut filtered = vec![0u8; stride];
         let mut z = flate2::write::ZlibEncoder::new(&mut *sink, flate2::Compression::default());
         let mut packed = vec![0u8; stride];
-        stream_tiff_rows(decoder, &plan, &mut cancel, |row| {
+        stream_tiff_output_rows(decoder, &plan, compact.as_deref_mut(), &mut cancel, |row| {
             let row = if output_bits != plan.bits {
                 pack_exact_gray_row(row, output_bits, &mut packed);
                 packed.as_mut_slice()
@@ -4015,11 +4266,8 @@ fn palette_stream_plan<R: BufRead + Seek>(
     if offsets.len() != chunks as usize || counts.len() != offsets.len() {
         return Err("TIFF palette strip count mismatch".into());
     }
-    let reader = decoder.inner();
-    let file_len = reader.seek(SeekFrom::End(0))?;
-    reader.seek(SeekFrom::Start(0))?;
-    let mut order = [0; 2];
-    reader.read_exact(&mut order)?;
+    let big_endian = decoder.byte_order() == tiff::tags::ByteOrder::BigEndian;
+    let file_len = decoder.inner().seek(SeekFrom::End(0))?;
     if offsets
         .iter()
         .zip(&counts)
@@ -4034,7 +4282,7 @@ fn palette_stream_plan<R: BufRead + Seek>(
         rows,
         compression,
         predictor,
-        big_endian: order == *b"MM",
+        big_endian,
         strips,
         chunk_width,
         across,

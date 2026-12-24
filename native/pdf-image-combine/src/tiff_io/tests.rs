@@ -1870,6 +1870,105 @@ fn streamed_tiff_rejects_damaged_second_strip_and_observes_cancel() {
     .is_err());
 }
 #[test]
+fn streamed_tiff_multistrip_g4_uses_bounded_distributed_codec_choice() {
+    let (w, h, rows) = (1025u32, 520u32, 64u32);
+    let stride = (w as usize).div_ceil(8);
+    for pattern in 0..3 {
+        let mut canonical = vec![0u8; stride * h as usize];
+        // Top and bottom strips blank. The second control has a blank late
+        // interior sample, so earlier strong samples alone cannot bypass trial.
+        if pattern != 0 {
+            let end = if pattern == 1 { h - rows } else { 6 * rows };
+            for y in rows as usize..end as usize {
+                for x in 0..w as usize {
+                    if (x / 2 + y / 32) % 2 != 0 {
+                        canonical[y * stride + x / 8] |= 0x80 >> (x % 8);
+                    }
+                }
+            }
+        }
+        let stored: Vec<_> = canonical
+            .chunks(stride * rows as usize)
+            .map(|strip| {
+                evb_image_codecs::bilevel::encode_ccitt_g4_unverified(
+                    strip,
+                    w,
+                    (strip.len() / stride) as u32,
+                )
+                .unwrap()
+            })
+            .collect();
+        let tiff = streamed_gray_fixture(w, h, rows, 1, 4, 0, &stored);
+        let budget = 32 * 1024 * 1024;
+        let mut decoder = Decoder::new(Cursor::new(&tiff)).unwrap();
+        let plan = tiff_stream_plan(&mut decoder, budget, || Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.compare_bilevel, pattern != 1);
+        let mut spool = Cursor::new(Vec::new());
+        let page = decode_streamed_tiff_frame(
+            &mut decoder,
+            &mut spool,
+            None,
+            plan.estimated_peak_bytes,
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(page.bits_per_component, 1);
+        if pattern == 1 {
+            assert!(matches!(
+                page.codec,
+                crate::pdf::TiffStreamCodec::Flate {
+                    predictor: false,
+                    invert: false
+                }
+            ));
+        }
+        let bytes = &spool.get_ref()
+            [page.data.offset as usize..(page.data.offset + page.data.len) as usize];
+        match page.codec {
+            crate::pdf::TiffStreamCodec::Flate {
+                predictor: false,
+                invert,
+            } => {
+                let mut readback = Vec::new();
+                flate2::read::ZlibDecoder::new(bytes)
+                    .read_to_end(&mut readback)
+                    .unwrap();
+                if !invert {
+                    readback.iter_mut().for_each(|x| *x = !*x);
+                }
+                assert_eq!(readback, canonical);
+            }
+            crate::pdf::TiffStreamCodec::CcittG4 => {
+                let mut readback = vec![0; canonical.len()];
+                decode_g4_rows_slice(bytes, w, stride, &mut readback).unwrap();
+                assert_eq!(readback, canonical);
+            }
+            crate::pdf::TiffStreamCodec::Jbig2 => {
+                let readback = jbig2_codec::decode_pdf_generic_source(
+                    bytes,
+                    jbig2_codec::DecodeLimits::new(u64::from(w) * u64::from(h)),
+                )
+                .unwrap();
+                assert_eq!(readback.rows, canonical);
+            }
+            _ => panic!("unexpected bilevel TIFF codec"),
+        }
+        let pdf = crate::pdf::write_pdf_to_writer(Vec::new(), None, None, |writer| {
+            writer.add_streamed_tiff_page(&page, &mut spool, None, None, 0, || Ok(()))
+        })
+        .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&pdf)
+                .matches("/Subtype /Image")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn streamed_tiff_bilevel_multistrip_uses_one_g4_with_exact_pixels() {
     let (w, h, rows) = (133u32, 129u32, 64u32);
     let stride = (w as usize).div_ceil(8);
@@ -2176,6 +2275,77 @@ fn streamed_chunky_tile_band_has_exact_visible_edge_pixels() {
     );
 }
 #[test]
+fn streamed_large_gray8_keeps_source_depth_without_bilevel_trial() {
+    // Just above the small-buffer cutoff, with exactly representable samples.
+    // A speed-first route must not traverse the full frame to seek a smaller depth.
+    let (w, h, rows) = (257u32, 256u32, 64u32);
+    let pixels: Vec<u8> = (0..w * h).map(|i| ((i % 4) * 85) as u8).collect();
+    let mut stored = Vec::new();
+    for strip in pixels.chunks((w * rows) as usize) {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut z, strip).unwrap();
+        stored.push(z.finish().unwrap());
+    }
+    let input = streamed_gray_fixture(w, h, rows, 8, 8, 1, &stored);
+    let budget = 8 * 1024 * 1024;
+    let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+    let plan = tiff_stream_plan(&mut decoder, budget, || Ok(()))
+        .unwrap()
+        .unwrap();
+    assert!(!plan.compare_bilevel);
+    let mut spool = Cursor::new(Vec::new());
+    let page =
+        decode_streamed_tiff_frame(&mut decoder, &mut spool, None, budget, || Ok(())).unwrap();
+    assert_eq!(page.bits_per_component, 8);
+    assert_eq!(
+        inflate_up_filtered(spool.get_ref(), w as usize, h as usize, 1),
+        pixels
+    );
+}
+
+#[test]
+fn streamed_small_gray8_packs_odd_width_and_checks_last_sample() {
+    for (pixels, expected_bits, expected_bytes) in [
+        (
+            vec![0, 85, 170, 255, 85, 255, 170, 85, 0, 170],
+            2,
+            vec![0x1b, 0x40, 0xe4, 0x80],
+        ),
+        (
+            vec![0, 17, 34, 238, 255, 255, 238, 34, 17, 0],
+            4,
+            vec![0x01, 0x2e, 0xf0, 0xfe, 0x21, 0x00],
+        ),
+        (
+            vec![0, 17, 34, 238, 255, 255, 238, 34, 17, 1],
+            8,
+            vec![0, 17, 34, 238, 255, 255, 238, 34, 17, 1],
+        ),
+    ] {
+        let input = streamed_gray_fixture(
+            5,
+            2,
+            1,
+            8,
+            1,
+            1,
+            &[pixels[..5].to_vec(), pixels[5..].to_vec()],
+        );
+        let mut decoder = Decoder::new(Cursor::new(input)).unwrap();
+        let mut spool = Cursor::new(Vec::new());
+        let page =
+            decode_streamed_tiff_frame(&mut decoder, &mut spool, None, 8 * 1024 * 1024, || Ok(()))
+                .unwrap();
+        assert_eq!(page.bits_per_component, expected_bits);
+        let stride = (5usize * usize::from(expected_bits)).div_ceil(8);
+        assert_eq!(
+            inflate_up_filtered(spool.get_ref(), stride, 2, 1),
+            expected_bytes
+        );
+    }
+}
+
+#[test]
 fn streamed_gray_reduces_only_exact_representable_samples() {
     let pixels = [0, 85, 170, 255, 255, 170, 85, 0];
     let input = streamed_gray_fixture(
@@ -2457,36 +2627,61 @@ fn rotated_streamed_alpha_keeps_exact_associated_and_unassociated_samples() {
 }
 
 #[test]
-fn streamed_tiff_preflight_cancel_stops_before_next_ifd() {
+fn streamed_tiff_preflight_reuses_local_ifd_read_block() {
     use std::cell::Cell;
     use std::io::{self, Read, Seek, SeekFrom};
-
-    struct CancelDuringChain<'a> {
-        reader: Cursor<Vec<u8>>,
-        second: u64,
-        third: u64,
-        cancelled: &'a Cell<bool>,
-        saw_third: &'a Cell<bool>,
-    }
-    impl Read for CancelDuringChain<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.reader.read(buffer)
+    struct CountReads<'a>(Cursor<Vec<u8>>, &'a Cell<usize>);
+    impl Read for CountReads<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            self.0.read(bytes)
         }
     }
-    impl Seek for CancelDuringChain<'_> {
-        fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-            if let SeekFrom::Start(offset) = from {
-                if offset == self.second {
-                    self.cancelled.set(true);
-                }
-                if offset == self.third {
-                    self.saw_third.set(true);
-                }
+    impl Seek for CountReads<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    for count in [128usize, 1024] {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = TiffEncoder::new(Cursor::new(&mut bytes)).unwrap();
+            for _ in 0..count {
+                encoder
+                    .write_image::<colortype::Gray8>(4, 3, &[77; 12])
+                    .unwrap();
             }
-            self.reader.seek(from)
         }
+        let blocks = bytes.len().div_ceil(64 * 1024);
+        if count == 128 {
+            assert_eq!(blocks, 1);
+        } else {
+            assert!(blocks > 1);
+        }
+        let reads = Cell::new(0);
+        let frames = probe_tiff_frames(
+            CountReads(Cursor::new(bytes), &reads),
+            "book.tiff",
+            1_000_000,
+            count,
+            64 * 1024 * 1024,
+            |_| {},
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(frames.len(), count);
+        assert!(
+            reads.get() <= blocks * 4,
+            "{count} local frames in {blocks} blocks required {} backing reads",
+            reads.get()
+        );
     }
+}
 
+#[test]
+fn streamed_tiff_preflight_cancel_stops_before_next_ifd() {
+    use std::cell::{Cell, RefCell};
+    use std::io;
     let mut bytes = Vec::new();
     {
         let mut encoder = TiffEncoder::new(Cursor::new(&mut bytes)).unwrap();
@@ -2496,28 +2691,20 @@ fn streamed_tiff_preflight_cancel_stops_before_next_ifd() {
                 .unwrap();
         }
     }
-    let mut decoder = Decoder::new(Cursor::new(&bytes)).unwrap();
-    decoder.next_image().unwrap();
-    let second = decoder.ifd_pointer().unwrap().0;
-    decoder.next_image().unwrap();
-    let third = decoder.ifd_pointer().unwrap().0;
-    drop(decoder);
     let cancelled = Cell::new(false);
-    let saw_third = Cell::new(false);
-    let input = CancelDuringChain {
-        reader: Cursor::new(bytes),
-        second,
-        third,
-        cancelled: &cancelled,
-        saw_third: &saw_third,
-    };
+    let seen = RefCell::new(Vec::new());
     let error = probe_tiff_frames(
-        input,
+        Cursor::new(bytes),
         "book.tiff",
         1_000_000,
         100,
         64 * 1024 * 1024,
-        |_| {},
+        |index| {
+            seen.borrow_mut().push(index);
+            if index == 1 {
+                cancelled.set(true);
+            }
+        },
         || {
             if cancelled.get() {
                 Err(io::Error::from(io::ErrorKind::Interrupted).into())
@@ -2532,11 +2719,7 @@ fn streamed_tiff_preflight_cancel_stops_before_next_ifd() {
         error.downcast_ref::<io::Error>().unwrap().kind(),
         io::ErrorKind::Interrupted
     );
-    assert!(cancelled.get());
-    assert!(
-        !saw_third.get(),
-        "cancelled chain walk must not seek another IFD"
-    );
+    assert_eq!(*seen.borrow(), [0, 1]);
 }
 
 #[test]
@@ -3134,4 +3317,46 @@ fn streamed_g4_single_partial_tile_does_not_paint_padding() {
     let mut pixels = vec![0u8; stride * h as usize];
     decode_g4_rows_slice(spool.get_ref(), w, stride, &mut pixels).unwrap();
     assert_eq!(pixels, vec![0; stride * h as usize]);
+}
+
+#[test]
+fn tiff_read_window_preserves_nearby_bytes_and_eof_across_logical_seeks() {
+    use std::cell::Cell;
+    use std::io::{self, Read, Seek, SeekFrom};
+    struct CountReads<'a>(Cursor<Vec<u8>>, &'a Cell<usize>);
+    impl Read for CountReads<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.1.set(self.1.get() + 1);
+            self.0.read(bytes)
+        }
+    }
+    impl Seek for CountReads<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    let bytes: Vec<u8> = (0..(2 * 64 * 1024 + 7)).map(|x| (x % 251) as u8).collect();
+    let reads = Cell::new(0);
+    let mut cached = TiffReader::new(CountReads(Cursor::new(bytes.clone()), &reads)).unwrap();
+    let mut got = [0u8; 7];
+    cached.seek(SeekFrom::Start(123)).unwrap();
+    cached.read_exact(&mut got).unwrap();
+    assert_eq!(&got, &bytes[123..130]);
+    assert_eq!(reads.get(), 1);
+    assert_eq!(cached.seek(SeekFrom::End(0)).unwrap(), bytes.len() as u64);
+    assert_eq!(cached.read(&mut got).unwrap(), 0);
+    cached.seek(SeekFrom::Start(17)).unwrap();
+    cached.read_exact(&mut got).unwrap();
+    assert_eq!(&got, &bytes[17..24]);
+    assert_eq!(reads.get(), 1);
+    cached.seek(SeekFrom::Start(65533)).unwrap();
+    cached.read_exact(&mut got).unwrap();
+    assert_eq!(&got, &bytes[65533..65540]);
+    assert_eq!(reads.get(), 2);
+    cached.seek(SeekFrom::End(-4)).unwrap();
+    assert_eq!(cached.read(&mut got).unwrap(), 4);
+    assert_eq!(&got[..4], &bytes[bytes.len() - 4..]);
+    assert_eq!(cached.read(&mut got).unwrap(), 0);
+    assert!(cached.seek(SeekFrom::Start(0)).is_ok());
+    assert!(cached.seek(SeekFrom::Current(-1)).is_err());
 }

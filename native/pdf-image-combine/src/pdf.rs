@@ -3,7 +3,7 @@ use evb_native_support::{NativeError, NativeErrorCode};
 use jbig2_codec::Bilevel;
 use std::{fmt::Write as FmtWrite, io::Write as IoWrite};
 pub(crate) use tiff_stream::{
-    spill_smallest_tiff_bilevel, StreamData, StreamedTiffPage, TiffAlpha, TiffColorSpace,
+    spill_tiff_bilevel_payload, StreamData, StreamedTiffPage, TiffAlpha, TiffColorSpace,
     TiffStreamCodec,
 };
 
@@ -1590,6 +1590,10 @@ impl BilevelPayload {
 /// outweigh a few bytes of bitmap data.
 const JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES: usize = 4096;
 
+fn jbig2_compression_is_sufficient(raw_bytes: usize, encoded_bytes: usize) -> bool {
+    raw_bytes >= JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES && encoded_bytes.saturating_mul(4) <= raw_bytes
+}
+
 fn should_verify_jbig2() -> bool {
     if cfg!(any(test, debug_assertions)) {
         return true;
@@ -1624,9 +1628,7 @@ fn encode_mask_payload(mask: &PbmP4Image) -> Result<BilevelPayload> {
     };
 
     if let Ok(mut data) = jbig2 {
-        if mask.bitmap.len() >= JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES
-            && data.len().saturating_mul(4) <= mask.bitmap.len()
-        {
+        if jbig2_compression_is_sufficient(mask.bitmap.len(), data.len()) {
             data.shrink_to_fit();
             return Ok(BilevelPayload::Jbig2(data));
         }

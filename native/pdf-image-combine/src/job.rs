@@ -9,7 +9,7 @@ use evb_native_support::{
 };
 use std::{
     cell::{Cell, RefCell},
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -243,6 +243,20 @@ pub fn plan_images(
     let budget = budget
         .saturating_sub(plan_bytes)
         .saturating_sub(decoder_bytes);
+    // The optional tiny in-memory spill must never refuse a frame whose
+    // codec alone fits. Use the original disk/portable path in that case.
+    for source in &mut sources {
+        if let Some(frames) = &mut source.frames {
+            for frame in frames {
+                if frame.tiny_ram_spill && frame.estimated_peak_bytes > budget {
+                    frame.estimated_peak_bytes = frame
+                        .estimated_peak_bytes
+                        .saturating_sub(tiff_io::TINY_TIFF_RAM_SPOOL_BUDGET);
+                    frame.tiny_ram_spill = false;
+                }
+            }
+        }
+    }
     Ok(ImageWorkPlan {
         sources,
         first,
@@ -276,7 +290,7 @@ impl Slot<'_> {
 
 type OwnedReader = Box<dyn ReadSeek + Send>;
 type Spool = Box<dyn ReadWriteSeek + Send>;
-type OwnedDecoder = Decoder<BufReader<OwnedReader>>;
+type OwnedDecoder = Decoder<tiff_io::TiffReader<OwnedReader>>;
 
 /// Fallback for a serial host without private disk spill. Keep fixed-size
 /// blocks: growing a single Vec could temporarily retain both old and new
@@ -461,6 +475,19 @@ fn decode_frame<R: BufRead + Seek>(
     }
     check_cancel(token)?;
     if frame.streamed {
+        // Codec allocation and encoded RAM spool have distinct reservations.
+        let codec_limit = frame
+            .estimated_peak_bytes
+            .saturating_sub(if frame.tiny_ram_spill {
+                tiff_io::TINY_TIFF_RAM_SPOOL_BUDGET
+            } else {
+                0
+            });
+        let spool = if spool.is_none() && frame.tiny_ram_spill {
+            Some(Box::new(RamSpool::new(tiff_io::TINY_TIFF_RAM_SPOOL_BUDGET)) as Spool)
+        } else {
+            spool
+        };
         let ram_limit = plan.budget.saturating_sub(frame.estimated_peak_bytes);
         if spool.is_none()
             && frame.raw_spill_bytes != 0
@@ -470,12 +497,18 @@ fn decode_frame<R: BufRead + Seek>(
                 "Oriented TIFF raw spill exceeds this host's bounded memory budget".to_owned(),
             ));
         }
-        let mut spool = spool.unwrap_or_else(|| Box::new(RamSpool::new(ram_limit)));
+        let mut spool = spool.unwrap_or_else(|| {
+            Box::new(RamSpool::new(if frame.tiny_ram_spill {
+                tiff_io::TINY_TIFF_RAM_SPOOL_BUDGET
+            } else {
+                ram_limit
+            }))
+        });
         let page = tiff_io::decode_streamed_tiff_frame(
             &mut decoder,
             &mut spool,
             None,
-            plan.max_segment_bytes.min(frame.estimated_peak_bytes),
+            plan.max_segment_bytes.min(codec_limit),
             || check_cancel(token),
         )?;
         spool.flush()?;
@@ -590,7 +623,9 @@ pub fn write_images_planned(
                             .map(DecoderWork::Fresh)
                     };
                     if let Some(decoder) = decoder {
-                        let spool = if frame.streamed {
+                        let spool: Option<Spool> = if frame.tiny_ram_spill {
+                            Some(Box::new(RamSpool::new(tiff_io::TINY_TIFF_RAM_SPOOL_BUDGET)))
+                        } else if frame.streamed {
                             host.worker_spool(&format!("tiff-{}-{}", slot.index, frame.index))
                                 .map_err(|e| slot.error(e.into()))?
                         } else {
@@ -639,10 +674,11 @@ pub fn write_images_planned(
                     Work::Tiff(slot, reader, spool) => {
                         let decoder = match reader {
                             DecoderWork::Cached(decoder) => *decoder,
-                            DecoderWork::Fresh(reader) => {
-                                Decoder::new(BufReader::with_capacity(256 * 1024, reader))
-                                    .map_err(|e| slot.error(e.into()))?
-                            }
+                            DecoderWork::Fresh(reader) => Decoder::new(
+                                tiff_io::TiffReader::new(reader)
+                                    .map_err(|e| slot.error(e.into()))?,
+                            )
+                            .map_err(|e| slot.error(e.into()))?,
                         };
                         let (pages, decoder) = decode_frame(decoder, slot, plan, spool, &token)
                             .map_err(|e| slot.error(e))?;
@@ -668,10 +704,13 @@ pub fn write_images_planned(
                         let cached = serial.borrow_mut().take();
                         let decoder = match cached {
                             Some((index, decoder)) if index == slot.index => decoder,
-                            _ => Decoder::new(BufReader::with_capacity(
-                                256 * 1024,
-                                Input::open(host, slot.index).map_err(|e| slot.error(e.into()))?,
-                            ))
+                            _ => Decoder::new(
+                                tiff_io::TiffReader::new(
+                                    Input::open(host, slot.index)
+                                        .map_err(|e| slot.error(e.into()))?,
+                                )
+                                .map_err(|e| slot.error(e.into()))?,
+                            )
                             .map_err(|e| slot.error(e.into()))?,
                         };
                         let (pages, decoder) = decode_frame(decoder, slot, plan, None, &token)

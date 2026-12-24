@@ -6527,10 +6527,39 @@ mod tests {
                 Err(IoError::other("forced private TIFF spill failure"))
             }
         }
+        // A tiny eligible Gray8 frame needs no disk spill, while RGB
+        // deliberately remains the disk-spill failure control below.
+        let mut tiny_bytes = Vec::new();
+        TiffEncoder::new(Cursor::new(&mut tiny_bytes))
+            .unwrap()
+            .write_image::<colortype::Gray8>(33, 129, &[85; 33 * 129])
+            .unwrap();
+        let tiny = SpillFailureHost(TiffProgressHost {
+            bytes: tiny_bytes.clone(),
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        });
+        let mut out = Vec::new();
+        assert_eq!(
+            job::write_images(&tiny, &mut out, &["book.tiff".into()], 0, 1, None).unwrap(),
+            1
+        );
+        let reference = TiffProgressHost {
+            bytes: tiny_bytes,
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        };
+        let mut serial = Vec::new();
+        assert_eq!(
+            job::write_images(&reference, &mut serial, &["book.tiff".into()], 0, 1, None).unwrap(),
+            1
+        );
+        assert_eq!(out, serial);
+        assert_eq!(tiny.0.progress.into_inner(), [(1, 1)]);
         let mut bytes = Vec::new();
         TiffEncoder::new(Cursor::new(&mut bytes))
             .unwrap()
-            .write_image::<colortype::Gray8>(4, 3, &[77; 12])
+            .write_image::<colortype::RGB8>(4, 3, &[77; 36])
             .unwrap();
         let host = SpillFailureHost(TiffProgressHost {
             bytes,

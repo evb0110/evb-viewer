@@ -146,7 +146,7 @@ fn natural_size(page: &StreamedTiffPage, source_len: u64) -> Result<PdfPageSize>
     Ok(size)
 }
 
-pub(crate) fn spill_smallest_tiff_bilevel<W: IoWrite + Seek>(
+pub(crate) fn spill_tiff_bilevel_payload<W: IoWrite + Seek>(
     bitmap: &PbmP4Image,
     sink: &mut W,
     mut cancel: impl FnMut() -> Result<()>,
@@ -159,13 +159,19 @@ pub(crate) fn spill_smallest_tiff_bilevel<W: IoWrite + Seek>(
         rows: &bitmap.bitmap,
     });
     cancel()?;
-    let mut chosen = encode_fallback_bilevel_payload(bitmap)?;
-    cancel()?;
-    if let Ok(data) = jbig2 {
-        if data.len() < chosen.data().len() {
-            chosen = BilevelPayload::Jbig2(data);
+    let chosen = match jbig2 {
+        Ok(data) if jbig2_compression_is_sufficient(bitmap.bitmap.len(), data.len()) => {
+            BilevelPayload::Jbig2(data)
         }
-    }
+        other => {
+            let fallback = encode_fallback_bilevel_payload(bitmap)?;
+            cancel()?;
+            match other {
+                Ok(data) if data.len() < fallback.data().len() => BilevelPayload::Jbig2(data),
+                _ => fallback,
+            }
+        }
+    };
     let codec = match &chosen {
         BilevelPayload::Flate(_) => TiffStreamCodec::Flate {
             predictor: false,
@@ -293,4 +299,42 @@ impl<W: IoWrite> PdfWriter<W> {
         self.write_all(end)?;
         Ok(())
     }
+}
+
+#[test]
+fn streamed_tiff_strong_verified_jbig2_uses_existing_compression_gate() {
+    let (width, height) = (256u32, 128u32);
+    let row_stride = (width as usize).div_ceil(8);
+    let bitmap = PbmP4Image {
+        width,
+        height,
+        row_stride,
+        bitmap: vec![0; row_stride * height as usize],
+    };
+    assert_eq!(bitmap.bitmap.len(), JBIG2_SKIP_FALLBACK_MIN_RAW_BYTES);
+    let verified = jbig2_codec::encode_pdf_generic_verified(Bilevel {
+        width,
+        height,
+        rows: &bitmap.bitmap,
+    })
+    .unwrap();
+    let fallback = encode_fallback_bilevel_payload(&bitmap).unwrap();
+    assert!(verified.len() * 4 <= bitmap.bitmap.len());
+    assert!(
+        fallback.data().len() < verified.len(),
+        "fixture must distinguish exact-minimum from the established fast gate"
+    );
+
+    let mut spool = std::io::Cursor::new(Vec::new());
+    let (codec, data) = spill_tiff_bilevel_payload(&bitmap, &mut spool, || Ok(())).unwrap();
+    assert!(matches!(codec, TiffStreamCodec::Jbig2));
+    assert_eq!((data.offset, data.len), (0, verified.len() as u64));
+    assert_eq!(spool.get_ref(), &verified);
+    let decoded = jbig2_codec::decode_pdf_generic_source(
+        spool.get_ref(),
+        jbig2_codec::DecodeLimits::new(u64::from(width) * u64::from(height)),
+    )
+    .unwrap();
+    assert_eq!((decoded.width, decoded.height), (width, height));
+    assert_eq!(decoded.rows, bitmap.bitmap);
 }
