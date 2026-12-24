@@ -4561,9 +4561,7 @@ mod tests {
                         doc.tiles.delivered(200, true, &mut viewer.ledger),
                         crate::tiles::Delivery::Ready(scan_key0.clone())
                     );
-                    let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                        image::RgbaImage::new(4, 4),
-                    )]));
+                    let img = crate::viewport::page_picture(image::RgbaImage::new(4, 4)).unwrap();
                     doc.tiles.uploaded(&scan_key0, img, &mut viewer.ledger);
                     doc.tiles.painted(&scan_key0, &mut viewer.ledger);
                 }
@@ -4611,9 +4609,7 @@ mod tests {
                             break;
                         };
                         let _ = doc.tiles.delivered(seq, true, &mut viewer.ledger);
-                        let img = Arc::new(gpui::RenderImage::new([image::Frame::new(
-                            image::RgbaImage::new(4, 4),
-                        )]));
+                        let img = crate::viewport::page_picture(image::RgbaImage::new(4, 4)).unwrap();
                         doc.tiles.uploaded(&k, img, &mut viewer.ledger);
                         if k == turned_180 {
                             delivered_180 = true;

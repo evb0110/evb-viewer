@@ -20,8 +20,8 @@ use crate::shell::settings::PerformanceMode;
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
 
-/// The smallest per-side share a window gets: 24 visible 512² RGBA tiles (5.5).
-pub const FLOOR: u64 = 24 * MIB;
+/// The smallest per-side share a window gets: 24 visible 512² RGBA tiles with a repeated-edge texel border (5.5).
+pub const FLOOR: u64 = 24 * 514 * 514 * 4;
 /// Combined CPU + GPU floor per shown window: 24 visible 512² RGBA tiles in
 /// both CPU and GPU memory (V-R06).
 pub const COMBINED_FLOOR: u64 = FLOOR * 2;
@@ -702,6 +702,7 @@ mod tests {
     /// closing a window returns everything it held, textures included.
     #[test]
     fn two_three_and_four_window_budgets_and_retirement_on_close() {
+        assert_eq!(FLOOR, 24 * 514 * 514 * 4);
         let pool = Pool::for_tier(Tier::Constrained);
         let mut first = pool.join();
         assert_eq!(first.share(), 96 * MIB);
@@ -720,26 +721,34 @@ mod tests {
         // The combined pool is at 80 MiB of 96 MiB: 20 MiB provisional is refused.
         assert!(second.reserve(20 * MIB).is_none());
         first.release(held);
-        let mut a = first.reserve(24 * MIB).unwrap();
-        first.charge_gpu(&mut a, 24 * MIB);
-        let mut b = second.reserve(24 * MIB).unwrap();
-        second.charge_gpu(&mut b, 24 * MIB);
+        let mut a = first.reserve(FLOOR).unwrap();
+        first.charge_gpu(&mut a, FLOOR);
+        let mut b = second.reserve(FLOOR).unwrap();
+        second.charge_gpu(&mut b, FLOOR);
         assert!(first.reserve(1).is_none() && second.reserve(1).is_none());
-        assert_eq!(pool.total_used(), 96 * MIB, "two windows: 96 MiB combined");
+        assert_eq!(
+            pool.total_used(),
+            2 * COMBINED_FLOOR,
+            "two windows: two floors"
+        );
         let mut third = pool.join();
         assert_eq!(
             third.share(),
             COMBINED_FLOOR,
             "a third window keeps one visible view"
         );
-        let mut c = third.reserve(24 * MIB).unwrap();
-        third.charge_gpu(&mut c, 24 * MIB);
-        assert_eq!(pool.total_used(), 144 * MIB, "three windows: three floors");
+        let mut c = third.reserve(FLOOR).unwrap();
+        third.charge_gpu(&mut c, FLOOR);
+        assert_eq!(
+            pool.total_used(),
+            3 * COMBINED_FLOOR,
+            "three windows: three floors"
+        );
         // Close the third window without releasing: its account goes whole.
         drop(third);
         assert_eq!(pool.windows(), 2);
-        assert_eq!(pool.totals(), (48 * MIB, 48 * MIB));
-        assert_eq!(pool.peak(), (72 * MIB, 72 * MIB));
+        assert_eq!(pool.totals(), (2 * FLOOR, 2 * FLOOR));
+        assert_eq!(pool.peak(), (3 * FLOOR, 3 * FLOOR));
         let _ = c;
         first.release(a);
         second.release(b);
