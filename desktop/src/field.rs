@@ -1414,6 +1414,8 @@ impl Field {
                 log::info!(target: "probe", "field undo");
             }
             self.restore(snapshot, window, cx);
+        } else {
+            cx.propagate();
         }
     }
 
@@ -1431,6 +1433,8 @@ impl Field {
                 log::info!(target: "probe", "field redo");
             }
             self.restore(snapshot, window, cx);
+        } else {
+            cx.propagate();
         }
     }
 

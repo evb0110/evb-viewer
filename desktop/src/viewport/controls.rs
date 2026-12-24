@@ -2091,6 +2091,27 @@ impl Viewer {
             cx.notify();
             return;
         }
+        if self
+            .editor
+            .draft_focus(cx)
+            .is_some_and(|focus| focus.is_focused(window))
+        {
+            let focus = self.focus_state(window, cx);
+            if focus.saving || !focus.pdf || !(focus.editable || focus.can_annotate) {
+                return;
+            }
+            if !redo && self.has_unsaved_note(cx) {
+                self.after_note(window, cx, |viewer, _, cx| {
+                    viewer.history(false, cx);
+                });
+            } else if (!redo && focus.undo) || (redo && !self.has_unsaved_note(cx) && focus.redo) {
+                self.history(redo, cx);
+            }
+            return;
+        }
+        if self.controls.entering_page() {
+            return;
+        }
         let command = if redo { Command::Redo } else { Command::Undo };
         self.platform(Action::Reader(command), window, cx);
     }
