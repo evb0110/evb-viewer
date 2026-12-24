@@ -2825,6 +2825,7 @@ fn live_menu_bar_rebuilds_on_document_open_load_tab_switch_restore_and_activatio
 
 #[gpui::test]
 fn left_app_menu_edit_paste_undo_redo_targets_focused_field(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch("left-menu-edit-field");
     let pdf = root.join("sample.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
@@ -5999,6 +6000,7 @@ fn seed_dirty_for_restart(
 
 #[gpui::test]
 fn workspace_controls_stay_accessible_after_redraw(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
     let root = crate::store::testing::scratch("workspace-a11y");
     cx.update(|cx| {
         let options = test_session(cx);

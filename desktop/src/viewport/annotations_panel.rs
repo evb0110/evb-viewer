@@ -1489,6 +1489,7 @@ mod tests {
     fn sidebar_panels_never_overlap_fixed_lower_parts_at_700px_and_125_scale(
         cx: &mut gpui::TestAppContext,
     ) {
+        cx.executor().allow_parking();
         let (dir, view, cx) = editable_tab("sidebar-no-overlap-700", cx);
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().expect("shared").clone();
