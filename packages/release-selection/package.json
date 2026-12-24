@@ -8,7 +8,7 @@
     "./*": "./*.ts"
   },
   "dependencies": {
-    "es-toolkit": "^1.52.0",
+    "es-toolkit": "^1.53.1",
     "valibot": "1.5.0"
   }
 }
