@@ -6,7 +6,7 @@
 use regex::Regex;
 use std::{
     fmt, fs,
-    io::Write as _,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -275,15 +275,194 @@ pub fn reveal(cx: &mut gpui::App) {
     let _ = crate::shell::reveal::reveal_in_folder(&target, cx);
 }
 
-fn log_startup_header() {
+const LOG_EXPORT_LIMIT: usize = 20_000_000;
+static LAST_UPDATE_HANDOFF: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn record_update_handoff(result: &str) {
+    let safe = redact(result);
+    info(&format!("update handoff result: {safe}"));
+    let _ = LAST_UPDATE_HANDOFF.set(safe);
+}
+
+fn line_start(bytes: &[u8], offset: usize) -> usize {
+    if offset == 0 || bytes[offset - 1] == b'\n' {
+        return offset;
+    }
+    bytes[offset..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(bytes.len(), |i| offset + i + 1)
+}
+
+fn export_tail(path: &Path, limit: usize) -> io::Result<(Vec<u8>, bool)> {
+    use io::{Read, Seek, SeekFrom};
+    crate::store::fsio::assert_no_symlink(path)?;
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular log file"));
+    }
+    let skip = meta.len().saturating_sub(limit as u64);
+    let start = skip.saturating_sub(1);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(meta.len() - start).read_to_end(&mut bytes)?;
+    if skip > 0 && !bytes.is_empty() {
+        let first = line_start(&bytes, 1);
+        bytes.drain(..first);
+    }
+    Ok((bytes, skip > 0))
+}
+
+fn home_pattern(home: &Path) -> Regex {
+    let raw = home.to_string_lossy();
+    let escaped = serde_json::to_string(&raw).expect("string");
+    let mut pattern = [
+        raw.as_ref(),
+        &raw.replace('\\', "/"),
+        &escaped[1..escaped.len() - 1],
+    ]
+    .map(regex::escape)
+    .join("|");
+    if let Ok(url) = url::Url::from_directory_path(home) {
+        pattern.push('|');
+        pattern.push_str(&regex::escape(url.path().trim_end_matches('/')));
+    }
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(cfg!(windows))
+        .build()
+        .expect("escaped home paths")
+}
+
+fn export_header(language: &str, graphics: &str) -> String {
+    format!(
+        "This log may contain document names.\n{}\nGraphics: {graphics}\nLanguage: {language}\nTime: {}\n",
+        build_details(),
+        format_timestamp_now()
+    )
+}
+
+fn snapshot(
+    config: &Config,
+    profile: &Path,
+    home: Option<&Path>,
+    header: &str,
+    handoff: Option<&str>,
+    limit: usize,
+) -> io::Result<String> {
+    use std::fmt::Write as _;
+    let lock = if config.dir.try_exists()? {
+        let lock = open_log_lock(config)?;
+        lock.try_lock().map_err(io::Error::other)?;
+        Some(lock)
+    } else {
+        None
+    };
+    let mut parts = Vec::new();
+    let (mut remaining, mut truncated) = (limit, false);
+    for i in 0..=config.max_backups {
+        let path = if i == 0 {
+            config.log_path()
+        } else {
+            backup_path(&config.log_path(), i)
+        };
+        let (bytes, cut) = export_tail(&path, remaining)?;
+        remaining = if cut {
+            0
+        } else {
+            remaining.saturating_sub(bytes.len())
+        };
+        truncated |= cut;
+        parts.push(bytes);
+    }
+    drop(lock);
+    let home = home.filter(|p| p.parent().is_some()).map(home_pattern);
+    let append = |out: &mut String, text: &str| {
+        for line in text.lines() {
+            let safe = redact(line);
+            let _ = match &home {
+                Some(p) => writeln!(out, "{}", p.replace_all(&safe, "~")),
+                None => writeln!(out, "{safe}"),
+            };
+        }
+    };
+    let mut logs = String::new();
+    for bytes in parts.into_iter().rev() {
+        append(&mut logs, &String::from_utf8_lossy(&bytes));
+    }
+    let start = line_start(logs.as_bytes(), logs.len().saturating_sub(limit));
+    let mut output = String::new();
+    append(&mut output, header);
+    if truncated || start > 0 {
+        output.push_str("[Older log lines omitted; newest log limit is 20 MB]\n");
+    }
+    output.push_str(&logs[start..]);
+    let marker = profile.join(evb_updater::health::LEGACY_MARKER_FILE);
+    if marker.try_exists()? {
+        let (bytes, cut) = export_tail(&marker, 64 * 1024)?;
+        output.push_str("\n--- update-health.json ---\n");
+        if cut {
+            output.push_str("[Older record text omitted]\n");
+        }
+        append(&mut output, &String::from_utf8_lossy(&bytes));
+    }
+    let handoff = handoff.or_else(|| {
+        logs[start..].lines().rev().find_map(|line| {
+            let (_, rest) = line.split_once(" INFO  [pid=")?;
+            rest.split_once("] ")?
+                .1
+                .strip_prefix("update handoff result: ")
+        })
+    });
+    if let Some(handoff) = handoff {
+        output.push_str("\n--- Last update handoff result ---\n");
+        append(&mut output, handoff);
+    }
+    Ok(output)
+}
+
+pub(crate) fn save_snapshot(path: &Path, language: &str, graphics: &str) -> io::Result<()> {
+    let config = SINK
+        .get()
+        .map(|s| s.config.clone())
+        .or_else(|| default_log_dir().map(Config::default_in))
+        .ok_or_else(|| io::Error::other("log directory unavailable"))?;
+    if SINK.get().is_some_and(|sink| !sink.flush(FLUSH_TIMEOUT)) {
+        return Err(io::Error::other("log flush did not finish"));
+    }
+    let path = crate::store::fsio::resolve_destination(path)?;
+    if crate::store::guard::reserved_for_output(&path, &config.dir)? {
+        return Err(io::Error::other("cannot save in application state"));
+    }
+    crate::store::fsio::assert_no_symlink(&path)?;
+    let output = snapshot(
+        &config,
+        &crate::application::profile_root()?,
+        dirs::home_dir().as_deref(),
+        &export_header(language, graphics),
+        LAST_UPDATE_HANDOFF.get().map(String::as_str),
+        LOG_EXPORT_LIMIT,
+    )?;
+    crate::store::fsio::write_atomic(&path, output.as_bytes())
+}
+
+fn build_details() -> String {
     let commit = option_env!("EVB_BUILD_COMMIT").unwrap_or("unknown");
-    let header = format!(
-        "startup version={} commit={} os=\"{}\" arch={}",
+    format!(
+        "version={} commit={} os=\"{}\" arch={}",
         crate::version::APP_VERSION,
         commit,
         system_version(),
         std::env::consts::ARCH
-    );
+    )
+}
+
+fn log_startup_header() {
+    let header = format!("startup {}", build_details());
     if let Some(sink) = SINK.get() {
         sink.enqueue(format_line(Level::Info, &header), false);
         #[cfg(target_os = "macos")]
@@ -694,6 +873,15 @@ fn run_writer(config: Config, rx: mpsc::Receiver<Command>, dropped: Arc<AtomicUs
     flush_buffer(&mut buffer, &mut last_prune);
 }
 
+fn open_log_lock(config: &Config) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(config.lock_path())
+}
+
 fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant>) {
     if payload.is_empty() {
         return;
@@ -701,13 +889,7 @@ fn write_payload(config: &Config, payload: &str, last_prune: &mut Option<Instant
     if fs::create_dir_all(&config.dir).is_err() {
         return;
     }
-    let lock_file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(config.lock_path())
-        .ok();
+    let lock_file = open_log_lock(config).ok();
     if let Some(lock) = &lock_file {
         let _ = lock.lock();
     }

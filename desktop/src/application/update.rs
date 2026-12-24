@@ -442,6 +442,7 @@ fn startup_report_toast(
         Some(PreviousHandoff::Windows {
             outcome,
             relaunched,
+            ..
         }) if outcome != "installed" || *relaunched == Some(false) => Some(format!(
             "previous Windows installer handoff failed (outcome={outcome}, relaunched={relaunched:?})"
         )),
@@ -492,7 +493,9 @@ fn startup_report_toast(
             (None, Some((version, legacy))) => (version, legacy),
             (None, None) => unreachable!(),
         };
-        crate::app_log::error(&format!("update startup install failed: {reason}"));
+        crate::app_log::error(&format!(
+            "update startup install failed (running {APP_VERSION}): {reason}"
+        ));
         return Some(UpdateToastKind::Error {
             key: "updates.installFailed",
             version,
@@ -534,6 +537,26 @@ fn startup_report_toast(
 }
 
 pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
+    if let Some(report) = updates.startup_report() {
+        if let Some(legacy) = &report.legacy
+            && legacy.installation_applied
+        {
+            crate::app_log::info(&format!(
+                "update startup running={APP_VERSION} pending={}",
+                legacy.marker.pending_version
+            ));
+        }
+        match &report.previous_handoff {
+            Some(PreviousHandoff::Windows { raw, .. }) => {
+                crate::app_log::record_update_handoff(raw)
+            }
+            #[cfg(target_os = "macos")]
+            Some(PreviousHandoff::Mac(outcome)) => {
+                crate::app_log::record_update_handoff(&format!("{outcome:?}"))
+            }
+            _ => {}
+        }
+    }
     let initial = startup_toast(&updates);
     let recovery = updates.startup_report().is_some_and(|report| {
         matches!(
@@ -2099,6 +2122,15 @@ fn run(job: Job, origin: Origin, cx: &mut App) {
                 cx.refresh_windows();
                 return;
             }
+            if let Some(version) = offered_version.as_deref() {
+                let step = match &event {
+                    Event::Available if !(origin == Origin::Auto && skipped) => "offered",
+                    Event::Ready => "download finished",
+                    Event::Exit => "installer handoff started",
+                    _ => "",
+                };
+                if !step.is_empty() { crate::app_log::info(&format!("update {step} from={APP_VERSION} to={version}")); }
+            }
             if event == Event::Exit {
                 session::finish_update_restart(cx);
                 super::shutdown::relaunch(cx);
@@ -2314,6 +2346,7 @@ mod tests {
         report.previous_handoff = Some(PreviousHandoff::Windows {
             outcome: "installer-failed".into(),
             relaunched: Some(false),
+            raw: String::new(),
         });
         let Some(UpdateToastKind::Error {
             key,

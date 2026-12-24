@@ -1504,6 +1504,8 @@ export default {
         acknowledgements: 'Agradecimentos',
         taskManager: 'Gestor de tarefas',
         showLog: 'Mostrar registo',
+        saveLog: 'Guardar registo…',
+        logFileName: 'Registo do EVB Viewer Next',
         export: 'Exportar',
     },
     dialogs: {

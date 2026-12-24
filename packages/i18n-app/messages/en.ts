@@ -1486,6 +1486,8 @@ export default {
         acknowledgements: 'Acknowledgements',
         taskManager: 'Task Manager',
         showLog: 'Show Log',
+        saveLog: 'Save Log…',
+        logFileName: 'EVB Viewer Next log',
         export: 'Export',
     },
     dialogs: {

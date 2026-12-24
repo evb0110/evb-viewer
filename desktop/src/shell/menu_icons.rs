@@ -42,6 +42,8 @@ pub fn gpui_action(action: &dyn gpui::Action) -> &'static str {
     }
     if action.as_any().is::<super::commands::Minimize>() {
         "ph:minus"
+    } else if action.as_any().is::<super::commands::SaveLog>() {
+        "ph:floppy-disk"
     } else if action.as_any().is::<super::commands::ShowLog>() {
         "ph:folder-open"
     } else {

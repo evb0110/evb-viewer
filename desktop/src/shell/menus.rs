@@ -460,6 +460,7 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action(label("menu.taskManager"), commands::TaskManager),
         MenuItem::action(label("menu.showLog"), commands::ShowLog),
+        MenuItem::action(label("menu.saveLog"), commands::SaveLog),
     ]);
     menus.push(Menu::new(label("menu.help")).items(help_items));
 
@@ -1020,6 +1021,7 @@ mod tests {
                         .unwrap();
                     let (name, action, disabled) = actions[show + 1];
                     assert_eq!(name, strings.text("menu.saveLog"));
+                    assert!(action.as_any().is::<commands::SaveLog>());
                     assert!(!disabled);
                     assert_eq!(
                         crate::shell::menu_icons::gpui_action(action),

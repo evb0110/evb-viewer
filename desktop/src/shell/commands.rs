@@ -29,6 +29,7 @@ actions!(
         Acknowledgements,
         TaskManager,
         ShowLog,
+        SaveLog,
         Hide,
         HideOthers,
         ShowAll,

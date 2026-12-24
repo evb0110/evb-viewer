@@ -68,6 +68,7 @@ pub enum PreviousHandoff {
     Windows {
         outcome: String,
         relaunched: Option<bool>,
+        raw: String,
     },
     #[cfg(target_os = "macos")]
     Mac(evb_updater::macos::Outcome),

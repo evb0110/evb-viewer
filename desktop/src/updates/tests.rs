@@ -562,6 +562,7 @@ fn old_version_yields_to_launcher_then_suppresses_three_failed_starts() {
             (count == 1).then(|| PreviousHandoff::Windows {
                 outcome: "deferred".into(),
                 relaunched: Some(true),
+                raw: r#"{"outcome":"deferred","relaunched":true}"#.into(),
             })
         );
         assert_eq!(
