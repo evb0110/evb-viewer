@@ -5235,6 +5235,13 @@ impl Viewer {
         )
     }
 
+    /// The share of `page` left of the middle of the view.
+    #[cfg(test)]
+    pub(crate) fn middle_across_for_test(&self, page: usize) -> f64 {
+        let rect = self.geometry.as_ref().unwrap().page_rects[page - 1];
+        (self.scroll.left + self.viewport.0 / 2.0 - rect.left) / rect.width
+    }
+
     /// Lands on `page`, then scrolls by `offset`.
     #[cfg(test)]
     pub(crate) fn show_place_for_test(
