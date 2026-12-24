@@ -1269,3 +1269,101 @@ fn electron_reopened_saved_label_recovers_committed_style_and_open_text() {
     assert_eq!(live.fields["fontSize"], 22);
     assert_eq!(live.fields["text"], "box");
 }
+
+#[test]
+fn deleted_saved_hosts_keep_their_drafts_in_old_and_new_records() {
+    let mut seed = read_of_the_same_bytes();
+    seed.iter_mut()
+        .find(|e| e.identity.id == "anno_u1")
+        .unwrap()
+        .fields
+        .insert("subtype".into(), json!("Highlight"));
+    for id in ["anno_n1", "anno_t1", "anno_u1"] {
+        let mut edits = PilotEdit::new("unused.pdf".into(), None);
+        edits.import(seed.clone(), "2").unwrap();
+        let baseline = edits.get(id).unwrap().clone();
+        let mut draft = NoteDraft::editing(&baseline).unwrap();
+        draft.text = "Keep typed text".into();
+        if id == "anno_t1" {
+            draft.restyle_label("fontSize", json!(18.));
+            draft.grow_from(kinds::bounds(&baseline));
+        }
+        let notes = NoteDrafts::from([("left".into(), draft.clone())]);
+        edits.remove(id).unwrap();
+        let record = encode(&edits, &notes, "book", 2).unwrap().unwrap();
+        for legacy in [false, true] {
+            let mut value = record.clone();
+            if legacy {
+                let payload = &mut value["annotationRecovery"]["payload"];
+                payload["entities"][0]["identity"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("draftDetached");
+                payload["drafts"][0]["canonicalRevision"] = json!(baseline.revision);
+            }
+            let read = decode(&value, &directory(), &manifest(), "left", |_| {
+                Some(square_page())
+            })
+            .unwrap();
+            assert_eq!(read.entities.len(), 1, "{id}, legacy={legacy}");
+            assert!(read.entities[0].deleted);
+            assert_eq!(read.entities[0].identity.id, id);
+            let retained = &read.notes["left"];
+            assert_eq!(retained.text, draft.text);
+            assert_eq!(retained.id(), id);
+            assert!(retained.has_local_changes());
+            if id == "anno_t1" {
+                assert_eq!(retained.label_field("fontSize"), Some(&json!(18.)));
+                assert_eq!(retained.grows(), draft.grows());
+            }
+            let mut recovered = PilotEdit::new("unused.pdf".into(), None);
+            recovered.baseline = crate::pilot_edit::Baseline::Recovering;
+            Arc::make_mut(&mut recovered.history).recover(read.entities, read.changed_fields);
+            recovered.import(seed.clone(), "2").unwrap();
+            assert!(recovered.get(id).is_none());
+            if retained.sticky_note() {
+                assert!(recovered.accept_sticky(retained.clone()).is_err());
+            }
+            assert!(recovered.get(id).is_none());
+        }
+    }
+}
+
+#[test]
+fn deleted_hosts_without_pending_tombstones_are_editor_only() {
+    let mut original = PilotEdit::new("unused.pdf".into(), None);
+    original.import(read_of_the_same_bytes(), "2").unwrap();
+    let mut saved = NoteDraft::editing(original.get("anno_n1").unwrap()).unwrap();
+    saved.text = "Saved-host draft".into();
+    let mut fresh = NoteDraft::sticky(0, square_page(), [38., 150.], "#ffc400").unwrap();
+    fresh.text = "First".into();
+    let fresh_id = fresh.id().to_owned();
+    original.accept_sticky(fresh).unwrap();
+    let mut fresh = NoteDraft::editing(original.get(&fresh_id).unwrap()).unwrap();
+    fresh.text = "Fresh-host draft".into();
+    original.remove(&fresh_id).unwrap();
+    let mut next = PilotEdit::new("unused.pdf".into(), None);
+    next.import(vec![], "2").unwrap();
+    for (edits, draft) in [(&next, saved), (&original, fresh)] {
+        let notes = NoteDrafts::from([("left".into(), draft.clone())]);
+        let record = encode(edits, &notes, "book", 2).unwrap().unwrap();
+        let read = decode(&record, &directory(), &manifest(), "left", |_| {
+            Some(square_page())
+        })
+        .unwrap();
+        assert!(
+            read.entities.is_empty(),
+            "a removed host must not reappear in history"
+        );
+        assert_eq!(read.notes["left"].text, draft.text);
+        assert!(read.notes["left"].has_local_changes());
+        assert_eq!(
+            record["annotationRecovery"]["payload"]["entities"][0]["identity"]["draftDetached"],
+            true
+        );
+        assert_eq!(
+            record["annotationRecovery"]["payload"]["changedFields"],
+            json!({})
+        );
+    }
+}
