@@ -1232,11 +1232,12 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
             path,
             vec![
                 "<< /Type /Catalog /Pages 2 0 R >>".into(),
-                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 >>".into(),
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>".into(),
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [10000 10000 10612 10792] /Rotate 90 /Resources << >> >>".into(),
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [10000 12000 10612 12792] /Rotate 270 /Resources << >> >>".into(),
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [8000 9000 8612 9792] /Rotate 180 /Resources << >> >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [10500 11500 10700 11700] /Rotate 90 /Resources << >> >>".into(),
             ],
         )
     });
@@ -1272,12 +1273,13 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
         .markup("Highlight", 2, p2, &quads, "#ffdf40", 0.5)
         .unwrap();
 
-    // Picture on rotated + large-crop-origin page 3, plus a free-turned picture on page 0.
+    // Free-turned picture on rotated + large-crop-origin page 3, plus a free-turned picture on page 0.
     let mut png = Vec::new();
     image::RgbaImage::from_pixel(40, 20, image::Rgba([30, 120, 210, 255]))
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
-    let img = PilotEdit::image_draft(3, pages[3], &png).unwrap();
+    let mut img = PilotEdit::image_draft(3, pages[3], &png).unwrap();
+    img.fields["rotation"] = serde_json::json!(32.5);
     let img_id = doc.edits.accept_image(img).unwrap();
     let mut turned_img = PilotEdit::image_draft(0, pages[0], &png).unwrap();
     turned_img.fields["rotation"] = serde_json::json!(32.5);
@@ -1308,11 +1310,34 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
         .id
         .clone();
 
-    // Sticky note on page 0.
+    // Sticky note on page 0 and narrow-crop (200 pt wide, origin > 10,000 pt) page 4.
     let mut sticky = super::NoteDraft::sticky(0, pages[0], [100.333, 400.777], "#ffc400").unwrap();
     sticky.text = "Sticky".into();
     let note_id = sticky.id().to_owned();
     doc.edits.accept_sticky(sticky).unwrap();
+    let p4 = pages[4];
+    doc.edits
+        .free_text(
+            4,
+            p4,
+            [
+                p4.view_box[0] + 15.123_456,
+                p4.view_box[1] + 25.654_321,
+                p4.view_box[0] + 185.987_654,
+                p4.view_box[1] + 75.333_333,
+            ],
+            12.345678,
+            "Narrow crop",
+        )
+        .unwrap();
+    let narrow_id = doc
+        .edits
+        .live()
+        .find(|e| e.page_index == 4)
+        .unwrap()
+        .identity
+        .id
+        .clone();
 
     let authored: std::collections::HashMap<_, _> = doc
         .edits
@@ -1324,7 +1349,7 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
     assert!(!doc.edits.dirty());
 
     let parsed = PilotEdit::read_annotations(&doc.source).unwrap();
-    assert_eq!(parsed.len(), 6);
+    assert_eq!(parsed.len(), 7);
     for read in &parsed {
         let before = &authored[&read.identity.id];
         if read.identity.id == ink_id {
@@ -1368,7 +1393,7 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
     assert!(!doc.edits.dirty());
     assert!(doc.edits.history.annotations().pending_changes().is_empty());
 
-    // Sanity-check all six survived round-trip cleanly.
+    // Sanity-check all seven survived round-trip cleanly.
     for id in [
         &ink_id,
         &hl_id,
@@ -1376,6 +1401,7 @@ fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clea
         &turned_img_id,
         &label_id,
         &note_id,
+        &narrow_id,
     ] {
         assert!(doc.edits.get(id).is_some(), "missing {id}");
     }

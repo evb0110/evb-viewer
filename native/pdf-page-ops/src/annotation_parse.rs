@@ -1547,8 +1547,34 @@ pub(crate) fn validate_stamp_image_graph<'a>(
     {
         return Err("Stamp appearance bounds are degenerate".to_string());
     }
-    let sx = rect_width / top_bounds.width();
-    let sy = rect_height / top_bounds.height();
+    // PDF stores /Rect and /BBox coordinates as f32 reals (and snaps values within 1e-6 of
+    // integers). At large page coordinates or crop origins, independent f32 quantization of the
+    // four edges can shift rect_width and rect_height by up to 1 ULP, which would otherwise
+    // introduce spurious anisotropic scaling (sx != sy) and shear a rotated stamp's angle.
+    let axis_scale = |rect_lo: f64, rect_hi: f64, bounds_lo: f64, bounds_hi: f64| {
+        let rect_span = rect_hi - rect_lo;
+        let bounds_span = bounds_hi - bounds_lo;
+        let tol = rect_lo.abs().max(rect_hi.abs()).max(1.0) * f64::from(f32::EPSILON)
+            + bounds_lo.abs().max(bounds_hi.abs()).max(1.0) * f64::from(f32::EPSILON)
+            + 2e-6;
+        if (rect_span - bounds_span).abs() <= tol && tol < rect_span.min(bounds_span) * 0.01 {
+            1.0
+        } else {
+            rect_span / bounds_span
+        }
+    };
+    let sx = axis_scale(
+        painted_rect.x1,
+        painted_rect.x2,
+        top_bounds.x1,
+        top_bounds.x2,
+    );
+    let sy = axis_scale(
+        painted_rect.y1,
+        painted_rect.y2,
+        top_bounds.y1,
+        top_bounds.y2,
+    );
     let ap_to_rect_local = crate::split_pages::PdfMatrix::from_values([
         sx,
         0.0,
@@ -1598,7 +1624,8 @@ pub(crate) fn validate_stamp_image_graph<'a>(
             }
             let authored = authored.rem_euclid(360.0);
             let difference = (authored - measured + 180.0).rem_euclid(360.0) - 180.0;
-            if difference.abs() > 0.0001 {
+            let angle_tol = 0.0001_f64.max((2e-6 / width.min(height)).to_degrees());
+            if difference.abs() > angle_tol {
                 return Err(
                     "Managed stamp rotation metadata differs from its appearance".to_string(),
                 );

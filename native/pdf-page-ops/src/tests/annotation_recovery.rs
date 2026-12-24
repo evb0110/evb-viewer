@@ -456,6 +456,183 @@ fn arbitrary_managed_stamp_angles_survive_repeated_save_and_parse_exactly() {
 }
 
 #[test]
+fn free_turned_small_placed_images_survive_all_page_rotations_angles_and_large_crop_origins() {
+    let _cleanup = PlacedImageTestCleanup;
+    let pages: [(&str, [i64; 4], [i64; 4]); 3] = [
+        ("letter", [0, 0, 612, 792], [0, 0, 612, 792]),
+        (
+            "large-origin",
+            [0, 0, 20_000, 20_000],
+            [8_000, 9_000, 8_612, 9_792],
+        ),
+        (
+            "narrow-large-origin",
+            [0, 0, 20_000, 20_000],
+            [10_500, 11_500, 10_700, 11_700],
+        ),
+    ];
+    let angles: [f64; 12] = [
+        -147.5, -32.5, -0.5, 0.0, 0.5, 32.5, 90.0, 125.5, 180.0, 215.0, 270.0, 327.5,
+    ];
+    for (case, media_box, crop_box) in pages {
+        for page_rotation in [0, 90, 180, 270] {
+            for authored_rotation in angles {
+                let expected_angle = authored_rotation.rem_euclid(360.0);
+                let (mut document, page) = create_test_document();
+                let dict = document.get_dictionary_mut(page).unwrap();
+                dict.set(
+                    "MediaBox",
+                    media_box.into_iter().map(Object::Integer).collect::<Vec<_>>(),
+                );
+                dict.set(
+                    "CropBox",
+                    crop_box.into_iter().map(Object::Integer).collect::<Vec<_>>(),
+                );
+                dict.set("Rotate", Object::Integer(page_rotation));
+
+                // Small 30x15 pt footprint: exposes f32 /Rect quantization shear at large origins.
+                let mut image = placed_jpeg_mutation();
+                image.stable_key = Some("small-turned".into());
+                let crop_w = (crop_box[2] - crop_box[0]) as f64;
+                let crop_h = (crop_box[3] - crop_box[1]) as f64;
+                let (disp_w, disp_h) = if matches!(page_rotation, 90 | 270) {
+                    (crop_h, crop_w)
+                } else {
+                    (crop_w, crop_h)
+                };
+                let expected_w = 30.0 / disp_w;
+                let expected_h = 15.0 / disp_h;
+                let expected_x = 0.5 - expected_w / 2.0;
+                let expected_y = 0.5 - expected_h / 2.0;
+                image.width = expected_w;
+                image.height = expected_h;
+                image.x = expected_x;
+                image.y = expected_y;
+                image.rotation_degrees = Some(authored_rotation);
+
+                document = recovery_save(
+                    document,
+                    &NativeMutationsFile {
+                        placed_images: vec![image],
+                        ..Default::default()
+                    },
+                    true,
+                );
+                let entries = collect_parsed_annotations(&document, "").unwrap();
+                let stamp = match &entries[0] {
+                    PdfAnnotationParseEntry::Stamp(stamp) => stamp,
+                    other => panic!(
+                        "{case} page_rot={page_rotation} angle={authored_rotation}: got {other:?}"
+                    ),
+                };
+                assert_eq!(stamp.rotation, expected_angle);
+                for (actual, expected) in [
+                    (stamp.rect.left, expected_x),
+                    (stamp.rect.top, expected_y),
+                    (stamp.rect.width, expected_w),
+                    (stamp.rect.height, expected_h),
+                ] {
+                    assert!(
+                        (actual - expected).abs() < 4e-6,
+                        "{case} page_rot={page_rotation} angle={authored_rotation}: {actual} vs {expected}"
+                    );
+                }
+
+                // A follow-up geometry update (move + turn) must also pass validation and postconditions.
+                let next_angle = (expected_angle + 11.25).rem_euclid(360.0);
+                let update: PlacedImageGeometryUpdate = serde_json::from_value(serde_json::json!({
+                    "pageIndex": 0,
+                    "stableKey": "small-turned",
+                    "annotationId": format!("{}R{}", stamp.object_number, stamp.generation_number),
+                    "x": stamp.rect.left + 0.02,
+                    "y": stamp.rect.top + 0.02,
+                    "width": stamp.rect.width,
+                    "height": stamp.rect.height,
+                    "rotationDegrees": next_angle,
+                }))
+                .unwrap();
+                document = recovery_save(
+                    document,
+                    &NativeMutationsFile {
+                        placed_image_geometry_updates: vec![update],
+                        ..Default::default()
+                    },
+                    true,
+                );
+                let entries = collect_parsed_annotations(&document, "").unwrap();
+                let moved = match &entries[0] {
+                    PdfAnnotationParseEntry::Stamp(stamp) => stamp,
+                    other => panic!(
+                        "after move {case} page_rot={page_rotation} angle={authored_rotation}: got {other:?}"
+                    ),
+                };
+                assert_eq!(moved.rotation, next_angle);
+            }
+        }
+    }
+
+    // Mirrored/flipped appearance transforms (negative determinant) stay refused as Foreign.
+    let (mut document, page) = create_test_document();
+    let mut image = placed_jpeg_mutation();
+    image.stable_key = Some("flipped".into());
+    image.x = 0.3;
+    image.y = 0.3;
+    image.width = 0.2;
+    image.height = 0.1;
+    document = recovery_save(
+        document,
+        &NativeMutationsFile {
+            placed_images: vec![image],
+            ..Default::default()
+        },
+        false,
+    );
+    let stamp_ref = get_page_annots(&document, page).unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let ap_ref = document
+        .get_dictionary(stamp_ref)
+        .unwrap()
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let ap_stream = document
+        .get_object_mut(ap_ref)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap();
+    let bbox = ap_stream
+        .dict
+        .get(b"BBox")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    let bbox_w = match &bbox[2] {
+        Object::Real(v) => f64::from(*v),
+        Object::Integer(v) => *v as f64,
+        other => panic!("unexpected BBox width {other:?}"),
+    };
+    let text = String::from_utf8(ap_stream.decompressed_content().unwrap()).unwrap();
+    let flipped = text.replacen("q\n", &format!("q\n-1 0 0 1 {bbox_w} 0 cm\n"), 1);
+    ap_stream.set_plain_content(flipped.into_bytes());
+    let parsed = collect_parsed_annotations(&document, "").unwrap();
+    assert!(
+        matches!(
+            &parsed[0],
+            PdfAnnotationParseEntry::Foreign(entry) if entry.reason.contains("flipped")
+        ),
+        "expected flipped refusal, got {:?}",
+        parsed[0]
+    );
+}
+
+#[test]
 fn markup_author_survives_creation_updates_and_omission_in_both_writers() {
     for append in [false, true] {
         let (document, _) = create_test_document();
