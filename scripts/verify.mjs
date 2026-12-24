@@ -33,6 +33,8 @@ const OXLINT_FULL_TRIGGER_PATTERN =
 const DOCS_FILE_PATTERN = /^(?:docs\/.*|.*\.md)$/u;
 const NATIVE_RUST_FILE_PATTERN = /^(?:native\/.*|rust-toolchain\.toml)$/u;
 const DESKTOP_RUST_FILE_PATTERN = /^desktop\/.*/u;
+// The classifier answers these with every CI lane. Cargo reads none of them.
+const JS_DEPENDENCY_FILE_PATTERN = /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches\/.*)$/u;
 const TYPECHECK_TRIGGER_PATTERN =
     /^(?:(?:app|electron|packages|scripts|server|tests|landing|types)\/.*|.*tsconfig.*\.json|nuxt\.config\.ts|package\.json|pnpm-lock\.yaml|vitest.*\.ts)$/u;
 const WASM_INPUT_FILE_PATTERN =
@@ -219,6 +221,8 @@ export function buildVerifyPlan({
     const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
     const changedFiles = normalizedFiles ?? [];
     const isIncremental = !full && normalizedFiles !== null;
+    const rustRelevantFiles = changedFiles.filter((file) => !JS_DEPENDENCY_FILE_PATTERN.test(file));
+    const rustPlan = !isIncremental ? plan : rustRelevantFiles.length > 0 ? selectLocalPrelandChecks(rustRelevantFiles) : null;
     const hasNonRustNonDocsFiles =
         !isIncremental ||
         changedFiles.some(
@@ -456,14 +460,17 @@ export function buildVerifyPlan({
     }
 
     // 7. Rust checks (serialized in one lane so clippy and nextest do not contend on Cargo's target lock)
-    if (plan.needs_rust) {
+    if (plan.needs_rust && !rustPlan?.needs_rust) {
+        deferredCiGated.push('rust');
+    }
+    if (rustPlan?.needs_rust) {
         const rustLintEnv =
             resourceBudget.cargoBuildJobs !== null && !env.CARGO_BUILD_JOBS
                 ? {
                       CARGO_BUILD_JOBS: String(resourceBudget.cargoBuildJobs),
                   }
                 : undefined;
-        const crateFilters = !full && plan.rust_crates.length > 0 ? plan.rust_crates.flatMap((crate) => ['-p', crate]) : [];
+        const crateFilters = !full && rustPlan.rust_crates.length > 0 ? rustPlan.rust_crates.flatMap((crate) => ['-p', crate]) : [];
         if (isIncremental) {
             checks.push({
                 name: 'rust:fmt',

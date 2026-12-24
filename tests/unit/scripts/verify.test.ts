@@ -225,6 +225,22 @@ describe('verify CLI and plan selection', () => {
         expect(scopedRustPlan.ciGated).toContain('lint:rust (wasm32)');
         expect(scopedRustPlan.ciGated).toContain('test:rust (--doc)');
 
+        const buildDependencyPlan = (files: string[]) =>
+            verifyModule.buildVerifyPlan({
+                env: {},
+                fileExists: () => true,
+                files,
+                memoryBudgetMb: 16_384,
+                mergeBase: 'abc1234',
+            });
+        const dependencyPlan = buildDependencyPlan(['package.json', 'pnpm-lock.yaml']);
+        expect(dependencyPlan.checks.some((step) => step.group === 'rust')).toBe(false);
+        expect(dependencyPlan.checks.map((step) => step.name)).toContain('vitest');
+        expect(dependencyPlan.ciGated).toContain('rust');
+        const mixedPlan = buildDependencyPlan(['pnpm-lock.yaml', 'native/evb-engine/src/lib.rs']);
+        expect(mixedPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(testRust?.args);
+        expect(mixedPlan.ciGated).not.toContain('rust');
+
         const workspaceRustPlan = verifyModule.buildVerifyPlan({
             env: {},
             fileExists: () => true,
