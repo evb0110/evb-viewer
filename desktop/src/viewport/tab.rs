@@ -835,6 +835,7 @@ impl Viewer {
 
     pub fn unsaved(&self, cx: &gpui::App) -> bool {
         self.editor.image.is_some()
+            || self.editor.picture_pending()
             || self.has_unsaved_note(cx)
             || self.has_typed_value(cx)
             || self.shared().is_some_and(|shared| shared.read(cx).dirty())

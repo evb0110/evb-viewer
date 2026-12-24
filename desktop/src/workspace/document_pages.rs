@@ -138,6 +138,12 @@ impl SharedDocument {
                 "Finish or cancel the note being written first.",
             ));
         }
+        if self.has_open_picture() {
+            return Err(Error::new(
+                "picture",
+                "Finish or cancel the picture being placed first.",
+            ));
+        }
         let name = op.name();
         let revision = self.revision.clone();
         let edits = self.edits.as_mut().expect("checked above");

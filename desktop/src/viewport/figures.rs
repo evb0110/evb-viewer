@@ -536,75 +536,164 @@ impl Viewer {
         true
     }
 
-    /// A paste or file choice opens a placement draft. The document and its linked views see only
-    /// the final geometry, once `finish_image` applies it.
-    pub(super) fn place_prepared_image(
+    /// Fix the target before opening a picker or admitting decoder work. A linked view
+    /// cannot change the page correspondence while the request or its draft is live.
+    fn begin_picture(
         &mut self,
-        prepared: crate::pilot_edit::PreparedImage,
         target: Option<(usize, [f64; 2])>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<PictureRequest> {
         if self.editor.busy() || !self.can_annotate() || !self.finish_image(true, cx) {
-            return;
+            return None;
         }
-        let Some(doc) = &mut self.document else {
-            return;
-        };
+        let doc = self.document.as_ref()?;
         let (page_index, at) = match target {
             Some((page, pt)) if page >= 1 && page <= doc.pages.len() => (page as u32 - 1, Some(pt)),
             _ => (self.page.saturating_sub(1) as u32, None),
         };
-        let Some(page) = doc.pages.get(page_index as usize).copied() else {
-            return;
+        let page = *doc.pages.get(page_index as usize)?;
+        let shared = self.shared().cloned()?;
+        let owner = shared.read(cx).key;
+        let generation = self.shown_generation();
+        let lease = match shared.update(cx, |doc, cx| doc.reserve_picture(generation, cx)) {
+            Ok(lease) => lease,
+            Err(error) => {
+                self.editor.feedback(error.message);
+                cx.notify();
+                return None;
+            }
         };
-        let image = PilotEdit::image_draft_from_prepared(page_index, page, prepared, at);
-        doc.text.clear();
+        let request = PictureRequest {
+            lease: Arc::downgrade(&lease),
+            owner,
+            page_index,
+            page,
+            at,
+        };
+        self.editor.picture_lease = Some(lease);
+        self.editor.picture_left = false;
+        self.sync_loading_delays(cx);
+        cx.notify();
+        Some(request)
+    }
+
+    fn clear_picture(&mut self, cx: &mut Context<Self>) {
+        self.editor.image = None;
+        self.editor.picture_left = false;
+        let released = self.editor.picture_lease.take().is_some();
+        if released && let Some(shared) = self.shared().cloned() {
+            shared.update(cx, |_, cx| cx.notify());
+        }
+        if released {
+            self.sync_loading_delays(cx);
+        }
+        cx.notify();
+    }
+
+    fn complete_picture(
+        &mut self,
+        request: PictureRequest,
+        result: Option<Result<crate::pilot_edit::PreparedImage, Error>>,
+        cx: &mut Context<Self>,
+    ) {
+        // Cancel or a different document releases the old lease. A same-order Save or
+        // OCR reopen keeps the lease: its new per-view reader ID is immaterial.
+        if !self
+            .editor
+            .picture_lease
+            .as_ref()
+            .is_some_and(|lease| std::sync::Weak::ptr_eq(&Arc::downgrade(lease), &request.lease))
+        {
+            return;
+        }
+        if !self
+            .shared()
+            .is_some_and(|doc| doc.read(cx).key == request.owner)
+        {
+            self.clear_picture(cx);
+            return;
+        }
+        let prepared = match result {
+            Some(Ok(prepared)) => prepared,
+            Some(Err(error)) => {
+                self.clear_picture(cx);
+                self.editor.feedback(error.message);
+                cx.notify();
+                return;
+            }
+            None => {
+                self.clear_picture(cx);
+                return;
+            }
+        };
+        let image = PilotEdit::image_draft_from_prepared(
+            request.page_index,
+            request.page,
+            prepared,
+            request.at,
+        );
+        if let Some(doc) = &mut self.document {
+            doc.text.clear();
+        }
         self.editor.tool = None;
         self.editor.annotation_select = false;
         self.editor.select(None);
         self.editor.image = Some(image);
-        self.record(json!({"event":"image-draft","page":page_index+1}));
+        self.sync_loading_delays(cx);
+        self.record(json!({"event":"image-draft","page":request.page_index+1}));
+        if self.editor.picture_left {
+            self.finish_image(true, cx);
+        }
         cx.notify();
     }
 
     #[cfg(test)]
     pub(super) fn place_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        match crate::pilot_edit::prepare_image(&bytes) {
-            Ok(prepared) => self.place_prepared_image(prepared, None, cx),
-            Err(error) => {
-                self.editor.feedback(error.message);
-                cx.notify();
-            }
+        if let Some(request) = self.begin_picture(None, cx) {
+            self.complete_picture(request, Some(crate::pilot_edit::prepare_image(&bytes)), cx);
         }
     }
 
     /// Ends placing a picture. Leaving the view or a command that needs the document applies it
-    /// (`finish_note`); only Escape and Cancel throw it away. False when it could not be applied:
-    /// it stays as it was, with the reason shown, and what asked for it must not go on.
+    /// (`finish_note`); only Escape and Cancel throw it away. False when preparation or admission
+    /// is not complete: the unfinished picture stays and the caller must not proceed.
     pub(crate) fn finish_image(&mut self, apply: bool, cx: &mut Context<Self>) -> bool {
-        let Some(image) = self.editor.image.clone() else {
-            return true;
-        };
-        self.editor.carry = None;
-        cx.notify();
-        if !apply {
-            self.editor.image = None;
+        if !apply && (self.editor.image.is_some() || self.editor.picture_pending()) {
+            self.editor.carry = None;
+            self.clear_picture(cx);
             self.record(json!({"event":"image-cancelled"}));
             return true;
         }
-        let Some((_, mut edits)) = self.edit_snapshot().filter(|_| !self.editor.busy()) else {
-            return false;
+        let Some(image) = self.editor.image.clone() else {
+            return !self.editor.picture_pending();
         };
-        edits.set_author(crate::shell::settings::Settings::author_name(cx));
-        let page = image.page_index + 1;
-        let bytes = image.fields["image"]["byteLength"].as_u64();
-        if let Err(error) = edits.accept_image(image) {
-            self.editor.feedback(error.message);
+        self.editor.carry = None;
+        cx.notify();
+        if self.editor.busy() {
             return false;
         }
-        // Apply is the end of placing: no frame stays around the picture.
-        self.editor.image = None;
-        self.commit_edits(edits, cx);
+        let (Some(shared), Some(lease)) =
+            (self.shared().cloned(), self.editor.picture_lease.as_ref())
+        else {
+            return false;
+        };
+        let author = crate::shell::settings::Settings::author_name(cx);
+        let page = image.page_index + 1;
+        let bytes = image.fields["image"]["byteLength"].as_u64();
+        let edits = match shared.update(cx, |doc, cx| {
+            doc.accept_picture(&self.tab.id, lease, image, author, cx)
+        }) {
+            Ok(edits) => edits,
+            Err(error) => {
+                self.editor.feedback(error.message);
+                return false;
+            }
+        };
+        self.rested = false;
+        if let Some(document) = &mut self.document {
+            document.set_edits(edits);
+        }
+        self.clear_picture(cx);
         self.record(json!({"event":"image-added","page":page,"bytes":bytes}));
         true
     }
@@ -621,33 +710,24 @@ impl Viewer {
         target: Option<(usize, [f64; 2])>,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.busy() || !self.can_annotate() {
+        let Some(request) = self.begin_picture(target, cx) else {
             return;
-        }
+        };
         let paths = crate::shell::picker::Files::Image.pick(cx);
-        let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
+            let result = match paths.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => Some(
+                        cx.background_executor()
+                            .spawn(async move { crate::pilot_edit::read_image(&path) })
+                            .await,
+                    ),
+                    None => None,
+                },
+                _ => None,
             };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let read = cx
-                .background_executor()
-                .spawn(async move { crate::pilot_edit::read_image(&path) })
-                .await;
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.document.as_ref().map(|doc| doc.id) != id {
-                    return;
-                }
-                match read {
-                    Ok(prepared) => viewer.place_prepared_image(prepared, target, cx),
-                    Err(error) => {
-                        viewer.editor.feedback(error.message);
-                        cx.notify();
-                    }
-                }
+                viewer.complete_picture(request, result, cx)
             });
         })
         .detach();
@@ -690,28 +770,29 @@ impl Viewer {
         let Some(bytes) = image else {
             return false;
         };
-        let id = self.document.as_ref().map(|doc| doc.id);
+        let Some(request) = self.begin_picture(target, cx) else {
+            return false;
+        };
         cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
                 .spawn(async move { crate::pilot_edit::prepare_image(&bytes) })
                 .await;
             let _ = this.update(cx, |viewer, cx| {
-                if viewer.document.as_ref().map(|doc| doc.id) != id {
-                    return;
-                }
-                match prepared {
-                    Ok(prepared) => viewer.place_prepared_image(prepared, target, cx),
-                    Err(error) => {
-                        viewer.editor.feedback(error.message);
-                        cx.notify();
-                    }
-                }
+                viewer.complete_picture(request, Some(prepared), cx)
             });
         })
         .detach();
         true
     }
+}
+
+struct PictureRequest {
+    lease: std::sync::Weak<()>,
+    owner: u64,
+    page_index: u32,
+    page: crate::layout::PageBox,
+    at: Option<[f64; 2]>,
 }
 
 #[cfg(test)]

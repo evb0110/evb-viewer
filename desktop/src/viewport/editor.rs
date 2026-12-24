@@ -226,6 +226,8 @@ pub(super) struct Editor {
     placing: Option<Label>,
     /// An image being placed is local to this view until Apply.
     pub(super) image: Option<crate::history::annotations::Entity>,
+    pub(super) picture_lease: Option<std::sync::Arc<()>>,
+    pub(super) picture_left: bool,
     draft: Option<Draft>,
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
@@ -282,7 +284,7 @@ impl Editor {
     }
 
     pub(super) fn reset_tools(&mut self) {
-        if self.busy.is_none() && self.draft.is_none() {
+        if !self.busy() && self.draft.is_none() && self.picture_lease.is_none() {
             *self = Self::default();
         }
     }
@@ -365,14 +367,18 @@ impl Editor {
 
     /// A job (Save, FreeText worker, file picker) is running.
     /// An open note, label or picture never blocks other commands.
+    pub(super) fn picture_pending(&self) -> bool {
+        self.picture_lease.is_some() && self.image.is_none()
+    }
+
     pub(super) fn busy(&self) -> bool {
-        self.busy.is_some()
+        self.busy.is_some() || self.picture_pending()
     }
 
     /// Busy for a local operation other than an in-flight `publish` Save (e.g.
     /// shaping a committed FreeText label or an open native Save As picker).
     pub(super) fn busy_non_save(&self) -> bool {
-        matches!(self.busy, Some(BusyKind::Other | BusyKind::Picker))
+        self.picture_pending() || matches!(self.busy, Some(BusyKind::Other | BusyKind::Picker))
     }
 
     pub(super) fn picking(&self) -> bool {
@@ -684,13 +690,19 @@ impl Viewer {
         } else {
             Direction::Undo
         };
-        let note_open = self
-            .shared()
-            .is_some_and(|shared| shared.read(cx).has_open_note());
-        let changed = match edits.step(direction, note_open) {
+        let (note_open, picture_open) = self.shared().map_or((false, false), |shared| {
+            let shared = shared.read(cx);
+            (shared.has_open_note(), shared.has_open_picture())
+        });
+        let changed = match edits.step(direction, note_open || picture_open) {
             Ok(changed) => changed,
             Err(error) => {
-                self.editor.feedback(error.message);
+                if picture_open && !note_open && error.code == "note" {
+                    self.editor
+                        .feedback("Finish or cancel the picture being placed first.");
+                } else {
+                    self.editor.feedback(error.message);
+                }
                 cx.notify();
                 return;
             }

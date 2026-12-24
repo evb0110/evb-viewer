@@ -69,6 +69,7 @@ pub struct SharedDocument {
     pub requires_save_as: bool,
     views: usize,
     notes: NoteDrafts,
+    pictures: Vec<std::sync::Weak<()>>,
     drafts: Drafts,
     persist: bool,
     /// The read of the bytes' annotations is running.
@@ -153,6 +154,7 @@ impl SharedDocument {
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
+            pictures: Vec::new(),
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: None,
@@ -544,6 +546,68 @@ impl SharedDocument {
         !self.notes.is_empty()
     }
 
+    /// A picture's target is fixed before the picker or decoder starts. The view owns
+    /// the strong lease until Apply or Cancel; a dropped view cannot strand a lease.
+    pub fn reserve_picture(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<std::sync::Arc<()>, Error> {
+        self.current(generation)?;
+        if self.paging {
+            return Err(Error::new(
+                "busy",
+                "Finish the page operation before placing a picture.",
+            ));
+        }
+        self.pictures.retain(|lease| lease.strong_count() != 0);
+        let lease = std::sync::Arc::new(());
+        self.pictures.push(std::sync::Arc::downgrade(&lease));
+        cx.notify();
+        Ok(lease)
+    }
+
+    pub fn has_open_picture(&self) -> bool {
+        self.pictures.iter().any(|lease| lease.strong_count() != 0)
+    }
+
+    /// Apply against the live shared history, never a stale pane projection.
+    /// Refusal leaves the view's picture draft intact.
+    pub fn accept_picture(
+        &mut self,
+        tab: &str,
+        lease: &std::sync::Arc<()>,
+        image: crate::history::annotations::Entity,
+        author: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<PilotEdit, Error> {
+        if self.paging {
+            return Err(Error::new(
+                "busy",
+                "Finish the page operation before placing a picture.",
+            ));
+        }
+        let weak = std::sync::Arc::downgrade(lease);
+        if !self
+            .pictures
+            .iter()
+            .any(|current| std::sync::Weak::ptr_eq(current, &weak))
+        {
+            return Err(Error::new(
+                "image",
+                "The document changed. Your picture was kept.",
+            ));
+        }
+        let mut edits = self
+            .edits
+            .clone()
+            .ok_or_else(|| Error::new("image", "The document is not editable."))?;
+        edits.set_author(author);
+        edits.accept_image(image)?;
+        self.set_edits(tab, edits, cx);
+        Ok(self.edits.as_ref().expect("the edit was admitted").clone())
+    }
+
     pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
         self.notes.get(tab)
     }
@@ -721,6 +785,12 @@ impl SharedDocument {
     ) -> Option<Result<SaveTicket, Error>> {
         if self.saving {
             return None;
+        }
+        if self.has_open_picture() {
+            return Some(Err(Error::new(
+                "busy",
+                "Finish or cancel the picture being placed first.",
+            )));
         }
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
         if self.asks_before_save(cx) {
