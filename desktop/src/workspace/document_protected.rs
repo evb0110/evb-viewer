@@ -17,7 +17,12 @@ pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedD
 /// The open document whose destination is `path`: another view of the file joins it instead of
 /// preparing it again.
 pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
-    session::documents(cx).find(|document| fsio::same_file(&document.read(cx).destination(), path))
+    session::documents(cx).find(|document| {
+        document
+            .read(cx)
+            .published_path()
+            .is_some_and(|source| fsio::same_file(source, path))
+    })
 }
 
 impl SharedDocument {

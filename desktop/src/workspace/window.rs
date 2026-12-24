@@ -1907,7 +1907,7 @@ impl WorkspaceWindow {
             .tabs
             .get(tab)
             .and_then(|viewer| viewer.read(cx).owner())
-            .map(|owner| owner.read(cx).destination());
+            .and_then(|owner| owner.read(cx).published_path().map(Path::to_owned));
         if self.checked_kept_notices.get(tab) == current.as_ref() {
             return;
         }
@@ -2180,7 +2180,10 @@ impl WorkspaceWindow {
     ) -> bool {
         let tab = self.model.tabs().into_iter().find(|tab| {
             self.tabs[tab].read(cx).owner().is_some_and(|owner| {
-                crate::store::fsio::same_file(&owner.read(cx).destination(), path)
+                owner
+                    .read(cx)
+                    .published_path()
+                    .is_some_and(|source| crate::store::fsio::same_file(source, path))
             })
         });
         let Some(tab) = tab else {
