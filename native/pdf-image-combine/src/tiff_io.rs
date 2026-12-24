@@ -2273,9 +2273,9 @@ fn tiff_stream_plan<R: BufRead + Seek>(
         if u64::from(width).saturating_mul(u64::from(height)) > crate::DEFAULT_MAX_BILEVEL_PIXELS
             || packed.max(oriented_packed) > 64 * 1024 * 1024
         {
-            return Err(crate::too_large_error(
-                "Bilevel TIFF frame exceeds the reader's pixel/packed-byte limit".to_owned(),
-            ));
+            return Err(crate::too_large_error(format!(
+                "Bilevel TIFF frame {width}x{height} exceeds the reader's pixel/packed-byte limit"
+            )));
         }
     }
     let planar = is_tiff_planar(decoder);
