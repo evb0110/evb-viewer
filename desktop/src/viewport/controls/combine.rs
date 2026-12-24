@@ -83,6 +83,8 @@ pub(in crate::viewport) struct CombinePage {
     notice: Option<CombineNotice>,
     next_notice_seq: u64,
     scroll: ScrollHandle,
+    /// The height of the list's first two rows as last laid out: it never gets lower.
+    list_floor: Option<gpui::Pixels>,
 }
 
 impl Drop for CombinePage {
@@ -139,7 +141,12 @@ impl CombinePage {
             notice: None,
             next_notice_seq: 0,
             scroll: ScrollHandle::new(),
+            list_floor: None,
         }
+    }
+
+    pub(super) fn has_files(&self) -> bool {
+        !self.files.is_empty()
     }
 
     pub(in crate::viewport) fn is_running(&self) -> bool {
@@ -686,13 +693,28 @@ impl Viewer {
                     Err(Some(error)) => {
                         let detail = format!("[{}] {}", error.code, error.message);
                         crate::app_log::error(&format!("combine failed: {detail}"));
-                        let file = (error.code == "input").then(|| error.message.clone());
+                        let (file, size) = match error.code.as_str() {
+                            "input" => match error.message.split_once('\n') {
+                                Some((file, size)) => (Some(file.to_owned()), Some(size)),
+                                None => (Some(error.message.clone()), None),
+                            },
+                            "too-large" => (None, Some(error.message.as_str())),
+                            _ => (None, None),
+                        };
                         let toast_detail = file.is_none().then_some(detail);
+                        let reason = size
+                            .map(|size| {
+                                let strings = &cx.global::<Settings>().active.strings;
+                                strings.size_refusal(size, "combinePdf.combineFailed")
+                            })
+                            .filter(|reason| *reason != failed);
+                        let line = match (&file, reason) {
+                            (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
+                            (Some(file), None) => format!("{failed} {file}"),
+                            (None, Some(reason)) => format!("{failed} {reason}"),
+                            (None, None) => failed,
+                        };
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
-                            let line = match &file {
-                                Some(file) => format!("{failed} {file}"),
-                                None => failed,
-                            };
                             page.set_notice_with_detail(line, toast_detail, true);
                             page.notice.as_ref()?.error_id.clone()
                         });
@@ -733,7 +755,6 @@ impl Viewer {
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
         let wide_split = layout.main_width >= 992.0;
         let narrow_header = layout.main_width <= COMBINE_NARROW_WIDTH;
-        let fill_height = layout.side_rail || !narrow_header;
         let has_files = !page.files.is_empty();
         let locked = page.is_busy();
         let running = page.is_running();
@@ -887,6 +908,7 @@ impl Viewer {
             })
             .when(has_files && wide_split, |d| {
                 d.flex_none()
+                    .self_start()
                     .flex_col()
                     .items_center()
                     .justify_center()
@@ -921,7 +943,7 @@ impl Viewer {
         let mut body = div()
             .id("combine-page")
             .flex()
-            .when(fill_height, |d| d.flex_1().min_h_0())
+            .flex_auto()
             .min_w_0()
             .w_full()
             .gap(px(tokens::START_MAIN_GAP * scale))
@@ -932,7 +954,7 @@ impl Viewer {
                     .max_w(px(720.0 * scale))
                     .mx_auto()
             })
-            .when(has_files && wide_split, |d| d.flex_row().items_start())
+            .when(has_files && wide_split, |d| d.flex_row().items_stretch())
             .when(has_files && !wide_split, |d| d.flex_col().items_stretch())
             .child(drop_zone);
 
@@ -1078,17 +1100,23 @@ impl Viewer {
             let move_down_label = t("combinePdf.moveDown");
             let remove_label = t("combinePdf.removeFile");
             let row_inset = px(15.0 * scale);
+            let bleed = ui::focus_ring_bleed(scale);
+            let measured_rows = file_count.min(2);
+            // Rows are about this high; the first layout replaces the guess.
+            let floor = page
+                .list_floor
+                .unwrap_or(bleed * 2.0 + px(50.0 * scale) * measured_rows as f32);
+            let list_entity = cx.entity();
             let mut list = div()
                 .id("combine-file-list")
                 .debug_selector(|| "combine-file-list".into())
                 .role(Role::List)
                 .flex()
                 .flex_col()
-                .when(fill_height, |d| d.flex_1().min_h_0())
-                .when(!fill_height, |d| {
-                    d.max_h(window.viewport_size().height * 0.5)
-                })
-                .py(ui::focus_ring_bleed(scale))
+                .flex_auto()
+                .h(floor)
+                .min_h(floor)
+                .py(bleed)
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
 
@@ -1526,13 +1554,33 @@ impl Viewer {
                 );
 
             let workbench = div()
+                .on_children_prepainted(move |_, _, cx| {
+                    // The list's ScrollHandle owns the prepainted row bounds.
+                    // Read them after its layout, rather than guessing a height.
+                    list_entity.update(cx, |viewer, cx| {
+                        let Some(page) = viewer.controls.combine_page.as_mut() else {
+                            return;
+                        };
+                        let Some(height) =
+                            (0..measured_rows).try_fold(bleed * 2.0, |height, index| {
+                                page.scroll
+                                    .bounds_for_item(index)
+                                    .map(|row| height + row.size.height)
+                            })
+                        else {
+                            return;
+                        };
+                        if page.list_floor != Some(height) {
+                            page.list_floor = Some(height);
+                            cx.notify();
+                        }
+                    });
+                })
                 .id("combine-workbench")
                 .debug_selector(|| "combine-workbench".into())
                 .flex()
                 .flex_col()
-                .when(fill_height, |d| d.flex_1().min_h_0().overflow_hidden())
-                .when(wide_split, |d| d.h_full())
-                .when(!fill_height, |d| d.flex_none())
+                .flex_auto()
                 .min_w_0()
                 .bg(app_bg)
                 .on_mouse_up(
@@ -1566,7 +1614,11 @@ impl Viewer {
                         .h(px(0.0))
                         .overflow_hidden()
                 }))
-                .child(list.vertical_scrollbar(&page.scroll))
+                .child(ui::nested_vertical_wheel(
+                    "combine-list-wheel",
+                    &page.scroll,
+                    list.vertical_scrollbar(&page.scroll),
+                ))
                 .children(progress_el)
                 .child(options_el)
                 .child(footer);
@@ -1578,7 +1630,7 @@ impl Viewer {
             .id("combine-main")
             .flex()
             .flex_col()
-            .when(fill_height, |d| d.flex_1().min_h_0())
+            .flex_auto()
             .min_w_0()
             .gap(px(tokens::SPACE_7XL * scale))
             .child(body)
@@ -1663,6 +1715,20 @@ mod tests {
                 assert!(copy.ends_with(id_line));
                 assert!(!copy.contains("broken.pdf"));
                 assert!(!copy.contains(&*dir.to_string_lossy()));
+
+                let huge = "PNG dimensions are too large: 24000x24000 exceeds the 512000000 px limit";
+                for (code, message, name) in [
+                    ("too-large", huge.to_owned(), ""),
+                    ("input", format!("huge.png\n{huge}"), "huge.png: "),
+                ] {
+                    viewer.combine_event(
+                        Ran::Done(Box::new(Err(Some(Error::new(code, message))))),
+                        cx,
+                    );
+                    let toast = viewer.combine_toast("test", &view, cx).unwrap();
+                    let wanted = format!("The files could not be combined. {name}The image is 24000×24000 pixels (576 MP). The limit is 512 MP.");
+                    assert!(toast.description.unwrap().starts_with(&wanted));
+                }
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -2010,29 +2076,227 @@ mod tests {
             footer.bottom()
         );
 
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.run_until_parked();
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let submit = cx.debug_bounds("combine-submit").unwrap();
+        for (index, name) in ["combine-row-0", "combine-row-1", "combine-row-2"]
+            .into_iter()
+            .enumerate()
+        {
+            let row = cx.debug_bounds(name).unwrap();
+            assert!(
+                row.top() >= list.top() - px(1.) && row.bottom() <= list.bottom() + px(1.),
+                "row {index} must fit in {list:?}, row={row:?}"
+            );
+        }
+        assert!(submit.bottom() <= px(600.), "{submit:?}");
+        assert!(list.bottom() < submit.top(), "{list:?} {submit:?}");
+
         cx.simulate_resize(gpui::size(px(900.), px(500.)));
         cx.run_until_parked();
-        let footer = cx.debug_bounds("combine-submit").unwrap();
-        assert!(footer.bottom() <= px(500.), "{footer:?}");
         let list = cx.debug_bounds("combine-file-list").unwrap();
-        let last = cx.debug_bounds("combine-row-19").unwrap();
-        assert!(list.size.height > px(24.), "{list:?}");
-        assert!(list.bottom() < footer.top(), "{list:?} {footer:?}");
-        assert!(last.top() > footer.bottom(), "{last:?} {footer:?}");
-        cx.simulate_event(gpui::ScrollEvent {
-            position: list.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
-            ..Default::default()
+        let row = cx.debug_bounds("combine-row-1").unwrap();
+        assert!(row.bottom() <= list.bottom() + px(1.), "{row:?} {list:?}");
+        let footer = cx.debug_bounds("combine-submit").unwrap();
+        let shell = cx.debug_bounds("combine-page-shell").unwrap();
+        if footer.bottom() > shell.bottom() {
+            let rail = cx.debug_bounds("start-rail").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                position: rail.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-5000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        let footer = cx.debug_bounds("combine-submit").unwrap();
+        assert!(footer.top() >= shell.top() && footer.bottom() <= shell.bottom() + px(1.));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_low_windows_keep_two_rows_and_scroll_the_whole_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-low", cx);
+        let files: Vec<_> = (0..30).map(|i| dir.join(format!("{i}.pdf"))).collect();
+        for file in &files {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        cx.simulate_scale_factor_change(2.0);
+        for (width, height, count) in [
+            (760., 458., 1),
+            (760., 458., 30),
+            (640., 400., 2),
+            (480., 300., 30),
+            (480., 320., 2),
+            (1400., 300., 30),
+        ] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.document = None;
+                    viewer.status = crate::viewport::Status::Empty;
+                    viewer.open_combine_page(window, cx);
+                    let page = viewer.controls.combine_page.as_mut().unwrap();
+                    assert!(page.clear_files());
+                    page.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    viewer.combine_add_paths(files[..count].to_vec(), cx);
+                });
+            });
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+            let shell = cx.debug_bounds("combine-page-shell").unwrap();
+            let wheel = |cx: &mut gpui::VisualTestContext, position, delta| {
+                cx.simulate_event(gpui::ScrollEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), delta)),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            };
+            // Outer wheel in the shell padding, outside the nested file list,
+            // including when the centered side rail has already scrolled.
+            let rail = cx.debug_bounds("start-rail").unwrap();
+            let outer = gpui::point(rail.left() - px(2.), shell.center().y);
+            wheel(cx, outer, px(5000.));
+            wheel(cx, outer, px(5000.));
+            let list = cx.debug_bounds("combine-file-list").unwrap();
+            let first = cx.debug_bounds("combine-row-0").unwrap();
+            let last_selector = if count == 1 {
+                "combine-row-0"
+            } else {
+                "combine-row-1"
+            };
+            let last = cx.debug_bounds(last_selector).unwrap();
+            assert!(
+                first.top() >= list.top() - px(1.) && last.bottom() <= list.bottom() + px(1.),
+                "{width}x{height}, {count} files: {first:?} {last:?} in {list:?}"
+            );
+            if last.bottom() > shell.bottom() {
+                wheel(cx, outer, shell.top() - list.top());
+            }
+            let first = cx.debug_bounds("combine-row-0").unwrap();
+            let last = cx.debug_bounds(last_selector).unwrap();
+            assert!(
+                first.top() >= shell.top() - px(1.) && last.bottom() <= shell.bottom() + px(1.),
+                "{width}x{height}, {count} files: rows outside {shell:?}: {first:?} {last:?}"
+            );
+            if count == 30 {
+                let last = cx.debug_bounds("combine-row-29").unwrap();
+                wheel(cx, first.center(), px(-5000.));
+                assert!(cx.debug_bounds("combine-row-29").unwrap().top() < last.top());
+            }
+            wheel(cx, outer, px(-5000.));
+            wheel(cx, outer, px(-5000.));
+            let submit = cx.debug_bounds("combine-submit").unwrap();
+            assert!(
+                submit.top() >= shell.top() - px(1.) && submit.bottom() <= shell.bottom() + px(1.),
+                "{width}x{height}, {count} files: submit outside {shell:?}: {submit:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_low_window_wheel_scrolls_list_before_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-wheel", cx);
+        let files: Vec<_> = (0..30).map(|i| dir.join(format!("{i}.pdf"))).collect();
+        for file in &files {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        cx.simulate_scale_factor_change(2.0);
+        cx.simulate_resize(gpui::size(px(480.), px(320.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(files, cx);
+            });
         });
+        cx.refresh().unwrap();
         cx.run_until_parked();
-        assert!(cx.debug_bounds("combine-row-19").unwrap().top() < last.top());
-        assert_eq!(
-            cx.debug_bounds("combine-submit").unwrap().bottom(),
-            footer.bottom()
+        let handle = cx.update(|_, cx| {
+            view.read(cx)
+                .controls
+                .combine_page
+                .as_ref()
+                .unwrap()
+                .scroll
+                .clone()
+        });
+        let shell = cx.debug_bounds("combine-page-shell").unwrap();
+        let rail = cx.debug_bounds("start-rail").unwrap();
+        let outer = gpui::point(rail.left() - px(2.), shell.center().y);
+        let wheel = |cx: &mut gpui::VisualTestContext, position, lines| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        // Bring the actual list into view without moving it inside its scrollport.
+        for _ in 0..100 {
+            let top = cx.debug_bounds("combine-file-list").unwrap().top();
+            if top <= shell.center().y {
+                break;
+            }
+            wheel(cx, outer, -1.);
+            assert!(cx.debug_bounds("combine-file-list").unwrap().top() < top);
+        }
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let visible_top = list.top().max(shell.top());
+        let visible_bottom = list.bottom().min(shell.bottom());
+        assert!(visible_bottom > visible_top);
+        assert!(
+            cx.debug_bounds("combine-submit").unwrap().bottom() > shell.bottom(),
+            "outer page must still have room"
         );
-        cx.simulate_resize(gpui::size(px(900.), px(540.)));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("combine-file-list").unwrap().size.height >= list.size.height);
+        assert_eq!(handle.offset().y, px(0.));
+        assert!(handle.max_offset().y > px(0.));
+        let inside = gpui::point(list.center().x, (visible_top + visible_bottom) / 2.);
+        let first = cx.debug_bounds("combine-row-0").unwrap();
+        wheel(cx, inside, -1.);
+        assert!(handle.offset().y < px(0.), "first wheel must move the list");
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top(),
+            "outer page must not move"
+        );
+        assert!(cx.debug_bounds("combine-row-0").unwrap().top() < first.top());
+        wheel(cx, inside, -10000.);
+        assert_eq!(handle.offset().y, -handle.max_offset().y);
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top()
+        );
+        wheel(cx, inside, -1.);
+        assert_eq!(handle.offset().y, -handle.max_offset().y);
+        assert!(
+            cx.debug_bounds("combine-file-list").unwrap().top() < list.top(),
+            "at the list end the outer page must scroll"
+        );
+
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let inside = gpui::point(
+            list.center().x,
+            (list.top().max(shell.top()) + list.bottom().min(shell.bottom())) / 2.,
+        );
+        wheel(cx, inside, 1.);
+        assert!(handle.offset().y > -handle.max_offset().y);
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top()
+        );
+        wheel(cx, inside, 10000.);
+        assert_eq!(handle.offset().y, px(0.));
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top()
+        );
+        wheel(cx, inside, 1.);
+        assert_eq!(handle.offset().y, px(0.));
+        assert!(cx.debug_bounds("combine-file-list").unwrap().top() > list.top());
         let _ = std::fs::remove_dir_all(dir);
     }
 

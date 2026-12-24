@@ -42,8 +42,7 @@ const BOOKMARK_AUTO_SCROLL_MAX_STEP: f32 = 20.0;
 const BOOKMARK_AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 const BOOKMARK_AUTO_EXPAND_DELAY: Duration = Duration::from_millis(550);
 const BOOKMARK_ACTION_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
-/// Matches `PDF_NATIVE_MUTATION_LIMITS.bookmarkDepth` (`nativePdfMutationAdmission.ts`).
-const MAX_BOOKMARK_DEPTH: usize = 64;
+use crate::history::metadata::MAX_BOOKMARK_DEPTH;
 
 /// A path of child indexes from the top level to one entry.
 pub(super) type Path = Vec<usize>;
@@ -197,7 +196,7 @@ struct OutlineCache {
     tree: Vec<Value>,
     /// Every entry with children.
     parents: BTreeSet<Path>,
-    /// What `Outline::collapsed` and `rows` were derived from.
+    /// Inputs to the closed branch set, not the highlighted row.
     shown_for: (DisplayMode, BTreeSet<Path>, BTreeSet<Path>),
     rows: Arc<Vec<Row>>,
     page_index: PageIndex,
@@ -1405,14 +1404,17 @@ impl Viewer {
             .page_index
             .active_path_set(page, outline.active.as_ref());
         // A pending rename stays in view even when the page moves on.
-        let mut current = active_paths.clone();
-        if let Some(rename) = &outline.rename {
-            current.extend(ancestors(&rename.path));
+        let mut current = BTreeSet::new();
+        if outline.display == DisplayMode::ExpandCurrentPath {
+            current.extend(active_paths.intersection(&cache.parents).cloned());
+            if let Some(rename) = &outline.rename {
+                current.extend(ancestors(&rename.path));
+            }
         }
         let shown_for = (outline.display, outline.expanded.clone(), current);
         if cache.rows.is_empty() || cache.shown_for != shown_for {
             let (display, expanded, current) = &shown_for;
-            outline.collapsed = cache
+            let collapsed: BTreeSet<_> = cache
                 .parents
                 .iter()
                 .filter(|path| match display {
@@ -1424,7 +1426,16 @@ impl Viewer {
                 })
                 .cloned()
                 .collect();
-            cache.rows = Arc::new(rows(&cache.tree, &outline.collapsed));
+            // A changed branch below a closed ancestor does not change the row list.
+            if cache.rows.is_empty()
+                || outline
+                    .collapsed
+                    .symmetric_difference(&collapsed)
+                    .any(|path| (1..path.len()).all(|depth| !collapsed.contains(&path[..depth])))
+            {
+                cache.rows = Arc::new(rows(&cache.tree, &collapsed));
+            }
+            outline.collapsed = collapsed;
             cache.shown_for = shown_for;
         }
         Some((cache.rows.clone(), active_paths, is_djvu))
@@ -1454,7 +1465,7 @@ impl Viewer {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Vec<Value>) -> Option<EditOutcome>,
     ) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         let Some((doc, mut edits)) = self.edit_snapshot() else {
@@ -1648,6 +1659,32 @@ impl Viewer {
         self.sync_outline()?;
         let cache = self.tab.sidebar.as_ref()?.outline.cache.as_ref()?;
         capture_identity(&cache.tree, path)
+    }
+
+    /// Bold, italic or a colour from the open bookmark menu. The menu stays, rebuilt on the
+    /// entry as it is now, so the next choice finds it again.
+    pub(super) fn restyle_from_menu(
+        &mut self,
+        target: BookmarkIdentity,
+        choice: super::context_menu::BookmarkChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.sync_outline();
+        // A style change moves nothing, so the place found now is the place afterwards.
+        let path = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.outline.cache.as_ref())
+            .and_then(|cache| relocate_identity(&cache.tree, &target));
+        if path.is_some() {
+            self.apply_bookmark_choice(target, choice, window, cx);
+        }
+        match path.and_then(|path| self.bookmark_menu_entries(&path, cx)) {
+            Some(entries) => self.update_menu(|shown| *shown = entries, cx),
+            None => self.close_menu(window, cx),
+        }
     }
 
     pub(super) fn apply_bookmark_choice(
@@ -2445,7 +2482,11 @@ impl Viewer {
             };
             return div()
                 .id("bookmarks-empty")
+                .debug_selector(|| "bookmarks-empty".into())
                 .role(Role::Status)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .text_sm()
                 .text_color(theme.muted)
                 .children(message.map(|key| strings.text(key).to_owned()))
@@ -2647,13 +2688,18 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_1()
-            .min_h_0();
+            .min_h_0()
+            .overflow_hidden();
 
         let body = if count == 0 {
             let mut empty = div()
                 .id("bookmarks-empty")
+                .debug_selector(|| "bookmarks-empty".into())
                 .flex()
                 .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .gap_2()
                 .px(px(12.0 * scale))
                 .py(px(14.0 * scale))
@@ -3985,6 +4031,91 @@ mod tests {
         (dir, view, cx)
     }
 
+    #[gpui::test]
+    fn page_jumps_reuse_the_rows_when_only_the_highlight_changes(cx: &mut gpui::TestAppContext) {
+        let items: Vec<_> = (0..4).map(|i| new_entry(&format!("Page {i}"), i)).collect();
+        let (dir, view, cx) = outline_tab("bookmarks-row-reuse", items.clone(), cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let expected = rows(&items, &BTreeSet::new());
+                let mut previous = viewer.sync_outline().unwrap().0;
+                let mut built = 0;
+                for mode in [
+                    DisplayMode::ExpandCurrentPath,
+                    DisplayMode::TopLevelOnly,
+                    DisplayMode::ExpandAll,
+                ] {
+                    viewer.set_display_mode(mode, cx);
+                    for page in [4, 2, 3, 1] {
+                        viewer.page = page;
+                        let (shown, active, _) = viewer.sync_outline().unwrap();
+                        if !Arc::ptr_eq(&previous, &shown) {
+                            built += shown.len();
+                        }
+                        assert_eq!(*shown, expected);
+                        assert_eq!(active, BTreeSet::from([vec![page - 1]]));
+                        assert!(viewer.outline().unwrap().collapsed.is_empty());
+                        previous = shown;
+                    }
+                }
+                assert_eq!(built, 0, "highlight changes must not rebuild bookmark rows");
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn cached_rows_follow_open_branches_rename_and_edits(cx: &mut gpui::TestAppContext) {
+        let mut items = vec![
+            json!({"title":"Part A","items":[{"title":"A1","pageIndex":0,"bold":true},{"title":"A2","pageIndex":1,"pageYRatio":0.5}]}),
+            json!({"title":"Part B","items":[{"title":"B1","pageIndex":2,"italic":true},{"title":"B2","pageIndex":3}]}),
+        ];
+        let (dir, view, cx) = outline_tab("bookmarks-row-visibility", items.clone(), cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let check = |viewer: &mut Viewer,
+                             items: &[Value],
+                             closed: &[usize],
+                             current: [usize; 2]| {
+                    let (shown, active, _) = viewer.sync_outline().unwrap();
+                    let collapsed = closed.iter().map(|i| vec![*i]).collect();
+                    assert_eq!(viewer.outline().unwrap().collapsed, collapsed);
+                    assert_eq!(*shown, rows(items, &collapsed));
+                    assert_eq!(active, BTreeSet::from([vec![current[0]], current.to_vec()]));
+                    shown
+                };
+                viewer.page = 1;
+                let first = check(viewer, &items, &[1], [0, 0]);
+                viewer.page = 2;
+                assert!(Arc::ptr_eq(&first, &check(viewer, &items, &[1], [0, 1])));
+                viewer.outline().unwrap().selection = Selection::single(Some(vec![0, 1]));
+                viewer.start_rename(window, cx);
+                viewer.page = 4;
+                check(viewer, &items, &[], [1, 1]);
+                viewer.finish_rename(false, window, cx);
+                check(viewer, &items, &[0], [1, 1]);
+
+                viewer.set_display_mode(DisplayMode::TopLevelOnly, cx);
+                check(viewer, &items, &[0, 1], [1, 1]);
+                viewer.set_expanded(&vec![1], true, cx);
+                check(viewer, &items, &[0], [1, 1]);
+                viewer.set_expanded(&vec![1], false, cx);
+                check(viewer, &items, &[0, 1], [1, 1]);
+                viewer.set_display_mode(DisplayMode::ExpandAll, cx);
+                check(viewer, &items, &[], [1, 1]);
+                viewer.edit_outline("rename", cx, |items| {
+                    edit::rename(items, &[1, 1], "Updated")
+                });
+                items[1]["items"][1]["title"] = json!("Updated");
+                check(viewer, &items, &[], [1, 1]);
+                viewer.handle_undo_redo(false, window, cx);
+                items[1]["items"][1]["title"] = json!("B2");
+                check(viewer, &items, &[], [1, 1]);
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn select_path(view: &gpui::Entity<Viewer>, path: &[usize], cx: &mut gpui::VisualTestContext) {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
@@ -4532,6 +4663,226 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(title_of(0, cx), "After Save");
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A test tab with the bookmarks `titles` shown in Edit mode, and the edits that hold them.
+    fn styled_tab<'a>(
+        name: &str,
+        titles: &[&str],
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab(name, cx);
+        let shared = cx.update(|_, cx| view.read(cx).shared().expect("shared").clone());
+        let items = titles
+            .iter()
+            .map(|title| json!({"title": title, "pageIndex": 0, "items": []}))
+            .collect();
+        cx.update(|_, cx| {
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(items),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+                viewer.toggle_bookmark_edit_mode(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        (dir, view, cx)
+    }
+
+    fn open_style_menu(view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let position = gpui::point(gpui::px(60.), gpui::px(120.));
+                viewer.bookmark_context_menu(vec![0], position, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn press_on(selector: &'static str, cx: &mut gpui::VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Bold, italic and colour of each root bookmark.
+    fn styles(
+        view: &gpui::Entity<Viewer>,
+        count: usize,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<(bool, bool, Option<String>)> {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                (0..count)
+                    .map(|index| {
+                        let state = viewer.bookmark_menu_state(&[index]).expect("bookmark");
+                        (state.bold, state.italic, state.color)
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    fn undo(view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                assert!(shared.edits.as_mut().expect("edits").undo());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn menu_is_open(view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> bool {
+        cx.update(|_, cx| view.read(cx).menu_open(cx))
+    }
+
+    #[gpui::test]
+    fn bookmark_style_clicks_leave_the_menu_open(cx: &mut gpui::TestAppContext) {
+        let red = Some("#b91c1c".to_owned());
+        // Two of one title: the menu has to find the one it was opened on, again and again.
+        let (dir, view, cx) = styled_tab("style-menu-mouse", &["A", "A"], cx);
+        open_style_menu(&view, cx);
+        for selector in [
+            "menu-bookmark-swatch-3",
+            "menu-bookmark-toggle-0",
+            "menu-bookmark-toggle-1",
+        ] {
+            press_on(selector, cx);
+            assert!(menu_is_open(&view, cx), "closed after {selector}");
+        }
+        assert!(cx.debug_bounds("swatch-check-b91c1c").is_some());
+        assert!(cx.debug_bounds("swatch-check-none").is_none());
+        let plain = (false, false, None);
+        assert_eq!(
+            styles(&view, 2, cx),
+            [(true, true, red.clone()), plain.clone()]
+        );
+        // Again takes it away, and the last colour wins.
+        press_on("menu-bookmark-toggle-0", cx);
+        press_on("menu-bookmark-swatch-2", cx);
+        press_on("menu-bookmark-swatch-0", cx);
+        assert!(cx.debug_bounds("swatch-check-none").is_some());
+        assert!(cx.debug_bounds("swatch-check-b91c1c").is_none());
+        assert_eq!(styles(&view, 2, cx), [(false, true, None), plain.clone()]);
+        // One Undo step for each of the six clicks.
+        for _ in 0..3 {
+            undo(&view, cx);
+        }
+        assert_eq!(styles(&view, 2, cx)[0], (true, true, red.clone()));
+        for _ in 0..3 {
+            undo(&view, cx);
+        }
+        assert_eq!(styles(&view, 2, cx), [plain.clone(), plain]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn bookmark_style_keys_keep_the_menu_and_its_focus(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = styled_tab("style-menu-keys", &["A"], cx);
+        cx.update(|_, cx| crate::ui::install(cx));
+        open_style_menu(&view, cx);
+        let focused = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.focused(cx));
+        // Down to the Bold toggle, past Edit and the three Add rows.
+        cx.simulate_keystrokes("down down down down down");
+        let focus = focused(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(menu_is_open(&view, cx));
+        assert_eq!(styles(&view, 1, cx), [(true, false, None)]);
+        // The highlight stayed on Bold, so Space takes it away again.
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert_eq!(styles(&view, 1, cx), [(false, false, None)]);
+        cx.simulate_keystrokes("right enter");
+        cx.run_until_parked();
+        assert_eq!(styles(&view, 1, cx), [(false, true, None)]);
+        assert!(menu_is_open(&view, cx));
+        assert!(focused(cx) == focus);
+        // A command still closes.
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert!(!menu_is_open(&view, cx));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn several_chosen_bookmarks_take_each_style_from_one_menu(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = styled_tab("style-menu-several", &["A", "B", "A"], cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let sidebar = viewer.tab.sidebar.as_mut().expect("sidebar");
+                sidebar.outline.selection = Selection::single(Some(vec![0]));
+                sidebar.outline.selection.toggle(vec![2]);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        // One of the two is coloured: mixed colours check nothing.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.bookmark_identity(&[2]).expect("bookmark");
+                let blue = super::super::context_menu::BookmarkChoice::SetColor(Some("#1d4ed8"));
+                viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .expect("sidebar")
+                    .outline
+                    .selection = Selection::single(Some(vec![2]));
+                viewer.apply_bookmark_choice(target, blue, window, cx);
+                let sidebar = viewer.tab.sidebar.as_mut().expect("sidebar");
+                sidebar.outline.selection = Selection::single(Some(vec![0]));
+                sidebar.outline.selection.toggle(vec![2]);
+            });
+        });
+        cx.run_until_parked();
+        open_style_menu(&view, cx);
+        for mark in ["swatch-check-none", "swatch-check-1d4ed8"] {
+            assert!(cx.debug_bounds(mark).is_none(), "{mark}");
+        }
+        press_on("menu-bookmark-toggle-0", cx);
+        press_on("menu-bookmark-swatch-3", cx);
+        press_on("menu-bookmark-toggle-1", cx);
+        assert!(menu_is_open(&view, cx));
+        let both = (true, true, Some("#b91c1c".to_owned()));
+        assert_eq!(
+            styles(&view, 3, cx),
+            [both.clone(), (false, false, None), both]
+        );
+        // A removed target closes the menu and changes nothing.
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                let edits = shared.edits.as_mut().expect("edits");
+                let mut next = edits.metadata().clone();
+                next.bookmarks.as_mut().expect("bookmarks").drain(..);
+                edits.set_metadata(next).expect("metadata");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        if menu_is_open(&view, cx) {
+            press_on("menu-bookmark-toggle-0", cx);
+        }
+        assert!(!menu_is_open(&view, cx));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

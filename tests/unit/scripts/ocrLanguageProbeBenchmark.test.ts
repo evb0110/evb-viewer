@@ -1,16 +1,41 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AVAILABLE_OCR_LANGUAGES } from '@contracts/ocrLanguages';
 import { cropPgmToPng, extractCheckpointParagraphs, parsePnmHeader, stagePinnedOcrModel } from '@scripts/lib/ocrLanguageBenchmarkEngine';
+import { foldOcrLanguageText } from '@scripts/lib/ocrLanguageFeatures';
 import { scoreLatinProbes } from '@scripts/ocrLanguageProbeBenchmark';
 
+const reference = Array.from({ length: 150 }, (_, i) => ['winter', 'café', 'early', 'morning', 'evening'][i % 5]).join(' ');
 const trials = AVAILABLE_OCR_LANGUAGES.filter(({ script }) => script === 'latin').flatMap(({ code }) =>
-    Array.from({ length: 3 }, () => ({ code, predicted: code, confident: true, margin: 1 })),
+    Array.from({ length: 3 }, () => ({
+        code,
+        predicted: code,
+        confident: true,
+        margin: 1,
+        expectedText: reference,
+        recognizedText: reference,
+    })),
 );
 
 describe('Latin probe controls', () => {
+    it('describes the native production probe, not a dictionary-free model comparison', async () => {
+        const guide = await readFile('scripts/fixtures/ocr-language-detection-corpus/README.md', 'utf8');
+        const publicControls = guide.split('## Optional private book check')[0]!;
+        expect(publicControls).not.toMatch(/dictionaries off|without dictionaries/iu);
+        expect(publicControls).toMatch(/native.*balanced/isu);
+        expect(publicControls).toMatch(/model dictionaries (?:active|enabled)/iu);
+    });
+
+    it('rejects confident identifications from truncated or unrelated readings', () => {
+        const recovered = (recognizedText: string) => scoreLatinProbes(trials.map((row) => ({ ...row, recognizedText })));
+        expect(recovered(foldOcrLanguageText(reference)).size).toBe(26);
+        expect(() => recovered(reference.split(' ').slice(0, 50).join(' '))).toThrow('Incomplete');
+        expect(() => recovered(Array(150).fill('evening').join(' '))).toThrow('Incomplete');
+        expect(() => recovered(reference + ' ' + reference)).toThrow('unexpected');
+    });
+
     it('requires readable coverage per language, not a tie on empty recognitions', () => {
         expect(scoreLatinProbes(trials).size).toBe(26);
         expect(() => scoreLatinProbes(trials.slice(1))).toThrow('Missing');

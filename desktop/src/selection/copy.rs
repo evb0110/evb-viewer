@@ -8,7 +8,7 @@ use super::{Inventory, text_query};
 use crate::{application::grant::Grant, engine::Reply, session::Session};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{cell::Cell, path::Path, time::Duration};
 
 /// Maximum number of pages requested per portion during multi-page Copy.
 pub(crate) const COPY_PORTION_PAGES: usize = 64;
@@ -91,45 +91,87 @@ pub(crate) fn extract_plain_text(data: Value) -> Result<String, String> {
 
 /// Normalizes line breaks inside paragraphs while preserving blank-line breaks.
 pub(crate) fn collapse_paragraphs(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized
-        .split("\n\n")
-        .map(|para| {
-            para.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|para| !para.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    let mut output = String::new();
+    append_page_text(&mut output, text, true, usize::MAX, &mut false);
+    output
 }
 
-fn append_page_text(output: &mut String, raw: &str, collapse: bool, max_bytes: usize) -> bool {
-    let sep = if collapse { "\n\n" } else { "\n" };
-    let owned;
-    let piece = if collapse {
-        owned = collapse_paragraphs(raw);
-        owned.as_str()
+// An empty page contributes no separator. Each other page starts on a new
+// line. A blank line between nonempty lines starts a new paragraph.
+fn append_page_text(
+    output: &mut String,
+    raw: &str,
+    collapse: bool,
+    max_bytes: usize,
+    paragraph_break: &mut bool,
+) -> bool {
+    if raw.is_empty() {
+        return true;
+    }
+    if !collapse {
+        let separator = if output.is_empty() { "" } else { "\n" };
+        if output
+            .len()
+            .saturating_add(separator.len())
+            .saturating_add(raw.len())
+            > max_bytes
+        {
+            return false;
+        }
+        output.push_str(separator);
+        output.push_str(raw);
+        return true;
+    }
+    let normalized;
+    let text = if raw.contains('\r') {
+        normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
     } else {
         raw
     };
-    if piece.is_empty() {
-        return true;
-    }
-    let extra = if output.is_empty() {
-        piece.len()
-    } else {
-        sep.len() + piece.len()
-    };
-    if output.len().saturating_add(extra) > max_bytes {
-        return false;
-    }
-    if !output.is_empty() {
+    // A page is either copied whole or reported as truncated. Only a
+    // trailing hyphen can be removed from text accepted on a prior page.
+    let last_hyphen = output
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '-' | '\u{ad}'));
+    let restore_at = output.len() - last_hyphen.map_or(0, char::len_utf8);
+    let mut blank = *paragraph_break;
+    for line in text.split('\n') {
+        let piece = line.trim();
+        if piece.is_empty() {
+            blank = true;
+            continue;
+        }
+        let joined = if !blank && piece.chars().next().is_some_and(char::is_lowercase) {
+            output
+                .strip_suffix(['-', '\u{ad}'])
+                .filter(|prefix| prefix.chars().next_back().is_some_and(char::is_alphabetic))
+                .map(str::len)
+        } else {
+            None
+        };
+        let sep = if output.is_empty() || joined.is_some() {
+            ""
+        } else if blank {
+            "\n\n"
+        } else {
+            " "
+        };
+        let end = joined.unwrap_or(output.len());
+        if end.saturating_add(sep.len()).saturating_add(piece.len()) > max_bytes {
+            output.truncate(restore_at);
+            if let Some(c) = last_hyphen {
+                output.push(c);
+            }
+            return false;
+        }
+        output.truncate(end);
         output.push_str(sep);
+        output.push_str(piece);
+        blank = false;
     }
-    output.push_str(piece);
+    *paragraph_break = blank;
     true
 }
 
@@ -140,22 +182,26 @@ pub(crate) fn copy_in_portions<F>(
     collapse_paragraphs: bool,
     max_bytes: usize,
     mut read_portion: F,
-) -> CopyOutcome
+) -> Result<CopyOutcome, String>
 where
-    F: FnMut(&[usize], &mut dyn FnMut(usize, Result<String, String>)),
+    F: FnMut(
+        &mut dyn Iterator<Item = usize>,
+        &mut dyn FnMut(usize, Result<String, String>),
+    ) -> Result<(), String>,
 {
     let mut output = String::new();
+    let mut paragraph_break = false;
     let mut copied_pages = 0usize;
     let mut failed_pages = 0usize;
     let mut truncated = false;
 
     if request.first_page == 0 || request.first_page > request.last_page {
-        return CopyOutcome {
+        return Ok(CopyOutcome {
             text: output,
             copied_pages,
             failed_pages,
             truncated,
-        };
+        });
     }
 
     let mut page = request.first_page;
@@ -181,31 +227,40 @@ where
         if page == request.first_page
             && let Some(first) = request.first_text.as_deref()
         {
-            if append_page_text(&mut output, first, collapse_paragraphs, max_bytes) {
+            if append_page_text(
+                &mut output,
+                first,
+                collapse_paragraphs,
+                max_bytes,
+                &mut paragraph_break,
+            ) {
                 copied_pages += 1;
             } else {
                 truncated = true;
             }
         }
 
-        if !truncated && !to_read.is_empty() {
-            read_portion(&to_read, &mut |_p, result| {
-                if truncated {
-                    return;
-                }
-                match result {
-                    Ok(text) => {
-                        if append_page_text(&mut output, &text, collapse_paragraphs, max_bytes) {
-                            copied_pages += 1;
-                        } else {
-                            truncated = true;
-                        }
+        if !truncated && let Some(&last_read) = to_read.last() {
+            let full = Cell::new(output.len() == max_bytes);
+            let mut pending = to_read.into_iter().take_while(|_| !full.get());
+            read_portion(&mut pending, &mut |p, result| match result {
+                Ok(text) => {
+                    if append_page_text(
+                        &mut output,
+                        &text,
+                        collapse_paragraphs,
+                        max_bytes,
+                        &mut paragraph_break,
+                    ) {
+                        copied_pages += 1;
+                        full.set(output.len() == max_bytes && p != last_read);
+                    } else {
+                        full.set(true);
                     }
-                    Err(_) => {
-                        failed_pages += 1;
-                    }
                 }
-            });
+                Err(_) => failed_pages += 1,
+            })?;
+            truncated = full.get();
         }
 
         // Handle a trailing preloaded last_page after reading preceding pages in the portion.
@@ -214,7 +269,13 @@ where
             && end == request.last_page
             && let Some(last) = request.last_text.as_deref()
         {
-            if append_page_text(&mut output, last, collapse_paragraphs, max_bytes) {
+            if append_page_text(
+                &mut output,
+                last,
+                collapse_paragraphs,
+                max_bytes,
+                &mut paragraph_break,
+            ) {
                 copied_pages += 1;
             } else {
                 truncated = true;
@@ -224,12 +285,12 @@ where
         page = end.saturating_add(1);
     }
 
-    CopyOutcome {
+    Ok(CopyOutcome {
         text: output,
         copied_pages,
         failed_pages,
         truncated,
-    }
+    })
 }
 
 fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
@@ -238,11 +299,15 @@ fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
     loop {
         match session.next(OPEN_TIMEOUT) {
             Some(Ok(Reply::Opened)) => return Ok(session),
-            Some(Ok(_)) => continue,
-            Some(Err(error)) => {
+            Some(Ok(Reply::Failed {
+                generation: None,
+                error,
+            }))
+            | Some(Err(error)) => {
                 let _ = session.close();
                 return Err(error.to_string());
             }
+            Some(Ok(_)) => continue,
             None => {
                 let _ = session.close();
                 return Err("Timed out opening document for Copy".to_owned());
@@ -252,6 +317,7 @@ fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
 }
 
 enum PageReadError {
+    Changed(String),
     Page(String),
     Transport(String),
 }
@@ -273,6 +339,16 @@ fn read_one_page_text(
                 data,
                 ..
             })) if got == generation => break data,
+            Some(Ok(Reply::Failed {
+                generation: Some(got),
+                error,
+            })) if got == generation => {
+                return Err(if error.code == "stale-revision" {
+                    PageReadError::Changed(error.to_string())
+                } else {
+                    PageReadError::Page(error.to_string())
+                });
+            }
             Some(Ok(_)) => continue,
             Some(Err(error)) => return Err(PageReadError::Transport(error.to_string())),
             None => {
@@ -311,7 +387,7 @@ pub(crate) fn copy_pdf_file(
     let mut session = Some(open_copy_session(&grant.path, &revision)?);
     let mut generation = 1u64;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
-        for &page in chunk {
+        for page in chunk {
             let start_offset = if page == request.first_page {
                 request.first_offset
             } else {
@@ -330,8 +406,10 @@ pub(crate) fn copy_pdf_file(
             };
             match read_one_page_text(active, req_gen, page, start_offset, end_offset) {
                 Ok(text) => emit(page, Ok(text)),
+                Err(PageReadError::Changed(error)) => return Err(error),
                 Err(PageReadError::Page(error)) => emit(page, Err(error)),
                 Err(PageReadError::Transport(error)) => {
+                    grant.recheck().map_err(|error| error.message)?;
                     if let Ok(reopened) = open_copy_session(&grant.path, &revision)
                         && let Some(old) = session.replace(reopened)
                     {
@@ -341,10 +419,15 @@ pub(crate) fn copy_pdf_file(
                 }
             }
         }
+        Ok(())
     });
     if let Some(active) = session.take() {
         let _ = active.close();
     }
     grant.recheck().map_err(|error| error.message)?;
-    Ok(outcome)
+    outcome
 }
+
+#[cfg(all(test, unix))]
+#[path = "copy_process_tests.rs"]
+mod process_tests;

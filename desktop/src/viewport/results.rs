@@ -317,8 +317,10 @@ impl Viewer {
         let empty = |icon, title: &str, description: String| {
             Some(
                 status(title.to_owned())
+                    .debug_selector(|| "search-status".into())
                     .flex_1()
                     .min_h_0()
+                    .overflow_y_scroll()
                     .child(empty_state(icon, title, description, theme, scale))
                     .into_any_element(),
             )
@@ -894,6 +896,7 @@ mod tests {
 
     #[gpui::test]
     fn only_rows_in_view_are_built_and_selection_moves_none(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-rows", cx);
         panel(&view, cx);
         let first = cx.debug_bounds("search-hit-0").expect("the first match");
@@ -920,6 +923,7 @@ mod tests {
 
     #[gpui::test]
     fn the_keyboard_folds_pages_and_moves_over_what_shows(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-folds", cx);
         panel(&view, cx);
         let state = |cx: &mut VisualTestContext| {
@@ -953,6 +957,7 @@ mod tests {
 
     #[gpui::test]
     fn a_partial_index_is_said_with_and_without_matches(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-partial", cx);
         panel(&view, cx);
         assert!(cx.debug_bounds("search-incomplete").is_none());
@@ -1003,6 +1008,7 @@ mod tests {
 
     #[gpui::test]
     fn only_cut_off_texts_are_offered_whole(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("search-cut", cx);
         panel(&view, cx);
         cx.update(|_, cx| {

@@ -33,6 +33,7 @@ export function tokenizeFaithfulOcrWords(value) {
     return ocrWordTokens(normalizeFaithfulOcrText(value));
 }
 
+/** @returns {number} */
 export function editDistance(expected, actual) {
     let start = 0;
     while (start < expected.length && start < actual.length && expected[start] === actual[start]) {
@@ -82,21 +83,60 @@ export function measureOcrQuality(expected, actual) {
     };
 }
 
-/** Report combining-mark preservation separately from the primary CER. */
+const graphemes = new Intl.Segmenter('und', { granularity: 'grapheme' });
+
+function sharedMarks(left, right) {
+    if (!left.length || !right.length) {
+        return 0;
+    }
+    const remaining = [...right];
+    let shared = 0;
+    for (const mark of left) {
+        const index = remaining.indexOf(mark);
+        if (index >= 0) {
+            remaining.splice(index, 1);
+            shared++;
+        }
+    }
+    return shared;
+}
+
+/** Report combining marks on matching base graphemes separately from the primary CER. */
 export function measureUnicodeMarks(expected, actual) {
-    const expectedMarks = expected.normalize('NFC').match(MARK_PATTERN) ?? [];
-    const actualMarks = actual.normalize('NFC').match(MARK_PATTERN) ?? [];
+    const source = expected.normalize('NFD');
+    const reading = actual.normalize('NFD');
+    const referenceCount = source.match(MARK_PATTERN)?.length ?? 0;
+    const readingCount = reading.match(MARK_PATTERN)?.length ?? 0;
+    let retained = 0;
+    if (source === reading) {
+        retained = referenceCount;
+    } else if (referenceCount && readingCount) {
+        const split = (text) =>
+            Array.from(graphemes.segment(text), ({ segment }) => ({
+                base: segment.replace(MARK_PATTERN, ''),
+                marks: segment.match(MARK_PATTERN) ?? [],
+            }));
+        const right = split(reading);
+        // Maximize aligned base letters first, then retained marks among equally good alignments.
+        const weight = 1 + Math.min(referenceCount, readingCount);
+        const row = new Float64Array(right.length + 1);
+        for (const letter of split(source)) {
+            let diagonal = 0;
+            for (let j = 0; j < right.length; j++) {
+                const above = row[j + 1];
+                const match = letter.base === right[j].base ? diagonal + weight + sharedMarks(letter.marks, right[j].marks) : 0;
+                row[j + 1] = Math.max(above, row[j], match);
+                diagonal = above;
+            }
+        }
+        retained = row[right.length] % weight;
+    }
     return {
-        expected: expectedMarks.length,
-        actual: actualMarks.length,
-        missing: Math.max(0, expectedMarks.length - actualMarks.length),
-        extra: Math.max(0, actualMarks.length - expectedMarks.length),
-        retainedRatio:
-            expectedMarks.length === 0
-                ? actualMarks.length === 0
-                    ? 1
-                    : 0
-                : Math.min(expectedMarks.length, actualMarks.length) / expectedMarks.length,
+        expected: referenceCount,
+        actual: readingCount,
+        missing: referenceCount - retained,
+        extra: readingCount - retained,
+        retainedRatio: referenceCount ? retained / referenceCount : Number(readingCount === 0),
     };
 }
 
@@ -540,7 +580,7 @@ export function evaluateCheckpointWordQuality({ layer, text, words, meanConfiden
     let minConfidence = null;
     let maxConfidence = null;
     for (const word of checkpointWords) {
-        if (!isValidBox(word.bbox)) {
+        if (!isValidBox(word.bbox, rasterWidth, rasterHeight)) {
             invalidWordBoxCount += 1;
         }
         const conf = word.confidence;

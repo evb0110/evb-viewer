@@ -572,6 +572,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     };
     let work = Work {
         request: None,
+        placed: None,
         stop: Arc::new(AtomicBool::new(false)),
         events: events_tx,
     };
@@ -622,6 +623,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
     let mut provisional_pages: Vec<Vec<u32>> = Vec::new();
     let final_window = loop {
         match futures::executor::block_on(receiver.next()).unwrap() {
+            Event::Placed { .. } => panic!("no placement was requested"),
             Event::Progress { .. } => continue,
             Event::Results {
                 generation,
@@ -678,6 +680,7 @@ fn real_engine_search_preserves_ocr_plain_mixed_and_provisional_order() {
         });
         let win = loop {
             match futures::executor::block_on(receiver.next()).unwrap() {
+                Event::Placed { .. } => panic!("no placement was requested"),
                 Event::Progress { .. } => continue,
                 Event::Results {
                     generation: g,
@@ -728,6 +731,7 @@ fn worker_answers_windows_from_the_real_engine() {
         });
         loop {
             match futures::executor::block_on(events.next()).unwrap() {
+                Event::Placed { .. } => panic!("no placement was requested"),
                 Event::Progress { .. } => continue,
                 Event::Results {
                     generation: g,
@@ -854,4 +858,79 @@ fn the_index_answer_carries_what_it_could_not_take() {
     let coverage = window.coverage.unwrap();
     assert!(coverage.truncated && !coverage.incomplete_text);
     assert_eq!((coverage.pages_scanned, coverage.page_count), (4, 9));
+}
+
+#[test]
+fn djvu_character_zones_follow_raw_text_without_guessing_boxes() {
+    use super::djvu_zones;
+    use serde_json::json;
+    let zones: Vec<_> = "LETTER"
+        .chars()
+        .enumerate()
+        .map(|(i, ch)| {
+            json!({"type":"char", "lineId":0, "text":ch.to_string(),
+            "xmin":i, "ymin":0, "xmax":i+1, "ymax":1})
+        })
+        .collect();
+    let read = |raw| djvu_zones(&json!({"text":raw, "zones":zones}));
+    let word = read("LETTER");
+    assert_eq!(word.text, "LETTER");
+    assert_eq!(word.zones[2], ((2, 3), [2., 0., 3., 1.]));
+    assert_eq!(word.zones[3], ((3, 4), [3., 0., 4., 1.]));
+    let spaced = read("LET TER");
+    assert_eq!(spaced.text, "LET TER");
+    assert_eq!(spaced.zones[3].0, (4, 5));
+    let mismatch = read("LETXTER");
+    assert_eq!(mismatch.text, "LETXTER");
+    assert!(mismatch.zones.is_empty());
+}
+
+#[test]
+fn each_visible_copy_of_a_label_is_findable_at_its_own_position() {
+    use serde_json::json;
+    let label = "Registration marker on the reference sheet, specimen fifty.";
+    let project = |heights: [f64; 3]| {
+        let items = heights.map(|y| {
+            json!({
+                "str":label, "transform":[1,0,0,1,15,y],
+                "width":220, "height":10, "hasEOL":true
+            })
+        });
+        let content: Content = serde_json::from_value(json!({"items":items})).unwrap();
+        text::project(&content, ViewBox::from_view([0., 0., 400., 400.])).unwrap()
+    };
+    let positions = |mapped: text::Mapped| {
+        mapped
+            .text
+            .match_indices(label)
+            .map(|(start, _)| {
+                let unit = mapped.text[..start].encode_utf16().count();
+                mapped.range(unit, unit + 1).unwrap().0.entry
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        positions(project([300., 300., 300.])),
+        [0],
+        "coincident layers"
+    );
+    assert_eq!(
+        positions(project([300., 200., 100.])),
+        [0, 1, 2],
+        "separate visible lines"
+    );
+
+    // A PDF can draw all three labels with one text-show operation.
+    // They have the same item origin but occupy different character ranges.
+    let content: Content = serde_json::from_value(json!({"items":[{
+        "str":label.repeat(3), "transform":[3,0,0,3,10,200], "width":240, "height":3
+    }]}))
+    .unwrap();
+    let mapped = text::project(&content, ViewBox::from_view([0., 0., 400., 400.])).unwrap();
+    let offsets: Vec<_> = mapped
+        .text
+        .match_indices(label)
+        .map(|(start, _)| mapped.range(start, start + 1).unwrap().0.start)
+        .collect();
+    assert_eq!(offsets, [0, label.len() as u32, 2 * label.len() as u32]);
 }

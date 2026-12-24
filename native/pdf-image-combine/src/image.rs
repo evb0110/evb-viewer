@@ -20,7 +20,7 @@ use evb_native_support::{NativeError, NativeErrorCode};
 use evb_raster_io::{
     decode_png, decode_png_composited_rgb, decode_png_gray, read_png_metadata,
     read_png_passthrough_or_metadata, CompressedPng, DecodeLimits, PassthroughLimits, PngColorType,
-    PngDensity, PngMetadata, PngPassthroughOrMetadata,
+    PngDensity, PngMetadata, PngPassthroughOrMetadata, RasterError,
 };
 
 use crate::{
@@ -163,18 +163,23 @@ pub(crate) fn estimate_image_bytes_decode_bytes(
             let pixels = u64::from(meta.width).saturating_mul(u64::from(meta.height));
             match compression {
                 PdfImageCompression::Auto => {
-                    if meta.transparency.is_some()
-                        || matches!(
-                            meta.color_type,
-                            PngColorType::Indexed | PngColorType::GrayAlpha8 | PngColorType::Rgba8
-                        )
-                    {
-                        // Compositing onto white decodes into a 3 Bpp RGB buffer and may
-                        // also allocate a 1 Bpp grayscale copy while RGB is still live.
-                        pixels.saturating_mul(4)
-                    } else {
-                        // Fast IDAT passthrough allocates only the compressed IDAT bytes.
+                    if meta.idat_passthrough {
                         bytes.len() as u64
+                    } else {
+                        // The decoder may hold the IDAT and a reconstructed
+                        // PNG while expanding four channels. Conversion may
+                        // then hold those samples, RGB and gray together.
+                        let profile = meta.icc_profile.as_ref().map_or(0, |p| p.len() as u64);
+                        let expanded = pixels.saturating_mul(4);
+                        let decode = expanded
+                            .saturating_add(expanded.max((bytes.len() as u64).saturating_mul(4)))
+                            .saturating_add(profile);
+                        decode.max(estimate_decoded_raster_encode_peak_bytes(
+                            meta.width,
+                            meta.height,
+                            profile,
+                            compression,
+                        ))
                     }
                 }
                 PdfImageCompression::Jpeg { .. }
@@ -969,6 +974,14 @@ pub(crate) fn read_file(file: File) -> Result<Vec<u8>> {
     read_open_file_bounded(file, max_image_input_bytes(), "image input").map_err(Into::into)
 }
 
+/// A size refusal keeps its code, so the reader learns the size and the limit.
+fn png_error(error: RasterError) -> Box<dyn std::error::Error> {
+    match error {
+        RasterError::TooLarge(message) => too_large_error(message),
+        error => error.into(),
+    }
+}
+
 fn read_png_page_from_reader<R: std::io::Read>(
     reader: R,
     max_pixels: u64,
@@ -983,6 +996,14 @@ fn read_png_page_from_bytes(
     max_pixels: u64,
     default_dpi: Option<u32>,
 ) -> Result<ImagePage> {
+    read_oriented_png_page(bytes, max_pixels, default_dpi).map(|(page, _)| page)
+}
+
+pub(crate) fn read_oriented_png_page(
+    bytes: &[u8],
+    max_pixels: u64,
+    default_dpi: Option<u32>,
+) -> Result<(ImagePage, u16)> {
     match read_png_passthrough_or_metadata(
         bytes,
         PassthroughLimits {
@@ -990,19 +1011,25 @@ fn read_png_page_from_bytes(
             max_dimension: u32::MAX,
             max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
         },
-    )? {
-        PngPassthroughOrMetadata::Passthrough(png) => Ok(png_flate_page(png, default_dpi)),
+    )
+    .map_err(png_error)?
+    {
+        PngPassthroughOrMetadata::Passthrough(png) => {
+            let rotation = png_exif_rotation(png.exif_metadata.as_deref());
+            Ok((png_flate_page(png, default_dpi), rotation))
+        }
         PngPassthroughOrMetadata::Metadata(metadata) => {
-            if metadata.transparency.is_some()
+            let rotation = png_exif_rotation(metadata.exif_metadata.as_deref());
+            let page = if metadata.transparency.is_some()
                 || matches!(
                     metadata.color_type,
                     PngColorType::Indexed | PngColorType::GrayAlpha8 | PngColorType::Rgba8
-                )
-            {
+                ) {
                 png_composited_flate_page(bytes, metadata, max_pixels, default_dpi)
             } else {
                 png_normalized_flate_page(bytes, metadata, max_pixels, default_dpi)
-            }
+            }?;
+            Ok((page, rotation))
         }
     }
 }
@@ -1139,6 +1166,17 @@ fn read_jpeg_page(bytes: Vec<u8>, max_pixels: u64, default_dpi: Option<u32>) -> 
     read_oriented_jpeg_page(bytes, max_pixels, default_dpi, "JPEG").map(|(page, _)| page)
 }
 
+fn png_exif_rotation(payload: Option<&[u8]>) -> u16 {
+    exif_pdf_rotation(payload.map_or(1, evb_image_codecs::jpeg::exif_orientation))
+}
+
+fn exif_pdf_rotation(orientation: u16) -> u16 {
+    // Our PDF placement mirrors horizontally before applying /Rotate (clockwise),
+    // so EXIF 5 (transpose) needs mirror + 270 CW (630) and EXIF 7 (transverse)
+    // needs mirror + 90 CW (450).
+    [0, 360, 180, 540, 630, 90, 450, 270][usize::from(orientation - 1)]
+}
+
 pub(crate) fn read_oriented_jpeg_page(
     bytes: Vec<u8>,
     max_pixels: u64,
@@ -1146,10 +1184,7 @@ pub(crate) fn read_oriented_jpeg_page(
     name: &str,
 ) -> Result<(ImagePage, u16)> {
     let metadata = parse_jpeg_metadata(&bytes)?;
-    // Our PDF placement mirrors horizontally before applying /Rotate (clockwise),
-    // so EXIF 5 (transpose) needs mirror + 270 CW (630) and EXIF 7 (transverse)
-    // needs mirror + 90 CW (450).
-    let rotation = [0, 360, 180, 540, 630, 90, 450, 270][usize::from(metadata.orientation - 1)];
+    let rotation = exif_pdf_rotation(metadata.orientation);
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)
         .map_err(|err| too_large_error(format!("{name}: {err}")))?;
     validate_jpeg_decodable(&bytes, metadata.width, metadata.height)?;
@@ -1225,7 +1260,7 @@ fn color_space_channels(color_space: &str) -> usize {
     }
 }
 
-fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> bool {
+pub(crate) fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> bool {
     if profile.len() < 128 || profile.get(36..40) != Some(b"acsp") {
         return false;
     }
@@ -1247,7 +1282,18 @@ fn read_decoded_raster_page(
     max_pixels: u64,
     default_dpi: Option<u32>,
 ) -> Result<ImagePage> {
+    read_oriented_decoded_raster_page(extension, bytes, max_pixels, default_dpi)
+        .map(|(page, _)| page)
+}
+
+pub(crate) fn read_oriented_decoded_raster_page(
+    extension: &str,
+    bytes: &[u8],
+    max_pixels: u64,
+    default_dpi: Option<u32>,
+) -> Result<(ImagePage, u16)> {
     let decoded = decode_raster_by_extension(extension, bytes, max_pixels)?;
+    let rotation = exif_pdf_rotation(decoded.orientation);
     let (dpi_x, dpi_y) = decoded
         .dpi
         .or_else(|| default_dpi.map(|dpi| (dpi, dpi)))
@@ -1282,21 +1328,24 @@ fn read_decoded_raster_page(
     let icc_profile = decoded
         .icc_profile
         .filter(|profile| icc_profile_matches_channels(profile, colors));
-    Ok(ImagePage {
-        width: decoded.width,
-        height: decoded.height,
-        dpi_x,
-        dpi_y,
-        color_space,
-        icc_profile,
-        payload: ImagePayload::RawFlate {
-            data: compressed,
-            decode_params: format!(
-                "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
-                decoded.width
-            ),
+    Ok((
+        ImagePage {
+            width: decoded.width,
+            height: decoded.height,
+            dpi_x,
+            dpi_y,
+            color_space,
+            icc_profile,
+            payload: ImagePayload::RawFlate {
+                data: compressed,
+                decode_params: format!(
+                    "<< /Predictor 12 /Colors {colors} /BitsPerComponent 8 /Columns {} >>",
+                    decoded.width
+                ),
+            },
         },
-    })
+        rotation,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1396,7 +1445,8 @@ fn read_png_jpeg_page(
             max_dimension: u32::MAX,
             max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
         },
-    )?;
+    )
+    .map_err(png_error)?;
     let (channels, pixels) = match png.color_type {
         PngColorType::Gray8 if png.transparency.is_none() => {
             let decoded = decode_png_gray(
@@ -2012,7 +2062,7 @@ pub(crate) fn assert_pixel_limit(width: u32, height: u32, max_pixels: u64) -> Re
     let pixels = width as u64 * height as u64;
     if width == 0 || height == 0 || pixels > max_pixels {
         return Err(too_large_error(format!(
-            "Image dimensions are too large to combine safely: {width}x{height}"
+            "Image dimensions are too large to combine safely: {width}x{height} exceeds the {max_pixels} px limit"
         )));
     }
     Ok(())
@@ -2116,6 +2166,22 @@ mod tests {
         let error = assert_pixel_limit(11, 10, 100).unwrap_err();
         let native_error = error.downcast_ref::<NativeError>().unwrap();
         assert_eq!(native_error.code, NativeErrorCode::TooLarge);
+
+        let png = encode_png(PixelBuffer::Gray {
+            width: 11,
+            height: 10,
+            stride: 11,
+            data: &[0; 110],
+        })
+        .unwrap();
+        let Err(error) = read_png_page_from_bytes(&png, 100, None) else {
+            panic!("a PNG over the ceiling was read");
+        };
+        let native_error = error.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(native_error.code, NativeErrorCode::TooLarge);
+        assert!(native_error
+            .message
+            .contains("11x10 exceeds the 100 px limit"));
     }
 
     #[test]

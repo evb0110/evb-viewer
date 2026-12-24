@@ -93,7 +93,8 @@ impl PilotEdit {
             let destination = state
                 .destination
                 .map_or_else(|| self.source.clone(), PathBuf::from);
-            // Text recognized in a file another program put there must not join these edits.
+            // OCR can reopen this mutable path between preflight, recognition and writing.
+            // Equal destination bytes at adoption do not establish what the engine read.
             if engine::file_revision(&destination)? != *read
                 || self.document.destination(document)?.is_none()
             {
@@ -109,7 +110,8 @@ impl PilotEdit {
         }
         let drafts = if self.history.dirty() || !notes.is_empty() {
             let next = document.snapshot().next;
-            DraftsAfter::Replace(recovery::encode(self, notes, document.id(), next)?)
+            recovery::encode(self, notes, document.id(), next)?
+                .map_or(DraftsAfter::Clear, DraftsAfter::Replace)
         } else {
             DraftsAfter::Clear
         };
@@ -171,6 +173,7 @@ impl PilotEdit {
     pub fn ocr_adopted(&mut self, adopted: Adopted) {
         Arc::make_mut(&mut self.history).record_file(adopted.before, adopted.after);
         self.unpublished = true;
+        self.history_revision = adopted.after;
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
@@ -186,6 +189,15 @@ impl PilotEdit {
     /// it finds no work and leaves the timeline; nothing is written. A Save holding the directory makes
     /// it wait for the next try.
     pub fn step(&mut self, direction: Direction, note_open: bool) -> Result<bool, Error> {
+        if !self.history.bookmark_step_allowed(direction) {
+            return Err(Error::new(
+                "bookmark-depth",
+                format!(
+                    "Undo or Redo would recreate a bookmark tree deeper than {} levels",
+                    crate::history::metadata::MAX_BOOKMARK_DEPTH
+                ),
+            ));
+        }
         let slot = self.document.clone();
         let kept = self.history.file_revisions();
         let mut restored = None;
@@ -213,7 +225,7 @@ impl PilotEdit {
             match document.restore(current, to) {
                 Ok(RestoreResult::Committed(_)) => {
                     let _ = document.retain(&kept.iter().copied().collect::<Vec<_>>());
-                    restored = Some(document.snapshot().needs_publication());
+                    restored = Some((to, document.snapshot().needs_publication()));
                     // M18: the views follow the pages back, or forward again. File entries without
                     // a page map (OCR, Text Review Apply) keep the page order intact.
                     moved = Some(match checkpoint.pages.as_ref() {
@@ -233,7 +245,8 @@ impl PilotEdit {
             }
         };
         let changed = Arc::make_mut(&mut self.history).step_with(direction, &mut file);
-        if let Some(unpublished) = restored {
+        if let Some((revision, unpublished)) = restored {
+            self.history_revision = revision;
             self.unpublished = unpublished;
             self.bytes += 1;
             self.moved = moved.map(|change| (self.bytes, change));

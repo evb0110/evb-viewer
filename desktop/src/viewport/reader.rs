@@ -3,6 +3,7 @@
 //! pipe. It never holds the queue lock across IO, pixel copies or a restart.
 use super::{Error, Grant, PageBox, Reply, Session, TileKey, TileRequest};
 use crate::{
+    djvu::recheck as recheck_djvu,
     pilot_edit::Appearance,
     store::lease::ReadLease,
     viewport_djvu::{self, Djvu},
@@ -62,6 +63,18 @@ pub(super) struct Reader {
     wake: mpsc::SyncSender<()>,
     pid: Arc<AtomicU32>,
     restart_requested: Arc<AtomicBool>,
+    /// A page was asked for, so none is prepared ahead any more.
+    asked: AtomicBool,
+}
+
+/// Nobody can ask for a page again. The worker ends a request under way with
+/// its process instead of waiting for it.
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.closed = true;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -94,6 +107,21 @@ impl Readers {
     ) -> super::Opened {
         let catalog = serde_json::from_value(catalog).unwrap();
         self.inert(path, vec![page], Some(catalog))
+    }
+
+    /// How many hold the reader of `path`, whichever revision it reads.
+    #[cfg(test)]
+    pub(crate) fn holders(&self, path: &std::path::Path) -> usize {
+        let readers = self.entries.lock().unwrap();
+        readers
+            .iter()
+            .filter(|reader| {
+                reader
+                    .upgrade()
+                    .is_some_and(|reader| reader.grant.path == path)
+            })
+            .map(Weak::strong_count)
+            .sum()
     }
 
     /// Queues a test gate that pauses the next `Viewer::reopen` until sent `Ok(())` or `Err(...)`.
@@ -173,6 +201,7 @@ impl Readers {
             wake,
             pid: pid.clone(),
             restart_requested: restart_requested.clone(),
+            asked: AtomicBool::new(false),
         });
         let djvu_restart = reader.djvu.as_ref().map(|view| DjvuRestart {
             epoch: view.counters.epoch,
@@ -244,6 +273,28 @@ impl Reader {
         let _ = self.wake.try_send(());
     }
 
+    /// Starts reading `page` before a view can ask for its tiles, which then
+    /// name the same `slice`. A reader that already serves a view does nothing.
+    pub(super) fn prepare_page(&self, page: u32, slice: Value) {
+        if self.djvu.is_some() || self.asked.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // The reader itself wants the page, so no view leaving can cancel it.
+        let (sender, _) = mpsc::channel();
+        self.queue.lock().unwrap().submit(
+            Demand {
+                key: None,
+                work: Work::Prepare(page, slice),
+            },
+            Interest {
+                sender: Arc::new(sender),
+                generation: 0,
+                wanted: true,
+            },
+        );
+        let _ = self.wake.try_send(());
+    }
+
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
         self.revision == revision && self.grant.same_document(grant)
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
@@ -278,6 +329,7 @@ impl Reader {
             wake,
             pid: Arc::new(AtomicU32::new(0)),
             restart_requested: Arc::new(AtomicBool::new(false)),
+            asked: AtomicBool::new(false),
         })
     }
 }
@@ -301,6 +353,8 @@ struct Interest {
 enum Work {
     /// A tile and the FreeText previews its slice names.
     Pdf(TileRequest, Vec<Arc<Appearance>>),
+    /// A page read ahead of its tiles, with their slice options.
+    Prepare(u32, Value),
     Djvu,
     Text(Value),
     /// A `djvu-read` task on the open DjVu document (M16 search zones).
@@ -314,6 +368,15 @@ struct Demand {
 }
 
 impl Demand {
+    /// The PDF page this work reads, unless it is only for a preview.
+    fn view_page(&self) -> Option<u32> {
+        match &self.work {
+            Work::Pdf(tile, _) if !tile.preview => Some(tile.page),
+            Work::Prepare(page, _) => Some(*page),
+            _ => None,
+        }
+    }
+
     fn shared_with(&self, other: &Self) -> bool {
         self.key.is_some()
             && self.key == other.key
@@ -342,6 +405,8 @@ impl Batch {
 struct Queue {
     active: VecDeque<Batch>,
     pending: VecDeque<Batch>,
+    /// The reader is gone, and with it everybody who could want a reply.
+    closed: bool,
 }
 
 impl Queue {
@@ -359,6 +424,28 @@ impl Queue {
                 views: vec![view],
             });
         }
+        self.yield_prepared();
+    }
+
+    /// A page read ahead gives way once views want tiles, but none of its.
+    fn yield_prepared(&mut self) {
+        let batches = || self.active.iter().chain(&self.pending);
+        let shown: Vec<u32> = batches()
+            .filter(|batch| batch.wanted() && !matches!(batch.demand.work, Work::Prepare(..)))
+            .filter_map(|batch| batch.demand.view_page())
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        for batch in self.active.iter_mut().chain(&mut self.pending) {
+            if let Work::Prepare(page, _) = &batch.demand.work
+                && !shown.contains(page)
+            {
+                batch.views.iter_mut().for_each(|view| view.wanted = false);
+            }
+        }
+        self.pending
+            .retain(|batch| batch.wanted() || !matches!(batch.demand.work, Work::Prepare(..)));
     }
 
     fn next(&mut self) -> Option<Arc<Demand>> {
@@ -381,17 +468,19 @@ impl Queue {
 
     /// How long the engine may still work on `demand` after nobody wants it.
     fn cancel_drain(&self, demand: &Demand) -> Duration {
-        let Work::Pdf(abandoned, _) = &demand.work else {
-            return CANCEL_DRAIN;
+        let (abandoned, preview) = match &demand.work {
+            Work::Pdf(tile, _) => (tile.page, tile.preview),
+            Work::Prepare(page, _) => (*page, false),
+            _ => return CANCEL_DRAIN,
         };
         let mut other_page = false;
         for batch in self.active.iter().chain(&self.pending) {
             // A preview never hurries the page in view.
             if let Work::Pdf(tile, _) = &batch.demand.work
                 && batch.wanted()
-                && (!tile.preview || abandoned.preview)
+                && (!tile.preview || preview)
             {
-                if tile.page == abandoned.page {
+                if tile.page == abandoned {
                     return IDLE_CANCEL_DRAIN;
                 }
                 other_page = true;
@@ -460,6 +549,7 @@ impl Client {
         if let Some(key) = &mut key {
             key.document = 0;
         }
+        self.reader.asked.store(true, Ordering::Release);
         let mut queue = self.reader.queue.lock().unwrap();
         if self.process_id() == 0 {
             return Err(Error::new("ended", "The document reader stopped"));
@@ -562,26 +652,6 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
     }
 }
 
-fn recheck_djvu(
-    grant: &Grant,
-    components: &[(crate::engine::ComponentGrant, String)],
-) -> Result<(), Error> {
-    grant.recheck()?;
-    for (component, expected) in components {
-        let current = crate::store::witness::path_fact(&component.path)?;
-        if current.as_deref() != Some(expected.as_str()) {
-            return Err(Error::new(
-                "stale-revision",
-                format!(
-                    "The DjVu component {} changed after the document was opened",
-                    component.name
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn restart_djvu(session: &mut Session, grant: &Grant, djvu: &DjvuRestart) -> Result<(), Error> {
     recheck_djvu(grant, &djvu.components)?;
     session.restart()?;
@@ -617,6 +687,10 @@ fn restart_djvu(session: &mut Session, grant: &Grant, djvu: &DjvuRestart) -> Res
     }
 }
 
+fn closed() -> Error {
+    Error::new("closed", "Nobody reads this document any more")
+}
+
 struct InFlight {
     serial: u64,
     demand: Arc<Demand>,
@@ -626,7 +700,7 @@ struct InFlight {
 
 fn can_pipeline(demand: &Demand, session: &Session) -> bool {
     match &demand.work {
-        Work::Djvu => true,
+        Work::Djvu | Work::Prepare(..) => true,
         Work::Pdf(_, appearances) => {
             appearances.is_empty() && session.rejected_appearance().is_none()
         }
@@ -641,6 +715,7 @@ fn send_pipelined_tile(session: &mut Session, demand: &Demand, serial: u64) -> R
             slice: tile.slice.clone(),
             ..*tile
         }),
+        Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone()),
         Work::Djvu => session
             .render_djvu_pipelined(viewport_djvu::request(demand.key.as_ref().unwrap(), serial)),
         _ => Err(Error::new("protocol", "non-pipelined work")),
@@ -650,7 +725,7 @@ fn send_pipelined_tile(session: &mut Session, demand: &Demand, serial: u64) -> R
 fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
     match (&demand.work, reply) {
         (_, Reply::Failed { .. }) | (Work::Release, Reply::Released) => true,
-        (Work::Text(_) | Work::DjvuText(_), Reply::Data { generation, .. }) => {
+        (Work::Text(_) | Work::DjvuText(_) | Work::Prepare(..), Reply::Data { generation, .. }) => {
             *generation == serial
         }
         (Work::Pdf(tile, _), Reply::Tile(answer)) => {
@@ -764,6 +839,7 @@ fn run(
                 if let Err(error) = &result {
                     let error = error.clone();
                     let restarted = match &djvu_restart {
+                        _ if error.code == "closed" => false,
                         None => grant.recheck().and_then(|()| session.restart()).is_ok(),
                         Some(djvu) if error.code == "cancelled" => {
                             restart_djvu(&mut session, grant, djvu).is_ok()
@@ -819,6 +895,7 @@ fn run(
             let rejected = session.rejected_appearance().map(str::to_owned);
             if let Err(error) = &result {
                 let restarted = match &djvu_restart {
+                    _ if error.code == "closed" => false,
                     None => grant.recheck().and_then(|()| session.restart()).is_ok(),
                     // Cancel an abandoned DjVu decode like a PDF one after
                     // re-verifying the index and every sibling witness (V-R17).
@@ -888,6 +965,9 @@ fn wait_pipelined(
         }
         let (to_cancel, drain) = {
             let guard = queue.lock().unwrap();
+            if guard.closed {
+                return Err(closed());
+            }
             let front = in_flight.front().expect("non-empty pipeline");
             let drain = guard.cancel_drain(&front.demand);
             (pipelined_cancel_serials(in_flight, &guard), drain)
@@ -927,6 +1007,9 @@ fn execute(
                 Reply::Released if !matches!(demand.work, Work::Release) => continue,
                 answer => return Ok(answer),
             }
+        }
+        if queue.lock().unwrap().closed {
+            return Err(closed());
         }
         if cancellable
             && queue
@@ -981,30 +1064,13 @@ fn execute(
         Work::Djvu => {
             session.render_djvu(viewport_djvu::request(demand.key.as_ref().unwrap(), serial))?
         }
+        Work::Prepare(page, slice) => session.prepare_pipelined(serial, *page, slice.clone())?,
         Work::Text(query) => session.read_viewer_data(serial, query.clone())?,
         Work::DjvuText(task) => session.read_djvu(serial, task.clone())?,
         Work::Release => session.release()?,
     }
     let reply = next(session)?;
-    let matches = match (&demand.work, &reply) {
-        (_, Reply::Failed { .. }) | (Work::Release, Reply::Released) => true,
-        (Work::Text(_) | Work::DjvuText(_), Reply::Data { generation, .. }) => {
-            *generation == serial
-        }
-        (Work::Pdf(tile, _), Reply::Tile(answer)) => {
-            answer.generation == serial
-                && (answer.width, answer.height) == (tile.width, tile.height)
-        }
-        (Work::Djvu, Reply::DjvuTile(answer)) => {
-            answer.generation == serial
-                && demand
-                    .key
-                    .as_ref()
-                    .is_some_and(|key| key.rect == answer.rect)
-        }
-        _ => false,
-    };
-    if matches {
+    if reply_matches(demand, serial, &reply) {
         Ok(reply)
     } else {
         Err(Error::new(
@@ -1334,6 +1400,75 @@ mod tests {
             (tile.page, tile.preview) = (page, preview);
         }
         demand
+    }
+
+    fn prepare_ahead(queue: &mut Queue, page: u32) {
+        let demand = Demand {
+            key: None,
+            work: Work::Prepare(page, json!({"intent":"display"})),
+        };
+        queue.submit(demand, interest(0).0);
+    }
+
+    #[test]
+    fn a_page_read_ahead_stays_for_its_view_and_yields_to_another_page() {
+        let mut queue = Queue::default();
+        prepare_ahead(&mut queue, 1);
+        queue.next().unwrap();
+        let prepared = |queue: &Queue| queue.active.front().unwrap().wanted();
+        queue.submit(demand_for(2, true), interest(1).0);
+        assert!(prepared(&queue), "a thumbnail");
+        let (view, _replies) = interest(2);
+        let sender = view.sender.clone();
+        queue.submit(demand_for(1, false), view);
+        queue.submit(demand_for(2, false), interest(3).0);
+        assert!(prepared(&queue), "its own view still waits");
+        // The view jumps.
+        queue.withdraw(&sender, Some(&[]));
+        queue.submit(demand_for(3, false), interest(4).0);
+        assert!(!prepared(&queue));
+        let abandoned = queue.active.front().unwrap().demand.clone();
+        assert_eq!(queue.cancel_drain(&abandoned), CANCEL_DRAIN);
+    }
+
+    #[test]
+    fn a_reader_let_go_ends_the_page_it_reads() {
+        let mut queue = Queue::default();
+        prepare_ahead(&mut queue, 1);
+        let mut in_flight = VecDeque::from([InFlight {
+            serial: 1,
+            demand: queue.next().unwrap(),
+            started: Instant::now(),
+            cancel_sent: None,
+        }]);
+        queue.closed = true;
+        // An error makes the worker drop the session, which kills the engine.
+        let mut session = Session::from_replies(Vec::new());
+        let ended = wait_pipelined(&mut session, &mut in_flight, &Mutex::new(queue));
+        assert_eq!(ended.unwrap_err().code, "closed");
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn real_engine_prepares_the_first_page_and_ends_with_its_reader() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/release/packaged-core-smoke.pdf");
+        let readers = Readers::default();
+        let opened = crate::viewport::Opened::open(fixture, None, readers.clone(), None).unwrap();
+        opened.prepare_first_page(&[]);
+        let (client, replies) = opened.reader.subscribe();
+        let Work::Pdf(tile, _) = demand().work else {
+            unreachable!()
+        };
+        let mut key = key(1);
+        key.page = 1;
+        client
+            .render(key, TileRequest { page: 1, ..tile }, Vec::new())
+            .unwrap();
+        let reply = replies.recv_timeout(Duration::from_secs(30)).unwrap().reply;
+        assert!(matches!(reply, Ok(Reply::Tile(Tile { reused: true, .. }))));
+        drop((client, opened));
+        assert!(readers.entries.lock().unwrap()[0].upgrade().is_none());
     }
 
     /// Killing the engine drops its prepared pages, so an abandoned decode is

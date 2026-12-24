@@ -1,0 +1,203 @@
+//! Resting on a Recent row opens its file unseen, and the click takes that over. No engine runs here: a
+//! file can only appear if the reader held for it is the one the click finds.
+use super::*;
+use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+use std::time::Duration;
+
+const PAGE: crate::layout::PageBox = crate::layout::PageBox {
+    view_box: [0., 0., 612., 792.],
+    rotation: 0,
+    user_unit: 1.,
+};
+
+struct Start {
+    _profile: tempfile::TempDir,
+    /// Newest first, as the rows are.
+    files: Vec<PathBuf>,
+    view: VisualTestContext,
+}
+
+/// A Start page with two Recent files, and the readers an engine would give them.
+fn start(cx: &mut TestAppContext) -> (Start, Vec<Opened>) {
+    let profile = tempfile::tempdir().unwrap();
+    let files: Vec<_> = ["first.pdf", "second.pdf"]
+        .map(|name| profile.path().join(name))
+        .into();
+    let mut recent = Recent::load(Some(profile.path()), false).unwrap();
+    for file in files.iter().rev() {
+        std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        assert!(recent.opened(file).unwrap());
+    }
+    cx.executor().allow_parking();
+    let readers = cx.update(|cx| {
+        let options = test_session(cx);
+        install(
+            Some(profile.path().to_owned()),
+            None,
+            recent,
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        crate::application::present_for_test(cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+        let readers = &cx.global::<Session>().readers;
+        files
+            .iter()
+            .map(|file| readers.inert_pdf(file.clone(), PAGE))
+            .collect()
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut view = VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let start = Start {
+        _profile: profile,
+        files,
+        view,
+    };
+    (start, readers)
+}
+
+impl Start {
+    fn row(&mut self, index: usize) -> gpui::Point<gpui::Pixels> {
+        // The middle of a row is its folder button.
+        let row: &'static str = ["recent-name-0", "recent-name-1"][index];
+        self.view.debug_bounds(row).unwrap().center()
+    }
+
+    fn point_at(&mut self, index: usize) {
+        let row = self.row(index);
+        self.view
+            .simulate_mouse_move(row, None, Modifiers::default());
+        self.view.run_until_parked();
+    }
+
+    fn leave(&mut self) {
+        self.view
+            .simulate_mouse_move(point(px(2.), px(2.)), None, Modifiers::default());
+        self.view.run_until_parked();
+    }
+
+    fn pass(&mut self, milliseconds: u64) {
+        self.view
+            .executor()
+            .advance_clock(Duration::from_millis(milliseconds));
+        self.view.run_until_parked();
+    }
+
+    fn holders(&self, index: usize) -> usize {
+        self.view
+            .read(|cx| cx.global::<Session>().readers.holders(&self.files[index]))
+    }
+
+    /// Files are opened on a thread of their own.
+    fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        for _ in 0..500 {
+            self.view.run_until_parked();
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never happened: {what}");
+    }
+
+    fn recent(&self) -> Vec<PathBuf> {
+        self.view
+            .read(|cx| recent_files(cx).into_iter().map(|(_, path)| path).collect())
+    }
+
+    fn shown(&self) -> Option<PathBuf> {
+        self.view.read(|cx| {
+            let workspace = workspaces(cx)[0].read(cx).unwrap();
+            let viewer = workspace.agent_tabs().1[0].3.clone();
+            let shared = viewer.read(cx).shared().cloned()?;
+            Some(shared.read(cx).view_path())
+        })
+    }
+
+    /// Rests on the first row until its file is held by nobody else.
+    fn rest_on_first(&mut self, mut readers: Vec<Opened>) -> Vec<Opened> {
+        self.point_at(0);
+        self.pass(80);
+        self.until("the rest opens the file", |start| start.holders(0) == 2);
+        drop(readers.remove(0));
+        assert_eq!(self.holders(0), 1);
+        readers
+    }
+}
+
+#[gpui::test]
+fn resting_on_a_recent_row_opens_its_file_unseen_until_the_mouse_moves_on(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let before = start.recent();
+    start.point_at(0);
+    start.pass(79);
+    assert_eq!(start.holders(0), 1, "the mouse only passed");
+    let readers = start.rest_on_first(readers);
+    assert_eq!(start.recent(), before);
+    assert_eq!(start.shown(), None);
+    // The next row takes its place, and only one file waits at a time.
+    start.point_at(1);
+    assert_eq!(start.holders(0), 0);
+    start.pass(80);
+    start.until("the second file", |start| start.holders(1) == 2);
+    start.leave();
+    assert_eq!(start.holders(1), 1);
+    assert_eq!(start.recent(), before);
+    drop(readers);
+}
+
+#[gpui::test]
+fn a_file_nobody_clicks_is_let_go_after_a_few_seconds(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let _readers = start.rest_on_first(readers);
+    start.pass(4_900);
+    assert_eq!(start.holders(0), 1);
+    start.pass(200);
+    assert_eq!(start.holders(0), 0);
+}
+
+#[gpui::test]
+fn the_click_takes_over_the_file_held_for_it(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let _readers = start.rest_on_first(readers);
+    let row = start.row(0);
+    start.view.simulate_click(row, Modifiers::default());
+    // The hand moves on before the page is there.
+    start.leave();
+    let file = start.files[0].clone();
+    start.until("the page appears", |start| {
+        start.shown() == Some(file.clone())
+    });
+    // The queue has it now, so nothing keeps it from closing.
+    start.view.run_until_parked();
+    let held = start.holders(0);
+    start.pass(6_000);
+    assert_eq!(start.holders(0), held);
+}
+
+#[gpui::test]
+fn the_button_going_down_does_not_wait_for_a_rest(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let row = start.row(1);
+    start
+        .view
+        .simulate_mouse_down(row, gpui::MouseButton::Left, Modifiers::default());
+    start.until("the press opens the file", |start| start.holders(1) == 2);
+    drop(readers);
+}
+
+#[gpui::test]
+fn a_file_changed_after_the_rest_is_read_again(cx: &mut TestAppContext) {
+    let (mut start, readers) = start(cx);
+    let _readers = start.rest_on_first(readers);
+    std::fs::write(&start.files[0], b"%PDF-1.4\n% other pages\n").unwrap();
+    let row = start.row(0);
+    start.view.simulate_click(row, Modifiers::default());
+    start.until("the click is answered", |start| {
+        start.holders(0) == 0 && start.view.read(crate::application::pending) == 0
+    });
+    assert_eq!(start.shown(), None, "the old pages must not appear");
+}

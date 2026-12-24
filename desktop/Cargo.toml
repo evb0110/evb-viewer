@@ -44,6 +44,8 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 # D32: the component layer, used only through src/ui/. Never enable gpui-fast.
 gpui-component = "=1.1.0"
+# Same pinned base used by gpui-component for nested wheel ownership.
+gpui-base = { version = "=1.1.0", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 jiff = "0.2.46"
 log = "0.4"
@@ -51,7 +53,7 @@ regex = "1"
 regex-syntax = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 # Exact fractional mtimeMs equality is part of the reading-position witness.
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
+serde_json = { version = "1.0", features = ["float_roundtrip", "raw_value", "unbounded_depth"] }
 sha2 = { version = "0.11.3", default-features = false }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 unicode-bidi = "0.3.18"
@@ -84,12 +86,14 @@ gpui_platform_macos = "=0.3.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux = { version = "=0.3.0", default-features = false }
-# GPUI 0.3 reads images but only advertises text on X11 and Wayland.
-arboard = { version = "3.7", features = ["wayland-data-control"] }
 # The versions GPUI's Linux platform already links, for the print portal.
 raw-window-handle = "0.6"
 futures-lite = "2"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# GPUI 0.3 only advertises text on X11 and Wayland, and hides a failed clipboard write on Windows.
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows = "=0.3.0"

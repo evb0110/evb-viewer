@@ -929,6 +929,10 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
                 const matched = colorModes.find((mode) => mode === value);
                 if (matched !== undefined) {
                     updateSetting('colorMode', matched);
+                    // The engine makes 1-bit pages, never 1-bit embedded images.
+                    if (matched === 'blackAndWhite') {
+                        updateSetting('scope', 'all');
+                    }
                 }
             },
         },
@@ -950,6 +954,9 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
                 const matched = scopes.find((scopeValue) => scopeValue === value);
                 if (matched !== undefined) {
                     updateSetting('scope', matched);
+                    if (matched === 'embeddedImagesOnly' && current.colorMode === 'blackAndWhite') {
+                        updateSetting('colorMode', 'grayscale');
+                    }
                 }
             },
         },

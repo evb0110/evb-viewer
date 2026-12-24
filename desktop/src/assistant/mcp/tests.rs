@@ -420,6 +420,98 @@ fn an_embedded_turn_sees_and_touches_only_its_own_document() {
 }
 
 #[test]
+fn go_to_page_without_a_tab_moves_only_the_linked_view_it_was_planned_for() {
+    use crate::assistant::workspace::PaneView;
+
+    let left = tab("left", "linked.pdf", "r1");
+    let mut right = left.clone();
+    right.tab_id = "right".into();
+    right.pane_id = Some("pane-2".into());
+    let fake = Fake::new(vec![left, right]);
+    let scopes = Scopes::default();
+    let guard = fake.view.lock().unwrap().tab("left").unwrap().guard();
+    bound(&scopes, guard);
+    let id = identity();
+    let cancel = Cancel::default();
+    let cx = Context {
+        identity: &id,
+        caller: Caller::Internal {
+            scopes,
+            session: "chat-a".into(),
+        },
+        workspace: &fake,
+        cancel: &cancel,
+    };
+    // Both panes display the same shared document, but have independent pages.
+    {
+        let mut views = fake.view.lock().unwrap();
+        views.panes[0].tab_ids = vec!["left".into()];
+        views.panes.push(PaneView {
+            pane_id: "pane-2".into(),
+            tab_ids: vec!["right".into()],
+            active_tab: Some("right".into()),
+        });
+        views.active_pane = Some("pane-2".into());
+        views.active_tab = Some("right".into());
+    }
+    let external = Context {
+        caller: Caller::External,
+        ..cx
+    };
+    let moved = tool(&external, "evb_go_to_page", json!({"page": 2}));
+    assert_eq!(moved["structuredContent"]["tabId"], "right", "{moved}");
+    let explicit = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "view.go_to_page", "tabId": "left", "input": {"page": 4}}),
+    );
+    assert_eq!(explicit["structuredContent"]["tabId"], "left", "{explicit}");
+    let denied = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "view.go_to_page", "tabId": "right", "input": {"page": 1}}),
+    );
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert_eq!(fake.applied.lock().unwrap().len(), 2);
+
+    let result = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "view.go_to_page", "input": {"page": 3}}),
+    );
+    {
+        let views = fake.view.lock().unwrap();
+        assert_eq!(result["structuredContent"]["tabId"], "left", "{result}");
+        assert_eq!(views.tab("left").unwrap().current_page, Some(3));
+        assert_eq!(views.tab("right").unwrap().current_page, Some(2));
+        assert_eq!(views.active_tab.as_deref(), Some("right"));
+        assert_eq!(views.active_pane.as_deref(), Some("pane-2"));
+    }
+    assert_eq!(
+        fake.applied.lock().unwrap().last(),
+        Some(&Command::GoToPage {
+            tab_id: Some("left".into()),
+            page: 3,
+        })
+    );
+
+    // A replacement after planning still refuses the effect.
+    *fake.interleave.lock().unwrap() = Some(Box::new(|views| {
+        views.tabs[0].instance = Some(99);
+    }));
+    let replaced = tool(
+        &cx,
+        "evb_run_action",
+        json!({"id": "view.go_to_page", "input": {"page": 1}}),
+    );
+    assert_eq!(replaced["isError"], true, "{replaced}");
+    assert_eq!(fake.applied.lock().unwrap().len(), 3);
+    let views = fake.view.lock().unwrap();
+    assert_eq!(views.tab("left").unwrap().current_page, Some(3));
+    assert_eq!(views.tab("right").unwrap().current_page, Some(2));
+}
+
+#[test]
 fn a_late_effect_after_the_user_switches_documents_is_denied() {
     let fake = Fake::new(vec![tab("tab-a", "a.pdf", "r1")]);
     let cancel = Cancel::default();

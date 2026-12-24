@@ -24,6 +24,7 @@ const COLUMN_GUTTER_TWIPS: u32 = 360;
 const TEXT_WIDTH_TWIPS: u32 = 9360;
 const FULL_WIDTH: u32 = 5000;
 const MAX_RUNNING_HEADER_MEMORY: usize = 64;
+const RUNNING_HEADER_LOOKBACK: u32 = 4;
 
 /// Which paragraphs of a page's column or cell the reader set a direction for: by region (before
 /// running headers are dropped) and column or cell, then paragraph.
@@ -217,7 +218,7 @@ fn columns_table_start(columns: usize, rtl: bool) -> String {
     )
 }
 
-fn structured_table_start(columns: u32, rtl: bool) -> String {
+fn structured_table_start(columns: u32) -> String {
     let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"]
         .iter()
         .map(|edge| {
@@ -225,8 +226,7 @@ fn structured_table_start(columns: u32, rtl: bool) -> String {
         })
         .collect();
     format!(
-        "<w:tbl><w:tblPr>{}<w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>{borders}</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid>",
-        if rtl { "<w:bidiVisual/>" } else { "" },
+        "<w:tbl><w:tblPr><w:tblW w:w=\"{FULL_WIDTH}\" w:type=\"pct\"/><w:tblLayout w:type=\"fixed\"/><w:tblBorders>{borders}</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid>{}</w:tblGrid>",
         format!("<w:gridCol w:w=\"{}\"/>", TEXT_WIDTH_TWIPS / columns).repeat(columns as usize),
     )
 }
@@ -265,9 +265,7 @@ fn is_folio(text: &str) -> bool {
         }
     }
     let digits = !t.is_empty() && t.len() <= 5 && t.bytes().all(|b| b.is_ascii_digit());
-    let roman =
-        !t.is_empty() && t.chars().count() <= 8 && t.chars().all(|c| "ivxlcdmIVXLCDM".contains(c));
-    digits || roman
+    digits || (t.len() <= 8 && crate::page_labels::parse_roman(t).is_some())
 }
 
 /// `SENTENCE_END_RE`
@@ -304,12 +302,37 @@ fn join_across(previous: &str, next: &str) -> String {
 
 /// `normalizeRunningHeaderKey`
 fn header_key(text: &str) -> String {
-    let no_digits: String = text.chars().filter(|c| !c.is_ascii_digit()).collect();
-    no_digits
-        .split_whitespace()
+    text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+/// A printed decimal folio at either edge of a normalized header.
+fn numbered_title(key: &str) -> Option<(&str, u32, bool)> {
+    let number = |text: &str| {
+        (!text.is_empty() && text.len() <= 5 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u32>().ok())
+            .flatten()
+    };
+    let leading = key
+        .split_once(' ')
+        .and_then(|(first, title)| number(first).map(|n| (title, n, true)));
+    let trailing = key
+        .rsplit_once(' ')
+        .and_then(|(title, last)| number(last).map(|n| (title, n, false)));
+    match (leading, trailing) {
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        _ => None,
+    }
+}
+
+struct NumberedHeader {
+    page: u32,
+    kind: Kind,
+    title: String,
+    offset: i64,
+    leading: bool,
 }
 
 /// `DocxBodyWriter`: lays pages out as the document body.
@@ -321,6 +344,7 @@ struct Body {
     ends_with_table: bool,
     pending: Option<(String, bool)>,
     seen_headers: HashSet<String>,
+    numbered_headers: Vec<NumberedHeader>,
 }
 
 impl Body {
@@ -348,7 +372,7 @@ impl Body {
         }
     }
 
-    fn suppress(&mut self, region: &Region) -> bool {
+    fn suppress(&mut self, region: &Region, continued: bool) -> bool {
         if !matches!(region.kind, Some(Kind::Header | Kind::Footer)) {
             return false;
         }
@@ -363,16 +387,63 @@ impl Body {
             return true;
         }
         let key = header_key(&texts.join(" "));
-        if key.is_empty() || self.seen_headers.contains(&key) {
+        if key.is_empty() {
             return true;
         }
-        if self.seen_headers.len() < MAX_RUNNING_HEADER_MEMORY {
+        // Printed page numbers often differ from PDF page numbers, and
+        // verso and recto titles may alternate. Look for a matching signed
+        // offset within the recent contiguous source pages.
+        let mut follows_folio = false;
+        if let (Some(page), Some(kind), Some((title, printed, leading))) =
+            (self.previous_page, region.kind, numbered_title(&key))
+            // A single-word title with a number can simply name a chapter or
+            // section. Preserve it rather than infer a folio from arithmetic.
+            && title.split_whitespace()
+                .filter(|word| word.chars().any(layout::is_letter_char))
+                .nth(1).is_some()
+        {
+            let offset = i64::from(printed) - i64::from(page);
+            let mut matching = self.numbered_headers.iter().filter(|old| {
+                old.page < page && old.kind == kind && old.title == title && old.offset == offset
+            });
+            if let Some(old) = matching.next() {
+                // Two consecutive trailing numbers equal to their PDF page
+                // numbers can be distinct headings with independent body text.
+                // Keep the ambiguous second title until a repeated run emerges.
+                follows_folio = offset != 0
+                    || leading
+                    || old.leading
+                    || page - old.page > 1
+                    || continued
+                    || matching.any(|other| other.page != old.page);
+            }
+            if self.numbered_headers.len() < MAX_RUNNING_HEADER_MEMORY
+                && !self.numbered_headers.iter().any(|old| {
+                    old.page == page
+                        && old.kind == kind
+                        && old.title == title
+                        && old.offset == offset
+                })
+            {
+                self.numbered_headers.push(NumberedHeader {
+                    page,
+                    kind,
+                    title: title.to_owned(),
+                    offset,
+                    leading,
+                });
+            }
+        }
+        if self.seen_headers.contains(&key) {
+            return true;
+        }
+        if !follows_folio && self.seen_headers.len() < MAX_RUNNING_HEADER_MEMORY {
             self.seen_headers.insert(key);
         }
-        false
+        follows_folio
     }
 
-    fn table(&mut self, out: &mut Vec<Part>, table: &Table, rtl: bool, region: usize) {
+    fn table(&mut self, out: &mut Vec<Part>, table: &Table, region: usize) {
         #[derive(Clone)]
         enum Slot {
             Start {
@@ -423,7 +494,7 @@ impl Body {
             }
         }
         let unit = FULL_WIDTH / table.cols;
-        out.push(Part::Markup(structured_table_start(table.cols, rtl)));
+        out.push(Part::Markup(structured_table_start(table.cols)));
         for row in &grid {
             out.push(Part::Markup("<w:tr>".into()));
             for slot in row {
@@ -497,6 +568,14 @@ impl Body {
         {
             self.flush_pending(&mut out);
         }
+        if let (Some(number), Some(previous)) = (page.number, self.previous_page)
+            && previous.checked_add(1) == Some(number)
+        {
+            self.numbered_headers
+                .retain(|old| number - old.page <= RUNNING_HEADER_LOOKBACK);
+        } else {
+            self.numbered_headers.clear();
+        }
         self.previous_page = page.number;
         self.directions = page.directions.clone();
         let raw = page
@@ -517,13 +596,25 @@ impl Body {
             self.paragraphs(&mut out, &lines, None, None);
             return out;
         };
+        let continued = self.pending.as_ref().is_some_and(|(tail, _)| {
+            raw.regions
+                .iter()
+                .find(|r| !matches!(r.kind, Some(Kind::Header | Kind::Footer)))
+                .filter(|r| plain_prose(r))
+                .and_then(|r| r.columns[0].first())
+                .is_some_and(|lead| {
+                    layout::ends_hyphenated(tail.trim_end())
+                        || layout::starts_lowercase(lead.trim_start())
+                })
+        });
         let regions: Vec<(usize, &Region)> = raw
             .regions
             .iter()
             .enumerate()
-            .filter(|(_, region)| !self.suppress(region))
+            .filter(|(_, region)| !self.suppress(region, continued))
             .collect();
         let Some(&(first_index, first)) = regions.first() else {
+            self.flush_pending(&mut out);
             return out;
         };
         let mut merged_lead = false;
@@ -570,7 +661,7 @@ impl Body {
             if region.kind == Some(Kind::Table)
                 && let Some(table) = &region.table
             {
-                self.table(&mut out, table, region.direction == Direction::Rtl, index);
+                self.table(&mut out, table, index);
                 continue;
             }
             if region.columns.len() == 1 {
@@ -696,6 +787,7 @@ impl DocumentXml {
                 ends_with_table: false,
                 pending: None,
                 seen_headers: HashSet::new(),
+                numbered_headers: Vec::new(),
             },
             started: false,
         }

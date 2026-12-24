@@ -371,6 +371,7 @@ fn draft_commands_keep_a_refused_comment_and_do_not_publish(cx: &mut gpui::TestA
 fn draft_commands_drop_an_empty_label_and_commit_before_a_tool_or_page_turn(
     cx: &mut gpui::TestAppContext,
 ) {
+    cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("draft-page-turn", cx);
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
@@ -1001,7 +1002,21 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
         });
     });
 
-    // 4. Clearing and running Save commits empty contents and publishes.
+    // 4. Submitting a brand-new empty sticky note still refuses with writeNote.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let fresh = NoteDraft::sticky(0, PAGE, [80., 180.], "#ffd400").unwrap();
+            viewer.edit_draft(fresh, window, cx);
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.composing());
+            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
+            viewer.cancel_note(window, cx);
+        });
+    });
+
+    // 5. Clearing and running Save commits empty contents and publishes. Last: the fixture is not a
+    // readable PDF, so how the Save ends depends on whether an engine sits beside the test binary
+    // (with one, the viewer stays busy on a Save As prompt).
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             let draft = NoteDraft::editing(&saved_note).unwrap();
@@ -1022,17 +1037,6 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
         });
     });
     cx.run_until_parked();
-
-    // 5. Submitting a brand-new empty sticky note still refuses with writeNote.
-    cx.update(|window, cx| {
-        view.update(cx, |viewer, cx| {
-            let fresh = NoteDraft::sticky(0, PAGE, [80., 180.], "#ffd400").unwrap();
-            viewer.edit_draft(fresh, window, cx);
-            viewer.commit_note(window, cx);
-            assert!(viewer.editor.composing());
-            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
-        });
-    });
 
     let _ = fs::remove_dir_all(dir);
 }
@@ -2171,5 +2175,110 @@ fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
         assert_eq!(viewer.note_draft(cx).unwrap().text, "New");
         assert!(viewer.has_unsaved_note(cx));
     });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn text_typed_into_an_annotation_deleted_in_the_other_pane_is_never_lost(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "deleted-host-draft");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let v = views.read(cx);
+        (v.a.clone(), v.b.clone(), v.shared.clone(), v.dir.clone())
+    });
+    let note = saved_sticky_entity("deleted-note", 0, "Old");
+    let label = saved_label_entity("deleted-label", 0, "Old");
+    let mut markup = saved_sticky_entity("deleted-highlight", 0, "Old");
+    markup.kind = crate::history::annotations::Kind::TextMarkup;
+    markup.identity.pdf_ref = Some("14 0 R".into());
+    markup.fields = serde_json::json!({"subtype":"Highlight","contents":"Old","quadPoints":[{"left":0.1,"top":0.1,"width":0.3,"height":0.03}],"color":"#ffd400","opacity":0.5,"createdAt":1,"modifiedAt":1}).as_object().unwrap().clone();
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            doc.edits
+                .as_mut()
+                .unwrap()
+                .import(vec![note, label, markup], &revision)
+                .unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    for (id, key) in [
+        ("deleted-note", "contents"),
+        ("deleted-highlight", "contents"),
+        ("deleted-label", "text"),
+    ] {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let entity = viewer.edit_snapshot().unwrap().1.get(id).unwrap().clone();
+                viewer.edit_draft(NoteDraft::editing(&entity).unwrap(), window, cx);
+                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                field.update(cx, |f, cx| f.set_text("Typed in pane A", window, cx));
+            })
+        });
+        cx.update(|_, cx| {
+            b.update(cx, |viewer, cx| {
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.remove(id).unwrap();
+                viewer.commit_edits(edits, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = a.read(cx);
+            assert!(v.edit_snapshot().unwrap().1.get(id).is_none());
+            assert_eq!(v.note_draft(cx).unwrap().text, "Typed in pane A");
+            assert!(v.has_unsaved_note(cx));
+            assert!(shared.read(cx).note_owner(id).is_some());
+        });
+        // A comment cannot come back without its highlight: the editor keeps the text.
+        if id == "deleted-highlight" {
+            cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+            cx.run_until_parked();
+            cx.read(|cx| {
+                assert!(a.read(cx).edit_snapshot().unwrap().1.get(id).is_none());
+                assert_eq!(a.read(cx).note_draft(cx).unwrap().text, "Typed in pane A");
+                assert_ne!(a.read(cx).editor.feedback_state().1, "");
+            });
+        }
+        cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(false, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                a.read(cx)
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(id)
+                    .unwrap()
+                    .fields[key],
+                "Old"
+            );
+            assert_eq!(a.read(cx).note_draft(cx).unwrap().text, "Typed in pane A");
+        });
+        // The FreeText worker race is tested separately with a prepared appearance,
+        // without requiring the real engine for this ordinary GPUI test.
+        if id == "deleted-label" {
+            continue;
+        }
+        cx.update(|window, cx| a.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                b.read(cx)
+                    .edit_snapshot()
+                    .unwrap()
+                    .1
+                    .get(id)
+                    .unwrap()
+                    .fields[key],
+                "Typed in pane A"
+            );
+            assert!(!a.read(cx).has_unsaved_note(cx));
+        });
+    }
     fs::remove_dir_all(dir).unwrap();
 }

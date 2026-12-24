@@ -77,7 +77,7 @@ impl Strings {
             .or_else(|| forms["other"].as_str())
             .or_else(|| leaf.as_str())
             .unwrap_or(key)
-            .replace("{count}", &count.to_string())
+            .replace("{count}", &self.format_uint(count as u64))
     }
 
     fn number_format(&self) -> NumberFormat {
@@ -99,6 +99,34 @@ impl Strings {
 
     /// Formats an unsigned integer with locale-appropriate thousands grouping,
     /// matching `Intl.NumberFormat(locale).format(value)`.
+    /// The one wording of a size refusal, for a file that would not open and a page that would not
+    /// draw. The engine names the picture as `WxH` and the limit as `exceeds the N px`; a refusal
+    /// without both says `otherwise`.
+    pub fn size_refusal(&self, message: &str, otherwise: &'static str) -> String {
+        let parsed = || {
+            let (subject, limit) = message.rsplit_once("exceeds the ")?;
+            let (limit, _) = limit.split_once(" px")?;
+            let limit: u64 = limit.parse().ok()?;
+            let (width, height) = subject.split_whitespace().rev().find_map(|word| {
+                let (width, height) = word.split_once('x')?;
+                Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?))
+            })?;
+            Some((width, height, limit))
+        };
+        let Some((width, height, limit)) = parsed() else {
+            return self.text(otherwise).to_owned();
+        };
+        let megapixels = |pixels: u64| pixels as f64 / 1e6;
+        self.text("errors.file.imageOverLimit")
+            .replace("{width}", &width.to_string())
+            .replace("{height}", &height.to_string())
+            .replace(
+                "{size}",
+                &self.format_decimal(megapixels(u64::from(width) * u64::from(height)), 1),
+            )
+            .replace("{limit}", &self.format_decimal(megapixels(limit), 0))
+    }
+
     pub fn format_uint(&self, value: u64) -> String {
         format_grouped_digits(&value.to_string(), self.number_format())
     }
@@ -454,6 +482,25 @@ mod tests {
         };
         assert_eq!(files(1), files(21));
         assert_ne!(files(2), files(12));
+    }
+
+    #[test]
+    fn counts_follow_locale_without_changing_other_digits() {
+        let en = Strings::new(language("en"));
+        assert_eq!(en.count("optimizePdf.summary.pages", 1234), "1,234 pages");
+        assert_eq!(en.count("equalizeSizes.pageCountMany", 1234), "1,234 pages");
+        assert_eq!(
+            en.count("print.summary", 1234),
+            "Printing 1,234 pages with {layout} and {orientation} orientation."
+        );
+        let mut ru = Strings::new(language("ru"));
+        Arc::make_mut(&mut ru.entries).insert(
+            "test".into(),
+            serde_json::json!({
+                "forms": { "one": "one {count} #1001", "other": "other {count} #1001" }
+            }),
+        );
+        assert_eq!(ru.count("test", 1001), "one 1\u{a0}001 #1001");
     }
 
     #[test]

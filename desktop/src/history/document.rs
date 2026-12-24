@@ -12,6 +12,7 @@ use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
 use super::pages::PageMap;
 use super::plan::{self, Plan};
+use crate::layout::PageBox;
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -247,6 +248,7 @@ impl DocumentHistory {
     /// Records a page operation from revision `before` to `after` (M18). The edits were written into
     /// `after`'s bytes first; `parsed` is the read of them, and becomes the live state. Undo swaps the
     /// state before back.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_pages(
         &mut self,
         before: u64,
@@ -255,8 +257,9 @@ impl DocumentHistory {
         parsed: Vec<Entity>,
         metadata: Metadata,
         read_revision: Option<String>,
+        pages: &[PageBox],
     ) -> Result<u64, Error> {
-        let annotations = self.annotations.take_pages(parsed, read_revision)?;
+        let annotations = self.annotations.take_pages(parsed, read_revision, pages)?;
         let metadata = self.metadata.take_pages(metadata);
         let key = self.record_checkpoint(before, after, Some(Arc::new(map)));
         self.sides.insert(
@@ -327,12 +330,29 @@ impl DocumentHistory {
         self.step_with(direction, &mut |_, _| Outcome::NoWork)
     }
 
+    /// Check the metadata target before beginning a ledger inverse. File
+    /// entries restore their actual bytes and matching metadata side, not
+    /// a newly generated bookmark tree.
+    pub(crate) fn bookmark_step_allowed(&self, direction: Direction) -> bool {
+        let Some(Command::Metadata(command)) = self.ledger.next_command(direction) else {
+            return true;
+        };
+        let next = match direction {
+            Direction::Undo => &command.before,
+            Direction::Redo => &command.after,
+        };
+        self.metadata.bookmark_target_allowed(next)
+    }
+
     /// As `step`, with `file` making a file entry's revision current in the store.
     pub fn step_with(
         &mut self,
         direction: Direction,
         file: &mut dyn FnMut(&FileCheckpoint, Direction) -> Outcome,
     ) -> bool {
+        if !self.bookmark_step_allowed(direction) {
+            return false;
+        }
         let begun = match direction {
             Direction::Undo => self.ledger.begin_undo(),
             Direction::Redo => self.ledger.begin_redo(),
@@ -394,10 +414,16 @@ impl DocumentHistory {
         entities: Vec<Entity>,
         preserve_saved_baseline: bool,
         revision: Option<String>,
+        pages: &[PageBox],
+        recovering: bool,
     ) -> Result<(), Error> {
-        let forgotten =
-            self.annotations
-                .replace_from_document(entities, preserve_saved_baseline, revision)?;
+        let forgotten = self.annotations.replace_from_document(
+            entities,
+            preserve_saved_baseline,
+            revision,
+            pages,
+            recovering,
+        )?;
         let discarded = self.ledger.forget(Source::Annotation, &forgotten);
         self.release(discarded);
         Ok(())
@@ -405,7 +431,11 @@ impl DocumentHistory {
 
     /// Takes drafts recovered after a crash: each entity as it was, and for a recovered deletion of a saved
     /// annotation the saved form it removes, so the document reads changed exactly where it was.
-    pub fn recover(&mut self, entities: Vec<Entity>) {
+    pub fn recover(
+        &mut self,
+        entities: Vec<Entity>,
+        changed_fields: HashMap<String, BTreeSet<String>>,
+    ) {
         for entity in entities
             .iter()
             .filter(|entity| entity.deleted && entity.persisted_revision >= 0)
@@ -420,6 +450,7 @@ impl DocumentHistory {
         for entity in entities {
             self.annotations.import(entity, true);
         }
+        self.annotations.set_recovered_changes(changed_fields);
     }
 
     /// S1: freezes the edits this Save writes against the byte revision `revision` names. Later edits

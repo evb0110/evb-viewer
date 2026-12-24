@@ -26,6 +26,7 @@ pub(super) const INTERRUPTED_WORK_ICON: &str = "ph:stop-circle";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WorkState {
     Running,
+    Unconfirmed,
     Completed,
     Failed,
     Interrupted,
@@ -34,7 +35,7 @@ pub(super) enum WorkState {
 impl WorkState {
     pub(super) const fn status_key(self) -> Option<&'static str> {
         match self {
-            Self::Running | Self::Completed => None,
+            Self::Running | Self::Completed | Self::Unconfirmed => None,
             Self::Failed => Some("assistant.toolPhaseFailed"),
             Self::Interrupted => Some("assistant.interrupted"),
         }
@@ -44,6 +45,7 @@ impl WorkState {
         match self {
             Self::Running => "ph:circle-notch",
             Self::Completed => "ph:check",
+            Self::Unconfirmed => "ph:info",
             Self::Failed => "ph:warning-circle",
             Self::Interrupted => INTERRUPTED_WORK_ICON,
         }
@@ -142,6 +144,7 @@ pub(super) struct WorkPresentation {
 fn work_state(status: WorkItemStatus) -> WorkState {
     match status {
         WorkItemStatus::Streaming => WorkState::Running,
+        WorkItemStatus::Unconfirmed => WorkState::Unconfirmed,
         WorkItemStatus::Completed => WorkState::Completed,
         WorkItemStatus::Failed => WorkState::Failed,
         WorkItemStatus::Interrupted => WorkState::Interrupted,
@@ -168,7 +171,9 @@ fn present(kind: WorkKind, state: WorkState) -> WorkPresentation {
     let (active, done) = kind.label_keys();
     WorkPresentation {
         state,
-        label_key: if state == WorkState::Running {
+        label_key: if state == WorkState::Unconfirmed {
+            "assistant.work.toolDone"
+        } else if state == WorkState::Running {
             active
         } else {
             done
@@ -214,6 +219,12 @@ pub(super) fn summarize_work<T: std::borrow::Borrow<WorkItem>>(items: &[T]) -> W
         .any(|item| item.status == WorkItemStatus::Interrupted)
     {
         WorkState::Interrupted
+    } else if items
+        .iter()
+        .map(std::borrow::Borrow::borrow)
+        .any(|item| item.status == WorkItemStatus::Unconfirmed)
+    {
+        WorkState::Unconfirmed
     } else {
         WorkState::Completed
     };
@@ -544,6 +555,7 @@ mod tests {
             before_message: 1,
             kind: WorkItemKind::Tool,
             status,
+            call: None,
             tool_name: Some(tool.to_owned()),
             detail: None,
             text: String::new(),
@@ -557,6 +569,7 @@ mod tests {
             before_message: 1,
             kind: WorkItemKind::Reasoning,
             status,
+            call: None,
             tool_name: None,
             detail: None,
             text: text.to_owned(),

@@ -1033,13 +1033,18 @@ impl X11Client {
                         state.atoms.XDND_DATA,
                         AtomEnum::ANY,
                         0,
-                        1024,
+                        u32::MAX / 4,
                     ),
                 )
                 .log_err();
                 let Some(reply) = reply else {
                     return Some(());
                 };
+                // A list that only arrives in part (INCR) is refused, never opened as if it were whole.
+                if reply.bytes_after != 0 || reply.type_ == state.atoms.INCR {
+                    log::error!("Refused a file drop whose list did not arrive in one piece");
+                    return Some(());
+                }
                 if let Ok(file_list) = str::from_utf8(&reply.value) {
                     let paths: SmallVec<[_; 2]> = file_list
                         .lines()

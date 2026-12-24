@@ -2416,6 +2416,9 @@ export default {
             passwordPromptTooLong: 'A senha excede o limite de {limit} bytes.',
             unsupportedEncryption: 'Este PDF usa uma criptografia que o EVB Viewer não consegue abrir.',
             djvuRasterLimit: 'Esta página DjVu é grande demais para ser exibida em resolução total.',
+            imageOverLimit: 'A imagem tem {width}×{height} pixels ({size} MP). O limite é de {limit} MP.',
+            pageTooLarge: 'Esta página é grande demais para ser exibida.',
+            tooLargeToOpen: 'Este arquivo é grande demais para ser aberto.',
             djvuComponentsRequired:
                 'Este índice DjVu guarda as páginas em arquivos separados. Abra-o novamente e selecione o índice junto com os arquivos ao lado.',
             changedWhileOpening: 'O arquivo foi alterado enquanto era aberto. Abra-o novamente.',
@@ -2639,7 +2642,7 @@ export default {
         statusTiff: 'Exportando TIFF...',
         renderingTiff: 'Renderizando páginas TIFF…',
         combiningTiff: 'Combinando páginas TIFF…',
-        loweredDpi: 'Páginas com resolução reduzida: {count} (solicitada: {requested} DPI, mínima: {used} DPI)',
+        loweredDpi: 'Páginas com resolução reduzida: {count} (máxima solicitada: {requested} DPI, mínima: {used} DPI)',
         tiffSplit: 'Foram criados {count} arquivos devido ao limite de 4 GiB do TIFF clássico',
         statusDocx: 'Exportando DOCX...',
         savingBeforeExport: 'Salvando antes de exportar…',

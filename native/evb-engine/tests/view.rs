@@ -697,6 +697,33 @@ fn a_large_drawing_is_prepared_once_and_its_view_drawn_at_once() {
 }
 
 #[test]
+fn a_page_prepared_ahead_is_ready_for_its_first_tile_and_looks_the_same() {
+    let scratch = Scratch::new("ahead");
+    let prepare = |page: u32| {
+        json!({"prepare": {"generation": 1, "page": page, "slice": {"intent": "display"}}})
+            .to_string()
+    };
+    for (name, bytes) in [("plan", drawing_pdf()), ("note", freetext_pdf())] {
+        let pdf = scratch.0.join(format!("{name}.pdf"));
+        fs::write(&pdf, bytes).unwrap();
+        let tile = render(2, 1, (128, 128), 1., PLAIN);
+        let ahead = view(&[open(&pdf, "r"), prepare(1), tile.clone()]);
+        assert_eq!(
+            ahead[1].header,
+            json!({"type": "data", "generation": 1, "data": null, "bytes": 0})
+        );
+        assert_eq!(ahead[2].header["reused"], true, "{name}");
+        let alone = view(&[open(&pdf, "r"), tile.clone()]);
+        assert_eq!(alone[1].header["reused"], false, "{name}");
+        assert!(ahead[2].payload == alone[1].payload, "{name}");
+        // A page that is not there spoils nothing for the one that is.
+        let absent = view(&[open(&pdf, "r"), prepare(9), tile]);
+        assert_eq!(absent[1].header["type"], "error");
+        assert!(absent[2].payload == alone[1].payload, "{name}");
+    }
+}
+
+#[test]
 fn prepared_pages_share_one_byte_limit() {
     let scratch = Scratch::new("limit");
     let pdf = scratch.0.join("scans.pdf");

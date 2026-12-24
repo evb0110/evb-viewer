@@ -7,8 +7,14 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { classifyChangedFiles, getChangedFiles, getFileDiff, isValidRustShard } from './classify-changed-areas.mjs';
-import { isDesktopFocusMode } from './lanes.ts';
+import {
+    classifyChangedFiles,
+    getChangedFiles,
+    getFileDiff,
+    isValidRustShard,
+    matchesChangedAreaPattern,
+} from './classify-changed-areas.mjs';
+import { DESKTOP_NATIVE_INPUTS, isDesktopFocusMode } from './lanes.ts';
 
 export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;
 const SUPPORTED_RECEIPT_SCHEMA_VERSIONS = new Set([1, 2]);
@@ -23,22 +29,7 @@ const MAIN_PUSH_RERUN_JOBS = new Set(['publication_policy', 'build_wasm', 'rust'
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const POSITIVE_INTEGER_PATTERN = /^[1-9][0-9]*$/u;
 const MAX_RECEIPT_UNCOMPRESSED_BYTES = 1024 * 1024;
-const DESKTOP_ISOLATION_FORBIDDEN_PREFIXES = Object.freeze([
-    'desktop/',
-    'public/fonts/annotation/',
-    'packages/i18n-app/messages/',
-    'packages/i18n-core/',
-    '.github/',
-    'scripts/ci/',
-]);
-const DESKTOP_ISOLATION_FORBIDDEN_EXACT = new Set([
-    'packages/i18n-app/locales.ts',
-    'packages/contracts/readerCommands.ts',
-    'packages/contracts/text_markup_stroke.rs',
-    'electron/features/agent/t3ModelManifest.json',
-    'package.json',
-    'pnpm-lock.yaml',
-]);
+const DESKTOP_ISOLATION_INPUTS = [...DESKTOP_NATIVE_INPUTS, '.github/**', 'scripts/ci/**', 'package.json', 'pnpm-lock.yaml'];
 
 /** @param {string | number} attempt */
 export function getReceiptArtifactName(attempt) {
@@ -149,7 +140,7 @@ function isDesktopOnlyPath(file) {
 
 /** @param {string} file */
 function isDesktopOrInputOrCiPath(file) {
-    return DESKTOP_ISOLATION_FORBIDDEN_EXACT.has(file) || DESKTOP_ISOLATION_FORBIDDEN_PREFIXES.some((prefix) => file.startsWith(prefix));
+    return DESKTOP_ISOLATION_INPUTS.some((pattern) => matchesChangedAreaPattern(file, pattern));
 }
 
 /** @param {string[]} args @returns {string[]} */

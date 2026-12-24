@@ -71,6 +71,7 @@ pub fn decode_gif(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         height: screen_height,
         rgb,
         dpi: None,
+        orientation: 1,
         icc_profile: None,
     })
 }

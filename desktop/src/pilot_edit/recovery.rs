@@ -11,7 +11,7 @@ use crate::{history::plan::normalize_object_ref, store::manifest::Manifest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -22,6 +22,8 @@ const MAX_SAFE: u64 = (1 << 53) - 1;
 const MAX_TEXT: usize = 1_000_000;
 /// On a changed saved label's identity: the colour and size its open editor proposes.
 const DRAFT_STYLE: &str = "draftStyle";
+/// A native editor whose original annotation has been removed.
+const DRAFT_DETACHED: &str = "draftDetached";
 /// On a text box's identity: where its open editor was placed, while the text still sizes the box.
 const DRAFT_GROWS: &str = "draftGrows";
 const UNSUPPORTED: &str = "Unsupported or incomplete annotation recovery data";
@@ -363,6 +365,7 @@ struct Editor {
 pub(crate) struct Recovered {
     pub(super) generation: u64,
     pub(super) entities: Vec<Entity>,
+    pub(super) changed_fields: HashMap<String, BTreeSet<String>>,
     pub(super) notes: NoteDrafts,
     /// Bookmarks, labels and the opening page the crash left unsaved (M18).
     pub(super) metadata: crate::history::metadata::Recovered,
@@ -416,12 +419,15 @@ fn portable(mut entity: Entity) -> Entity {
     entity
 }
 
+/// The record a crash leaves of the edits the working bytes lack.
+/// `None` when they hold every edit, as after a page change that wrote them: the
+/// document is unsaved, but there is nothing to replay.
 pub(super) fn encode(
     edits: &PilotEdit,
     notes: &NoteDrafts,
     id: &str,
     revision: u64,
-) -> Result<Value, Error> {
+) -> Result<Option<Value>, Error> {
     let mut entities = Vec::new();
     let mut drafts = Vec::new();
     let mut changes = Map::new();
@@ -439,7 +445,17 @@ pub(super) fn encode(
         let id = note.base.identity.id.clone();
         // An editor reopened on an annotation the history holds edits its current revision.
         let held = edits.get(&id);
-        let mut entity = portable(held.cloned().unwrap_or_else(|| (*note.base).clone()));
+        let detached = note.existing && held.is_none();
+        let pending_deletion = detached && changes.contains_key(&id);
+        let canonical = if pending_deletion {
+            edits.history.annotations().get(&id)
+        } else {
+            held
+        };
+        let mut entity = portable(canonical.cloned().unwrap_or_else(|| (*note.base).clone()));
+        if detached && !pending_deletion {
+            entity.deleted = false;
+        }
         let mut draft = json!({
             "kind": entity.kind, "annotationId": id,
             "canonicalRevision": entity.revision, "text": note.text,
@@ -449,21 +465,41 @@ pub(super) fn encode(
             draft["geometry"] = note
                 .style
                 .get("rect")
-                .unwrap_or(&entity.fields["rect"])
+                .unwrap_or(if detached {
+                    &note.base.fields["rect"]
+                } else {
+                    &entity.fields["rect"]
+                })
                 .clone();
         }
         // Geometry has its own v3 field. Keep the original box on the
         // annotation so cancelling a recovered drag restores its position.
         let mut style = note.style.clone();
         style.remove("rect");
-        if !changes.contains_key(&id) {
+        if detached {
+            if !pending_deletion {
+                entities.push(json!(entity));
+            }
+            let recorded = entities
+                .iter_mut()
+                .find(|e| e["identity"]["id"] == id)
+                .expect("the detached editor has an entity");
+            recorded["identity"][DRAFT_DETACHED] = json!(true);
+            recorded["identity"][DRAFT_STYLE] = json!(style);
+        } else if !changes.contains_key(&id) {
             // The working bytes hold any committed style. The v3 entity
-            // can carry the proposal, including for older readers.
-            entity.fields.extend(style);
+            // can carry the proposal, including for older readers; record
+            // the explicit style patch on identity so recovery does not
+            // replay unchanged fields like a rounded fontSize.
+            entity.fields.extend(style.clone());
             if held.is_none() {
                 changes.insert(id, json!(entity.changed_since(None)));
             }
-            entities.push(json!(entity));
+            let mut value = json!(entity);
+            if entity.identity.pdf_ref.is_some() {
+                value["identity"][DRAFT_STYLE] = json!(style);
+            }
+            entities.push(value);
         } else if !style.is_empty() {
             // Keep the first edit intact for Cancel and Undo. N5 already
             // rejected this pair for a newly created label, but requires
@@ -507,6 +543,9 @@ pub(super) fn encode(
             json!({"revision": generation, "dirty": true, "page": index.map(|index| index + 1)}),
         );
     }
+    if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
+        return Ok(None);
+    }
     let mut record = json!({"annotationRecovery": {
         "artifactId": "document-drafts", "documentInstanceId": id, "workingCopyRef": null,
         "workingByteRevision": token, "annotationMutationGeneration": edits.generation,
@@ -519,7 +558,7 @@ pub(super) fn encode(
     if !metadata.is_empty() {
         record["metadata"] = Value::Object(metadata);
     }
-    Ok(record)
+    Ok(Some(record))
 }
 
 pub(super) fn rgb(value: Option<&Value>) -> Option<[u8; 3]> {
@@ -730,7 +769,12 @@ fn has_pending_text(entity: &Entity) -> bool {
 }
 
 impl Editor {
-    fn read(fields: Map<String, Value>, entity: &Entity, page: PageBox) -> Option<Self> {
+    fn read(
+        fields: Map<String, Value>,
+        entity: &Entity,
+        page: PageBox,
+        legacy_deleted: bool,
+    ) -> Option<Self> {
         let draft = Self::deserialize(Value::Object(fields)).ok()?;
         let geometry_ok = match draft.kind {
             Kind::TextBox => {
@@ -743,7 +787,8 @@ impl Editor {
             _ => false,
         };
         (draft.kind == entity.kind
-            && draft.canonical_revision == entity.revision
+            && (draft.canonical_revision == entity.revision
+                || (legacy_deleted && (0..=entity.revision).contains(&draft.canonical_revision)))
             && draft.generation <= MAX_SAFE
             && draft.text.encode_utf16().count() <= MAX_TEXT
             && geometry_ok)
@@ -803,6 +848,9 @@ pub(crate) fn decode(
         metadata,
         ..Default::default()
     };
+    // Versions up to 24 December 2026 wrote a record without edits after a page change; the
+    // working bytes hold the work then.
+    let recorded_edits = !payload.entities.is_empty();
     let mut editors = BTreeMap::new();
     for draft in payload.drafts {
         if editors.insert(draft.annotation_id, draft.fields).is_some() {
@@ -814,13 +862,39 @@ pub(crate) fn decode(
         let editor = editors.remove(id);
         // Consuming each entry also rejects duplicate and dangling ids. An entity without one is a
         // saved annotation an open editor names, unchanged.
-        let valid_changes = match payload.changed_fields.remove(id) {
-            Some(fields) => entity.is_dirty() && changes_valid(&entity, &fields),
+        let changed = payload.changed_fields.remove(id);
+        let entity_id = entity.identity.id.clone();
+        let editing = |key| {
+            value["annotationRecovery"]["payload"]["entities"]
+                .as_array()?
+                .iter()
+                .find(|saved| saved["identity"]["id"] == entity_id)?["identity"]
+                .get(key)
+        };
+        let marker = editing(DRAFT_DETACHED);
+        let marked = marker == Some(&Value::Bool(true));
+        if marker.is_some()
+            && (!native || !marked || editor.is_none() || entity.deleted != changed.is_some())
+        {
+            return Err(UNSUPPORTED.into());
+        }
+        // Published native versions paired the deleted PDF-backed entity with
+        // its still-open editor, whose revision could predate the tombstone.
+        let legacy_deleted = native
+            && !marked
+            && editor.is_some()
+            && entity.deleted
+            && entity.identity.pdf_ref.is_some()
+            && changed.is_some();
+        let detached = marked || legacy_deleted;
+        let valid_changes = match &changed {
+            Some(fields) => entity.is_dirty() && changes_valid(&entity, fields),
             None => {
                 editor.is_some()
-                    && !entity.is_dirty()
-                    && !entity.deleted
-                    && entity.identity.pdf_ref.is_some()
+                    && (detached
+                        || (!entity.is_dirty()
+                            && !entity.deleted
+                            && entity.identity.pdf_ref.is_some()))
             }
         };
         if id.trim().is_empty()
@@ -835,7 +909,7 @@ pub(crate) fn decode(
         match entity.identity.pdf_ref.as_deref() {
             // A saved annotation, changed or deleted: it binds to the read of these working bytes.
             Some(reference) => {
-                if (editor.is_some() && entity.deleted)
+                if (editor.is_some() && entity.deleted && !detached)
                     || entity.persisted_revision < 0
                     || normalize_object_ref(Some(reference)).as_deref() != Some(reference)
                 {
@@ -851,10 +925,15 @@ pub(crate) fn decode(
         let page = page(entity.page_index)
             .ok_or("Cannot locate an annotation in the recovered document")?;
         let mut style = Map::new();
+        let mut fallback_style_keys = BTreeSet::new();
         let pending = has_pending_text(&entity);
         if editor.is_some() && !pending && entity.kind == Kind::TextBox {
             // The working bytes supply a reopened label's committed style.
             // An unusable draft colour or size must not cost the user their text.
+            // Only fields the reader actually changed join the style patch; older Next
+            // drafts without `DRAFT_STYLE` still fall back to the entity's fields,
+            // while Electron drafts never place style proposals there.
+            let explicit = editing(DRAFT_STYLE).and_then(Value::as_object);
             for (key, valid, fallback) in [
                 ("color", hex(entity.fields.get("color")), Value::Null),
                 (
@@ -865,14 +944,25 @@ pub(crate) fn decode(
             ] {
                 if !valid {
                     entity.fields.insert(key.into(), fallback);
-                } else if entity.identity.pdf_ref.is_some() {
+                } else if entity.identity.pdf_ref.is_some()
+                    && explicit.map_or(native, |patch| patch.contains_key(key))
+                {
                     style.insert(key.into(), entity.fields[key].clone());
+                    if explicit.is_none() {
+                        fallback_style_keys.insert(key.to_owned());
+                    }
                 }
             }
         }
         validate(&entity, page)?;
         entity.detach_image_data();
+        let changed_set: BTreeSet<String> = changed.into_iter().flatten().collect();
         let Some(fields) = editor else {
+            if !changed_set.is_empty() {
+                recovered
+                    .changed_fields
+                    .insert(entity.identity.id.clone(), changed_set);
+            }
             recovered.entities.push(entity);
             continue;
         };
@@ -880,38 +970,40 @@ pub(crate) fn decode(
         if !native && fresh && pending {
             return Err(UNSUPPORTED.into());
         }
-        let editor = Editor::read(fields, &entity, page).filter(|editor| {
+        let editor = Editor::read(fields, &entity, page, legacy_deleted).filter(|editor| {
             let owner = editor.owner_tab_id.as_deref().unwrap_or(tab);
             !owner.trim().is_empty()
                 && !recovered.notes.contains_key(owner)
                 && (native || editor.style.is_none())
         });
-        // Markup already exists when its comment opens. Next can also
-        // reopen a committed label or note before the first Save.
-        if entity.kind == Kind::TextMarkup || (native && pending) {
+        // Markup already exists when its comment opens. A saved label or note
+        // with pending committed edits (such as colour/size changed in Electron
+        // while its editor is open) or a reopened Next draft also replays onto
+        // the history; fresh Electron drafts with pending text were rejected above.
+        if (!detached && (entity.kind == Kind::TextMarkup || pending))
+            || (detached && entity.deleted && !changed_set.is_empty())
+        {
+            if !changed_set.is_empty() {
+                recovered
+                    .changed_fields
+                    .insert(entity.identity.id.clone(), changed_set.clone());
+            }
             recovered.entities.push(entity.clone());
         }
         let Some(editor) = editor else {
-            if native && matches!(entity.kind, Kind::TextBox | Kind::Note) {
+            if native && !detached && matches!(entity.kind, Kind::TextBox | Kind::Note) {
                 continue;
             }
             return Err(UNSUPPORTED.into());
         };
         if let Some(marker) = editor.geometry {
-            if fresh && !pending {
+            if fresh && !pending && !detached {
                 // A new, uncommitted field has no earlier box to restore.
                 entity.fields.insert("rect".into(), json!(marker));
             } else if super::kinds::bounds(&entity) != Some(marker) {
                 style.insert("rect".into(), json!(marker));
             }
         }
-        let editing = |key| {
-            value["annotationRecovery"]["payload"]["entities"]
-                .as_array()?
-                .iter()
-                .find(|saved| saved["identity"]["id"] == entity.identity.id)?["identity"]
-                .get(key)
-        };
         let grows = editing(DRAFT_GROWS)
             .filter(|_| entity.kind == Kind::TextBox)
             .and_then(|placed| Rect::deserialize(placed).ok())
@@ -920,7 +1012,7 @@ pub(crate) fn decode(
                 placed.valid_label(page, rotation)
             });
         if entity.kind == Kind::TextBox
-            && pending
+            && (pending || detached)
             && let Some(patch) = editor.style.as_ref().or_else(|| editing(DRAFT_STYLE))
         {
             if rgb(patch.get("color")).is_some() {
@@ -930,20 +1022,29 @@ pub(crate) fn decode(
                 style.insert("fontSize".into(), patch["fontSize"].clone());
             }
         }
+        let existing = detached || !fresh || pending || entity.kind == Kind::TextMarkup;
+        if detached {
+            entity.deleted = true;
+        }
         recovered.notes.insert(
             editor.owner_tab_id.unwrap_or_else(|| tab.to_owned()),
             NoteDraft {
                 base: entity.into(),
+                existing,
                 style,
                 text: editor.text,
                 generation: editor.generation,
                 grows,
+                recovered: true,
+                recovered_style_keys: fallback_style_keys,
+                recovered_changed_fields: changed_set,
             },
         );
     }
     if !payload.changed_fields.is_empty()
         || !editors.is_empty()
-        || (recovered.entities.is_empty()
+        || (recorded_edits
+            && recovered.entities.is_empty()
             && recovered.notes.is_empty()
             && recovered.metadata.is_empty())
     {
@@ -1018,6 +1119,7 @@ pub(super) fn legacy(
             .as_u64()
             .unwrap_or_default(),
         entities: old.entities,
+        changed_fields: Default::default(),
         notes,
         metadata: Default::default(),
     })

@@ -125,16 +125,20 @@ fn no_pdf() -> Error {
 }
 
 /// The input a failed run stopped at, named in its error (`progress` counts the inputs done).
+/// A size refusal follows the name on a second line, so the reader learns the size and the limit.
 fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
     match inputs.get(done as usize) {
-        Some(input) if done > 0 || inputs.len() > 1 => Error {
-            code: "input".into(),
-            message: input
+        Some(input) if done > 0 || inputs.len() > 1 => {
+            let mut message = input
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
-                .into_owned(),
-        },
+                .into_owned();
+            if error.code == "too-large" {
+                message = format!("{message}\n{}", error.message);
+            }
+            Error::new("input", message)
+        }
         _ => error,
     }
 }
@@ -254,7 +258,7 @@ impl PilotEdit {
             },
         )
         .map_err(store_error)?;
-        let mut edits = PilotEdit::new(name, Some(store.clone()));
+        let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)

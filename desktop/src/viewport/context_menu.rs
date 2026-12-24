@@ -259,7 +259,7 @@ impl Viewer {
 
         let strings = cx.global::<Settings>().active.strings.clone();
         let generation = self.shown_generation();
-        let editable = is_pdf && self.can_annotate() && !self.editor.blocked();
+        let editable = is_pdf && self.can_annotate() && !self.editor.busy();
         let mut entries: Vec<ui::MenuEntry<Choice>> = Vec::new();
 
         // 1. Link actions (handoff 7: activate_link(target, "context", cx)).
@@ -510,6 +510,56 @@ impl Viewer {
         self.canvas_context_menu(position, window, cx);
     }
 
+    /// A colour from the open annotation menu. The menu stays and marks the colour the
+    /// annotation has now; it closes when the annotation is gone.
+    fn recolor_from_menu(
+        &mut self,
+        id: &str,
+        color: &str,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.targets_current(generation, cx) || self.annotation(id).is_none() {
+            self.close_menu(window, cx);
+            return;
+        }
+        if self
+            .editor
+            .sticky_draft()
+            .is_none_or(|draft| draft.id() != id)
+        {
+            self.editor.select(Some(id.to_owned()));
+        }
+        self.pick_color(color, cx);
+        let now = match self.editor.sticky_draft() {
+            Some(draft) if draft.id() == id => annotation_color(draft.annotation()),
+            _ => self.annotation(id).and_then(annotation_color),
+        };
+        self.update_menu(
+            |entries| {
+                for entry in entries {
+                    match entry {
+                        ui::MenuEntry::LabelWithDot { color, .. } => {
+                            *color = now.clone().map(Into::into);
+                        }
+                        ui::MenuEntry::ColorSwatches { swatches, .. } => {
+                            for swatch in swatches {
+                                swatch.selected = now.as_deref() == swatch.color;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    fn annotation(&self, id: &str) -> Option<&Entity> {
+        self.document.as_ref()?.edits.as_ref()?.get(id)
+    }
+
     /// Executes a captured `CanvasChoice` against its snapshotted target.
     pub(super) fn run_canvas_choice(
         &mut self,
@@ -517,7 +567,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.composing() {
+        if self.editor.editing() {
             let open_id = self
                 .editor
                 .sticky_draft()
@@ -543,9 +593,7 @@ impl Viewer {
                     color,
                     generation,
                 } if open_id.as_deref() == Some(id.as_str()) => {
-                    if self.targets_current(*generation, cx) {
-                        self.pick_color(color, cx);
-                    }
+                    self.recolor_from_menu(id, color, *generation, window, cx);
                     cx.notify();
                     return;
                 }
@@ -590,11 +638,7 @@ impl Viewer {
                 color,
                 generation,
             } => {
-                if !self.targets_current(generation, cx) {
-                    return;
-                }
-                self.editor.select(Some(id));
-                self.pick_color(color, cx);
+                self.recolor_from_menu(&id, color, generation, window, cx);
             }
             CanvasChoice::DeleteAnnotation { id, generation } => {
                 if !self.targets_current(generation, cx) {
@@ -689,16 +733,38 @@ impl Viewer {
         {
             return;
         }
-        let Some(state) = self.bookmark_menu_state(&path) else {
+        let Some(entries) = self.bookmark_menu_entries(&path, cx) else {
             return;
         };
+        let label = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("contextMenu.outlineMenu");
+        let label = label.to_owned();
+        self.record(json!({"event": "bookmark-context-menu"}));
+        self.open_menu(
+            label,
+            entries,
+            ui::MenuAnchor::Point(position),
+            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
+            window,
+            cx,
+        );
+    }
+
+    /// The rows of the menu of the bookmark at `path`, or `None` when it cannot be edited.
+    pub(super) fn bookmark_menu_entries(
+        &mut self,
+        path: &[usize],
+        cx: &gpui::App,
+    ) -> Option<Vec<ui::MenuEntry<Choice>>> {
+        let state = self.bookmark_menu_state(path)?;
         let (bold, italic, color) = (state.bold, state.italic, state.color);
         if !state.editable {
-            return;
+            return None;
         }
-        let Some(target) = self.bookmark_identity(&path) else {
-            return;
-        };
+        let target = self.bookmark_identity(path)?;
         let item_choice = |choice| Choice::Bookmark(target.clone(), choice);
         let strings = cx.global::<Settings>().active.strings.clone();
         let toggles = vec![
@@ -806,15 +872,7 @@ impl Viewer {
             let scope = strings.count("bookmarks.styleSelectedBookmarks", state.styled);
             entries.insert(at, ui::MenuEntry::Label(scope.into()));
         }
-        self.record(json!({"event": "bookmark-context-menu"}));
-        self.open_menu(
-            strings.text("contextMenu.outlineMenu").to_owned(),
-            entries,
-            ui::MenuAnchor::Point(position),
-            ui::tokens::CONTEXT_MENU_PREFERRED_WIDTH,
-            window,
-            cx,
-        );
+        Some(entries)
     }
 
     pub(super) fn bookmark_keyboard_anchor(&self, window: &Window) -> Point<Pixels> {
@@ -1268,6 +1326,43 @@ mod tests {
                 frame.rect
             );
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn annotation_colours_leave_the_menu_open(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("style-menu-annotation", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.document.as_ref().expect("document").pages[0];
+                let draft = crate::pilot_edit::NoteDraft::sticky(0, page, [120., 620.], "#f59e0b");
+                viewer.open_draft(draft, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx.debug_bounds("note-draft-pin").expect("pin").center();
+        cx.simulate_input("note");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.commit_note(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.canvas_context_menu(at, window, cx))
+        });
+        cx.run_until_parked();
+        let colour = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                let edits = viewer.document.as_ref().and_then(|d| d.edits.as_ref());
+                edits.expect("edits").live().find_map(annotation_color)
+            })
+        };
+        for (selector, hex) in [("menu-swatch-1", "#ef4444"), ("menu-swatch-4", "#22c55e")] {
+            let bounds = cx.debug_bounds(selector).expect("annotation swatches");
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(colour(cx).as_deref(), Some(hex));
+            assert!(cx.update(|_, cx| view.read(cx).menu_open(cx)));
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }

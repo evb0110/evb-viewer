@@ -649,7 +649,12 @@ impl Viewer {
                 if !matches!(event, ClickEvent::Keyboard(_)) && viewer.document.is_some() {
                     window.focus(&viewer.focus, cx);
                 }
-                viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
+                // Looking around leaves a picture being placed as it is.
+                if viewer.editor.composing() {
+                    viewer.after_note(window, cx, move |viewer, _, cx| viewer.jump_edge(last, cx));
+                } else {
+                    viewer.jump_edge(last, cx);
+                }
             }))
             .into_any_element()
     }
@@ -717,7 +722,7 @@ impl Viewer {
         let scale = cx.global::<Settings>().active.scale();
         let width = reader_toolbar_inner_width(f32::from(toolbar_width), scale);
         let layout = ToolbarLayout::for_width(width, scale);
-        let has_document = focus.document.is_some() && !self.keeping_start_while_opening(cx);
+        let has_document = focus.document.is_some();
         let task_widths = (has_document && layout.tasks)
             .then(|| {
                 let control_h = (tokens::TOOLBAR_CONTROL_SIZE * scale).round();
@@ -2012,6 +2017,65 @@ impl Viewer {
             .into_any_element()
     }
 
+    /// What the opening mark says, on the pill and on the Start page's line.
+    fn opening_label(&self, cx: &App) -> Option<String> {
+        let pending = application::pending(cx);
+        if pending > 1 {
+            let strings = &cx.global::<Settings>().active.strings;
+            return Some(strings.count("emptyState.itemsCount", pending));
+        }
+        let file = if pending == 1 {
+            application::pending_file(cx).map(|name| name.to_string_lossy())
+        } else if matches!(self.status, Status::Opening) {
+            self.options
+                .file
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .map(|name| name.to_string_lossy())
+        } else if self.presenting_first_picture() {
+            Some(self.title(cx).into())
+        } else {
+            return None;
+        };
+        let message = text(cx, "emptyState.openingDocument");
+        Some(match file {
+            Some(name) => format!("{message}  \u{2068}{name}\u{2069}"),
+            None => message,
+        })
+    }
+
+    /// On the Start page the mark takes the place of the hint beside Open File,
+    /// in the hint's own bounds, so nothing moves.
+    fn start_hint(&self, hint: String, cx: &App) -> gpui::Div {
+        let active = &cx.global::<Settings>().active;
+        let theme = Theme::new(active.dark);
+        let scale = active.scale();
+        let label = self
+            .opening_label(cx)
+            .filter(|_| self.opening_delay.is_shown());
+        div()
+            .relative()
+            .flex_1()
+            .min_w(px(180.0 * scale))
+            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+            .text_color(theme.muted)
+            .child(
+                div()
+                    .when(cfg!(test), |el| el.debug_selector(|| "start-hint".into()))
+                    .w_full()
+                    .whitespace_normal()
+                    .when(label.is_some(), |el| el.invisible())
+                    .child(hint),
+            )
+            .when_some(label, |el, label| {
+                el.child(
+                    opening_status(label, application::pending(cx) != 0, theme, scale, cx)
+                        .absolute()
+                        .inset_0(),
+                )
+            })
+    }
+
     /// A queued path has no tab yet. Matches Stable's `DocumentOpeningOverlay.vue`:
     /// revealed only after `LOADING_REVEAL_DELAY` (300 ms), rendered as a plain
     /// spinner and muted label with no card or static progress bar, and never
@@ -2020,51 +2084,19 @@ impl Viewer {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let pending = application::pending(cx);
-        let active = &cx.global::<Settings>().active;
-        let label = if pending > 1 {
-            active.strings.count("emptyState.itemsCount", pending)
-        } else {
-            let file = if pending == 1 {
-                application::pending_file(cx).map(|name| name.to_string_lossy())
-            } else if matches!(self.status, Status::Opening) {
-                self.options
-                    .file
-                    .as_deref()
-                    .and_then(|p| p.file_name())
-                    .map(|name| name.to_string_lossy())
-            } else if self.presenting_first_picture() {
-                Some(self.title(cx).into())
-            } else {
-                return None;
-            };
-            let message = text(cx, "emptyState.openingDocument");
-            match file {
-                Some(name) => format!("{message}  \u{2068}{name}\u{2069}"),
-                None => message,
-            }
-        };
-        if !self.opening_delay.is_shown() {
+        // The Start page shows the mark in its own line (`start_hint`).
+        if !self.opening_delay.is_shown() || self.keeping_start_while_opening(cx) {
             return None;
         }
+        let label = self.opening_label(cx)?;
+        let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let scale = active.scale();
-        let over_page_surface = self.keeping_start_while_opening(cx)
-            || self.controls.settings_page.is_some()
+        let over_page_surface = self.controls.settings_page.is_some()
             || self.controls.combine_page.is_some()
             || self.controls.task_manager_page.is_some();
-        let spinner = crate::ui::motion::icon("ph:circle-notch", px(16. * scale), theme.muted);
-        let mut status = div()
-            .id("opening-document")
-            .when(cfg!(test), |el| {
-                el.debug_selector(|| "opening-document".into())
-            })
-            .role(Role::Status)
-            .aria_label(label.clone())
+        let status = opening_status(label, application::pending(cx) != 0, theme, scale, cx)
             .max_w_full()
-            .flex()
-            .items_center()
-            .gap_2()
             .when(over_page_surface, |el| {
                 el.px_3()
                     .py_1p5()
@@ -2073,31 +2105,7 @@ impl Viewer {
                     .border_1()
                     .border_color(theme.border)
                     .shadow_sm()
-            })
-            .text_sm()
-            .text_color(theme.muted)
-            .child(spinner)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .child(label),
-            );
-        if pending != 0 {
-            let cancel = text(cx, "common.cancel");
-            status = status.child(
-                div()
-                    .id("dismiss-open")
-                    .role(Role::Button)
-                    .keyboard_control(theme)
-                    .aria_label(cancel.clone())
-                    .flex_none()
-                    .text_color(theme.primary)
-                    .child(cancel)
-                    .on_click(|_, _, cx| application::cancel(cx)),
-            );
-        }
+            });
         Some(
             div()
                 .absolute()
@@ -3083,6 +3091,35 @@ impl Viewer {
                     );
                 }
 
+                if !entry.unavailable {
+                    let (hover, press, key) =
+                        (open_path.clone(), open_path.clone(), open_path.clone());
+                    row = row
+                        .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
+                            if !entered {
+                                application::ahead::left(&hover, cx);
+                            } else if !viewer.opening_in_progress(cx) {
+                                application::ahead::pointed_at(&hover, cx);
+                            }
+                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |viewer, _, _, cx| {
+                                if !viewer.opening_in_progress(cx) {
+                                    application::ahead::pressed(&press, cx);
+                                }
+                            }),
+                        )
+                        .on_key_down(cx.listener(
+                            move |viewer, event: &gpui::KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    && !viewer.opening_in_progress(cx)
+                                {
+                                    application::ahead::pressed(&key, cx);
+                                }
+                            },
+                        ));
+                }
                 row =
                     row.child(remove_btn)
                         .on_click(cx.listener({
@@ -3101,6 +3138,7 @@ impl Viewer {
                                 }
                                 viewer.controls.recent_click =
                                     Some((path.clone(), std::time::Instant::now()));
+                                application::ahead::chosen(&path, cx);
                                 if event.modifiers().secondary(cx) {
                                     cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
                                 } else {
@@ -3254,15 +3292,7 @@ impl Viewer {
                         viewer.dispatch(action, Origin::Toolbar, None, window, cx)
                     })),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(180.0 * scale))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
-                    .text_color(theme.muted)
-                    .whitespace_normal()
-                    .child(subtitle),
-            );
+            .child(self.start_hint(subtitle, cx));
         let start_main = div()
             .relative()
             .when(idle_empty, |el| {
@@ -3617,6 +3647,51 @@ impl Viewer {
             .replace("{name}", &format!("\u{2068}{name}\u{2069}"));
         (text(cx, title_key), description)
     }
+}
+
+/// Spinner, label and, while files are queued, Cancel.
+fn opening_status(
+    label: String,
+    queued: bool,
+    theme: Theme,
+    scale: f32,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let spinner = crate::ui::motion::icon("ph:circle-notch", px(16. * scale), theme.muted);
+    div()
+        .id("opening-document")
+        .when(cfg!(test), |el| {
+            el.debug_selector(|| "opening-document".into())
+        })
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .text_color(theme.muted)
+        .child(spinner)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_middle()
+                .child(label),
+        )
+        .when(queued, |el| {
+            let cancel = text(cx, "common.cancel");
+            el.child(
+                div()
+                    .id("dismiss-open")
+                    .role(Role::Button)
+                    .keyboard_control(theme)
+                    .aria_label(cancel.clone())
+                    .flex_none()
+                    .text_color(theme.primary)
+                    .child(cancel)
+                    .on_click(|_, _, cx| application::cancel(cx)),
+            )
+        })
 }
 
 /// Returns the on-disk path a recent-file row can reveal in the host file manager.
@@ -6519,6 +6594,88 @@ mod tests {
             assert!(viewer.controls.zoom_button_focus.is_focused(window));
         });
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_system_file_dialog_changes_no_look_behind_it(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            shell::{
+                catalog::Command,
+                commands::{Action, Origin},
+            },
+            viewport::tab::tests::editable_tab,
+        };
+
+        let (dir, view, cx) = editable_tab("picker-look", cx);
+        // Extract writes through the store.
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+            window.resize(gpui::size(px(1440.), px(900.)));
+            view.update(cx, |viewer, cx| {
+                viewer.status = crate::viewport::Status::Open;
+                // Extract works on the selected pages.
+                viewer
+                    .rail
+                    .selection
+                    .click(1, gpui::Modifiers::secondary_key(cx));
+                viewer.sync_loading_delays(cx);
+            });
+        });
+        cx.simulate_accessibility_activation();
+        let look = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            // As if the dialog had been open longer than the 300 ms grace.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.sync_loading_delays(cx);
+                    viewer.force_busy_elapsed_for_test(std::time::Duration::from_secs(1));
+                });
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let disabled: std::collections::BTreeMap<String, bool> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter_map(|node| {
+                        let label = node["aria"]["label"].as_str()?;
+                        Some((label.to_owned(), node["disabled"] == true))
+                    })
+                    .collect();
+                let viewer = view.read(cx);
+                let buttons: std::collections::BTreeMap<_, _> =
+                    viewer.buttons.iter().copied().collect();
+                (viewer.visual_focus_state(window, cx), buttons, disabled)
+            })
+        };
+        let before = look(cx);
+        for action in [
+            Action::Reader(Command::OpenFile),
+            Action::Reader(Command::SaveAs),
+            Action::InsertPagesAfter,
+            Action::ExtractPages,
+            Action::Image,
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let target = viewer.document.as_ref().map(|doc| doc.id);
+                    viewer.dispatch(action, Origin::Menu, target, window, cx);
+                });
+            });
+            let during = look(cx);
+            assert!(during == before, "{action:?} changed the window behind it");
+            if cx.did_prompt_for_new_path() {
+                cx.simulate_new_path_selection(|_| None);
+            } else {
+                assert!(cx.did_prompt_for_paths(), "{action:?} asked for no file");
+                cx.simulate_path_prompt_response(|_| None);
+            }
+            assert!(look(cx) == before, "{action:?} left the window changed");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -8,7 +8,7 @@ node scripts/test-ocr-language-detection-corpus.mjs --probes
 ```
 
 The first command is offline and needs no OCR models. The second uses the
-pinned EVB WASM engine and local `eng` and `fra` models, **not** the system
+native EVB engine and local `eng` and `fra` models, **not** the system
 Tesseract installation. Use `--models /path/to/tessdata` to test a clean
 model directory. No models are downloaded by these checks. Rebuild profiles
 with `pnpm run generate:build-artifacts`; changing the corpus also requires
@@ -23,9 +23,11 @@ Danish/Norwegian margins and abstentions are reported separately. At least
 one window per language is mandatory. The OCR comparison renders three
 different 150-word synthetic samples per Latin language using the checked-in Noto fonts.
 Words are permuted inside each held-out window, not original prose.
-Both probes run with dictionaries off and automatic page segmentation, each
+Both probes use the balanced quality profile with model dictionaries enabled
+and automatic page segmentation, each
 at 200 and 300 DPI on the same material. Unreadable or incomplete synthetic pages fail the comparison, as do pooled
-scores under 98%. Each model and resolution reports per-language scores.
+scores under 98%. Each sample permits at most one word edit per ten rendered words after accent folding.
+The check counts missing, extra and substituted words separately from language identification. Each model and resolution reports per-language scores.
 If both models tie across all
 languages, prefer the model already installed; do not enlarge the desktop
 installer just to seed a second probe. The smaller French model makes sense
@@ -39,7 +41,7 @@ accuracy on unseen books, multilingual document selection, or mobile timing.
 Run this only on an authorized local computer. The checker refuses CI,
 doesn't send any data, and prints only aggregate counts. Keep both input
 and output outside source control. It needs the external Poppler test tools
-`pdfinfo` and `pdftoppm`, the pinned WASM engine and the three pinned
+`pdfinfo` and `pdftoppm`, the native engine and the three pinned
 `eng`, `fra` and `rus` models. It never reads the user's library or scans
 directories to discover books.
 

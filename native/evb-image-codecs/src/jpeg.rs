@@ -130,6 +130,7 @@ fn walk_jpeg_metadata(
 
     let mut offset = 2usize;
     let mut dpi = None;
+    let mut exif_dpi = None;
     let mut orientation = 1;
     let mut dimensions = None;
     let mut frame_component_ids = None;
@@ -184,8 +185,9 @@ fn walk_jpeg_metadata(
             dpi = dpi.or_else(|| read_jfif_dpi(bytes, offset, segment_length));
         }
         if marker == 0xe1 && !saw_scan {
-            if let Some(value) = exif_orientation(&bytes[offset + 2..segment_end]) {
-                orientation = value;
+            if let Some(metadata) = exif_metadata(&bytes[offset + 2..segment_end]) {
+                orientation = metadata.orientation;
+                exif_dpi = exif_dpi.or(metadata.dpi);
             }
         }
         if marker == JPEG_APP2_MARKER && segment_length >= 16 {
@@ -255,31 +257,96 @@ fn walk_jpeg_metadata(
         width,
         height,
         components,
-        dpi,
+        dpi: dpi.or(exif_dpi),
     })
 }
 
+struct ExifMetadata {
+    orientation: u16,
+    dpi: Option<(u32, u32)>,
+}
+
+/// Reads EXIF orientation from an IFD0 payload (with or without the JPEG prefix).
+pub fn exif_orientation(payload: &[u8]) -> u16 {
+    exif_metadata(payload).map_or(1, |metadata| metadata.orientation)
+}
+
 // APP1 may hold XMP instead. Read only IFD0 and never follow Exif subdirectory offsets.
-fn exif_orientation(payload: &[u8]) -> Option<u16> {
+fn exif_metadata(payload: &[u8]) -> Option<ExifMetadata> {
     let tiff = payload.strip_prefix(b"Exif\0\0").unwrap_or(payload);
-    let offset = tiff.get(4..8)?.try_into().ok()?;
-    let (ifd, read): (u32, fn([u8; 2]) -> u16) = match tiff.get(..4)? {
-        b"II*\0" => (u32::from_le_bytes(offset), u16::from_le_bytes),
-        b"MM\0*" => (u32::from_be_bytes(offset), u16::from_be_bytes),
+    type EndianReaders = (fn([u8; 2]) -> u16, fn([u8; 4]) -> u32);
+    let (read_u16, read_u32): EndianReaders = match tiff.get(..4)? {
+        b"II*\0" => (u16::from_le_bytes, u32::from_le_bytes),
+        b"MM\0*" => (u16::from_be_bytes, u32::from_be_bytes),
         _ => return None,
     };
+    let ifd = read_u32(tiff.get(4..8)?.try_into().ok()?) as usize;
     if ifd < 8 {
         return None;
     }
-    let directory = tiff.get(ifd as usize..)?;
-    let count = read(directory.get(..2)?.try_into().ok()?);
-    for entry in directory[2..].chunks_exact(12).take(usize::from(count)) {
-        if read([entry[0], entry[1]]) == 0x112 {
-            let value = read([entry[8], entry[9]]);
-            return Some(if (1..=8).contains(&value) { value } else { 1 });
+    let entries_start = ifd.checked_add(2)?;
+    let count = read_u16(tiff.get(ifd..entries_start)?.try_into().ok()?);
+    let entries_end = entries_start.checked_add(usize::from(count).checked_mul(12)?)?;
+    let ifd_end = entries_end.checked_add(4)?;
+    // A directory cut short still counts for the entries it holds.
+    let entries = tiff.get(entries_start..entries_end.min(tiff.len()))?;
+    let mut orientation = None;
+    let mut x_resolution = None;
+    let mut y_resolution = None;
+    let mut unit = None;
+    let rational = |entry: &[u8]| -> Option<f64> {
+        if read_u16(entry.get(2..4)?.try_into().ok()?) != 5
+            || read_u32(entry.get(4..8)?.try_into().ok()?) != 1
+        {
+            return None;
+        }
+        let offset = read_u32(entry.get(8..12)?.try_into().ok()?) as usize;
+        let end = offset.checked_add(8)?;
+        if offset < 8 || (offset < ifd_end && end > ifd) {
+            return None;
+        }
+        let value = tiff.get(offset..end)?;
+        let numerator = read_u32(value.get(..4)?.try_into().ok()?);
+        let denominator = read_u32(value.get(4..8)?.try_into().ok()?);
+        (numerator > 0 && denominator > 0).then(|| f64::from(numerator) / f64::from(denominator))
+    };
+    for entry in entries.chunks_exact(12) {
+        match read_u16([entry[0], entry[1]]) {
+            0x112
+                if orientation.is_none()
+                    && read_u16([entry[2], entry[3]]) == 3
+                    && read_u32([entry[4], entry[5], entry[6], entry[7]]) == 1 =>
+            {
+                let value = read_u16([entry[8], entry[9]]);
+                orientation = (1..=8).contains(&value).then_some(value);
+            }
+            0x11a => x_resolution = x_resolution.or_else(|| rational(entry)),
+            0x11b => y_resolution = y_resolution.or_else(|| rational(entry)),
+            0x128
+                if read_u16([entry[2], entry[3]]) == 3
+                    && read_u32([entry[4], entry[5], entry[6], entry[7]]) == 1 =>
+            {
+                unit = unit.or(Some(read_u16([entry[8], entry[9]])));
+            }
+            _ => {}
         }
     }
-    Some(1)
+    let dpi = (|| {
+        let factor = match unit? {
+            2 => 1.0,
+            3 => CM_PER_INCH,
+            _ => return None,
+        };
+        let per_inch = |resolution: f64| {
+            let dpi = (resolution * factor).round();
+            (dpi >= 1.0 && dpi <= f64::from(u32::MAX)).then_some(dpi as u32)
+        };
+        Some((per_inch(x_resolution?)?, per_inch(y_resolution?)?))
+    })();
+    Some(ExifMetadata {
+        orientation: orientation.unwrap_or(1),
+        dpi,
+    })
 }
 
 pub fn validate_jpeg_decodable(bytes: &[u8], width: u32, height: u32) -> Result<()> {
@@ -1833,6 +1900,14 @@ fn read_jfif_dpi(bytes: &[u8], offset: usize, segment_length: usize) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rotation_counts_in_a_directory_without_an_end() {
+        // One entry of the two announced, and no offset of a next directory.
+        let exif = b"II*\0\x08\0\0\0\x02\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0";
+        assert_eq!(exif_orientation(exif), 6);
+        assert_eq!(exif_orientation(&exif[..20]), 1);
+    }
 
     #[test]
     fn parses_eight_bit_jpeg_sof_precision() {

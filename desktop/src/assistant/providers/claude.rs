@@ -299,22 +299,34 @@ fn pump(
                     && event["content_block"]["type"] == "tool_use"
                 {
                     let name = event["content_block"]["name"].as_str().unwrap_or("tool");
-                    Event::Tool(
-                        name.strip_prefix(&format!("mcp__{SERVER}__"))
+                    Event::Tool {
+                        call: event["content_block"]["id"].as_str().map(str::to_owned),
+                        name: name
+                            .strip_prefix(&format!("mcp__{SERVER}__"))
                             .unwrap_or(name)
                             .to_owned(),
-                    )
+                    }
                 } else {
                     continue;
                 }
             }
             // Claude returns a tool's result as the next user message.
-            "user"
-                if message["message"]["content"]
+            "user" => {
+                for block in message["message"]["content"]
                     .as_array()
-                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result")) =>
-            {
-                Event::ToolDone
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| b["type"] == "tool_result")
+                {
+                    let event = Event::ToolDone {
+                        call: block["tool_use_id"].as_str().map(str::to_owned),
+                        failed: Some(block["is_error"] == true),
+                    };
+                    if events.send(event).is_err() {
+                        return;
+                    }
+                }
+                continue;
             }
             "assistant" => {
                 let text = text_blocks(&message["message"]);

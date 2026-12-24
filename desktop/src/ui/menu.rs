@@ -7,6 +7,7 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
+use super::swatch;
 use super::tooltip::TooltipExt as _;
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
@@ -21,10 +22,9 @@ use crate::{
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, Point,
-    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _,
-    Subscription, Window, WindowId, anchored, canvas, deferred, div, point,
-    prelude::FluentBuilder as _, px, rgba, svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window,
+    WindowId, anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
@@ -807,52 +807,6 @@ fn parse_hex_rgb(hex: &str) -> Option<u32> {
     }
 }
 
-fn swatch_ring_shadows(sidebar_bg: gpui::Hsla, text: gpui::Hsla, scale: f32) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: sidebar_bg,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.0 * scale),
-            inset: false,
-        },
-        BoxShadow {
-            color: text,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.5 * scale),
-            inset: false,
-        },
-    ]
-}
-
-fn diagonal_slash_canvas(color: gpui::Hsla, stroke: Pixels, descending: bool) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
-                return;
-            }
-            let inset = px(2.5);
-            let mut builder = PathBuilder::stroke(stroke);
-            let top = bounds.top() + inset;
-            let bottom = bounds.bottom() - inset;
-            let (left_y, right_y) = if descending {
-                (top, bottom)
-            } else {
-                (bottom, top)
-            };
-            builder.move_to(point(bounds.left() + inset, left_y));
-            builder.line_to(point(bounds.right() - inset, right_y));
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .size_full()
-    .into_any_element()
-}
-
 fn is_rich_entry<T>(entry: &MenuEntry<T>) -> bool {
     matches!(
         entry,
@@ -906,7 +860,6 @@ struct RichMenuPanel<T: 'static> {
     owner: gpui::WeakEntity<Menu<T>>,
     submenu: Option<OpenSubmenu>,
     submenu_bounds: Rc<std::cell::RefCell<std::collections::HashMap<usize, Bounds<Pixels>>>>,
-    _chosen: Subscription,
 }
 
 impl<T: Clone + 'static> RichMenuPanel<T> {
@@ -1133,7 +1086,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                     && !sw.disabled
                 {
                     let value = sw.value.clone();
-                    self.choose_and_close(value, window, cx);
+                    self.choose_and_keep(value, cx);
                 }
             }
             RichFocus::BookmarkToggle { entry, toggle } => {
@@ -1143,7 +1096,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                     && !t.disabled
                 {
                     let value = t.value.clone();
-                    self.choose_and_close(value, window, cx);
+                    self.choose_and_keep(value, cx);
                 }
             }
             RichFocus::BookmarkSwatch { entry, swatch } => {
@@ -1153,17 +1106,40 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                     && !sw.disabled
                 {
                     let value = sw.value.clone();
-                    self.choose_and_close(value, window, cx);
+                    self.choose_and_keep(value, cx);
                 }
             }
         }
     }
 
+    /// A control that sets a property (Bold, Italic, a colour) applies and stays, so the next one
+    /// can follow. Its owner shows the new state with [`Menu::update_entries`].
+    fn choose_and_keep(&self, value: T, cx: &mut Context<Self>) {
+        let _ = self.owner.update(cx, |_, cx| cx.emit(MenuChosen(value)));
+    }
+
+    /// A command applies and closes the menu.
     fn choose_and_close(&self, value: T, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.owner.update(cx, |menu, cx| {
             cx.emit(MenuChosen(value));
             menu.close(window, cx);
         });
+    }
+
+    /// Closes the open submenu. The focus never stays on a popup that is gone:
+    /// it returns to the search box or the panel.
+    fn close_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sub) = self.submenu.take() else {
+            return;
+        };
+        if sub.popup.focus_handle(cx).contains_focused(window, cx) {
+            let focus = match &self.search {
+                Some(search) => search.field.read(cx).field().focus_handle(cx),
+                None => self.focus.clone(),
+            };
+            window.focus(&focus, cx);
+        }
+        cx.notify();
     }
 
     fn open_submenu(
@@ -1208,25 +1184,16 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                 cx,
             )
         });
-        let panel_focus = self.focus.clone();
         let dismiss = cx.subscribe_in(
             &popup,
             window,
-            move |this, popup, _: &DismissEvent, window, cx| {
+            |this, popup, _: &DismissEvent, window, cx| {
                 if this.submenu.as_ref().is_some_and(|s| s.popup == *popup) {
-                    let was_focused = popup.focus_handle(cx).contains_focused(window, cx);
-                    this.submenu = None;
-                    if was_focused && !this.search_focused(window, cx) {
-                        if let Some(search) = &this.search {
-                            window.focus(&search.field.read(cx).field().focus_handle(cx), cx);
-                        } else {
-                            window.focus(&panel_focus, cx);
-                        }
-                    }
-                    cx.notify();
+                    this.close_submenu(window, cx);
                 }
             },
         );
+        self.close_submenu(window, cx);
         if focus_submenu {
             popup.focus_handle(cx).focus(window, cx);
         }
@@ -1285,14 +1252,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
-        let sidebar_bg: gpui::Hsla = rgba(palette.sidebar_bg).into();
-        let swatch_border: gpui::Hsla = {
-            let mut c: gpui::Hsla = rgba(palette.pdf_color_swatch_border).into();
-            c.a = 0.45;
-            c
-        };
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
-        let active_border: gpui::Hsla = rgba(palette.control_active_border).into();
         let active_bg: gpui::Hsla = rgba(palette.control_active_bg).into();
         let highlighted_text: gpui::Hsla = rgba(palette.text_highlighted).into();
         let base_bg: gpui::Hsla = rgba(palette.bg).into();
@@ -1440,31 +1400,16 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let rgb = swatch.color.and_then(parse_hex_rgb);
-                        let fill_el = match rgb {
-                            Some(rgb) => div()
-                                .size_full()
-                                .rounded(s(RADIUS_XS))
-                                .bg(gpui::rgb(rgb))
-                                .into_any_element(),
-                            None => diagonal_slash_canvas(colors.muted, s(1.25), false),
-                        };
+                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = fill.map(|rgb| gpui::rgb(rgb).into());
                         let is_focused = self.highlighted
                             == Some(RichFocus::ColorSwatch {
                                 entry: ix,
                                 swatch: sw_ix,
                             });
                         let show_ring = is_focused && keyboard_focus && !disabled;
-                        let mut shadows = if selected {
-                            swatch_ring_shadows(sidebar_bg, colors.text, scale)
-                        } else {
-                            Vec::new()
-                        };
-                        if show_ring {
-                            shadows.push(focus_ring_shadow(colors.primary, scale));
-                        }
-                        let sw_btn = div()
-                            .id(("menu-swatch", ix * 64 + sw_ix))
+                        let id = ("menu-swatch", ix * 64 + sw_ix);
+                        let sw_btn = swatch::swatch(id, fill, selected, swatch_size, colors)
                             .debug_selector(move || format!("menu-swatch-{sw_ix}"))
                             .role(Role::Button)
                             .aria_label(sw_label.clone())
@@ -1475,14 +1420,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             })
                             .when(is_focused && !disabled, |el| el.aria_active_descendant())
                             .app_tooltip(sw_label, "")
-                            .flex_none()
-                            .size(swatch_size)
                             .rounded(s(RADIUS_XS))
-                            .border_1()
-                            .border_color(if selected { sidebar_bg } else { swatch_border })
-                            .bg(base_bg)
-                            .overflow_hidden()
-                            .when(!shadows.is_empty(), |el| el.shadow(shadows))
+                            .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
@@ -1492,12 +1431,11 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.choose_and_close(value.clone(), window, cx);
+                                    this.choose_and_keep(value.clone(), cx);
                                 }))
-                            })
-                            .child(fill_el);
+                            });
                         grid = grid.child(sw_btn);
                     }
                     body = body.child(
@@ -1544,10 +1482,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             MenuStyleFlagState::Off => accesskit::Toggled::False,
                             MenuStyleFlagState::Mixed => accesskit::Toggled::Mixed,
                         };
-                        let border_color = match state {
-                            MenuStyleFlagState::On | MenuStyleFlagState::Mixed => active_border,
-                            MenuStyleFlagState::Off => colors.border,
-                        };
                         let bg_color = match state {
                             MenuStyleFlagState::On => active_bg,
                             MenuStyleFlagState::Mixed => colors.hover,
@@ -1582,7 +1516,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .border_color(if show_ring {
                                 colors.primary
                             } else {
-                                border_color
+                                colors.border
                             })
                             .bg(bg_color)
                             .when(show_ring, |el| {
@@ -1605,9 +1539,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.choose_and_close(value.clone(), window, cx);
+                                    this.choose_and_keep(value.clone(), cx);
                                 }))
                             })
                             .child(
@@ -1632,23 +1566,16 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let rgb = swatch.color.and_then(parse_hex_rgb);
+                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = fill.map(|rgb| gpui::rgb(rgb).into());
                         let is_focused = self.highlighted
                             == Some(RichFocus::BookmarkSwatch {
                                 entry: ix,
                                 swatch: sw_ix,
                             });
                         let show_ring = is_focused && keyboard_focus && !disabled;
-                        let mut shadows = if selected {
-                            swatch_ring_shadows(sidebar_bg, colors.text, scale)
-                        } else {
-                            Vec::new()
-                        };
-                        if show_ring {
-                            shadows.push(focus_ring_shadow(colors.primary, scale));
-                        }
-                        let sw_btn = div()
-                            .id(("menu-bookmark-swatch", ix * 32 + sw_ix))
+                        let id = ("menu-bookmark-swatch", ix * 32 + sw_ix);
+                        let sw_btn = swatch::swatch(id, fill, selected, circle_size, colors)
                             .debug_selector(move || format!("menu-bookmark-swatch-{sw_ix}"))
                             .role(Role::Button)
                             .aria_label(sw_label.clone())
@@ -1659,20 +1586,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             })
                             .when(is_focused && !disabled, |el| el.aria_active_descendant())
                             .app_tooltip(sw_label, "")
-                            .flex_none()
-                            .size(circle_size)
-                            .rounded_full()
-                            .border_1()
-                            .border_color(if selected {
-                                sidebar_bg
-                            } else if rgb.is_some() {
-                                swatch_border
-                            } else {
-                                dot_border
-                            })
-                            .bg(rgb.map(gpui::rgb).map(gpui::Hsla::from).unwrap_or(base_bg))
-                            .overflow_hidden()
-                            .when(!shadows.is_empty(), |el| el.shadow(shadows))
+                            .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
@@ -1682,13 +1596,10 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.choose_and_close(value.clone(), window, cx);
+                                    this.choose_and_keep(value.clone(), cx);
                                 }))
-                            })
-                            .when(rgb.is_none(), |el| {
-                                el.child(diagonal_slash_canvas(colors.muted, s(1.), true))
                             });
                         color_row = color_row.child(sw_btn);
                     }
@@ -1743,11 +1654,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             let hover_bg = colors.hover;
                             el.hover(move |st| st.bg(hover_bg))
                         })
-                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                        .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
-                                if this.submenu.is_some() {
-                                    this.submenu = None;
-                                }
+                                this.close_submenu(window, cx);
                                 if this.highlighted != Some(RichFocus::Row(ix)) {
                                     this.highlighted = Some(RichFocus::Row(ix));
                                     cx.notify();
@@ -2150,6 +2059,28 @@ impl<T: Clone + 'static> Menu<T> {
         )
     }
 
+    /// Changes what an open menu with inline controls shows. The menu keeps its place, scroll
+    /// position and keyboard focus. Not for use inside the panel's own update.
+    pub(crate) fn update_entries(
+        &mut self,
+        change: impl FnOnce(&mut Vec<MenuEntry<T>>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Open {
+            content: OpenContent::Rich { panel, .. },
+            ..
+        }) = &self.open
+        else {
+            return;
+        };
+        panel.update(cx, |panel, cx| {
+            change(&mut panel.entries);
+            cx.notify();
+        });
+        self.values.clear();
+        collect(&panel.read(cx).entries, &mut self.values);
+    }
+
     /// The values of the open menu's enabled rows, submenus included, in reading order.
     pub fn values(&self) -> &[T] {
         &self.values
@@ -2178,18 +2109,9 @@ impl<T: Clone + 'static> Menu<T> {
         let label = label.into();
         let focus = cx.focus_handle();
         let panel_focus = focus.clone();
-        let owner_entity = cx.entity();
         let search_field = super::SearchField::new("", search.placeholder.clone(), cx);
         let search_focus = search_field.read(cx).field().focus_handle(cx);
         let panel = cx.new(|cx| {
-            let chosen = cx.subscribe_in(
-                &owner_entity,
-                window,
-                |this: &mut RichMenuPanel<T>, menu, _: &MenuChosen<T>, window, cx| {
-                    this.submenu = None;
-                    menu.update(cx, |m, cx| m.close(window, cx));
-                },
-            );
             let sub = cx.subscribe(
                 &search_field,
                 |panel: &mut RichMenuPanel<T>, _, event: &super::SearchChanged, cx| {
@@ -2235,7 +2157,6 @@ impl<T: Clone + 'static> Menu<T> {
                 owner: this,
                 submenu: None,
                 submenu_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
-                _chosen: chosen,
             }
         });
         window.focus(&search_focus, cx);
@@ -2358,32 +2279,18 @@ impl<T: Clone + 'static> Menu<T> {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             let panel_focus = focus.clone();
-            let owner_entity = cx.entity();
-            let panel = cx.new(|cx| {
-                let chosen = cx.subscribe_in(
-                    &owner_entity,
-                    window,
-                    |this: &mut RichMenuPanel<T>, menu, _: &MenuChosen<T>, window, cx| {
-                        this.submenu = None;
-                        menu.update(cx, |m, cx| m.close(window, cx));
-                    },
-                );
-                RichMenuPanel {
-                    label,
-                    entries,
-                    search: None,
-                    min_width,
-                    scroll: (toolbar || pdf_context).then(ScrollHandle::new),
-                    layout,
-                    highlighted: None,
-                    focus: panel_focus,
-                    owner: this,
-                    submenu: None,
-                    submenu_bounds: Rc::new(std::cell::RefCell::new(
-                        std::collections::HashMap::new(),
-                    )),
-                    _chosen: chosen,
-                }
+            let panel = cx.new(|_| RichMenuPanel {
+                label,
+                entries,
+                search: None,
+                min_width,
+                scroll: (toolbar || pdf_context).then(ScrollHandle::new),
+                layout,
+                highlighted: None,
+                focus: panel_focus,
+                owner: this,
+                submenu: None,
+                submenu_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
             });
             self.open = Some(Open {
                 _shown: Shown::menu(window, cx),
@@ -2484,25 +2391,20 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         };
         self.values.clear();
-        let was_focused =
-            match &open.content {
-                OpenContent::Popup {
-                    focus, submenus, ..
-                } => {
-                    focus.contains_focused(window, cx)
-                        || submenus
-                            .iter()
-                            .any(|focus| focus.contains_focused(window, cx))
-                }
-                OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
-                OpenContent::Rich { panel, focus } => {
-                    focus.contains_focused(window, cx)
-                        || panel.read(cx).search_focused(window, cx)
-                        || panel.read(cx).submenu.as_ref().is_some_and(|sub| {
-                            sub.popup.focus_handle(cx).contains_focused(window, cx)
-                        })
-                }
-            };
+        let was_focused = match &open.content {
+            OpenContent::Popup {
+                focus, submenus, ..
+            } => {
+                focus.contains_focused(window, cx)
+                    || submenus
+                        .iter()
+                        .any(|focus| focus.contains_focused(window, cx))
+            }
+            OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
+            // The search box and the submenus are inside the panel. Do not read
+            // the panel: a press beside it closes the menu from its own update.
+            OpenContent::Rich { focus, .. } => focus.contains_focused(window, cx),
+        };
         if was_focused && let Some(previous) = &open.previous {
             window.focus(previous, cx);
         }
@@ -3184,6 +3086,68 @@ mod tests {
         }
     }
 
+    /// Hovering from an open submenu to the next one drops the popup that had
+    /// the focus. The keys stay in the menu, and a press outside closes it.
+    #[gpui::test]
+    fn moving_between_submenus_keeps_the_focus_in_the_menu(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let submenu = |label: &'static str, value| MenuEntry::Submenu {
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            entries: vec![MenuItem::new(value, value).into()],
+        };
+        let open = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let (menu, focus) = {
+                    let host = host.read(cx);
+                    (host.menu.clone(), host.focus.clone())
+                };
+                window.focus(&focus, cx);
+                menu.update(cx, |menu, cx| {
+                    let anchor = MenuAnchor::Below(Bounds::new(
+                        point(px(10.), px(10.)),
+                        gpui::size(px(30.), px(30.)),
+                    ));
+                    let entries = vec![submenu("File", "save"), submenu("Pages", "rotate")];
+                    menu.open(
+                        "More",
+                        entries,
+                        anchor,
+                        MenuLayout::Toolbar(240.),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+            // Click the first submenu, which takes the focus, then hover the second.
+            for (row, click) in [("menu-rich-row-0", true), ("menu-rich-row-1", false)] {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let at = cx.debug_bounds(row).unwrap().center();
+                cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+                if click {
+                    cx.simulate_click(at, gpui::Modifiers::default());
+                }
+                cx.run_until_parked();
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let menu = cx.read(|cx| host.read(cx).menu.clone());
+        let before = cx.read(|cx| host.read(cx).focus.clone());
+
+        open(cx);
+        cx.simulate_click(point(px(900.), px(700.)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| menu.read(cx).is_open()));
+        cx.update(|window, _| assert!(before.is_focused(window)));
+
+        open(cx);
+        press(cx, "right down enter");
+        assert_eq!(*seen.borrow(), ["closed", "chosen rotate", "closed"]);
+        cx.update(|window, _| assert!(before.is_focused(window)));
+    }
+
     #[gpui::test]
     fn icon_bar_icons_are_chosen_like_rows(cx: &mut TestAppContext) {
         let (host, cx, seen) = setup(cx);
@@ -3533,8 +3497,8 @@ mod tests {
 
         cx.simulate_click(blue_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue", "closed"]);
-        assert!(!cx.read(|cx| menu.read(cx).is_open()));
+        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue"]);
+        assert!(cx.read(|cx| menu.read(cx).is_open()));
 
         // 2. Bookmark-style menu with Bold/Italic toggles and hollow default + circular swatches.
         seen.borrow_mut().clear();
@@ -3610,13 +3574,14 @@ mod tests {
 
         cx.simulate_click(italic_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(seen.borrow().as_slice(), &["chosen italic", "closed"]);
+        assert_eq!(seen.borrow().as_slice(), &["chosen italic"]);
 
         // 3. Keyboard-only navigation reaches swatches and toggles via arrows & Tab,
         // activates with Enter, and Escape closes while a swatch/toggle is focused.
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         let open_annot = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
+                menu.update(cx, |menu, cx| menu.close(window, cx));
                 window.focus(&focus, cx);
                 menu.update(cx, |menu, cx| {
                     menu.open(
@@ -3645,10 +3610,12 @@ mod tests {
             cx.run_until_parked();
         };
 
-        seen.borrow_mut().clear();
         open_annot(cx);
+        seen.borrow_mut().clear();
         // Down lands on selected swatch (c-red), Right moves to c-blue, Enter activates it.
         press(cx, "down right enter");
+        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue"]);
+        press(cx, "escape");
         assert_eq!(seen.borrow().as_slice(), &["chosen c-blue", "closed"]);
         cx.update(|window, _| assert!(focus.is_focused(window)));
 
@@ -3707,7 +3674,7 @@ mod tests {
         });
         cx.run_until_parked();
         press(cx, "down down right enter");
-        assert_eq!(seen.borrow().as_slice(), &["chosen italic", "closed"]);
+        assert_eq!(seen.borrow().as_slice(), &["chosen italic"]);
     }
 
     #[gpui::test]

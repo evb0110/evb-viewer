@@ -8,6 +8,7 @@ import {
     evaluateEarlyPrintReading,
     evaluateSyriacHistoricalReading,
     measureOcrQuality,
+    measureUnicodeMarks,
     normalizeFaithfulOcrText,
     normalizeCompatibilityOcrText,
     OCR_QUALITY_SUBSETS,
@@ -83,6 +84,15 @@ describe('OCR quality metrics', () => {
         ]) {
             expect(measureOcrQuality(expected, actual).faithful.cer).toBeGreaterThan(0);
         }
+    });
+
+    it('counts only the original marks on aligned base letters', () => {
+        const reading = (a: string, b: string) => measureUnicodeMarks(a, b);
+        expect(reading('בַ', 'בָ')).toMatchObject({ expected: 1, actual: 1, missing: 1, extra: 1, retainedRatio: 0 });
+        expect(reading('בַב', 'בבַ').retainedRatio).toBe(0);
+        expect(reading('café', 'cafe').retainedRatio).toBe(0);
+        expect(reading('café', 'caafe\u0301').retainedRatio).toBe(1);
+        expect(reading('שָׁ', 'שָ')).toMatchObject({ expected: 2, actual: 1, missing: 1, retainedRatio: 0.5 });
     });
 
     it('reports inserted text against an empty reference instead of hiding it', () => {
@@ -263,6 +273,25 @@ describe('OCR checkpoint box, confidence, early-print and Syriac quality checks'
         expect(failing.missingAnchors).toContain('ܫܘܒܩܢܐ');
         expect(failing.failures.some((msg) => msg.includes('viewerText'))).toBe(true);
         expect(failing.failures.some((msg) => msg.includes('mean confidence'))).toBe(true);
+    });
+
+    it('bounds confidence boxes against the same page raster as the text layer', () => {
+        const bbox = [0, 0, 100, 50];
+        const check = (confidenceBox: number[]) =>
+            evaluateCheckpointWordQuality({
+                layer: { rasterWidthPx: 100, rasterHeightPx: 50, blocks: [{ lines: [{ words: [{ text: 'A', bbox }] }] }] },
+                text: 'A',
+                words: [{ text: 'A', bbox: confidenceBox, confidence: 96 }],
+                meanConfidence: 96,
+            });
+        expect(check(bbox)).toMatchObject({ passed: true, invalidBoxCount: 0 });
+        for (const outside of [
+            [100, 0, 200, 50],
+            [0, 1, 100, 51],
+            [-1, 0, 99, 50],
+        ]) {
+            expect(check(outside)).toMatchObject({ passed: false, invalidBoxCount: 1 });
+        }
     });
 
     it('validates checkpoint word boxes, confidences, and layer text integrity', () => {

@@ -125,6 +125,7 @@ fn settled_chrome_controls_fit() {
         None,
         crate::field::test_text_system(),
     );
+    app.executor().allow_parking();
     let (dir, view, cx) = editable_tab("chrome-fit", &mut app);
     let handle = cx.update(|window, cx| {
         crate::application::update::test_support::install_mock(

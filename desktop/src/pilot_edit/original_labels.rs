@@ -1,12 +1,13 @@
 //! The native parser limits inline FreeText recovery graphs across a document.
 //! Keep the original object numbers for the rest, so Undo after Save can
 //! restore the appearance from the bytes that supplied those objects.
-use super::{Entity, Error, Kind, PilotEdit, Scratch, Slot, store};
+use super::{Entity, Error, Kind, PageBox, PilotEdit, Scratch, Slot, store};
+use crate::history::semantic::{PageRounding, Snapshot};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs::File, path::PathBuf};
 
 pub(super) struct Originals {
-    labels: HashMap<String, (String, String)>,
+    labels: HashMap<String, (String, Snapshot)>,
     working: Option<store::lease::ReadLease>,
 }
 
@@ -22,7 +23,7 @@ impl PilotEdit {
             .filter_map(|e| {
                 Some((
                     e.identity.id.clone(),
-                    (e.identity.pdf_ref.clone()?, e.fingerprint()),
+                    (e.identity.pdf_ref.clone()?, Snapshot::from_entity(e)),
                 ))
             })
             .collect::<HashMap<_, _>>();
@@ -38,25 +39,20 @@ impl PilotEdit {
 impl Slot {
     /// Only a return to the imported values requests the original appearance.
     /// Patching the text or style must keep the newly generated appearance.
-    pub(super) fn restore_labels(
+    pub(super) fn restore_labels<'a>(
         &self,
-        payload: &mut Value,
-        written: &[Entity],
+        boxes: impl IntoIterator<Item = (&'a mut Value, &'a Entity)>,
+        page: impl Fn(u32) -> Option<PageBox>,
         scratch: &Scratch,
     ) -> Result<Option<PathBuf>, Error> {
-        let (Some(originals), Some(boxes)) = (
-            self.originals.get(),
-            payload.get_mut("textBoxes").and_then(Value::as_array_mut),
-        ) else {
+        let Some(originals) = self.originals.get() else {
             return Ok(None);
         };
         let mut restore = false;
-        for (request, entity) in boxes
-            .iter_mut()
-            .zip(written.iter().filter(|e| e.kind == Kind::TextBox))
-        {
-            if let Some((object, fingerprint)) = originals.labels.get(&entity.identity.id)
-                && *fingerprint == entity.fingerprint()
+        for (request, entity) in boxes {
+            let rounding = page(entity.page_index).map(PageRounding::for_page);
+            if let Some((object, original)) = originals.labels.get(&entity.identity.id)
+                && original.matches_entity_within(entity, rounding)
             {
                 request["originalAppearance"] = json!({"sourceAnnotationId": object});
                 restore = true;

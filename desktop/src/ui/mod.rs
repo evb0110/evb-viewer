@@ -21,6 +21,7 @@ pub mod search_field;
 pub mod segmented;
 pub mod select;
 pub mod slider;
+pub(crate) mod swatch;
 pub mod switch;
 pub mod toast;
 pub mod tokens;
@@ -87,6 +88,16 @@ use crate::shell::{catalog::LANGUAGES, settings::Settings, theme::Theme as Color
 use gpui::{AnyView, App, Context, Entity, KeyBinding, Window, px};
 use gpui_component::theme::{Theme, ThemeMode};
 use std::borrow::Cow;
+
+/// Give the inner scrollport first claim on wheel input. At an edge, the enclosing
+/// scroll area can take the next wheel packet instead of stretching the list.
+pub(crate) fn nested_vertical_wheel(
+    id: impl Into<gpui::ElementId>,
+    handle: &gpui::ScrollHandle,
+    child: impl gpui::IntoElement,
+) -> impl gpui::IntoElement {
+    gpui_base::ScrollBounce::new(id, handle, child).enabled(false)
+}
 
 /// Give a control the hand cursor when it navigates to a destination.
 pub(crate) fn navigation_cursor<E: gpui::Styled>(element: E) -> E {

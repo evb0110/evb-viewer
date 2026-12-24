@@ -1,6 +1,7 @@
 //! One owner for desktop activation, from process startup through the last
 //! window. The OS can send URLs before GPUI's launch callback. A batch keeps
 //! invocation order among ready items and skips past slow probes after 1.5 s.
+pub(crate) mod ahead;
 #[cfg(target_os = "macos")]
 mod dock;
 pub mod grant;
@@ -14,7 +15,7 @@ use crate::{
     engine::Error,
     field,
     shell::settings::Settings,
-    viewport::{Opened, Options},
+    viewport::{Opened, Options, Readers},
     workspace::session,
 };
 use futures::{
@@ -250,6 +251,7 @@ struct Workspace {
     queue: Queue<Result<Grant, Error>, Result<Opened, Error>>,
     initial_frame: Option<oneshot::Sender<()>>,
     presenting: bool,
+    ahead: ahead::Ahead,
 }
 impl Global for Workspace {}
 
@@ -283,6 +285,7 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
         },
         initial_frame: None,
         presenting: true,
+        ahead: Default::default(),
     });
 }
 
@@ -295,7 +298,9 @@ pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
 }
 
 pub fn cancel(cx: &mut App) {
-    cx.global_mut::<Workspace>().queue.items.clear();
+    let workspace = cx.global_mut::<Workspace>();
+    workspace.queue.items.clear();
+    workspace.ahead.drop_file();
     cx.refresh_windows();
 }
 
@@ -357,11 +362,9 @@ fn submit_with(paths: Vec<PathBuf>, target: Option<OpenTarget>, new_tab: bool, c
     // Do not acknowledge a forwarded open only to quit before presenting it.
     update::set_empty_start(false, cx);
     update::interrupt_install(cx);
-    let last = match cx
-        .global_mut::<Workspace>()
-        .queue
-        .enqueue_with(paths, target, new_tab)
-    {
+    let workspace = cx.global_mut::<Workspace>();
+    workspace.ahead.opening(&paths);
+    let last = match workspace.queue.enqueue_with(paths, target, new_tab) {
         Ok(last) => last,
         Err(attempted) => {
             cx.defer(move |cx| report_limit(attempted, cx));
@@ -410,6 +413,18 @@ fn probe(path: PathBuf) -> Result<Grant, Error> {
     Ok(grant)
 }
 
+/// Opens a file for its first view, whether it was clicked or only pointed at. Its page is read at once,
+/// as laying it out takes the UI a few frames.
+fn open_granted(
+    grant: Grant,
+    readers: Readers,
+    recent: Option<std::sync::Arc<[crate::workspace::recent::Entry]>>,
+) -> Result<Opened, Error> {
+    let opened = Opened::from_grant(grant, None, readers, None)?;
+    opened.prepare_first_page(recent.as_deref().unwrap_or_default());
+    Ok(opened)
+}
+
 /// The file name and Retry travel with the key. Never translate engine prose.
 pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
     match code {
@@ -426,6 +441,7 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "not-djvu" => "errors.file.notDjvu",
         "component" => "errors.file.djvuComponentsRequired",
         "djvu-raster-limit" => "errors.file.djvuRasterLimit",
+        "too-large" => "errors.file.tooLargeToOpen",
         "native-failure" | "invalid-request" | "djvu" if path.is_some_and(crate::djvu::is_djvu) => {
             "errors.file.invalidDjvu"
         }
@@ -480,10 +496,10 @@ fn pump(cx: &mut App) {
     let tasks = cx.global_mut::<Workspace>().queue.start();
     let readers = cx.global::<session::Session>().readers.clone();
     for (id, grant) in tasks {
-        let readers = readers.clone();
+        let (readers, recent) = (readers.clone(), session::reading_views(cx));
         let task = cx
             .background_executor()
-            .spawn(async move { Opened::from_grant(grant?, None, readers, None) });
+            .spawn(async move { open_granted(grant?, readers, recent) });
         cx.spawn(async move |cx| {
             let result = task.await;
             cx.update(|cx| {
@@ -509,6 +525,7 @@ fn pump(cx: &mut App) {
     }
     if let Some((path, result, new_tab, target)) = workspace.queue.ready() {
         workspace.presenting = true;
+        workspace.ahead.settled(&path);
         cx.spawn(async move |cx| {
             cx.update(|cx| match result {
                 Ok(opened) => session::present_in(opened, new_tab, target, cx),
@@ -663,6 +680,7 @@ pub fn run(
             queue: Queue::default(),
             initial_frame: wait.then_some(ready),
             presenting: true,
+            ahead: Default::default(),
         });
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() && !session::quit_ended(cx) {

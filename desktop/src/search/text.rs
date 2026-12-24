@@ -46,6 +46,9 @@ pub enum Entry {
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub str: String,
+    /// Only the catalog requests the PDF's logical replacement for a painted span.
+    #[serde(default)]
+    pub actual_text: bool,
     #[serde(default)]
     pub dir: Direction,
     pub transform: Option<Vec<f64>>,
@@ -130,7 +133,7 @@ impl Mapped {
 // ---- Character classes, as JavaScript's `u`-mode regular expressions see them.
 
 /// `\s`: ECMAScript WhiteSpace and LineTerminator.
-fn space(c: char) -> bool {
+pub(super) fn space(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
@@ -199,6 +202,8 @@ fn restore_mark_order(text: &str, dir: Direction) -> String {
 #[derive(Clone, Debug)]
 struct Positioned {
     text: String,
+    actual_text: bool,
+    height: Option<f64>,
     dir: Direction,
     line_after: bool,
     transform: Option<[f64; 6]>,
@@ -227,6 +232,8 @@ impl Positioned {
             .and_then(|t| <[f64; 6]>::try_from(t.as_slice()).ok());
         Self {
             text: item.str.clone(),
+            actual_text: item.actual_text,
+            height: item.height,
             dir: item.dir,
             line_after: item.has_eol,
             // `toPdfTextItem` keeps a transform of any length; a short one
@@ -290,6 +297,40 @@ fn adjacent(previous: &Positioned, previous_text: &str, current: &Positioned) ->
     (cx - expected_x).hypot(cy - expected_y) <= tolerance
 }
 
+/// See `resolveCatalogSeparatorBetweenItems`. A replacement may be many
+/// logical letters painted by one glyph. Use its painted advance, not its
+/// string length, to decide whether the next item belongs to the same word.
+fn touches_replacement(previous: &Positioned, current: &Positioned) -> bool {
+    if previous.line_after || (previous.dir == Direction::Ttb) != (current.dir == Direction::Ttb) {
+        return false;
+    }
+    let (Some([a, b, c, d, px, py]), Some([.., cx, cy])) = (previous.transform, current.transform)
+    else {
+        return false;
+    };
+    let vertical = previous.dir == Direction::Ttb;
+    let Some(advance) = (if vertical {
+        previous.height
+    } else {
+        previous.width
+    }) else {
+        return false;
+    };
+    let scale = a.hypot(b);
+    let em = if vertical { scale } else { c.hypot(d) };
+    if !scale.is_finite() || !em.is_finite() || scale <= f64::EPSILON || em <= f64::EPSILON {
+        return false;
+    }
+    let (x, y) = if vertical { (b, -a) } else { (a, b) };
+    let gap = (cx - px - x / scale * advance).hypot(cy - py - y / scale * advance);
+    let tolerance = if ends_with_mark(&previous.text) {
+        0.75
+    } else {
+        0.2
+    };
+    gap <= 0.75_f64.max(em * tolerance)
+}
+
 /// `isPdfMarkAdvanceSpace`.
 fn mark_advance_space(
     previous: Option<(&Positioned, &str)>,
@@ -317,12 +358,21 @@ fn mark_advance_space(
 fn restore_rtl(items: &[Positioned]) -> Vec<String> {
     let texts: Vec<String> = items
         .iter()
-        .map(|item| restore_mark_order(&item.text, item.dir))
+        .map(|item| {
+            if item.actual_text {
+                item.text.clone()
+            } else {
+                restore_mark_order(&item.text, item.dir)
+            }
+        })
         .collect();
     (0..items.len())
         .map(|index| {
             let item = &items[index];
             let text = &texts[index];
+            if item.actual_text {
+                return text.clone();
+            }
             let previous = index.checked_sub(1).map(|i| (&items[i], texts[i].as_str()));
             let next_text = texts.get(index + 1).map(String::as_str);
             if mark_advance_space(previous, item, next_text) {
@@ -367,17 +417,27 @@ fn merge(items: Vec<Positioned>, restored: Vec<String>) -> Vec<Positioned> {
             continue;
         }
         let glyph = glyph_run(&text);
-        if let Some((current, true)) = &mut pending
-            && glyph
+        if let Some((current, previous_glyph)) = &mut pending
             && !starts_with_space(&text)
-            && current.geometry()
-            && item.geometry()
-            && adjacent(current, &current.text.clone(), &item)
+            && (if current.actual_text || item.actual_text {
+                touches_replacement(current, &item)
+            } else {
+                *previous_glyph
+                    && glyph
+                    && current.geometry()
+                    && item.geometry()
+                    && adjacent(current, &current.text, &item)
+            })
         {
             current.text.push_str(&text);
             current.line_after = item.line_after;
             current.transform = item.transform;
             current.width = item.width;
+            current.height = item.height;
+            current.actual_text = item.actual_text;
+            current.dir = item.dir;
+            current.font = item.font;
+            *previous_glyph = glyph;
             let mut part = item.parts.pop().unwrap();
             part.unchanged = part.text == text;
             part.text = text;
@@ -580,6 +640,10 @@ fn hyphenation(text: &str) -> Vec<(usize, usize)> {
 /// `collapseRepeatedPdfSearchPageText` with every copy taken as in place,
 /// as the index's `finishNormalized` does. Returns the kept UTF-16 length.
 fn collapse_repeated(units: &[u16]) -> usize {
+    repeated_length(units, |_| true)
+}
+
+fn repeated_length(units: &[u16], in_place: impl Fn(usize) -> bool) -> usize {
     const MIN_SEGMENT: usize = 48;
     const MIN_TWO_COPY_SEGMENT: usize = 160;
     const MAX_COPIES: usize = 16;
@@ -599,7 +663,7 @@ fn collapse_repeated(units: &[u16]) -> usize {
             continue;
         }
         let first = &units[..segment];
-        if units.chunks(segment).all(|copy| copy == first) {
+        if units.chunks(segment).all(|copy| copy == first) && in_place(segment) {
             return segment;
         }
     }
@@ -607,7 +671,7 @@ fn collapse_repeated(units: &[u16]) -> usize {
 }
 
 /// Joins items into page text: separators, hyphenation and repeated layers.
-fn assemble(items: &[Positioned]) -> Mapped {
+fn assemble(items: &[Positioned], entries: &[Entry]) -> Mapped {
     let mut serializer = Serializer::new();
     for item in items {
         serializer.append(item);
@@ -626,7 +690,35 @@ fn assemble(items: &[Positioned]) -> Mapped {
         units.push(unit);
         sources.push(serializer.sources[offset]);
     }
-    let kept = collapse_repeated(&units);
+    // Equal words are not evidence of a second layer. Match the source
+    // ranges and placements of all the items, not just the first line.
+    let kept = repeated_length(&units, |segment| {
+        let mut last_pair = None;
+        for (a, b) in sources.iter().zip(&sources[segment..]) {
+            if a.start != b.start || a.end != b.end {
+                return false;
+            }
+            if a.start == a.end || last_pair == Some((a.entry, b.entry)) {
+                continue;
+            }
+            let (Entry::Item(left), Entry::Item(right)) =
+                (&entries[a.entry as usize], &entries[b.entry as usize])
+            else {
+                return false;
+            };
+            if a.entry == b.entry
+                || left.transform.as_deref().is_none_or(|t| t.len() != 6)
+                || left.transform != right.transform
+                || left.width != right.width
+                || left.height != right.height
+                || left.dir != right.dir
+            {
+                return false;
+            }
+            last_pair = Some((a.entry, b.entry));
+        }
+        last_pair.is_some()
+    });
     units.truncate(kept);
     sources.truncate(kept);
     Mapped {
@@ -664,7 +756,7 @@ pub fn project(content: &Content, view: ViewBox) -> Result<Mapped, PageText> {
         accepted.push(Positioned::new(entry, item));
     }
     let restored = restore_rtl(&accepted);
-    Ok(assemble(&merge(accepted, restored)))
+    Ok(assemble(&merge(accepted, restored), &content.items))
 }
 
 /// The page's index entry.
@@ -772,9 +864,42 @@ pub fn djvu_text(zones: &[(Option<i64>, &str)], fallback: &str) -> (String, Vec<
             _ => {}
         }
     }
+    djvu_spans(&raw, spans)
+}
+
+// Character leaves do not carry word boundaries. Consume them in order
+// against the full text, allowing only separators between leaves. If a
+// non-separator cannot be accounted for, no box on the page is trusted.
+pub fn djvu_character_text(
+    zones: &[(Option<i64>, &str)],
+    raw: &str,
+) -> (String, Vec<(usize, usize)>) {
+    let raw = raw.replace(['\x0b', '\x1d', '\x1f'], "\n");
+    let raw = raw.trim_end_matches(space);
+    let mut remaining = raw;
+    let mut offset = 0;
+    let mut spans = Vec::with_capacity(zones.len());
+    for &(_, leaf) in zones.iter().filter(|(_, text)| !text.is_empty()) {
+        let trimmed = remaining.trim_start_matches(space);
+        offset += utf16_len(&remaining[..remaining.len() - trimmed.len()]);
+        let Some(rest) = trimmed.strip_prefix(leaf) else {
+            return (normalize(raw), Vec::new());
+        };
+        let end = offset + utf16_len(leaf);
+        spans.push((offset, end));
+        offset = end;
+        remaining = rest;
+    }
+    if !remaining.is_empty() {
+        spans.clear();
+    }
+    djvu_spans(raw, spans)
+}
+
+fn djvu_spans(raw: &str, spans: Vec<(usize, usize)>) -> (String, Vec<(usize, usize)>) {
     // Hyphenation and repeated layers move later offsets; DjVu highlights
     // map zones by their spans in the joined text.
-    let removed = hyphenation(&raw);
+    let removed = hyphenation(raw);
     let shift = |offset: usize| -> usize {
         offset
             - removed
@@ -782,7 +907,7 @@ pub fn djvu_text(zones: &[(Option<i64>, &str)], fallback: &str) -> (String, Vec<
                 .map(|&(s, e)| e.min(offset).saturating_sub(s))
                 .sum::<usize>()
     };
-    let text = normalize(&raw);
+    let text = normalize(raw);
     let total = utf16_len(&text);
     let spans = spans
         .into_iter()

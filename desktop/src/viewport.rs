@@ -515,6 +515,23 @@ impl Opened {
     }
 }
 
+impl Opened {
+    /// Has the engine read the page a plain open shows first: where the reader left it, or where the
+    /// document opens itself.
+    pub(crate) fn prepare_first_page(&self, recent: &[crate::workspace::recent::Entry]) {
+        let Source::Pdf(slice) = &self.source else {
+            return;
+        };
+        let count = self.pages.len();
+        let page = crate::workspace::recent::Recent::view(recent, &self.path)
+            .filter(|view| view.fits(count))
+            .map(|view| view.current_page)
+            .or_else(|| self.reader.catalog.as_ref()?.opening_page(count))
+            .unwrap_or(1);
+        self.reader.prepare_page(page as u32, slice.clone());
+    }
+}
+
 /// One page as this frame paints it.
 struct Placed {
     page: usize,
@@ -705,8 +722,9 @@ pub struct Viewer {
     /// Elapsed milliseconds of the most recent `prepare()` pass (V-R12 telemetry).
     last_prepare_ms: f64,
     /// Committed reading anchor preserved across a resize burst so intermediate
-    /// clamps near the end of a document do not drift the reading point (L03).
-    resize_anchor: Option<(usize, Anchor, Option<layout::EdgeHold>)>,
+    /// clamps near the end of a document do not drift the reading point (L03). Its page is the
+    /// document's.
+    resize_anchor: Option<Anchor>,
     viewport: (f64, f64),
     scale_factor: f32,
     /// Window origin of the page area, logical.
@@ -1100,16 +1118,21 @@ impl Viewer {
         let mut freed = 0u64;
         if let Some(document) = self.document.as_mut() {
             let before_used = self.ledger.used();
-            let dropped = if self.pane_visible {
-                document.tiles.discard_settled(&mut self.ledger)
+            if self.pane_visible {
+                document
+                    .dropped_stand_ins
+                    .extend(document.tiles.discard_settled(&mut self.ledger));
+                document
+                    .dropped_stand_ins
+                    .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
             } else {
-                document.tiles.release_hidden(&mut self.ledger)
-            };
-            document.dropped_stand_ins.extend(dropped);
+                // Hidden views have no renderer references to retire on the next paint.
+                // Drop the handles now, as the ordinary hidden-view eviction does.
+                drop(document.tiles.release_hidden(&mut self.ledger));
+                document.rotated_stand_ins.clear();
+                document.dropped_stand_ins.clear();
+            }
             freed = freed.saturating_add(before_used.saturating_sub(self.ledger.used()));
-            document
-                .dropped_stand_ins
-                .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
@@ -1216,6 +1239,7 @@ impl Viewer {
     fn start_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.options.file = Some(path.clone());
         self.status = Status::Opening;
+        self.tab.record_recent = false;
         self.opening_delay.active(true, cx);
         self.next_document += 1;
         let id = self.next_document;
@@ -1280,12 +1304,6 @@ impl Viewer {
         };
         self.controls.recent_click = None;
         self.planned.clear();
-        if matches!(self.status, Status::Opening) {
-            let opened_path = self
-                .owner()
-                .map_or_else(|| path.clone(), |owner| owner.read(cx).destination());
-            cx.emit(TabEvent::FileOpened(opened_path));
-        }
         let (session, replies) = reader.subscribe();
         #[cfg(not(test))]
         let pump = self.pump(id, replies, cx);
@@ -1431,6 +1449,7 @@ impl Viewer {
         self.rested = false;
         self.last_input = Instant::now();
         self.attach(cx);
+        self.commit_open_if_ready(cx);
         cx.notify();
     }
 
@@ -1569,7 +1588,7 @@ impl Viewer {
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 if health::permanent_refusal(&error.code) {
-                    document.tiles.refuse(key);
+                    document.tiles.refuse(key, error.clone());
                     cx.notify();
                 }
                 if self.can_schedule_preview_warm(cx) {
@@ -1671,7 +1690,7 @@ impl Viewer {
                                 replan = true;
                             }
                             Source::Pdf(_) if health::permanent_refusal(&error.code) => {
-                                document.tiles.refuse(key.clone());
+                                document.tiles.refuse(key.clone(), error.clone());
                                 replan = true;
                             }
                             Source::Pdf(_) => delay = document.tiles.still_wanted(key),
@@ -2078,6 +2097,10 @@ impl Viewer {
                 geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None)
             }
         };
+        self.show_relayout(geometry);
+    }
+
+    fn show_relayout(&mut self, geometry: Arc<Geometry>) {
         self.geometry = Some(geometry);
         self.resize_anchor = None;
         self.hold_picture(true);
@@ -2205,7 +2228,16 @@ impl Viewer {
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
         self.zoom_timer = None;
-        self.relayout_around(focus, |viewer| viewer.zoom = zoom);
+        match (zoom, self.geometry.clone()) {
+            (Zoom::Manual(_), Some(before)) => {
+                self.zoom = zoom;
+                let geometry = self.layout(self.viewport, self.scale_factor);
+                self.scroll = before.zoomed(self.scroll, &geometry, focus);
+                self.show_relayout(geometry);
+            }
+            // A fit has a place of its own.
+            _ => self.relayout_around(focus, |viewer| viewer.zoom = zoom),
+        }
     }
 
     fn centre(&self) -> (f64, f64) {
@@ -2310,6 +2342,24 @@ impl Viewer {
         }
     }
 
+    /// A turn made by scrolling arrives at the near edge of the next row.
+    fn step_to_edge(&mut self, forward: bool) {
+        self.step_row(forward);
+        if !forward {
+            let geometry = self.layout(self.viewport, self.scale_factor);
+            self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+        }
+    }
+
+    /// The height of the row shown in single-page mode, at its own zoom.
+    fn row_height(&self) -> f64 {
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        geometry
+            .rows
+            .first()
+            .map_or(1.0, |row| row.rect.height.max(1.0))
+    }
+
     /// An area drawn on the picture a zoom still shows, in the view behind it.
     fn behind_held_picture(
         &self,
@@ -2399,7 +2449,7 @@ impl Viewer {
         self.scroll_delta(dx, dy, None);
     }
 
-    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, bool)>) {
+    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, Option<f64>)>) {
         let Some(geometry) = &self.geometry else {
             return;
         };
@@ -2418,14 +2468,28 @@ impl Viewer {
             if sideways && self.wheel.turned() {
                 return;
             }
+            if wheel.is_some() && !sideways {
+                self.wheel.travel(dy);
+            }
             if !sideways && (forward || backward) {
-                if wheel.is_some_and(|(now, discrete)| !self.wheel.turn(now, dy, discrete)) {
-                    return;
+                if let Some((_, Some(notches))) = wheel {
+                    self.wheel.notch(notches);
                 }
-                self.step_row(forward);
-                if backward {
-                    let geometry = self.layout(self.viewport, self.scale_factor);
-                    self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+                // More travel than one row steps several at once.
+                loop {
+                    let Some((_, notches)) = wheel else {
+                        self.step_to_edge(forward);
+                        break;
+                    };
+                    let height = self.row_height();
+                    if !self.wheel.turn(height, notches.is_some()) {
+                        break;
+                    }
+                    let page = self.page;
+                    self.step_to_edge(forward);
+                    if self.page == page {
+                        break;
+                    }
                 }
                 return;
             }
@@ -2434,9 +2498,7 @@ impl Viewer {
             }
         }
         let before = self.scroll;
-        self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
-        let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
-        self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
+        self.scroll = geometry.scrolled(self.scroll, dx, dy);
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -2478,7 +2540,8 @@ impl Viewer {
                 } else {
                     (-dx, -dy)
                 };
-                self.scroll_delta(dx, dy, Some((now, !event.delta.precise())));
+                let notches = wheel::notches(event.delta);
+                self.scroll_delta(dx, dy, Some((now, notches)));
             }
         }
         cx.notify();
@@ -2594,9 +2657,8 @@ impl Viewer {
             return;
         }
         if let Some(drag) = self.drag.take() {
-            if let Drag::Thumb(axis, grab) = drag {
-                self.drag_thumb(event.position, axis, grab);
-            } else if let Drag::Area(start, _) = drag {
+            // A thumb is where the last move put it.
+            if let Drag::Area(start, _) = drag {
                 // A click without a drag only disarms.
                 self.area_armed = false;
                 if self.zoom_to_area(start, event.position) {
@@ -2794,22 +2856,34 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Fits the pages to `viewport`, keeping the reading point.
+    /// Puts `anchor`, which names its page by its number in the document, where it was.
+    fn land(&mut self, anchor: &Anchor) {
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        let page = anchor.page.clamp(1, self.pages().len().max(1));
+        let anchor = Anchor {
+            page: self.geometry_page(page),
+            ..*anchor
+        };
+        self.scroll = geometry.scroll_for_anchor(&anchor, None);
+        self.geometry = Some(geometry);
+    }
+
+    /// Fits the pages to `viewport`. The top edge keeps what it shows.
     fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         if first_layout {
+            let same_area = viewport == self.viewport;
             self.viewport = viewport;
             self.scale_factor = scale_factor;
             self.position_page(self.page);
             // A restored, moved or linked view starts at its semantic anchor.
             if let Some(anchor) = self.tab.anchor.take() {
-                let geometry = self.layout(viewport, scale_factor);
-                let anchor = layout::Anchor {
-                    page: self.geometry_page(anchor.page.clamp(1, self.pages().len().max(1))),
-                    ..anchor
-                };
-                self.scroll = geometry.scroll_for_anchor(&anchor, None);
-                self.geometry = Some(geometry);
+                self.land(&anchor);
+                // This size may not show all of it: the next one starts from it again.
+                self.resize_anchor = Some(anchor);
+                if let Some(scroll) = self.tab.reopen_at.take().filter(|_| same_area) {
+                    self.scroll = scroll;
+                }
             }
         } else {
             // Any scroll or navigation since the last frame commits a new
@@ -2823,70 +2897,17 @@ impl Viewer {
                 // Capture the committed reading anchor once at the start of the
                 // resize burst so intermediate clamps near the end of a document
                 // do not drift the reading point when the window shrinks back (L03).
-                if self.resize_anchor.is_none()
-                    && let Some(before) = &self.geometry
-                {
-                    let focus = self.centre();
-                    let anchor = before.anchor_from_scroll(
-                        self.scroll,
-                        (
-                            focus.0 / before.viewport_width.max(1.0),
-                            focus.1 / before.viewport_height.max(1.0),
-                        ),
-                    );
-                    let hold = before
-                        .page_rects
-                        .get(anchor.page.saturating_sub(1))
-                        .and_then(|rect| {
-                            read_edge_hold(
-                                rect.top - self.scroll.top,
-                                rect.height,
-                                before.viewport_height,
-                                before.inset_top,
-                            )
-                        });
-                    let page = anchor
-                        .page
-                        .checked_sub(1)
-                        .map(|index| self.page_of(index))
-                        .unwrap_or(self.page);
-                    self.resize_anchor = Some((page, anchor, hold));
-                }
+                let anchor = self.resize_anchor.unwrap_or_else(|| self.live_anchor());
+                self.resize_anchor = Some(anchor);
                 self.viewport = viewport;
                 self.scale_factor = scale_factor;
-                let geometry = self.layout(viewport, scale_factor);
-                self.scroll = match self.resize_anchor {
-                    Some((page, anchor, hold))
-                        if self.continuous || (self.row().0..=self.row().1).contains(&page) =>
-                    {
-                        geometry.scroll_for_anchor(
-                            &Anchor {
-                                page: self.geometry_page(page),
-                                ..anchor
-                            },
-                            hold,
-                        )
-                    }
-                    _ => geometry.scroll_for_anchor(
-                        &Anchor::page_start(self.geometry_page(self.page)),
-                        None,
-                    ),
-                };
-                self.geometry = Some(geometry);
+                self.land(&anchor);
                 self.clear_page_turn_hold();
                 self.rested = false;
-                if self.zoom == Zoom::FitHeight {
-                    // A07: the current row stays wholly framed as the chrome
-                    // above or below the pages changes height.
-                    self.position_page(self.page);
-                }
             }
         }
         let geometry = self.layout(viewport, scale_factor);
-        let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
-        self.scroll.top = self.scroll.top.clamp(0.0, max_top);
-        let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
-        self.scroll.left = self.scroll.left.max(min_left).min(max_left);
+        self.scroll = geometry.settled(self.scroll);
         if first_layout {
             self.last_scroll = self.scroll;
         } else {
@@ -2956,14 +2977,19 @@ impl Viewer {
         }
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.continuous && (self.dragging_pages() || self.motion().moving);
-        self.quiet.observe(
-            now,
-            self.scroll.top,
-            geometry.content_height,
-            viewport.1,
-            driven,
-        );
+        let driven = self.dragging_pages() || self.motion().moving;
+        let (top, height) = if self.continuous {
+            (self.scroll.top, geometry.content_height)
+        } else {
+            // A row counts as half a view, so that one turn alone is no fast run.
+            let (row, rows) = self.row_position(&geometry);
+            (row * viewport.1 / 2.0, rows * viewport.1 / 2.0)
+        };
+        self.quiet.observe(now, top, height, viewport.1, driven);
+        // As on a scroll: in a fast run the old page would look frozen.
+        if !self.continuous && self.quiet.fast {
+            self.clear_page_turn_hold();
+        }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
@@ -3285,12 +3311,8 @@ impl Viewer {
                     viewport,
                     scale_factor,
                 );
-                let mut target_scroll = target_geom.scroll_for_anchor(&Anchor::page_start(1), None);
-                let max_top = (target_geom.content_height - target_geom.viewport_height).max(0.0);
-                target_scroll.top = target_scroll.top.clamp(0.0, max_top);
-                let (min_left, max_left) =
-                    target_geom.visible_horizontal_bounds(target_scroll.top, None);
-                target_scroll.left = target_scroll.left.max(min_left).min(max_left);
+                let target_scroll = target_geom
+                    .settled(target_geom.scroll_for_anchor(&Anchor::page_start(1), None));
                 let cache = self.layout_cache.borrow();
                 for (index, rect) in target_geom.page_rects.iter().enumerate() {
                     let page = first + index;
@@ -3375,7 +3397,7 @@ impl Viewer {
                 if (probe_left - self.scroll.left).abs() > 1.0 {
                     let probe_scroll = Scroll {
                         left: probe_left,
-                        top: self.scroll.top,
+                        ..self.scroll
                     };
                     let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
                     horiz.sort_by_key(|page| page.page);
@@ -4197,7 +4219,7 @@ impl Viewer {
         }
         if refused || document.source.unavailable(self.page) {
             if matches!(self.status, Status::Presenting) {
-                self.status = Status::Open;
+                self.commit_open(cx);
                 return;
             }
             self.rested_unavailable = true;
@@ -4227,8 +4249,7 @@ impl Viewer {
         // false keeps `busy()` true and triggers the dismissal repaint via
         // `request_animation_frame()`.
         if matches!(self.status, Status::Presenting) {
-            self.status = Status::Open;
-            self.dismiss_start_after_open();
+            self.commit_open(cx);
             return;
         }
         self.rested_unavailable = false;
@@ -4475,16 +4496,72 @@ impl Viewer {
     }
 
     /// Whether the visible opening plan already has its complete tiles uploaded
-    /// and ready to paint on this render frame.
+    /// and ready to paint on this render frame. The page list fills in later.
     pub(in crate::viewport) fn opening_page_ready(&self) -> bool {
         let Some(document) = &self.document else {
             return false;
         };
-        document.tiles.all_ready(&self.planned)
+        document.tiles.viewport_ready()
     }
 
-    fn dismiss_start_after_open(&mut self) {
+    /// The one commit of an open, as a browser commits a navigation. Until it
+    /// runs, a Start page and the window around it stay as they were; then the
+    /// page, the names, the menus and Recent Files change together.
+    fn commit_open(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.status, Status::Presenting) {
+            return;
+        }
+        self.status = Status::Open;
         self.controls.dismiss_start_after_open();
+        cx.notify();
+        let Some(path) = self.saved_path(cx).map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        if std::mem::take(&mut self.tab.record_recent) {
+            crate::workspace::session::opened_file(&path, cx);
+            // A position sent before the entry existed was dropped.
+            self.remember(cx);
+        }
+        cx.emit(TabEvent::FileOpened(path));
+    }
+
+    /// Stands in for the first painted page: inert test readers never deliver one.
+    #[cfg(test)]
+    pub(crate) fn commit_open_for_test(&mut self, cx: &mut Context<Self>) {
+        self.commit_open(cx);
+    }
+
+    /// Delivers the planned tiles, as the reader's replies would.
+    #[cfg(test)]
+    pub(crate) fn upload_planned_tiles_for_test(&mut self, cx: &mut Context<Self>) {
+        let image = Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255])),
+        )]));
+        let ledger = &mut self.ledger;
+        let doc = self.document.as_mut().expect("document");
+        // Ids do not start at zero; only the latest ones can be outstanding.
+        for id in self.tile_request_id.saturating_sub(64)..=self.tile_request_id {
+            if let tiles::Delivery::Ready(key) = doc.tiles.delivered(id, true, ledger) {
+                doc.tiles.uploaded(&key, Arc::clone(&image), ledger);
+            }
+        }
+        for _ in 0..self.planned.len() {
+            self.tile_request_id = self.tile_request_id.wrapping_add(1);
+            let Some(key) = doc.tiles.next_visible_request(self.tile_request_id, ledger) else {
+                break;
+            };
+            let _ = doc.tiles.delivered(self.tile_request_id, true, ledger);
+            doc.tiles.uploaded(&key, Arc::clone(&image), ledger);
+        }
+        cx.notify();
+    }
+
+    /// Commits once the first page can be painted, or an error stands in for it.
+    /// A view that is not on screen has nobody watching and does not wait.
+    pub(crate) fn commit_open_if_ready(&mut self, cx: &mut Context<Self>) {
+        if !self.pane_visible || !self.presenting_first_picture() {
+            self.commit_open(cx);
+        }
     }
 
     /// Whether this view is waiting on the first visible tiles of a newly opened
@@ -4521,7 +4598,7 @@ impl Viewer {
         self.controls.start_page_shown
             && ((self.document.is_none()
                 && (matches!(self.status, Status::Opening) || application::pending(cx) > 0))
-                || self.presenting_first_picture())
+                || matches!(self.status, Status::Presenting))
     }
 
     pub(crate) fn tab_busy_active(&self, cx: &gpui::App) -> bool {
@@ -4615,13 +4692,10 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         self.render_count.set(self.render_count.get() + 1);
-        // Dismiss Presenting BEFORE building toolbar, status bar, and opening
-        // overlay on the exact frame the visible tiles are ready to paint, so
-        // the opening indicator is never drawn on top of the painted page.
-        if matches!(self.status, Status::Presenting) && self.opening_page_ready() {
-            self.status = Status::Open;
-            self.dismiss_start_after_open();
-        }
+        // Commit BEFORE building toolbar, status bar, and opening overlay on the
+        // exact frame the visible tiles are ready to paint, so the opening
+        // indicator is never drawn on top of the painted page.
+        self.commit_open_if_ready(cx);
         self.sync_loading_delays(cx);
         self.load_pictures(cx);
         if self.controls.take_menu_stale() {
@@ -5140,9 +5214,15 @@ impl Viewer {
             && self.controls.zoom_popover_field().is_none()
     }
 
-    /// Commits active inline editors and closes any open menu when leaving a pane or tab.
+    /// Commits active inline editors, applies a picture being placed and closes any open menu when
+    /// leaving a pane or tab.
     pub(crate) fn leave_toolbar_transients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors(window, cx);
+        if self.editor.picture_pending() {
+            self.editor.picture_left = true;
+        } else {
+            self.finish_image(true, cx);
+        }
         self.close_menu(window, cx);
     }
 
@@ -5192,6 +5272,59 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn scroll_for_test(&mut self, dy: f64, cx: &mut Context<Self>) {
         self.scroll.top = (self.scroll.top + dy).max(0.0);
+        cx.notify();
+    }
+
+    /// Zoom, the share of the top page above the view, the space above it, the gap the layout has
+    /// there, the view's height, and that page.
+    #[cfg(test)]
+    pub(crate) fn place_for_test(&self) -> ([f64; 6], usize) {
+        let geometry = self.geometry.as_ref().unwrap();
+        let top = self.scroll.top;
+        let index = geometry
+            .page_rects
+            .iter()
+            .position(|rect| rect.bottom() > top)
+            .unwrap();
+        let rect = geometry.page_rects[index];
+        let down = ((top - rect.top) / rect.height).max(0.0);
+        let zoom = geometry.scale_for_page(index + 1, self.scale(self.viewport));
+        let above = (rect.top - top).max(0.0);
+        let gap = if index == 0 {
+            geometry.inset_top
+        } else {
+            geometry.row_gap.unwrap()
+        };
+        let below = geometry.vertical_range().max - top;
+        (
+            [zoom, down, above, gap, self.viewport.1, below],
+            self.page_of(index),
+        )
+    }
+
+    /// The share of `page` left of the middle of the view.
+    #[cfg(test)]
+    pub(crate) fn middle_across_for_test(&self, page: usize) -> f64 {
+        let rect = self.geometry.as_ref().unwrap().page_rects[page - 1];
+        (self.scroll.left + self.viewport.0 / 2.0 - rect.left) / rect.width
+    }
+
+    /// Lands on `page`, then scrolls by `offset`.
+    #[cfg(test)]
+    pub(crate) fn show_place_for_test(
+        &mut self,
+        continuous: bool,
+        zoom: Zoom,
+        page: usize,
+        offset: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_continuous(continuous);
+        self.zoom_to(zoom, self.centre());
+        self.jump(page);
+        if offset != 0.0 {
+            self.scroll_by(0.0, offset);
+        }
         cx.notify();
     }
 
@@ -7039,7 +7172,12 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             assert!(viewer.page_turn_hold.is_some());
             let refused = viewer.planned[0].clone();
-            viewer.document.as_mut().unwrap().tiles.refuse(refused);
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .refuse(refused, crate::engine::Error::new("too-large", "scan"));
             let frame = viewer.prepare(bounds, 2.0, false, cx);
             assert!(frame.images.is_empty());
             assert_eq!(frame.refused.len(), 1);
@@ -7055,6 +7193,66 @@ mod tests {
                 0
             );
         });
+    }
+
+    #[gpui::test]
+    fn free_memory_releases_hidden_thumbnails_without_another_paint(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::uneditable_tab("free-hidden-thumbnail", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let key = TileKey {
+                    document: 1,
+                    revision: Arc::from("rev-1"),
+                    appearance: 0,
+                    page: 3,
+                    rotation: 0,
+                    scale: 1.0f64.to_bits(),
+                    raster: (16, 16),
+                    rect: [0, 0, 16, 16],
+                };
+                // First paint a cached thumbnail, then hide this tab. It will not paint
+                // again during Free Memory. Retired stand-ins on that tab must go too.
+                viewer.set_pane_visible(true);
+                let make = || {
+                    Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::new(16, 16),
+                    )]))
+                };
+                let thumbnail = make();
+                let rotated = make();
+                let already_retired = make();
+                let thumbnails_ref = Arc::downgrade(&thumbnail);
+                let rotated_ref = Arc::downgrade(&rotated);
+                let retired_ref = Arc::downgrade(&already_retired);
+                let document = viewer.document.as_mut().unwrap();
+                assert!(document.tiles.insert_cached_thumbnail(
+                    key.clone(),
+                    thumbnail,
+                    &mut viewer.ledger,
+                ));
+                document.tiles.painted(&key, &mut viewer.ledger);
+                document.rotated_stand_ins.insert((key, 90), rotated);
+                document.dropped_stand_ins.push(already_retired);
+                let page = viewer.page;
+                viewer.set_pane_visible(false);
+                let freed = viewer.free_rebuildable_caches(cx);
+                assert_eq!(viewer.page, page);
+                assert!(freed >= 16 * 16 * 4);
+                assert!(
+                    thumbnails_ref.upgrade().is_none(),
+                    "a freed thumbnail is still held"
+                );
+                assert!(
+                    rotated_ref.upgrade().is_none(),
+                    "a freed stand-in is still held"
+                );
+                assert!(
+                    retired_ref.upgrade().is_none(),
+                    "a previously retired stand-in is still held"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Delivers every visible tile the view still waits for.
@@ -8197,6 +8395,7 @@ mod tests {
             viewer.scroll = Scroll {
                 left: 0.0,
                 top: 200.0,
+                ..Default::default()
             };
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 1);
@@ -8224,6 +8423,7 @@ mod tests {
             viewer.scroll = Scroll {
                 left: 0.0,
                 top: 200.0,
+                ..Default::default()
             };
             viewer.prepare(bounds, 1.0, false, cx);
             let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
@@ -8306,12 +8506,12 @@ mod tests {
                 viewer
                     .opening_delay
                     .force_elapsed_for_test(LOADING_REVEAL_DELAY);
-                assert!(viewer.opening_indicator(cx).is_some());
                 cx.notify();
             });
             window.draw(cx).clear(cx);
         });
         assert!(cx.debug_bounds("start-page").is_some());
+        assert!(cx.debug_bounds("opening-document").is_some());
 
         // 3. Failure returns to the same Start page cleanly.
         cx.update(|window, cx| {
@@ -8379,12 +8579,13 @@ mod tests {
         });
         assert!(cx.debug_bounds("start-page").is_some());
         assert!(cx.read(|cx| view.read(cx).can_reuse_for_open()));
+        let hint = cx.debug_bounds("start-hint").expect("hint line");
+        let search = cx.debug_bounds("recent-search");
 
         // 2. Opening completes metadata parse (accept -> Status::Presenting), but the
         //    first page's tiles are delayed: Start must stay painted (never a white page),
         //    while the underlying canvas plans the first page's tiles. Before 300ms, no
         //    loading mark shows.
-        let req_id_before = cx.read(|cx| view.read(cx).tile_request_id);
         cx.update(|window, cx| {
             let opened = cx
                 .global::<crate::workspace::session::Session>()
@@ -8429,38 +8630,19 @@ mod tests {
             cx.debug_bounds("start-page").is_some(),
             "Start must still be painted after 300ms while waiting for the first tile"
         );
-        assert!(
-            cx.debug_bounds("opening-document").is_some(),
-            "one loading mark must show over Start after 300ms"
+        assert_eq!(
+            cx.debug_bounds("opening-document"),
+            Some(hint),
+            "after 300ms the loading line takes the hint's place"
         );
+        assert_eq!(cx.debug_bounds("recent-search"), search, "nothing moves");
 
         // 4. Once the delayed first tiles upload, Start and the loading mark leave on
         //    that exact frame and the painted document takes over.
-        let tile_image = Arc::new(RenderImage::new([image::Frame::new(
-            image::RgbaImage::from_pixel(4, 4, image::Rgba([240, 240, 240, 255])),
-        )]));
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                let ledger = &mut viewer.ledger;
-                let doc = viewer.document.as_mut().expect("document");
-                for req_id in (req_id_before + 1)..=viewer.tile_request_id {
-                    if let tiles::Delivery::Ready(key) = doc.tiles.delivered(req_id, true, ledger) {
-                        doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
-                    }
-                }
-                for _ in 0..planned_keys.len() {
-                    viewer.tile_request_id = viewer.tile_request_id.wrapping_add(1);
-                    let Some(key) = doc
-                        .tiles
-                        .next_visible_request(viewer.tile_request_id, ledger)
-                    else {
-                        break;
-                    };
-                    let _ = doc.tiles.delivered(viewer.tile_request_id, true, ledger);
-                    doc.tiles.uploaded(&key, Arc::clone(&tile_image), ledger);
-                }
+                viewer.upload_planned_tiles_for_test(cx);
                 assert!(viewer.opening_page_ready());
-                cx.notify();
             });
             window.draw(cx).clear(cx);
         });
@@ -8480,6 +8662,38 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn a_document_appears_with_its_first_view_whatever_the_page_list_lacks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            let rail = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+            viewer.status = Status::Presenting;
+            viewer.prepare_rail(rail, 1.0, cx);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(!viewer.rail.wanted().is_empty());
+
+            // Only the view's own tiles arrive.
+            let image = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::new(4, 4),
+            )]));
+            let ledger = &mut viewer.ledger;
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            let mut id = 1;
+            while let Some(key) = tiles.next_visible_request(id, ledger) {
+                assert!(!viewer.rail.wanted().contains(&key));
+                assert!(!tiles.viewport_ready());
+                tiles.delivered(id, true, ledger);
+                tiles.uploaded(&key, Arc::clone(&image), ledger);
+                id += 1;
+            }
+            assert!(id > 1);
+            assert!(!tiles.all_ready(viewer.rail.wanted()));
+            assert!(viewer.opening_page_ready());
+        });
     }
 
     #[gpui::test]
@@ -8552,7 +8766,7 @@ mod tests {
                 .as_mut()
                 .expect("document")
                 .tiles
-                .refuse(first_key);
+                .refuse(first_key, crate::engine::Error::new("too-large", "scan"));
 
             // First paint with the refused page shows the error card and ends Presenting.
             let frame1 = viewer.prepare(bounds, 2.0, false, cx);

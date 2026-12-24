@@ -8,12 +8,9 @@ use gpui::{BoxShadow, Hsla, StatefulInteractiveElement, Styled, px, rgba};
 pub trait KeyboardControl: StatefulInteractiveElement {
     /// Leave the sample colour and its selected border visible.
     fn keyboard_swatch(self, theme: Theme) -> Self {
-        self.focusable().tab_stop(true).focus_visible(move |style| {
-            style.shadow(vec![
-                BoxShadow::new(px(0.), px(0.), theme.chrome).spread_radius(px(1.)),
-                BoxShadow::new(px(0.), px(0.), theme.primary).spread_radius(px(3.)),
-            ])
-        })
+        self.focusable()
+            .tab_stop(true)
+            .focus_visible(move |style| style.shadow(crate::ui::swatch::focus_ring(theme)))
     }
 
     fn keyboard_control(self, theme: Theme) -> Self {
@@ -56,6 +53,8 @@ pub struct Theme {
     pub dimmed: Hsla,
     /// `--app-border`.
     pub border: Hsla,
+    /// The thin edge of a colour swatch.
+    pub swatch_border: Hsla,
     /// `--app-border-accented`: text field outlines.
     pub strong_border: Hsla,
     /// `--app-primary`.
@@ -145,6 +144,7 @@ impl Theme {
             muted: color(tokens.text_muted),
             dimmed: color(tokens.text_dimmed),
             border: color(tokens.border),
+            swatch_border: color(tokens.pdf_color_swatch_border).opacity(0.45),
             strong_border: color(tokens.border_accented),
             primary: color(tokens.primary),
             selected: color(tokens.toolbar_control_active_bg),

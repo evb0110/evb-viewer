@@ -461,7 +461,6 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.has_unsaved_note(cx)
-            || self.editor.image.is_some()
             || self.exporting()
             || self.converting()
             || self.combine_running()
@@ -739,23 +738,23 @@ impl Viewer {
             && !self.converting()
     }
 
-    fn saved_path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
+    pub(super) fn saved_path<'a>(&'a self, cx: &'a App) -> Option<&'a std::path::Path> {
         match self.shared() {
             Some(shared) => shared.read(cx).saved_path(),
             None => Some(&self.document.as_ref()?.grant.path),
         }
     }
 
-    /// True whenever a Save, Save As picker, file picker, or text-label commit
-    /// is running (used by the 300 ms visual grace gate).
+    /// Running work that may show: a Save or a text-label commit. A system file
+    /// dialog is not work, so nothing behind it changes its look; `accepts_input`
+    /// and `focus_state` still refuse commands meanwhile.
     pub(super) fn raw_busy_or_saving(&self, cx: &App) -> bool {
-        self.editor.busy()
-            || self.controls.picker
+        (self.editor.busy() && !self.editor.picking())
             || self.shared().is_some_and(|shared| shared.read(cx).saving)
     }
 
     /// True only once `busy` or `saving` has lasted at least 300 ms (`LOADING_REVEAL_DELAY`),
-    /// so short saves, label commits, and pickers never blink grey buttons, spinners, or status text.
+    /// so short saves and label commits never blink grey buttons, spinners, or status text.
     pub(super) fn visual_busy_shown(&self, cx: &App) -> bool {
         self.raw_busy_or_saving(cx) && self.busy_loading.is_shown()
     }
@@ -768,27 +767,31 @@ impl Viewer {
         let mut focus = self.focus_state(window, cx);
         if !self.visual_busy_shown(cx) {
             focus.saving = false;
-            focus.busy = matches!(self.status, Status::Opening);
+            focus.busy =
+                matches!(self.status, Status::Opening) && !self.keeping_start_while_opening(cx);
         }
         focus.modal = false;
         focus
     }
 
     pub(super) fn focus_state(&self, window: &Window, cx: &App) -> Focus {
-        let document = self.document.as_ref();
+        // Until an open over Start commits, menus and shortcuts see Start.
+        let kept = self.keeping_start_while_opening(cx);
+        let document = self.document.as_ref().filter(|_| !kept);
         let edits = document.and_then(|doc| doc.edits.as_ref());
         let (previous, next) = self.view_mode.turn_targets(self.page, self.pages().len());
         Focus {
             document: document.map(|doc| doc.id),
             pdf: document.is_some_and(|doc| matches!(doc.source, Source::Pdf(_))),
-            editable: self.editable(),
-            can_annotate: self.can_annotate(),
+            editable: !kept && self.editable(),
+            can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
-            has_path: self.saved_path(cx).is_some(),
+            has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
             dirty: self.unsaved(cx),
-            undo: edits.is_some_and(PilotEdit::can_undo),
+            // Undo applies a picture being placed, then takes it back.
+            undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
             redo: edits.is_some_and(PilotEdit::can_redo),
             composition: if self.review_typing(window, cx) {
                 Some(Composition::Review)
@@ -809,7 +812,7 @@ impl Viewer {
             labels: edits.is_some_and(|edits| edits.metadata().labels.is_some()),
             busy: self.editor.busy_non_save()
                 || self.controls.picker
-                || matches!(self.status, Status::Opening),
+                || (!kept && matches!(self.status, Status::Opening)),
             modal: self.controls.dialog.is_some() || self.converting(),
             fullscreen: shell::fullscreen(window),
             continuous: self.continuous,
@@ -913,7 +916,7 @@ impl Viewer {
                     !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
                 })
         };
-        if blocked {
+        if blocked || !self.finish_image(true, cx) {
             return Decision::Blocked;
         }
         if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
@@ -1222,13 +1225,10 @@ impl Viewer {
             return false;
         };
         let entries = self.app_menu_entries(window, cx);
+        let strings = &cx.global::<Settings>().active.strings;
         let matched = entries.into_iter().find_map(|entry| match entry {
             ui::MenuEntry::Submenu { label, entries, .. }
-                if label
-                    .chars()
-                    .find(|c| c.is_alphabetic())
-                    .and_then(|c| c.to_lowercase().next())
-                    == Some(want) =>
+                if shell::menus::section_access_key(strings, label.as_ref()) == Some(want) =>
             {
                 Some((label.to_string(), entries))
             }
@@ -1377,6 +1377,19 @@ impl Viewer {
     }
 
     pub(super) fn chosen(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        // A style control leaves its menu open, so the focus stays where it is.
+        match choice {
+            Choice::Bookmark(
+                target,
+                style @ (BookmarkChoice::ToggleBold
+                | BookmarkChoice::ToggleItalic
+                | BookmarkChoice::SetColor(_)),
+            ) => return self.restyle_from_menu(target, style, window, cx),
+            Choice::Canvas(choice @ CanvasChoice::SetAnnotationColor { .. }) => {
+                return self.run_canvas_choice(choice, window, cx);
+            }
+            _ => {}
+        }
         let previous = self.controls.menu_focus.take();
         match choice {
             Choice::Command {
@@ -1423,6 +1436,17 @@ impl Viewer {
             Choice::Bookmark(target, choice) => {
                 self.apply_bookmark_choice(target, choice, window, cx)
             }
+        }
+    }
+
+    /// Shows in the open menu what a style control has just changed.
+    pub(super) fn update_menu(
+        &mut self,
+        change: impl FnOnce(&mut Vec<ui::MenuEntry<Choice>>),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((menu, _)) = &self.controls.menu {
+            menu.update(cx, |menu, cx| menu.update_entries(change, cx));
         }
     }
 
@@ -1670,6 +1694,12 @@ impl Viewer {
         }
     }
 
+    /// An explicit scale choice owns the view until a fresh wheel contact.
+    fn command_zoom(&mut self, zoom: Zoom, centre: (f64, f64)) {
+        self.wheel.fence();
+        self.zoom_to(zoom, centre);
+    }
+
     /// Opens the anchored zoom popover with presets and inline custom zoom input.
     pub(super) fn open_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.document.is_none()
@@ -1817,7 +1847,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let centre = self.centre();
-        self.zoom_to(
+        self.command_zoom(
             Zoom::Manual(crate::layout::clamp_manual_zoom(scale)),
             centre,
         );
@@ -1841,7 +1871,7 @@ impl Viewer {
         if let Some(percent) = parsed {
             let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
             let centre = self.centre();
-            self.zoom_to(Zoom::Manual(clamped), centre);
+            self.command_zoom(Zoom::Manual(clamped), centre);
             self.close_zoom_popover(FocusReturn::Page, window, cx);
         } else {
             let current = self.zoom_percent().to_string();
@@ -2088,6 +2118,24 @@ impl Viewer {
             cx.notify();
             return;
         }
+        if self
+            .editor
+            .draft_focus(cx)
+            .is_some_and(|focus| focus.is_focused(window))
+        {
+            let focus = self.focus_state(window, cx);
+            if focus.saving || !focus.pdf || !(focus.editable || focus.can_annotate) {
+                return;
+            }
+            if !redo && self.has_unsaved_note(cx) {
+                self.after_note(window, cx, |viewer, _, cx| {
+                    viewer.history(false, cx);
+                });
+            } else if (!redo && focus.undo) || (redo && !self.has_unsaved_note(cx) && focus.redo) {
+                self.history(redo, cx);
+            }
+            return;
+        }
         let command = if redo { Command::Redo } else { Command::Undo };
         self.platform(Action::Reader(command), window, cx);
     }
@@ -2179,6 +2227,11 @@ impl Viewer {
     ) {
         use Action::*;
         use Command::*;
+        let receipt = if action == Reader(SaveAs) {
+            self.editor.pending_agent_save_as.take()
+        } else {
+            None
+        };
         if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
             return;
         }
@@ -2218,10 +2271,13 @@ impl Viewer {
         if !state.enabled || state.target != target {
             return;
         }
-        if self.editor.composing() && action.finishes_note() {
+        if (self.editor.composing() && action.finishes_note())
+            || (self.editor.image.is_some() && action.applies_picture())
+        {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
             self.after_note(window, cx, move |viewer, window, cx| {
+                viewer.editor.pending_agent_save_as = receipt;
                 viewer.dispatch_on(action, source, target, pages, window, cx);
             });
             return;
@@ -2352,14 +2408,14 @@ impl Viewer {
             ZoomToArea => self.area_armed = !self.area_armed,
             Reader(Zoom) | ZoomOut => {
                 let delta = if action == ZoomOut { -1 } else { 1 };
-                self.zoom_to(
+                self.command_zoom(
                     super::Zoom::Manual(step_zoom(self.scale(self.viewport), delta)),
                     centre,
                 );
             }
-            Reader(ActualSize) => self.zoom_to(super::Zoom::Manual(1.0), centre),
-            Reader(FitWidth) => self.zoom_to(super::Zoom::FitWidth, centre),
-            Reader(FitHeight) => self.zoom_to(super::Zoom::FitHeight, centre),
+            Reader(ActualSize) => self.command_zoom(super::Zoom::Manual(1.0), centre),
+            Reader(FitWidth) => self.command_zoom(super::Zoom::FitWidth, centre),
+            Reader(FitHeight) => self.command_zoom(super::Zoom::FitHeight, centre),
             RotateLeft => self.rotate(3),
             RotateRight => self.rotate(1),
             Reader(QuickNote) => self.arm(super::editor::Tool::Note, cx),
@@ -2395,8 +2451,8 @@ impl Viewer {
             Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
                 viewer.save_guarded(protected::Saving::Save, window, cx);
             }),
-            Reader(SaveAs) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
-                viewer.save_guarded(protected::Saving::SaveAs, window, cx);
+            Reader(SaveAs) => self.keep_note_open_then(window, cx, move |viewer, window, cx| {
+                viewer.save_guarded_with_receipt(protected::Saving::SaveAs, receipt, window, cx);
             }),
             RepairAndSave => self.keep_note_open_then(window, cx, |viewer, window, cx| {
                 viewer.save_guarded(protected::Saving::Repair, window, cx);

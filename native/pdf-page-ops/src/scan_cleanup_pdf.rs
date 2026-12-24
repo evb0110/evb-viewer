@@ -100,6 +100,9 @@ struct RasterInventory {
     incomplete_reason: Option<&'static str>,
     /// True when the page paints visible vector text outside every painted image.
     has_visible_text_outside_images: bool,
+    /// The placement inventory alone cannot establish painted page coverage.
+    coverage_complex: bool,
+    has_annotation_rasters: bool,
 }
 
 impl RasterInventory {
@@ -110,6 +113,8 @@ impl RasterInventory {
             complete: true,
             incomplete_reason: None,
             has_visible_text_outside_images: false,
+            coverage_complex: false,
+            has_annotation_rasters: false,
         }
     }
 
@@ -1209,9 +1214,13 @@ where
                     text_line_matrix = shift.concat_onto(text_line_matrix);
                     text_matrix = text_line_matrix;
                 }
+                "W" | "W*" if !is_hidden => self.inventory.coverage_complex = true,
                 "Tr" if operation.operands.len() == 1 => {
                     if let Ok(mode) = operation.operands[0].as_i64() {
                         state.text_rendering_mode = mode;
+                        if !is_hidden && (4..=7).contains(&mode) {
+                            self.inventory.coverage_complex = true;
+                        }
                     }
                 }
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "sh" => {
@@ -1259,6 +1268,7 @@ where
         outer: Matrix,
         parent_scope: &ResourceScope<'a>,
     ) -> Result<()> {
+        self.inventory.coverage_complex = true;
         // A cycle is a repeat along the current path, not a form painted
         // twice: both uses of a repeated form are real images.
         if object_id.is_some_and(|id| self.form_path.contains(&id))
@@ -1542,9 +1552,11 @@ fn page_raster_inventory_read<'d>(
             });
     }
     if let Ok(page) = document.get_dictionary(page_id) {
+        let page_rasters = walk.inventory.uses.len();
         walk.in_annotation_appearance = true;
         walk.walk_annotations(page, &scope)?;
         walk.in_annotation_appearance = false;
+        walk.inventory.has_annotation_rasters = walk.inventory.uses.len() != page_rasters;
     }
     Ok(walk.inventory)
 }
@@ -1563,7 +1575,7 @@ fn text_op_has_glyphs(operator: &str, operands: &[Object]) -> bool {
     }
 }
 
-fn placement_bounds([a, b, c, d, e, f]: [f64; 6]) -> Option<crate::PdfRect> {
+pub(crate) fn placement_bounds([a, b, c, d, e, f]: [f64; 6]) -> Option<crate::PdfRect> {
     let corners = [
         (e, f),
         (a + e, b + f),
@@ -1797,6 +1809,14 @@ pub(crate) struct SourceDpiPageInspection {
     pub(crate) user_unit: f64,
     pub(crate) raster_uses: Vec<SourceDpiRasterUse>,
     pub(crate) raster_inventory_complete: bool,
+    pub(crate) coverage_complex: bool,
+    pub(crate) single_external_image: bool,
+}
+
+fn single_external_image(inventory: &RasterInventory) -> bool {
+    !inventory.has_annotation_rasters
+        && matches!(inventory.uses.as_slice(), [r]
+            if r.kind == "image" && r.object_number != 0 && !r.in_soft_mask_group)
 }
 
 /// Walks one already loaded page with the same raster inventory scan cleanup
@@ -1816,8 +1836,15 @@ pub(crate) fn inspect_page_for_source_dpi<S: ByteSource>(
                 .or_else(|| in_memory_stream_length(id, stream))
         },
     )?;
+    // The existing clipped-coverage reader omits inline/annotation images,
+    // masks and unsuitable raster sizes, and caps multi-image coverage. Only
+    // one ordinary external image can prove a clipped thumbnail without
+    // mistaking an omitted scan or a tiled page for mixed content.
+    let single_external_image = single_external_image(&inventory);
     Ok(SourceDpiPageInspection {
         user_unit,
+        coverage_complex: inventory.coverage_complex,
+        single_external_image,
         raster_uses: inventory
             .uses
             .into_iter()

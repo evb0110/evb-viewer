@@ -68,11 +68,19 @@ enum Intern {
 
 impl Session {
     pub fn open(path: PathBuf, revision: String) -> Result<Self, Error> {
+        Self::open_with_components(path, revision, Vec::new())
+    }
+
+    pub(crate) fn open_with_components(
+        path: PathBuf,
+        revision: String,
+        components: Vec<ComponentGrant>,
+    ) -> Result<Self, Error> {
         let (sender, replies) = mpsc::channel();
         let mut session = Self {
             path,
             revision,
-            components: Vec::new(),
+            components,
             process: None,
             epoch: 0,
             generation: 0,
@@ -180,6 +188,20 @@ impl Session {
             slice: tile.slice,
         };
         self.send_pipelined(&request)
+    }
+
+    /// Gets a page ready for its tiles, which must ask for the same `slice`.
+    pub fn prepare_pipelined(
+        &mut self,
+        generation: u64,
+        page: u32,
+        slice: Value,
+    ) -> Result<(), Error> {
+        self.send_pipelined(&Request::Prepare {
+            generation,
+            page,
+            slice,
+        })
     }
 
     pub fn render_djvu_pipelined(&mut self, tile: DjvuTileRequest) -> Result<(), Error> {

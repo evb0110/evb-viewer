@@ -929,7 +929,7 @@ pub fn convert(
     owner: OwnerId,
     cleanup: Cleanup<'_>,
     stop: &Stop,
-    progress: &mut dyn FnMut(u32, u32),
+    progress: &mut dyn FnMut(engine::Progress),
 ) -> Result<Cleaned, Option<engine::Error>> {
     let Cleanup {
         basis,
@@ -961,7 +961,7 @@ pub fn convert(
         Some(edits) => edits.apply(&basis.input).map_err(Some)?,
         None => (None, basis.input.clone()),
     };
-    let (output, report) = supervisor.run(
+    let (output, report) = supervisor.run_with_progress(
         Spec {
             owner,
             job: convert_job(options, records, pages),

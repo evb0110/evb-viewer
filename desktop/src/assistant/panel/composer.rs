@@ -382,7 +382,7 @@ pub(super) fn render_composer(
     owner: &DocumentTab,
     target: Rc<Target>,
     has_document: bool,
-    has_messages: bool,
+    show_presets: bool,
     status: Option<&Status>,
     field: Entity<Field>,
     popover_entity: Entity<Popover>,
@@ -607,7 +607,7 @@ pub(super) fn render_composer(
         picker::render_picker_control(owner, &popover_entity, px(picker_width), theme, window, cx);
     let send_target = target.clone();
     let paste_owner = owner.clone();
-    let presets_el = (has_document && has_messages)
+    let presets_el = (has_document && show_presets)
         .then(|| render_presets(target, provider_reason.is_some(), theme, cx));
 
     let composer_card = div()
@@ -632,6 +632,7 @@ pub(super) fn render_composer(
         .when(!pasted.is_empty(), |d| d.child(thumbs))
         .child(
             div()
+                .debug_selector(|| "assistant-composer-input".to_owned())
                 .relative()
                 .w_full()
                 .min_w_0()
@@ -662,8 +663,12 @@ pub(super) fn render_composer(
             d.child(
                 div()
                     .id("assistant-composer-error")
+                    .debug_selector(|| "assistant-composer-error".to_owned())
                     .role(A11y::Alert)
                     .aria_label(SharedString::from(error.clone()))
+                    .flex_none()
+                    .max_h(px(f32::from(window.viewport_size().height) * 0.15))
+                    .overflow_y_scroll()
                     .px(px(tokens::SPACE_12XL))
                     .py(px(tokens::SPACE_3XL))
                     .text_size(px(tokens::TEXT_SIZE_KICKER))

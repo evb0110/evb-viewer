@@ -13,6 +13,7 @@ use super::{
     },
     tab::TabEvent,
 };
+use crate::ui::swatch;
 use crate::{
     shell::{
         commands::Action,
@@ -179,6 +180,10 @@ fn fill_well_state_canvas(
     .into_any_element()
 }
 
+/// The search header and the whole empty-list hint. In a short window the
+/// inspector yields this much first and scrolls, whatever tool is chosen.
+const LIST_FLOOR: f32 = 126.0;
+
 impl Viewer {
     pub(super) fn annotations_panel(
         &mut self,
@@ -225,6 +230,7 @@ impl Viewer {
             .child(
                 div()
                     .debug_selector(|| "annotations-tools-slot".into())
+                    .flex_none()
                     .child(tools),
             )
             .child(
@@ -233,7 +239,8 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(px(108.0 * scale))
+                    .min_h(px(LIST_FLOOR * scale))
+                    .overflow_hidden()
                     .child(list),
             )
             .child(inspector)
@@ -254,8 +261,8 @@ impl Viewer {
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
-        let can_annotate = self.can_annotate() && !visual_busy && self.editor.image.is_none();
-        let can_edit = self.editable() && !visual_busy && self.editor.image.is_none();
+        let can_annotate = self.can_annotate() && !visual_busy;
+        let can_edit = self.editable() && !visual_busy;
         let current_tool = self.editor.tool;
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).
@@ -719,12 +726,6 @@ impl Viewer {
         let mut rows: Vec<AnyElement> = Vec::new();
         let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
         let step_hover_bg: Hsla = gpui::rgba(palette.control_active_hover_bg).into();
-        let swatch_border: Hsla = {
-            let mut c: Hsla = gpui::rgba(palette.pdf_color_swatch_border).into();
-            c.a = 0.45;
-            c
-        };
-        let sidebar_bg: Hsla = gpui::rgba(palette.sidebar_bg).into();
 
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
@@ -747,7 +748,6 @@ impl Viewer {
                     .clamp(18.0 * scale, tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale)
             };
             let swatch_radius = tokens::CONTROL_RADIUS * scale;
-            let inner_radius = (swatch_radius - 1.5 * scale).max(2.0);
             let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(swatch_gap));
             for color in SWATCHES {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
@@ -755,37 +755,19 @@ impl Viewer {
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(color));
                 let swatch_label = format!("{color_prefix} {color}");
-                let swatch_el = div()
-                    .id(SharedString::from(format!("panel-swatch-{color}")))
+                let id = SharedString::from(format!("panel-swatch-{color}"));
+                let fill = Some(gpui::rgb(rgb).into());
+                let swatch_el = swatch::swatch(id, fill, picked, px(swatch_size), theme)
                     .when(color == SWATCHES[0], |el| {
                         el.debug_selector(|| "panel-swatch-first".into())
                     })
                     .role(Role::Button)
-                    .keyboard_swatch(theme)
+                    .focusable()
+                    .tab_stop(true)
                     .aria_label(swatch_label.clone())
                     .aria_selected(picked)
                     .app_tooltip(swatch_label, "")
-                    .flex_none()
-                    .size(px(swatch_size))
-                    .when(picked, |el| {
-                        el.rounded(px(swatch_radius + 1.0))
-                            .border_2()
-                            .border_color(theme.text)
-                            .bg(sidebar_bg)
-                            .p(px(1.0))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .rounded(px(inner_radius))
-                                    .bg(gpui::rgb(rgb)),
-                            )
-                    })
-                    .when(!picked, |el| {
-                        el.rounded(px(swatch_radius))
-                            .border_1()
-                            .border_color(swatch_border)
-                            .bg(gpui::rgb(rgb))
-                    })
+                    .rounded(px(swatch_radius))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
@@ -803,44 +785,34 @@ impl Viewer {
                 custom_active.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
             let initial_custom = current.clone().unwrap_or_default();
             let custom_label = format!("{color_prefix} {}", custom_active.unwrap_or("#rrggbb"));
-            let custom_el = div()
-                .id("style-color-custom")
-                .when(custom_rgb.is_some(), |el| {
-                    el.debug_selector(|| "panel-swatch-custom-active".into())
-                })
+            let custom_el = match custom_rgb {
+                Some(rgb) => {
+                    let fill = Some(gpui::rgb(rgb).into());
+                    swatch::swatch("style-color-custom", fill, true, px(swatch_size), theme)
+                        .debug_selector(|| "panel-swatch-custom-active".into())
+                }
+                None => div()
+                    .id("style-color-custom")
+                    .flex_none()
+                    .size(px(swatch_size))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(step_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .hover(|s| s.bg(step_hover_bg))
+                    .child("…"),
+            };
+            let custom_el = custom_el
                 .role(Role::Button)
                 .keyboard_swatch(theme)
                 .aria_label(custom_label.clone())
                 .aria_selected(custom_rgb.is_some())
                 .app_tooltip(custom_label, "")
-                .flex_none()
-                .size(px(swatch_size))
-                .when_some(custom_rgb, |el, rgb| {
-                    el.rounded(px(swatch_radius + 1.0))
-                        .border_2()
-                        .border_color(theme.text)
-                        .bg(sidebar_bg)
-                        .p(px(1.0))
-                        .child(
-                            div()
-                                .size_full()
-                                .rounded(px(inner_radius))
-                                .bg(gpui::rgb(rgb)),
-                        )
-                })
-                .when(custom_rgb.is_none(), |el| {
-                    el.rounded(px(swatch_radius))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(step_bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .hover(|s| s.bg(step_hover_bg))
-                        .child("…")
-                })
+                .rounded(px(swatch_radius))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default()
                 })
@@ -1480,6 +1452,125 @@ mod tests {
             max_scroll_y > px(0.0),
             "320 px window must scroll the annotations panel so tools, list, and inspector remain reachable"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sidebar_panels_never_overlap_fixed_lower_parts_at_700px_and_125_scale(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (dir, view, cx) = editable_tab("sidebar-no-overlap-700", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![]),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+        });
+        for (scale_idx, label) in [(2usize, "100%"), (4usize, "125%")] {
+            cx.update(|_, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(scale_idx), cx);
+            });
+            cx.simulate_resize(size(px(1024.0), px(700.0)));
+            cx.update(|window, cx| {
+                window.activate_window();
+                view.update(cx, |viewer, cx| {
+                    if !viewer.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+                        viewer.toggle_sidebar(window, cx);
+                    }
+                    viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let tools = cx.debug_bounds("annotations-tools-slot").unwrap();
+            let list_slot = cx.debug_bounds("annotations-list-slot").unwrap();
+            let empty_scroll = cx.debug_bounds("notes-empty-scroll").unwrap();
+            let inspector = cx.debug_bounds("annotation-inspector").unwrap();
+            assert!(
+                tools.bottom() <= list_slot.top() + px(1.0),
+                "Annotations tools must not overlap list at {label}: tools={tools:?} list={list_slot:?}"
+            );
+            assert!(
+                list_slot.bottom() <= inspector.top() + px(1.0),
+                "Annotations list slot must not overlap Tool defaults at {label}: list={list_slot:?} inspector={inspector:?}"
+            );
+            // The whole hint shows, and choosing a tool moves nothing.
+            let empty = cx.debug_bounds("notes-empty").unwrap();
+            assert!(
+                empty.bottom() <= empty_scroll.bottom() + px(1.0),
+                "Annotations hint must fit at {label}: empty={empty:?} area={empty_scroll:?}"
+            );
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx));
+                window.draw(cx).clear(cx);
+            });
+            assert_eq!(cx.debug_bounds("annotation-inspector"), Some(inspector));
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.editor.disarm();
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+            assert!(
+                empty_scroll.bottom() <= inspector.top() + px(1.0),
+                "Annotations empty caption container must stay above Tool defaults at {label}: empty={empty_scroll:?} inspector={inspector:?}"
+            );
+
+            // Pages panel with Page Numbering footer expanded must keep rail above footer.
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(Panel::Pages, window, cx);
+                    if !viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .is_some_and(|s| s.numbering_open)
+                    {
+                        viewer.toggle_sidebar_numbering(cx);
+                    }
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let rail_slot = cx.debug_bounds("pages-rail-slot").unwrap();
+            let footer = cx.debug_bounds("sidebar-number-pages").unwrap();
+            assert!(
+                rail_slot.bottom() <= footer.top() + px(1.0),
+                "Pages rail slot must not overlap Number Pages footer at {label}: rail={rail_slot:?} footer={footer:?}"
+            );
+
+            // Bookmarks and Search empty states must stay inside the sidebar bounds.
+            for panel in [Panel::Bookmarks, Panel::Search] {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.show_sidebar_panel(panel, window, cx);
+                    });
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let expected = if panel == Panel::Bookmarks {
+                    "bookmarks-empty"
+                } else {
+                    "search-status"
+                };
+                let bounds = cx
+                    .debug_bounds(expected)
+                    .unwrap_or_else(|| panic!("{expected} must render at {label}"));
+                assert!(
+                    bounds.bottom() <= px(700.0),
+                    "{expected} must stay inside 700 px window at {label}: {bounds:?}"
+                );
+            }
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

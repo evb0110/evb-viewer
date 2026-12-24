@@ -9,6 +9,7 @@ use super::{
         instances,
     },
 };
+use crate::ui::swatch;
 use crate::{
     assistant::{
         self,
@@ -1346,33 +1347,17 @@ fn swatches(
             let fill = provider_icon::accent_colors(color).map_or(theme.muted, |c| c.0);
             let on_select = on_select.clone();
             let active = selected == Some(*color);
-            div()
-                .id((prefix, index))
+            let size = px((tokens::SPACE_15XL - 4.0) * layout.scale);
+            swatch::swatch((prefix, index), Some(fill), active, size, theme)
                 .debug_selector(move || format!("{prefix}-{index}"))
                 .role(Role::Button)
                 .aria_label(*color)
                 .aria_toggled(Toggled::from(active))
-                .keyboard_control(theme)
-                .size(px(tokens::SPACE_15XL * layout.scale))
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_none()
-                .rounded_full()
-                .border_2()
-                .border_color(if active {
-                    theme.text
-                } else {
-                    gpui::transparent_black()
-                })
+                .focusable()
+                .tab_stop(true)
+                .m(px(2.0 * layout.scale))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| on_select(color, window, cx))
-                .child(
-                    div()
-                        .size(px((tokens::SPACE_15XL - 4.0) * layout.scale))
-                        .rounded_full()
-                        .bg(fill),
-                )
                 .into_any_element()
         })
         .collect()

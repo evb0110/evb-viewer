@@ -41,6 +41,7 @@ pub enum FileOperation {
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ReadCatalog,
+    ReadOpeningCatalog,
     Conformance,
     OcrTextVisibility,
     ReadPageSizes,
@@ -50,6 +51,7 @@ pub enum FileOperation {
     InspectPdfOptimize,
     Sha256SourceFile,
     DeletePages,
+    DeletePagesAndPruneBookmarks,
     ExtractPages,
     ReorderPages,
     InsertPages,
@@ -303,10 +305,33 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         self.sink_len.set(0);
         match operation {
             TextBoxAppearance => {
-                if source_count != 0 || !pages.is_empty() {
-                    return Err("Text box appearance takes only its JSON request".into());
+                if source_count > 1 || !pages.is_empty() {
+                    return Err(
+                        "A text box preview accepts at most one original appearance source".into(),
+                    );
                 }
-                let request = parse_text_box_appearance_request(tail)?;
+                let mut request = parse_text_box_appearance_request(tail)?;
+                let needs_source = request.text_boxes.iter().any(|input| {
+                    input
+                        .text_box
+                        .original_appearance
+                        .as_ref()
+                        .is_some_and(|a| a.source_annotation_id.is_some())
+                });
+                if needs_source != (source_count == 1) {
+                    return Err(
+                        "The text box preview and original appearance source do not match".into(),
+                    );
+                }
+                if needs_source {
+                    hydrate_text_box_original_appearances_from_source(
+                        request
+                            .text_boxes
+                            .iter_mut()
+                            .map(|input| &mut input.text_box),
+                        SourcePdf::open(self.source(0), self.source_len(0)?)?,
+                    )?;
+                }
                 let result = build_text_box_appearance_pdf(request)?;
                 self.sink()
                     .write_all(&result.data)
@@ -377,6 +402,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default)]
                     preview: bool,
+                    /// Only gets the page ready for the tiles to come. Nothing is drawn.
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    #[serde(default)]
+                    prepare: bool,
                     /// The tiles about to be requested with this one, from its
                     /// corner. See [`SinglePageSlice::render_view_tile`].
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -484,6 +513,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     (key.filter(|_| kept).map(|key| (key, new_preview)), page)
                 };
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                if tile.prepare {
+                    if let Some(key) = key {
+                        keep_prepared_page(key, page, limit);
+                    }
+                    return Ok(written_response(1));
+                }
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 if self.host.holds_tile_picture() && key.is_some() {
                     page.hold_oversized_picture(true);
                 }
@@ -590,6 +626,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             }
             GetPageGeometry
             | ReadCatalog
+            | ReadOpeningCatalog
             | Conformance
             | OcrTextVisibility
             | ReadPageSizes
@@ -608,6 +645,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let edit = match operation {
             DeletePages => PageStructureEdit::Delete(pages),
+            DeletePagesAndPruneBookmarks => PageStructureEdit::DeleteAndPruneBookmarks(pages),
             ExtractPages => PageStructureEdit::Extract(pages),
             ReorderPages => PageStructureEdit::Reorder(pages),
             InsertPages => PageStructureEdit::Insert { after_page },
@@ -689,11 +727,17 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 };
                 FileReport::json(serde_json::to_vec(&append_admission_json(admission))?)
             }
-            ReadCatalog => {
+            ReadCatalog | ReadOpeningCatalog => {
+                let include_bookmarks = operation == ReadCatalog;
                 let source =
-                    &SourcePdf::open_for_catalog_with_open_action(self.source(0), len)?.document;
+                    &SourcePdf::open_catalog_projection(self.source(0), len, include_bookmarks)?
+                        .document;
                 let catalog = if tail.is_empty() {
                     let mut catalog = read_pdf_document_catalog_with_opening_page(source);
+                    if let (ReadOpeningCatalog, Some(fields)) = (operation, catalog.as_object_mut())
+                    {
+                        fields.remove("bookmarks");
+                    }
                     if let Some(kind) = catalog_xfa_form(source) {
                         catalog["xfaForm"] = kind.into();
                     }
@@ -1349,7 +1393,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         if has_appearance_source {
             hydrate_text_box_original_appearances_from_source(
-                &mut mutations,
+                &mut mutations.text_boxes,
                 SourcePdf::open(self.source(1), self.source_len(1)?)?,
             )?;
         }

@@ -14,6 +14,7 @@
 //!
 //! `I` is the presentation's image handle, kept across paints of the same
 //! bytes. Tests use `()`.
+use crate::engine::Error;
 use crate::ledger::{Lease, Ledger};
 use std::{
     collections::{HashMap, VecDeque},
@@ -324,7 +325,7 @@ pub struct Tiles<I> {
     rail_failures: HashMap<TileKey, u8>,
     /// Permanent reader refusals survive scrolling out of view. One key covers
     /// the whole raster, including rectangles that have never been requested.
-    refusals: HashMap<u32, Vec<TileKey>>,
+    refusals: HashMap<u32, Vec<(TileKey, Error)>>,
     replan: bool,
     /// Retired tiles waiting for a frame painted without them.
     draining: Vec<(Option<I>, Lease, u64)>,
@@ -1076,7 +1077,7 @@ impl<I> Tiles<I> {
     pub fn refused(&self, key: &TileKey) -> bool {
         self.refusals
             .get(&key.page)
-            .is_some_and(|keys| keys.iter().any(|old| old.same_raster(key)))
+            .is_some_and(|keys| keys.iter().any(|(old, _)| old.same_raster(key)))
     }
 
     pub fn has_refusal_for_page(&self, page: u32) -> bool {
@@ -1085,9 +1086,20 @@ impl<I> Tiles<I> {
             .is_some_and(|keys| !keys.is_empty())
     }
 
-    pub fn refuse(&mut self, key: TileKey) {
+    /// Why the reader will not draw this page.
+    pub fn refusal(&self, page: u32) -> Option<&Error> {
+        self.refusals
+            .get(&page)
+            .and_then(|keys| keys.first())
+            .map(|(_, error)| error)
+    }
+
+    pub fn refuse(&mut self, key: TileKey, error: Error) {
         if !self.refused(&key) {
-            self.refusals.entry(key.page).or_default().push(key);
+            self.refusals
+                .entry(key.page)
+                .or_default()
+                .push((key, error));
             self.replan = true;
         }
     }
@@ -1398,6 +1410,11 @@ impl<I> Tiles<I> {
             }
         }
         count > 0
+    }
+
+    /// Whether the whole view can be painted sharp, whatever the page list still lacks.
+    pub fn viewport_ready(&self) -> bool {
+        self.all_ready(&self.plan[..self.viewport_plan_len])
     }
 
     /// Whether every wanted tile of `probe`'s exact page raster in the current
@@ -3304,8 +3321,8 @@ mod tests {
         let mut ledger = ledger();
         let thumb = key(1, 2, 0.4, 0);
         let other = key(1, 3, 0.4, 0);
-        tiles.refuse(thumb.clone());
-        tiles.refuse(other.clone());
+        tiles.refuse(thumb.clone(), Error::new("too-large", "scan"));
+        tiles.refuse(other.clone(), Error::new("too-large", "scan"));
         assert!(tiles.refused(&key(1, 2, 0.4, 512)));
         assert!(!tiles.refused(&TileKey {
             appearance: 1,

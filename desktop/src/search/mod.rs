@@ -14,6 +14,7 @@ pub mod text;
 pub(crate) mod visual;
 
 use crate::{
+    application::grant::Grant,
     djvu,
     engine::{self, Error, Reply, RunEvent, RunProcess, Scratch},
 };
@@ -181,6 +182,11 @@ pub enum Event {
         /// indexed answer replaces them.
         provisional: bool,
     },
+    Placed {
+        window: u64,
+        page: u32,
+        ranges: visual::Ranges,
+    },
     Failed {
         generation: u64,
         message: String,
@@ -196,8 +202,15 @@ pub struct Request {
 /// What the worker reads.
 #[derive(Clone)]
 pub enum Source {
-    Pdf { path: PathBuf, pages: u32 },
-    Djvu { path: PathBuf, revision: String },
+    Pdf {
+        path: PathBuf,
+        pages: u32,
+    },
+    Djvu {
+        grant: Grant,
+        revision: String,
+        components: Arc<[(engine::ComponentGrant, String)]>,
+    },
 }
 
 /// One index for the current working revision. Only its worker touches the
@@ -292,6 +305,7 @@ impl Search {
         self.active.set(Some(stop.clone()));
         let _ = self.requests.send(Work {
             request,
+            placed: None,
             stop,
             events: self.events.clone(),
         });
@@ -313,6 +327,7 @@ impl Drop for Search {
 struct Work {
     /// A warm-up has no query to look up.
     request: Option<Request>,
+    placed: Option<visual::Placement>,
     stop: Arc<AtomicBool>,
     events: channel::UnboundedSender<Event>,
 }
@@ -500,6 +515,17 @@ impl Index {
             if worker.cancelled() {
                 continue;
             }
+            if let Some(placed) = &work.placed {
+                let ranges = worker.place(placed).unwrap_or_default();
+                if !worker.cancelled() {
+                    let _ = work.events.unbounded_send(Event::Placed {
+                        window: placed.window,
+                        page: placed.hits[0].page_number,
+                        ranges,
+                    });
+                }
+                continue;
+            }
             let started = Instant::now();
             if index.is_none() {
                 let mut follow = work
@@ -587,7 +613,7 @@ impl Worker<'_> {
                 return Err(Error::new("cancelled", "search cancelled"));
             }
             match events.recv_timeout(Duration::from_millis(50)) {
-                Ok(RunEvent::Progress { completed, total }) => progress(completed, total),
+                Ok(RunEvent::Progress(update)) => progress(update.completed, update.total),
                 Ok(RunEvent::Finished(result)) => break result,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -716,9 +742,11 @@ impl Worker<'_> {
                 Some(*pages)
             }
             // Coverage counts the whole document, also when the index ends early.
-            Source::Djvu { path, revision } => {
-                Some(self.read_djvu(path, revision, &mut file, &records, follow)?)
-            }
+            Source::Djvu {
+                grant,
+                revision,
+                components,
+            } => Some(self.read_djvu(grant, revision, components, &mut file, &records, follow)?),
         };
         file.flush()?;
         drop(file);
@@ -950,14 +978,15 @@ impl Worker<'_> {
     /// Electron's `djvuSearchDocument`: every page's zones, in order.
     fn read_djvu(
         &self,
-        path: &Path,
+        grant: &Grant,
         revision: &str,
+        components: &[(engine::ComponentGrant, String)],
         file: &mut BufWriter<File>,
         records: &Path,
         follow: &mut Option<Follow>,
     ) -> Result<u32, Error> {
-        let mut opened = djvu::open(path.to_owned(), revision.to_owned(), DJVU_TIMEOUT)?;
-        let total = opened.document.page_count;
+        let (mut session, document) = djvu::reopen(grant, revision, components, DJVU_TIMEOUT)?;
+        let total = document.page_count;
         let mut result = Ok(total);
         let mut total_bytes = 0;
         let mut follow_batch = 0usize;
@@ -967,23 +996,26 @@ impl Worker<'_> {
                 result = Err(Error::new("cancelled", "search cancelled"));
                 break;
             }
-            opened.session.read_djvu(
-                u64::from(page),
-                json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
-            )?;
-            let text = match djvu::answer(&mut opened.session, DJVU_TIMEOUT)? {
-                Reply::Data {
-                    data: Some(data), ..
-                } => djvu_page(&data["value"]),
-                _ => String::new(),
+            let text = if document.pages[page as usize - 1].is_none() {
+                PageText::Unavailable
+            } else {
+                session.read_djvu(
+                    u64::from(page),
+                    json!({"op": "page-text", "pageNumber": page, "includeZones": true}),
+                )?;
+                match djvu::answer(&mut session, DJVU_TIMEOUT)? {
+                    Reply::Data {
+                        generation,
+                        data: Some(data),
+                        ..
+                    } if generation == u64::from(page) => PageText::Text {
+                        text: djvu_page(&data["value"]),
+                        incomplete: false,
+                    },
+                    _ => return Err(Error::new("protocol", "expected DjVu page text")),
+                }
             };
-            let text = budgeted(
-                PageText::Text {
-                    text,
-                    incomplete: false,
-                },
-                &mut total_bytes,
-            );
+            let text = budgeted(text, &mut total_bytes);
             write_record(file, page, &text)?;
             self.progress(page, total);
             let over = text == PageText::OverBudget;
@@ -998,8 +1030,30 @@ impl Worker<'_> {
                 break;
             }
         }
-        let _ = opened.session.close();
+        let _ = session.close();
         result
+    }
+
+    fn place(&self, placed: &visual::Placement) -> Result<visual::Ranges, Error> {
+        let scratch = Scratch::create()?;
+        let records = scratch.path().join("placed");
+        let mut file = BufWriter::new(File::create(&records)?);
+        write_record(&mut file, 1, &placed.text)?;
+        file.flush()?;
+        let length = file.stream_position()?;
+        drop(file);
+        let result = self.job(
+            &[&records],
+            json!({"kind":"search","options":{"op":"pages","revision":self.index.revision,
+                "offset":0,"length":length,"query":{"query":placed.query.text,
+                "limit":RESULT_LIMIT,"contextChars":CONTEXT_CHARS,"resultOffset":0,
+                "matchCase":placed.query.match_case,"wholeWord":placed.query.whole_word,
+                "useRegex":placed.query.use_regex,"pages":null}}}),
+            &mut |_, _| {},
+        )?;
+        let matches: Window = serde_json::from_value(result.report["value"].clone())
+            .map_err(|error| Error::new("protocol", error))?;
+        Ok(placed.ranges(&matches))
     }
 
     fn lookup(&self, index: &Path, request: &Request) -> Result<Window, Error> {
@@ -1080,7 +1134,17 @@ pub fn djvu_zones(value: &Value) -> DjvuZones {
         })
         .unwrap_or_default();
     let pairs: Vec<(Option<i64>, &str)> = zones.iter().map(|(l, t, _)| (*l, *t)).collect();
-    let (text, spans) = text::djvu_text(&pairs, value["text"].as_str().unwrap_or(""));
+    let raw = value["text"].as_str().unwrap_or("");
+    let character_leaves = value["zones"].as_array().is_some_and(|zones| {
+        zones
+            .iter()
+            .any(|zone| zone["type"].as_str() == Some("char"))
+    });
+    let (text, spans) = if character_leaves && !raw.is_empty() {
+        text::djvu_character_text(&pairs, raw)
+    } else {
+        text::djvu_text(&pairs, raw)
+    };
     // Spans follow the non-empty zones; a page without zones has none.
     let boxes = zones
         .iter()

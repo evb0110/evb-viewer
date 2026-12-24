@@ -11,7 +11,27 @@
 //! where `current` differs from `working`; the document is unsaved while `current` differs from `saved`.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::sync::Arc;
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+
+/// The pinned native bookmark mutation admission limit (levels, root = 1).
+pub(crate) const MAX_BOOKMARK_DEPTH: usize = 64;
+
+pub(crate) fn bookmark_depth(items: &[Value]) -> usize {
+    let mut peak = 0;
+    let mut pending = vec![(items, 1_usize)];
+    while let Some((items, level)) = pending.pop() {
+        if items.is_empty() {
+            continue;
+        }
+        peak = peak.max(level);
+        for item in items {
+            if let Some(children) = item["items"].as_array() {
+                pending.push((children.as_slice(), level + 1));
+            }
+        }
+    }
+    peak
+}
 
 /// One `/PageLabels` range: from one-based `start_page` on, `prefix` and numbers from `start_number` in
 /// `style` (`D`, `R`, `r`, `A`, `a`, or none for the prefix alone).
@@ -56,39 +76,56 @@ fn style_of(style: Option<&str>) -> Option<String> {
 /// `normalizePageLabelRanges`: ranges inside the document, one per start page (the last wins), page 1
 /// always covered, and a range that only continues the one before it dropped.
 pub fn normalize(ranges: &[LabelRange], total: u32) -> Vec<LabelRange> {
+    canonical(ranges, total).into_owned()
+}
+
+fn continues(previous: &LabelRange, range: &LabelRange) -> bool {
+    previous.style == range.style
+        && previous.prefix == range.prefix
+        && (range.style.is_none()
+            || previous
+                .start_number
+                .checked_add(u64::from(range.start_page - previous.start_page))
+                == Some(range.start_number))
+}
+
+/// History normally holds canonical ranges already. Borrow them for the view,
+/// but still accept unordered or duplicate starts from a recovered draft.
+pub(crate) fn canonical(ranges: &[LabelRange], total: u32) -> Cow<'_, [LabelRange]> {
     if total == 0 {
-        return Vec::new();
+        return Cow::Borrowed(&[]);
     }
-    let mut starts: Vec<LabelRange> = Vec::new();
+    if ranges.first().is_some_and(|r| r.start_page == 1)
+        && ranges.last().is_some_and(|r| r.start_page <= total)
+        && ranges
+            .windows(2)
+            .all(|w| w[0].start_page < w[1].start_page && !continues(&w[0], &w[1]))
+        && ranges.iter().all(|r| {
+            r.start_number > 0
+                && matches!(r.style.as_deref(), None | Some("D" | "r" | "R" | "a" | "A"))
+        })
+    {
+        return Cow::Borrowed(ranges);
+    }
+    let implicit = LabelRange::implicit();
+    let mut starts = BTreeMap::from([(1, &implicit)]);
     for range in ranges {
-        if range.start_page < 1 || range.start_page > total {
-            continue;
+        if (1..=total).contains(&range.start_page) {
+            starts.insert(range.start_page, range);
         }
-        starts.retain(|known| known.start_page != range.start_page);
-        starts.push(LabelRange {
+    }
+    let mut canonical: Vec<LabelRange> = Vec::with_capacity(starts.len());
+    for range in starts.into_values() {
+        let range = LabelRange {
             style: style_of(range.style.as_deref()),
             start_number: range.start_number.max(1),
             ..range.clone()
-        });
-    }
-    if !starts.iter().any(|range| range.start_page == 1) {
-        starts.push(LabelRange::implicit());
-    }
-    starts.sort_by_key(|range| range.start_page);
-    let mut canonical: Vec<LabelRange> = Vec::new();
-    for range in starts {
-        if let Some(previous) = canonical.last()
-            && previous.style == range.style
-            && previous.prefix == range.prefix
-            && (range.style.is_none()
-                || previous.start_number + u64::from(range.start_page - previous.start_page)
-                    == range.start_number)
-        {
-            continue;
+        };
+        if !canonical.last().is_some_and(|prev| continues(prev, &range)) {
+            canonical.push(range);
         }
-        canonical.push(range);
     }
-    canonical
+    Cow::Owned(canonical)
 }
 
 /// `replacePageLabelRange`: pages `first..=last` (one-based) take `replacement`'s numbering from
@@ -338,9 +375,17 @@ impl MetadataStore {
         }
     }
 
-    /// Makes `next` current; `None` when nothing changes.
+    /// A changed bookmark tree must be writable by the native engine.
+    /// A deeper existing tree may stay untouched or be reduced. Do not
+    /// reintroduce an unsaveable tree during or after a reduction Save.
+    pub(crate) fn bookmark_target_allowed(&self, next: &Metadata) -> bool {
+        next.bookmarks == self.current.bookmarks
+            || next.bookmarks.as_deref().map_or(0, bookmark_depth) <= MAX_BOOKMARK_DEPTH
+    }
+
+    /// Makes `next` current; `None` when nothing changes or the target cannot be published.
     pub fn set(&mut self, next: Metadata) -> Option<MetadataCommand> {
-        if *self.current == next {
+        if *self.current == next || !self.bookmark_target_allowed(&next) {
             return None;
         }
         let after = Arc::new(next);

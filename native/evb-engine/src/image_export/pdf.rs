@@ -3,7 +3,10 @@ use super::{
     ExportReport, RasterSize, Result,
 };
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
-use evb_pdf_page_ops::{job_source, page_slice, page_source_dpi};
+use evb_pdf_page_ops::{
+    export_page_is_mixed, job_source, page_export_dpi, page_slice, ExportPageCoverage,
+    ExportPageDpi,
+};
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
     pdf_source::viewer::{appearances::Intent, PageRead, ViewerSourceSession},
@@ -18,6 +21,7 @@ use std::io::Write;
 // Strip-rendered export edge ceiling (well below JPEG's u16::MAX = 65,535; covers A0 @ 300 DPI,
 // A4 @ 1200 DPI, and A3 @ 600 DPI with zero DPI drop).
 const MAX_EDGE: u32 = 32_768;
+const DEFAULT_EXPORT_DPI: u64 = 300;
 // Per-page pixel ceilings: strip-streamed PNG/TIFF hold only one 8.5 MP strip in RAM; JPEG/Zip
 // buffers RGB8 (3 B/px) before encoding.
 const EXPORT_STRIP_MAX_PIXELS: u64 = 256_000_000;
@@ -39,13 +43,41 @@ fn probes(count: usize) -> Vec<usize> {
         .collect()
 }
 
+fn export_requested_dpi(detected: Option<u64>) -> u32 {
+    detected.unwrap_or(DEFAULT_EXPORT_DPI).clamp(72, 1200) as u32
+}
+
+fn picture_resolution(
+    sampled_scan_dpi: Option<u64>,
+    evidence: Option<ExportPageDpi>,
+    mixed_if_clipped: impl FnOnce() -> bool,
+) -> Option<u64> {
+    let Some(evidence) = evidence else {
+        return sampled_scan_dpi;
+    };
+    let mixed_dpi = evidence
+        .picture_dpi
+        .unwrap_or(DEFAULT_EXPORT_DPI)
+        .max(DEFAULT_EXPORT_DPI);
+    match evidence.coverage {
+        ExportPageCoverage::Mixed => Some(mixed_dpi),
+        ExportPageCoverage::CheckClippedXObjects
+            if export_requested_dpi(Some(mixed_dpi)) != export_requested_dpi(sampled_scan_dpi)
+                && mixed_if_clipped() =>
+        {
+            Some(mixed_dpi)
+        }
+        _ => sampled_scan_dpi,
+    }
+}
+
 fn resolution_for_pages(
     detected: Option<u64>,
     pages: &[(f64, f64)],
     max_edge: u32,
     max_pixels: u64,
 ) -> Result<(u32, Option<ExportDpiLimit>)> {
-    let requested = detected.unwrap_or(300).clamp(72, 1200) as u32;
+    let requested = export_requested_dpi(detected);
     let fits = |dpi: u32| -> bool {
         pages.iter().all(|&(w_pts, h_pts)| {
             let w = (w_pts * dpi as f64 / 72.).ceil();
@@ -288,7 +320,8 @@ impl Page {
 }
 
 pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<ExportReport> {
-    let mut session = ViewerSourceSession::persistent(job_source(host, 0), host.input_len(0)?)?;
+    let len = host.input_len(0)?;
+    let mut session = ViewerSourceSession::persistent(job_source(host, 0), len)?;
     let count = {
         let (source, _) = session.page(1, PageRead::Geometry)?;
         PageTreeResolver::new(&source)?.page_count()
@@ -305,6 +338,13 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         )));
     }
     let pages = options.pages(count)?;
+    // GDI requests one selected PNG per sheet and uses the original physical
+    // page size. Other print routes rely on the original oversized-job refusal.
+    let gdi_sheet = print
+        && options.desktop
+        && options.format == ExportFormat::Png
+        && options.page_numbers.as_ref().is_some_and(|p| p.len() == 1);
+    let mut print_resolution = (PRINT_DPI, None);
     let mut geometry = std::collections::HashMap::new();
     let mut total_print_pixels = 0u64;
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
@@ -319,7 +359,15 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             rotation,
         };
         if print {
-            let size = info.size(PRINT_DPI)?;
+            if gdi_sheet {
+                print_resolution = resolution_for_pages(
+                    Some(PRINT_DPI.into()),
+                    &[info.physical_points()],
+                    PRINT_MAX_EDGE,
+                    PRINT_MAX_PIXELS,
+                )?;
+            }
+            let size = info.size(print_resolution.0)?;
             let page_pixels = u64::from(size.width) * u64::from(size.height);
             if size.width.max(size.height) > PRINT_MAX_EDGE || page_pixels > PRINT_MAX_PIXELS {
                 return Err(too_large(format!(
@@ -346,17 +394,27 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     let mut resolutions = std::collections::HashMap::new();
     let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
         (
-            PRINT_DPI,
+            print_resolution.0,
             PRINT_MAX_EDGE,
             PRINT_MAX_PIXELS,
             Intent::Print,
-            None,
+            print_resolution.1,
         )
     } else {
-        // Unmeasurable scans do not prevent export. Use 300 DPI when no probe succeeds.
+        // Preserve the original book-wide scan probes. Reuse their evidence
+        // when choosing the resolution of individual mixed/text pages.
+        let mut sampled = std::collections::HashMap::new();
         let detected = probes(pages.len())
             .into_iter()
-            .filter_map(|i| page_source_dpi(&mut session, pages[i]).ok().flatten())
+            .filter_map(|i| {
+                let page = pages[i];
+                let evidence = page_export_dpi(&mut session, page, geometry[&page].view)
+                    .ok()
+                    .flatten();
+                session.finish_request();
+                sampled.insert(page, evidence);
+                evidence.and_then(|e| e.source_dpi)
+            })
             .max();
         let max_pixels = match options.format {
             ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff => {
@@ -366,8 +424,18 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         };
         let mut clamped: Option<ExportDpiLimit> = None;
         for &page in &pages {
+            let evidence = sampled.remove(&page).unwrap_or_else(|| {
+                let evidence = page_export_dpi(&mut session, page, geometry[&page].view)
+                    .ok()
+                    .flatten();
+                session.finish_request();
+                evidence
+            });
+            let requested = picture_resolution(detected, evidence, || {
+                export_page_is_mixed(job_source(host, 0), len, page).unwrap_or(false)
+            });
             let (dpi, limit) = resolution_for_pages(
-                detected,
+                requested,
                 &[geometry[&page].physical_points()],
                 MAX_EDGE,
                 max_pixels,
@@ -375,6 +443,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             resolutions.insert(page, dpi);
             if let Some(limit) = limit {
                 if let Some(report) = &mut clamped {
+                    report.requested_dpi = report.requested_dpi.max(limit.requested_dpi);
                     report.used_dpi = report.used_dpi.min(limit.used_dpi);
                     report.page_count += 1;
                 } else {
@@ -448,6 +517,14 @@ mod print_tests {
     use std::fs;
 
     fn build_raw_pdf(pages_extra: &str, page_defs: &[(&str, &str)]) -> Vec<u8> {
+        build_raw_pdf_with_extras(pages_extra, page_defs, &[])
+    }
+
+    fn build_raw_pdf_with_extras(
+        pages_extra: &str,
+        page_defs: &[(&str, &str)],
+        extra_objects: &[String],
+    ) -> Vec<u8> {
         let mut objects: Vec<String> = Vec::new();
         // Object 1: Catalog, Object 2: Pages
         objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
@@ -476,6 +553,7 @@ mod print_tests {
             objects.push(page_obj);
             objects.push(content_obj);
         }
+        objects.extend_from_slice(extra_objects);
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = vec![0usize];
         for (idx, body) in objects.iter().enumerate() {
@@ -509,6 +587,27 @@ mod print_tests {
         format: &str,
         pages: Option<&[u32]>,
     ) -> (Value, Option<Vec<u8>>) {
+        run_selection(tag, pdf_bytes, format, pages, true)
+    }
+
+    fn run_selection(
+        tag: &str,
+        pdf_bytes: &[u8],
+        format: &str,
+        pages: Option<&[u32]>,
+        print: bool,
+    ) -> (Value, Option<Vec<u8>>) {
+        run_selection_on_host(tag, pdf_bytes, format, pages, print, true)
+    }
+
+    fn run_selection_on_host(
+        tag: &str,
+        pdf_bytes: &[u8],
+        format: &str,
+        pages: Option<&[u32]>,
+        print: bool,
+        desktop: bool,
+    ) -> (Value, Option<Vec<u8>>) {
         let dir = std::env::temp_dir().join(format!("evb-print-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -520,7 +619,7 @@ mod print_tests {
             "scratch": &scratch,
             "job": {
                 "kind": "image-export",
-                "options": { "source": "pdf", "format": format, "desktop": true, "print": true }
+                "options": { "source": "pdf", "format": format, "desktop": desktop, "print": print }
             }
         });
         if let Some(pages) = pages {
@@ -537,6 +636,210 @@ mod print_tests {
             .map(|rel| fs::read(scratch.join(rel)).unwrap());
         let _ = fs::remove_dir_all(&dir);
         (event, output)
+    }
+
+    fn inline_gray_image(width: u32, height: u32, placement: &str) -> String {
+        format!(
+            "q {placement} cm BI /W {width} /H {height} /BPC 8 /CS /G ID\n{} EI Q",
+            "A".repeat((width * height) as usize),
+        )
+    }
+
+    fn png_size(bytes: &[u8]) -> (u32, u32) {
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let dim = |i| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+        (dim(16), dim(20))
+    }
+
+    fn png_pages(pdf: &[u8], pages: &[u32], print: bool) -> Vec<Vec<u8>> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tag = format!(
+            "picture-page-resolution-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let (event, output) = run_selection(&tag, pdf, "png", Some(pages), print);
+        assert_eq!(event["type"], "result", "{event}");
+        let bytes = output.unwrap();
+        event["result"]["report"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let a = f["offset"].as_u64().unwrap() as usize;
+                let n = f["length"].as_u64().unwrap() as usize;
+                bytes[a..a + n].to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn incidental_picture_does_not_reduce_text_or_vector_resolution() {
+        let with_text = |dpi, placement| {
+            format!(
+                "{} BT /F1 24 Tf 72 700 Td (A sharp printed heading) Tj ET",
+                inline_gray_image(dpi, dpi, placement)
+            )
+        };
+        let low = with_text(43, "72 0 0 72 72 72");
+        let high = with_text(600, "72 0 0 72 72 72");
+        let dict = "/MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                (dict, &low),
+                (dict, "0 0 1 rg 72 600 3 100 re f"),
+                (dict, &high),
+            ],
+        );
+        assert_eq!(png_size(&png_pages(&pdf, &[1], false)[0]), (2550, 3300));
+        assert_eq!(png_size(&png_pages(&pdf, &[2], false)[0]), (2550, 3300));
+        assert_eq!(png_size(&png_pages(&pdf, &[3], false)[0]), (5100, 6600));
+        // Existing fixed print default, independent of low- or high-DPI pictures.
+        for n in [1, 2, 3] {
+            assert_eq!(png_size(&png_pages(&pdf, &[n], true)[0]), (1530, 1980));
+        }
+    }
+
+    #[test]
+    fn full_scan_keeps_its_previous_resolution_in_a_mixed_selection() {
+        let scan = inline_gray_image(850, 1100, "612 0 0 792 0 0");
+        let small = format!(
+            "{} 0 0 1 rg 72 600 3 100 re f",
+            inline_gray_image(43, 43, "72 0 0 72 72 72")
+        );
+        let dict = "/MediaBox [0 0 612 792]";
+        let pdf = build_raw_pdf("", &[(dict, &scan), (dict, &small), (dict, "")]);
+        let solo = png_pages(&pdf, &[1], false);
+        let mixed = png_pages(&pdf, &[1, 2, 3], false);
+        assert_eq!(png_size(&solo[0]), (850, 1100));
+        assert_eq!(
+            mixed[0], solo[0],
+            "a genuine scan must retain its old samples and encoding"
+        );
+        for image in &mixed[1..] {
+            assert_eq!(png_size(image), (2550, 3300));
+        }
+    }
+
+    #[test]
+    fn tiled_and_cropped_scans_and_unknown_inline_clips_keep_legacy_resolution() {
+        let tiled = format!(
+            "{} {}",
+            inline_gray_image(425, 1100, "306 0 0 792 0 0"),
+            inline_gray_image(425, 1100, "306 0 0 792 306 0"),
+        );
+        let crop = inline_gray_image(850, 1100, "612 0 0 792 50 100");
+        let clipped = format!(
+            "q 72 72 72 72 re W n {} Q 0 0 1 rg 72 600 3 100 re f",
+            inline_gray_image(365, 473, "612 0 0 792 0 0")
+        );
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 612 792]", &tiled),
+                ("/MediaBox [0 0 800 900] /CropBox [50 100 662 892]", &crop),
+                ("/MediaBox [0 0 612 792]", &clipped),
+            ],
+        );
+        assert_eq!(png_size(&png_pages(&pdf, &[1], false)[0]), (850, 1100));
+        assert_eq!(png_size(&png_pages(&pdf, &[2], false)[0]), (850, 1100));
+        // A clipped inline image cannot be resolved by the existing XObject
+        // coverage walk. Keep the previous result rather than upsample an
+        // unknown genuine scan. The clipped XObject case below is measurable.
+        assert_eq!(png_size(&png_pages(&pdf, &[3], false)[0]), (612, 792));
+    }
+
+    #[test]
+    fn clipped_external_thumbnail_does_not_set_page_resolution() {
+        let sample = "A".repeat(365 * 473);
+        let image = format!("<< /Type /XObject /Subtype /Image /Width 365 /Height 473 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{sample}\nendstream", sample.len());
+        let pdf = build_raw_pdf_with_extras(
+            "",
+            &[(
+                "/MediaBox [0 0 612 792] /Resources << /XObject << /Im 5 0 R >> >>",
+                "q 72 72 72 72 re W n 612 0 0 792 0 0 cm /Im Do Q 0 0 1 rg 72 600 3 100 re f",
+            )],
+            &[image],
+        );
+        assert_eq!(png_size(&png_pages(&pdf, &[1], false)[0]), (2550, 3300));
+    }
+
+    #[test]
+    fn mixed_clamped_pages_report_maximum_requested_and_minimum_used_in_any_order() {
+        let mixed = format!(
+            "{} 0 0 1 rg 200 10 1 30 re f",
+            inline_gray_image(600, 600, "72 0 0 72 72 0"),
+        );
+        // Reverse physical page order rather than relying on the desktop
+        // page-selection normalizer to retain [2, 1].
+        let vector = ("/MediaBox [0 0 20000 72]", "0 0 1 rg 200 10 1 30 re f");
+        let illustrated = ("/MediaBox [0 0 10000 72]", mixed.as_str());
+        for pages in [[vector, illustrated], [illustrated, vector]] {
+            let pdf = build_raw_pdf("", &pages);
+            let (event, _) = run_selection("mixed-clamp-summary", &pdf, "png", None, false);
+            assert_eq!(event["type"], "result", "{event}");
+            assert_eq!(
+                event["result"]["report"]["dpiClamped"],
+                json!({"requestedDpi":600,"usedDpi":117,"pageCount":2}),
+            );
+        }
+    }
+
+    #[test]
+    fn separate_pictures_keep_their_resolution_next_to_a_wide_page() {
+        use std::io::{Cursor, Read};
+
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 72]", "0 0 1 rg 0 0 4 4 re f"),
+                ("/MediaBox [0 0 9600 8]", "1 0 0 rg 0 0 4 4 re f"),
+            ],
+        );
+        for format in ["png", "jpeg", "tiff", "zip"] {
+            let pictures = |pages: &[u32]| {
+                let (event, output) = run_selection("mixed-dpi", &pdf, format, Some(pages), false);
+                assert_eq!(event["type"], "result", "{event}");
+                let report = &event["result"]["report"];
+                if pages.contains(&2) {
+                    assert_eq!(
+                        report["dpiClamped"],
+                        json!({"requestedDpi": 300, "usedDpi": 245, "pageCount": 1})
+                    );
+                } else {
+                    assert!(report.get("dpiClamped").is_none());
+                }
+                let bytes = output.unwrap();
+                if format == "zip" {
+                    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+                    (0..zip.len())
+                        .map(|i| {
+                            let mut entry = Vec::new();
+                            zip.by_index(i).unwrap().read_to_end(&mut entry).unwrap();
+                            entry
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    report["files"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|f| {
+                            let offset = f["offset"].as_u64().unwrap() as usize;
+                            let len = f["length"].as_u64().unwrap() as usize;
+                            bytes[offset..offset + len].to_vec()
+                        })
+                        .collect()
+                }
+            };
+            let mixed = pictures(&[1, 2]);
+            assert_eq!(mixed.len(), 2);
+            assert!(
+                mixed[0] == pictures(&[1])[0],
+                "{format}: normal page changed"
+            );
+            assert!(mixed[1] == pictures(&[2])[0], "{format}: wide page changed");
+        }
     }
 
     #[test]
@@ -731,6 +1034,117 @@ mod print_tests {
             event["result"]["report"]["files"].as_array().unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn a_large_gdi_sheet_keeps_its_paper_size_at_a_bounded_raster_resolution() {
+        // The 3840x3200 pt sheet exceeds 64 MP at 180 DPI. Select it by physical
+        // page number, as GDI does, from a document with an ordinary first sheet.
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 72]", ""),
+                ("/MediaBox [0 0 3840 3200]", "0 0 1 rg 0 0 24 24 re f"),
+            ],
+        );
+        let (event, output) = run_print_selection("single-gdi-sheet", &pdf, "png", Some(&[2]));
+        assert_eq!(event["type"], "result", "{event}");
+        let report = &event["result"]["report"];
+        assert_eq!(
+            report["pageSizes"],
+            json!([{"widthPts":3840.0,"heightPts":3200.0}])
+        );
+        assert_eq!(
+            report["dpiClamped"],
+            json!({"requestedDpi":180,"usedDpi":164,"pageCount":1})
+        );
+        let png = output.unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let dimension = |i| u32::from_be_bytes(png[i..i + 4].try_into().unwrap());
+        assert_eq!((dimension(16), dimension(20)), (8747, 7289));
+        assert_eq!(report["files"].as_array().unwrap().len(), 1);
+        assert_eq!(report["files"][0]["offset"], 0);
+        assert_eq!(report["files"][0]["length"], png.len());
+        // The blue page mark remains in the correct physical corner. Decode
+        // rows rather than allocate another 64 MP raster solely for this test.
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&png))
+            .read_info()
+            .unwrap();
+        let density = reader.info().pixel_dims.unwrap();
+        assert_eq!((density.xppu, density.yppu), (6457, 6457));
+        assert_eq!(density.unit, png::Unit::Meter);
+        let mut y = 0;
+        while let Some(row) = reader.next_row().unwrap() {
+            let pixel = &row.data()[30 * 3..31 * 3];
+            if y == 10 {
+                assert_eq!(pixel, &[255, 255, 255]);
+            } else if y == 7260 {
+                assert_eq!(pixel, &[0, 0, 255]);
+            }
+            y += 1;
+        }
+        assert_eq!(y, 7289);
+    }
+
+    #[test]
+    fn oversized_print_fallback_refusals_are_preserved() {
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 72]", ""),
+                ("/MediaBox [0 0 3840 3200]", ""),
+            ],
+        );
+        // Stable's whole-book JPEG fallback, selected JPEG requests, whole-book
+        // PNG, multiple explicitly selected PNG sheets, and non-desktop requests
+        // retain the original refusal behavior.
+        for (format, selection, desktop) in [
+            ("jpeg", None, true),
+            ("jpeg", Some(&[2u32][..]), true),
+            ("png", None, true),
+            ("png", Some(&[1u32, 2][..]), true),
+            ("png", Some(&[2u32][..]), false),
+        ] {
+            let (event, output) =
+                run_selection_on_host("over-limit-print", &pdf, format, selection, true, desktop);
+            assert_eq!(event["code"], "too-large", "{event}");
+            assert!(output.is_none());
+        }
+    }
+
+    #[test]
+    fn single_gdi_sheet_preserves_normal_dpi_and_can_reduce_an_overwide_sheet() {
+        // An over-pixel-limit sheet exercises area clamping above; this cheap
+        // strip fixture exercises edge clamping and /UserUnit + rotation.
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 96]", ""),
+                ("/MediaBox [0 0 13200 10] /UserUnit 2 /Rotate 90", ""),
+            ],
+        );
+        for (page, points, dims, limit) in [
+            (1, (72.0, 96.0), (180, 240), None),
+            (2, (20.0, 26400.0), (50, 65267), Some(178)),
+        ] {
+            let (event, output) = run_print_selection("gdi-edge", &pdf, "png", Some(&[page]));
+            assert_eq!(event["type"], "result", "{event}");
+            let report = &event["result"]["report"];
+            assert_eq!(
+                report["pageSizes"],
+                json!([{"widthPts":points.0,"heightPts":points.1}])
+            );
+            match limit {
+                None => assert!(report.get("dpiClamped").is_none()),
+                Some(dpi) => assert_eq!(
+                    report["dpiClamped"],
+                    json!({"requestedDpi":180,"usedDpi":dpi,"pageCount":1})
+                ),
+            }
+            let png = output.unwrap();
+            let dimension = |i| u32::from_be_bytes(png[i..i + 4].try_into().unwrap());
+            assert_eq!((dimension(16), dimension(20)), dims);
+        }
     }
 
     #[test]

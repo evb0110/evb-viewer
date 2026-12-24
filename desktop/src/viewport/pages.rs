@@ -249,7 +249,7 @@ impl Viewer {
     /// Runs `op`, chosen on the bytes of `generation`, through the shared document; every view reads the
     /// result where its pages went.
     pub(super) fn run_page_op(&mut self, op: PageOp, generation: u64, cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         // Callers finish an open note first. One opened since then still names its page by number.
@@ -332,7 +332,7 @@ impl Viewer {
             "busy" if error.message == "errors.pageOps.prepare" => Some("errors.pageOps.prepare"),
             "busy" => Some("pageOps.operationInProgress"),
             "stale" => Some("errors.pageOps.changed"),
-            "note" | "revision" | "extract" => None,
+            "note" | "picture" | "revision" | "extract" => None,
             _ if error.message.contains("Cannot delete all pages") => {
                 Some("errors.pageOps.deleteAll")
             }
@@ -457,7 +457,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.blocked()
+        if self.editor.busy()
             || sources.is_empty()
             || !sources
                 .iter()
@@ -474,7 +474,7 @@ impl Viewer {
     /// Appends one blank A4 portrait page to a whiteboard through the standard
     /// page-insertion path, so the addition is one undoable edit (`PdfAnnotationsPanel.vue`).
     pub(super) fn add_whiteboard_page(&mut self, cx: &mut Context<Self>) {
-        if !self.is_whiteboard(cx) || self.editor.blocked() || !self.editable() {
+        if !self.is_whiteboard(cx) || self.editor.busy() || !self.editable() {
             return;
         }
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
@@ -551,7 +551,7 @@ impl Viewer {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
@@ -597,7 +597,7 @@ impl Viewer {
                 answer.send(Err("The page operation did not complete.".into()));
             }
         };
-        if self.editor.blocked() {
+        if self.editor.busy() {
             fail(agent);
             return;
         }

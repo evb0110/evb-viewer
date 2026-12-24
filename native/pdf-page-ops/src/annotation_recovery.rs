@@ -158,15 +158,15 @@ fn recovery_members(graph: &Document) -> Result<Vec<(ObjectId, i64)>> {
     annots.iter().zip(pages).map(member).collect()
 }
 
-/// Source extraction is used only at Save, from the parent's immutable lease.
+/// Save and preview extract original paint from the parent's immutable lease.
 /// Its graph admission matches the existing retained native document budgets;
 /// ordinary inline undo snapshots keep their smaller 1 MiB/1024-object limits.
-pub(crate) fn hydrate_text_box_original_appearances(
-    mutations: &mut NativeMutationsFile,
+pub(crate) fn hydrate_text_box_original_appearances<'a>(
+    editors: impl IntoIterator<Item = &'a mut TextBoxMutation>,
     source: &impl PdfObjectSource,
 ) -> Result<()> {
     let mut remaining = MAX_SIDECAR_BYTES;
-    for editor in &mut mutations.text_boxes {
+    for editor in editors {
         let Some(original) = &mut editor.original_appearance else {
             continue;
         };
@@ -198,23 +198,14 @@ pub(crate) fn hydrate_text_box_original_appearances(
 }
 
 /// Hydrates from an indexed source, reading each graph's streams by range.
-pub(crate) fn hydrate_text_box_original_appearances_from_source<S: ByteSource>(
-    mutations: &mut NativeMutationsFile,
+pub(crate) fn hydrate_text_box_original_appearances_from_source<'a, S: ByteSource>(
+    editors: impl IntoIterator<Item = &'a mut TextBoxMutation>,
     mut source: SourcePdf<S>,
 ) -> Result<()> {
-    let base = source.take_append_base()?;
-    hydrate_text_box_original_appearances_from(mutations, base, Some(&source as StructuralSource))
-}
-
-/// Hydrates from a structural load of the source, first reading the streams
-/// of each captured graph that the load left in the file, under one budget.
-pub(crate) fn hydrate_text_box_original_appearances_from(
-    mutations: &mut NativeMutationsFile,
-    mut source: IncrementalDocument,
-    streams: Option<StructuralSource<'_>>,
-) -> Result<()> {
+    let mut base = source.take_append_base()?;
+    let editors: Vec<_> = editors.into_iter().collect();
     let mut pending = HashSet::new();
-    for editor in &mutations.text_boxes {
+    for editor in &editors {
         let Some(id) = editor
             .original_appearance
             .as_ref()
@@ -225,7 +216,7 @@ pub(crate) fn hydrate_text_box_original_appearances_from(
         let root =
             parse_pdf_object_ref(id).ok_or("Invalid original appearance source annotation id")?;
         let graph = capture_annotation_graph(
-            &source,
+            &base,
             root,
             &[],
             true,
@@ -238,22 +229,22 @@ pub(crate) fn hydrate_text_box_original_appearances_from(
                 .objects
                 .keys()
                 .copied()
-                .filter(|id| source.unavailable_base_streams.contains(id)),
+                .filter(|id| base.unavailable_base_streams.contains(id)),
         );
     }
     let mut remaining = MAX_SIDECAR_BYTES;
     for id in pending {
-        source.materialize_base_stream(
-            streams.ok_or("Original appearance source requires stream access")?,
+        base.materialize_base_stream(
+            &source,
             id,
             remaining.min(MAX_DECOMPRESSED_PDF_STREAM_BYTES),
         )?;
-        let stream = source.get_prev_documents().get_object(id)?.as_stream()?;
+        let stream = base.get_prev_documents().get_object(id)?.as_stream()?;
         remaining = remaining
             .checked_sub(stream.content.len())
             .ok_or("Original appearance source streams exceed their byte ceiling")?;
     }
-    hydrate_text_box_original_appearances(mutations, &source)
+    hydrate_text_box_original_appearances(editors, &base)
 }
 
 pub(crate) fn original_text_box_graph(

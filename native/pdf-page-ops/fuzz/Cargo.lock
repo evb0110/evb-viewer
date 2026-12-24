@@ -343,6 +343,7 @@ version = "0.1.0"
 dependencies = [
  "evb-pdf-wasm-support",
  "libc",
+ "rayon",
  "serde",
  "serde_json",
 ]
@@ -359,7 +360,6 @@ dependencies = [
  "hayro-jpeg2000",
  "jbig2-codec",
  "jpeg-encoder",
- "rayon",
  "scan-primitives",
  "serde",
  "serde_json",
@@ -409,7 +409,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-reader"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=a53dd7a7dcf90ba3eeef967906437927a6bc9a25#a53dd7a7dcf90ba3eeef967906437927a6bc9a25"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=2686c27af725d2fe8bab50387bc6b5231307db98#2686c27af725d2fe8bab50387bc6b5231307db98"
 dependencies = [
  "evb-pdf-wasm-support",
  "hayro-ccitt",
@@ -429,7 +429,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-tile"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=a53dd7a7dcf90ba3eeef967906437927a6bc9a25#a53dd7a7dcf90ba3eeef967906437927a6bc9a25"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=2686c27af725d2fe8bab50387bc6b5231307db98#2686c27af725d2fe8bab50387bc6b5231307db98"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
@@ -450,7 +450,7 @@ dependencies = [
 [[package]]
 name = "evb-pdf-wasm-support"
 version = "0.1.5"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=a53dd7a7dcf90ba3eeef967906437927a6bc9a25#a53dd7a7dcf90ba3eeef967906437927a6bc9a25"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=2686c27af725d2fe8bab50387bc6b5231307db98#2686c27af725d2fe8bab50387bc6b5231307db98"
 dependencies = [
  "serde",
  "serde_json",
@@ -659,7 +659,7 @@ dependencies = [
 [[package]]
 name = "hayro-interpret"
 version = "0.10.0"
-source = "git+https://github.com/evb0110/evb-pdf-rs?rev=a53dd7a7dcf90ba3eeef967906437927a6bc9a25#a53dd7a7dcf90ba3eeef967906437927a6bc9a25"
+source = "git+https://github.com/evb0110/evb-pdf-rs?rev=2686c27af725d2fe8bab50387bc6b5231307db98#2686c27af725d2fe8bab50387bc6b5231307db98"
 dependencies = [
  "bitflags",
  "hayro-cmap",

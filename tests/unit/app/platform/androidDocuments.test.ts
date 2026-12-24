@@ -1,4 +1,10 @@
 // @vitest-environment happy-dom
+import { PDFDocument } from 'pdf-lib';
+import { ref, shallowRef } from 'vue';
+import { subscribeBrowserMenuEvent, setBrowserMenuDocumentState } from '@app/platform/browserMenuBar';
+import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
+import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -581,6 +587,120 @@ describe('Android document handoffs that cannot finish', () => {
         expect(notices[0]!.kind === 'save-interrupted' && typeof notices[0]!.retry).toBe('function');
         expect(localStorage.getItem('evb-viewer:android:pending-save-as')).toBeNull();
     });
+
+    it.each(['other first', 'source first'] as const)(
+        'writes the interrupted source to the new Save As destination (%s)',
+        async (order) => {
+            const source = createBrowserDocumentRef('same.pdf', 'first');
+            const other = createBrowserDocumentRef('same.pdf', 'second');
+            const pending = Promise.withResolvers<void>();
+            const written: number[] = [];
+            channel((bytes) => written.push(...bytes));
+            shell.beginDocument.mockResolvedValue({ id: 'new-picker' });
+            shell.finishDocument.mockResolvedValue({ ok: true });
+            const workspace = (path: TDocumentRef) =>
+                createWorkspaceExposeFixture({
+                    getWorkspaceDocumentRefs: () => ({ sourceRef: path, workingCopyRef: path, requiresSaveAsOnFirstSave: false }),
+                    handleSaveAs: async () => {
+                        await getExternalDocuments()!.exportPdf!(
+                            'copy.pdf',
+                            await browserDocumentStore.readableBlob(path),
+                            undefined,
+                            path,
+                        );
+                        return true;
+                    },
+                });
+            const a = workspace(source);
+            const b = workspace(other);
+            const activeWorkspace = shallowRef(b);
+            const reopened = Promise.withResolvers<void>();
+            const open = async (path: TDocumentRef, action?: 'save-as') => {
+                reopened.resolve();
+                if (action) {
+                    expect(path).toBe(source);
+                }
+                await pending.promise;
+                return action === 'save-as' ? a.handleSaveAs() : true;
+            };
+            const api = createElectronPlatformApiFixture();
+            api.documentMenu.onMenuSaveAs = subscribeBrowserMenuEvent('onMenuSaveAs');
+            const cleanup = registerTabsMenuBindings(api, {
+                isActive: ref(true),
+                activeWorkspace,
+                activeTabId: ref('b'),
+                createTab: vi.fn(),
+                handleCloseTab: vi.fn(),
+                handleFallbackToolbarOpenFile: vi.fn(),
+                openPathInAppropriateTab: open,
+                openPathsInAppropriateTab: vi.fn(),
+                clearRecentFiles: vi.fn(),
+                loadRecentFiles: vi.fn(),
+                checkForUpdates: vi.fn(),
+                openNewPane: vi.fn(),
+                handleWindowTabsAction: vi.fn(),
+                toggleAssistant: vi.fn(),
+                toggleMaximizedPane: vi.fn(),
+                togglePenTabletMode: vi.fn(),
+                openNewWhiteboard: vi.fn(),
+            });
+            const stores = vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({
+                durable: { port: createMemoryStorePort(), publication: androidSafPublication },
+                memory: { port: createMemoryStorePort(), publication: androidSafPublication },
+            });
+            for (const [ref, width] of [
+                [source, 101],
+                [other, 202],
+            ] as const) {
+                const pdf = await PDFDocument.create();
+                pdf.addPage([width, 300]);
+                await browserDocumentStore.createStoredDocument('same.pdf', await pdf.save(), {
+                    kind: 'source',
+                    mimeType: 'application/pdf',
+                    ref,
+                    memoryFallback: false,
+                });
+            }
+            const working = await browserDocumentStore.cloneAsWorkingCopy(source);
+            const savedRef = order === 'other first' ? source : working;
+            localStorage.setItem('evb-viewer:android:pending-save-as', JSON.stringify({ name: 'copy.pdf', source: savedRef }));
+            shell.takeDocumentNotice.mockResolvedValueOnce({ notice: { kind: 'save-interrupted', name: 'copy.pdf' } });
+            installAndroidDocuments();
+            const stop = getExternalDocuments()!.subscribe(([path]) => {
+                if (path) {
+                    void open(path);
+                }
+            });
+            try {
+                await vi.waitFor(() => expect(notices).toHaveLength(1));
+                const notice = notices[0]!;
+                if (notice.kind !== 'save-interrupted' || !notice.retry) {
+                    throw new Error('Missing Retry');
+                }
+                const retry = notice.retry();
+                await reopened.promise;
+                if (order === 'source first') {
+                    activeWorkspace.value = a;
+                    pending.resolve();
+                }
+                setBrowserMenuDocumentState({ hasDocument: true, canSave: true, canSaveAs: true });
+                activeWorkspace.value = b;
+                pending.resolve();
+                await retry;
+                await vi.waitFor(() => expect(written.length).toBeGreaterThan(0));
+                expect((await PDFDocument.load(new Uint8Array(written))).getPage(0).getWidth()).toBe(101);
+                expect(shell.beginDocument).toHaveBeenCalledTimes(1);
+            } finally {
+                pending.resolve();
+                stop();
+                cleanup.forEach((fn) => fn());
+                await browserDocumentStore.remove(working);
+                await browserDocumentStore.remove(source);
+                await browserDocumentStore.remove(other);
+                stores.mockRestore();
+            }
+        },
+    );
 
     it('remembers the document being saved only while the destination picker is open', async () => {
         installAndroidDocuments();

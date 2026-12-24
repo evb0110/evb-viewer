@@ -290,7 +290,7 @@ impl Document {
 
 impl Viewer {
     pub(super) fn select_all_annotations(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.editor.selected.is_empty() || self.editor.blocked() {
+        if self.editor.selected.is_empty() || self.editor.busy() {
             return false;
         }
         let Some(doc) = &mut self.document else {
@@ -320,7 +320,7 @@ impl Viewer {
         if let Some(draft) = &self.editor.image {
             return Some((doc, draft, grip_at(doc, draft, position, true)));
         }
-        if self.editor.selected.len() != 1 || self.editor.blocked() || !self.can_annotate() {
+        if self.editor.selected.len() != 1 || self.editor.busy() || !self.can_annotate() {
             return None;
         }
         let entity = doc
@@ -347,6 +347,8 @@ impl Viewer {
                     .is_some_and(|pdf| frame.contains(marker_point(placed.page, pdf), 0.));
                 if inside {
                     CursorStyle::OpenHand
+                } else if self.hand {
+                    return None;
                 } else {
                     CursorStyle::Arrow
                 }
@@ -380,18 +382,17 @@ impl Viewer {
     /// The selected frame owns its handles, including a Shift-press
     /// to preserve image proportions instead of toggling selection.
     pub(super) fn frame_pointer(&mut self, position: Point<Pixels>) -> bool {
-        let placing = self.editor.image.is_some();
         let Some((doc, entity, grip)) = self.frame_grip(position) else {
             return false;
         };
         let page_index = entity.page_index;
         let Some(pdf) = doc.text.pdf_point_on(page_index as usize + 1, position) else {
-            return placing;
+            return false;
         };
         let page = doc.pages[page_index as usize];
         let at = marker_point(page, pdf);
         if grip == Grip::Move && !Frame::of(entity, page).is_some_and(|f| f.contains(at, 0.)) {
-            return true;
+            return false;
         }
         let cursor = match (grip, Placed::of(doc, entity), Frame::of(entity, page)) {
             (Grip::Resize(handle), Some(placed), Some(frame)) => {
@@ -454,7 +455,7 @@ impl Viewer {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_annotate() || self.editor.blocked() || self.editor.tool.is_some() {
+        if !self.can_annotate() || self.editor.busy() || self.editor.tool.is_some() {
             return false;
         }
         let hit = {
@@ -491,7 +492,7 @@ impl Viewer {
 
     /// Open a comment, sticky note or label from the page or comments pane.
     pub(super) fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return false;
         }
         let Some(note) = self
@@ -516,7 +517,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_annotate() || self.editor.blocked() {
+        if !self.can_annotate() || self.editor.busy() {
             return false;
         }
         let Some(doc) = &self.document else {
@@ -758,7 +759,7 @@ impl Viewer {
     }
 
     fn delete_annotations(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         let Some(mut edits) = self.document.as_ref().and_then(|doc| doc.edits.clone()) else {
@@ -855,7 +856,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.image.is_some() {
+        if self.editor.image.is_some() || self.editor.picture_pending() {
             if matches!(key, "enter" | "escape") {
                 self.finish_image(key == "enter", cx);
                 return true;

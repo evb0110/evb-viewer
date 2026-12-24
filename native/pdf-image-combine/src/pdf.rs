@@ -1008,7 +1008,12 @@ impl<W: IoWrite> PdfWriter<W> {
     ) -> Result<()> {
         let payload = match &page.payload {
             ImagePayload::Bilevel(stream) => {
-                let dict = bilevel_image_dictionary(stream.width, stream.height, &stream.payload);
+                let dict = bilevel_image_dictionary(
+                    stream.width,
+                    stream.height,
+                    &stream.payload,
+                    icc_object,
+                );
                 return self.push_stream_object(
                     object_number,
                     dict.as_bytes(),
@@ -1626,7 +1631,12 @@ fn encode_fallback_bilevel_payload(mask: &PbmP4Image) -> Result<BilevelPayload> 
     })
 }
 
-fn bilevel_image_dictionary(width: u32, height: u32, payload: &BilevelPayload) -> String {
+fn bilevel_image_dictionary(
+    width: u32,
+    height: u32,
+    payload: &BilevelPayload,
+    icc_object: Option<usize>,
+) -> String {
     let filter = match payload {
         BilevelPayload::PdfJbig2 { .. } | BilevelPayload::Jbig2(_) => {
             "/Filter /JBIG2Decode".to_string()
@@ -1636,8 +1646,12 @@ fn bilevel_image_dictionary(width: u32, height: u32, payload: &BilevelPayload) -
         ),
         BilevelPayload::Flate(_) => "/Decode [1 0] /Filter /FlateDecode".to_string(),
     };
+    let color_space = icc_object.map_or_else(
+        || "/DeviceGray".to_string(),
+        |object| format!("[/ICCBased {object} 0 R]"),
+    );
     format!(
-        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 1 {filter} /Length {} >>",
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {color_space} /BitsPerComponent 1 {filter} /Length {} >>",
         payload.data().len()
     )
 }
@@ -2412,7 +2426,7 @@ mod tests {
             ),
             (BilevelPayload::Flate(vec![1, 2]), "/Filter /FlateDecode"),
         ] {
-            let dictionary = bilevel_image_dictionary(13, 7, &payload);
+            let dictionary = bilevel_image_dictionary(13, 7, &payload, None);
             assert!(dictionary.contains("/ColorSpace /DeviceGray"));
             assert!(dictionary.contains("/BitsPerComponent 1"));
             assert_eq!(
