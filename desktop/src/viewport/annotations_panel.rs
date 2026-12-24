@@ -256,8 +256,8 @@ impl Viewer {
         // Stable `@container (max-width: 12rem)` switches 6 columns -> 4 columns.
         let cols: usize = if inner_width <= 192.0 * scale { 4 } else { 6 };
         let visual_busy = self.visual_busy_shown(cx);
-        let can_annotate = self.can_annotate() && !visual_busy && self.editor.image.is_none();
-        let can_edit = self.editable() && !visual_busy && self.editor.image.is_none();
+        let can_annotate = self.can_annotate() && !visual_busy;
+        let can_edit = self.editable() && !visual_busy;
         let current_tool = self.editor.tool;
         // Measured from `PdfAnnotationToolbar.vue`: width 100% of column, height --app-control-height-md (36 px),
         // icon --app-space-14xl (17.6 px), gap --app-space-sm (4 px).

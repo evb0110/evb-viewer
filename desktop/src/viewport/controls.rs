@@ -461,7 +461,6 @@ impl Viewer {
             || self.controls.closing.is_some()
             || self.editor.busy()
             || self.has_unsaved_note(cx)
-            || self.editor.image.is_some()
             || self.exporting()
             || self.converting()
             || self.combine_running()
@@ -788,7 +787,8 @@ impl Viewer {
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
             dirty: self.unsaved(cx),
-            undo: edits.is_some_and(PilotEdit::can_undo),
+            // Undo applies a picture being placed, then takes it back.
+            undo: self.editor.image.is_some() || edits.is_some_and(PilotEdit::can_undo),
             redo: edits.is_some_and(PilotEdit::can_redo),
             composition: if self.review_typing(window, cx) {
                 Some(Composition::Review)
@@ -913,7 +913,7 @@ impl Viewer {
                     !survives && (doc.saving || doc.paging || doc.correcting || doc.ocr.applying())
                 })
         };
-        if blocked {
+        if blocked || !self.finish_image(true, cx) {
             return Decision::Blocked;
         }
         if scope != Scope::UpdateRestart && (scope == Scope::Tab || !self.waiting_for_password()) {
@@ -2239,7 +2239,9 @@ impl Viewer {
         if !state.enabled || state.target != target {
             return;
         }
-        if self.editor.composing() && action.finishes_note() {
+        if (self.editor.composing() && action.finishes_note())
+            || (self.editor.image.is_some() && action.applies_picture())
+        {
             // The action keeps its original target. Recheck availability on
             // completion, before recording or running it.
             self.after_note(window, cx, move |viewer, window, cx| {

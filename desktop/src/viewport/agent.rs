@@ -178,7 +178,9 @@ impl Viewer {
     /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
     pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors(window, cx);
-        self.save(cx);
+        if self.finish_image(true, cx) {
+            self.save(cx);
+        }
     }
 
     /// Subscribes to the document's shared search index at the revision this view shows.
@@ -285,6 +287,9 @@ impl Viewer {
         }
         if dry_run {
             return Ok(Run::Done(json!({"dryRun": true, "wouldRun": true})));
+        }
+        if LOCKED.contains(&id) && !self.finish_image(true, cx) {
+            return Err("The picture being placed could not be applied.".into());
         }
         let done = |value: Value| Ok(Run::Done(value));
         match id {

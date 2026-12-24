@@ -2194,7 +2194,7 @@ mod tests {
                     "open sticky note must not disable {action:?}"
                 );
             }
-            assert!(!viewer.editor.blocked(), "open note must not set blocked()");
+            assert!(!viewer.editor.busy(), "an open note is not a running job");
             let id = viewer.editor.sticky_draft().unwrap().id().to_owned();
             assert_eq!(viewer.editor.selected, vec![id.clone()]);
             id
