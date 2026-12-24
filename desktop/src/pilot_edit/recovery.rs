@@ -906,9 +906,11 @@ pub(crate) fn decode(
                 && !recovered.notes.contains_key(owner)
                 && (native || editor.style.is_none())
         });
-        // Markup already exists when its comment opens. Next can also
-        // reopen a committed label or note before the first Save.
-        if entity.kind == Kind::TextMarkup || (native && pending) {
+        // Markup already exists when its comment opens. A saved label or note
+        // with pending committed edits (such as colour/size changed in Electron
+        // while its editor is open) or a reopened Next draft also replays onto
+        // the history; fresh Electron drafts with pending text were rejected above.
+        if entity.kind == Kind::TextMarkup || pending {
             recovered.entities.push(entity.clone());
         }
         let Some(editor) = editor else {

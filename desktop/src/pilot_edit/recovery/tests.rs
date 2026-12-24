@@ -1200,3 +1200,50 @@ fn one_point_move_on_a_14400_pt_page_records_changed_fields_in_v3_recovery() {
     assert_eq!(read.entities.len(), 1);
     assert_eq!(read.entities[0].identity.id, "anno_t1");
 }
+
+/// Stable commits FreeText colour and fontSize directly to `AnnotationStore` (`updateTextBox`)
+/// even while the inline editor is open, so an Electron v3 draft holds `revision: 1`,
+/// `changedFields: ["color", "fontSize"]`, and the open editor draft at `canonicalRevision: 1`.
+#[test]
+fn electron_reopened_saved_label_recovers_committed_style_and_open_text() {
+    let mut record: Value =
+        serde_json::from_str(include_str!("electron-m17-editors.json")).unwrap();
+    record["annotationRecovery"]["workingCopyRef"] = json!(directory().join("document.pdf"));
+    let payload = &mut record["annotationRecovery"]["payload"];
+    let entities = payload["entities"].as_array_mut().unwrap();
+    entities.retain(|e| e["identity"]["id"] != "anno_n1");
+    let label = entities
+        .iter_mut()
+        .find(|e| e["identity"]["id"] == "anno_t1")
+        .unwrap();
+    label["revision"] = json!(1);
+    label["color"] = json!("#a1b2c3");
+    label["fontSize"] = json!(22);
+    payload["changedFields"]["anno_t1"] = json!(["fontSize", "color"]);
+    let drafts = payload["drafts"].as_array_mut().unwrap();
+    drafts.retain(|d| d["annotationId"] == "anno_t1");
+    drafts[0]["canonicalRevision"] = json!(1);
+    drafts[0]["text"] = json!("box still typing");
+
+    let read = decode(&record, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    let recovered_label = read
+        .entities
+        .iter()
+        .find(|e| e.identity.id == "anno_t1")
+        .expect("saved label's committed style change must replay into history");
+    assert_eq!(recovered_label.fields["color"], "#a1b2c3");
+    assert_eq!(recovered_label.fields["fontSize"], 22);
+    assert_eq!(read.notes["tab"].text, "box still typing");
+
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    Arc::make_mut(&mut edits.history).recover(read.entities);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    assert!(edits.dirty());
+    let live = edits.get("anno_t1").unwrap();
+    assert_eq!(live.fields["color"], "#a1b2c3");
+    assert_eq!(live.fields["fontSize"], 22);
+    assert_eq!(live.fields["text"], "box");
+}
