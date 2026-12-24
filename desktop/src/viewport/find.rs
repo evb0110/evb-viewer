@@ -1773,10 +1773,11 @@ impl Viewer {
                     pointer_y: None,
                 };
                 scroll.top = geometry.scroll_for_anchor(&anchor, None).top;
+                scroll.slack.y = 0.0;
             }
             // The match's place in the content, which scrolling leaves alone.
             let across = [x0, x1].map(|x| x - area_left + self.scroll.left);
-            scroll.left = geometry.reveal_left(scroll, number, across);
+            scroll = geometry.reveal_across(scroll, number, across);
             if scroll != self.scroll {
                 moved = true;
                 self.hold_for_jump(page);
