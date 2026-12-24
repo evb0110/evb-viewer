@@ -506,12 +506,10 @@ impl Viewer {
             cx.emit(super::TabEvent::Cancelled(scope));
             return;
         }
-        let dialog = self.controls.dialog.as_ref().map(|dialog| &dialog.focus);
-        let focused = window
-            .focused(cx)
-            .filter(|_| !dialog.is_some_and(|dialog| dialog.contains_focused(window, cx)));
+        let focused = window.focused(cx);
         self.dismiss(window, cx);
-        // The keyboard stays where the reader put it outside the question.
+        // The keyboard stays where the reader put it. If that was in the question, the window finds
+        // the focus lost and gives it back to the shown tab.
         if let Some(focused) = focused {
             window.focus(&focused, cx);
         }

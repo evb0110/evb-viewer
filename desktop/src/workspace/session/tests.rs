@@ -402,18 +402,21 @@ fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
     view.simulate_click(discard.center(), gpui::Modifiers::default());
     view.run_until_parked();
     assert!(asking(&view)[1 - first], "the other window is asked next");
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
     view.simulate_click(
         gpui::point(gpui::px(500.), gpui::px(500.)),
         Default::default(),
     );
     view.run_until_parked();
     assert_eq!(asking(&view), [false, false]);
-    assert!(!view.read(|cx| is_quitting(cx)));
+    assert!(!view.read(is_quitting));
     // Back in the window that asked, the keyboard is in its note again.
     let asked = handles[1 - first];
     let note = view.read(|cx| asked.read(cx).unwrap().agent_tabs().1[0].3.clone());
     asked
         .update(&mut view, |_, window, cx| {
+            assert!(!window.is_window_active());
             assert!(note.read(cx).focus_handle(cx).is_focused(window));
         })
         .unwrap();
@@ -568,7 +571,7 @@ fn discarded_note_stays_private(
     // Work in another tab calls the close off. The note is an ordinary open note again.
     look_at_both(&mut view);
     assert!(!asked(&view, 0) && !asked(&view, 1));
-    assert!(!view.read(|cx| is_quitting(cx)));
+    assert!(!view.read(is_quitting));
     assert_eq!(written(&view), 1, "the kept note was not shared");
     std::fs::remove_dir_all(root).unwrap();
 }
