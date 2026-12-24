@@ -656,6 +656,7 @@ describe('Android document handoffs that cannot finish', () => {
                 pdf.addPage([width, 300]);
                 await browserDocumentStore.createStoredDocument('same.pdf', await pdf.save(), {
                     kind: 'source',
+                    mimeType: 'application/pdf',
                     ref,
                     memoryFallback: false,
                 });

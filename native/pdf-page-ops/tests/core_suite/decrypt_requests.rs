@@ -26,7 +26,8 @@ fn path(label: &str, extension: &str) -> PathBuf {
         .unwrap()
         .as_nanos();
     env::temp_dir().join(format!(
-        "evb-pdf-page-ops-decrypt-{label}-{nonce}-{sequence}.{extension}"
+        "evb-pdf-page-ops-decrypt-{label}-{}-{nonce}-{sequence}.{extension}",
+        std::process::id()
     ))
 }
 

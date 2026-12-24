@@ -1,6 +1,6 @@
 import type { Ref } from 'vue';
 import { uniq } from 'es-toolkit/array';
-import { tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
+import { isSameBrowserDocument } from '@app/platform/browserDocumentIdentity';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { markStartupMetricOnce } from '@app/utils/startupMetrics';
@@ -156,8 +156,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
                 return false;
             }
             const { sourceRef, workingCopyRef } = workspace.getWorkspaceDocumentRefs();
-            const id = tryBrowserDocumentRefId(target);
-            if (!id || ![sourceRef, workingCopyRef].some((ref) => ref && tryBrowserDocumentRefId(ref) === id)) {
+            if (![sourceRef, workingCopyRef].some((ref) => isSameBrowserDocument(ref, target))) {
                 return false;
             }
             await workspace.handleSaveAs();
