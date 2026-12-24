@@ -219,8 +219,8 @@ fn transform_annotation_geometry_inner(
     let source = AppendedRevision::from_documents(base.unwrap_or(document), document);
     let old_rect = annotation_array(&source, annotation, b"Rect")
         .and_then(|rect| parse_rect(&Object::Array(rect)).ok());
-    if let Some(rect) = old_rect {
-        crate::text_box_font::transform_editor_geometry(
+    let matrix = if let Some(rect) = old_rect {
+        let matrix = crate::text_box_font::transform_editor_geometry(
             &source,
             annotation,
             rect,
@@ -231,7 +231,10 @@ fn transform_annotation_geometry_inner(
             "Rect",
             rect_object(PdfMatrix::from_values(matrix).bounds(rect)),
         );
-    }
+        matrix
+    } else {
+        matrix
+    };
     for (key, shape_is_valid) in ANNOTATION_POINT_KEYS {
         if let Some(values) = annotation_array(&source, annotation, key) {
             if let Some(points) = transformed_point_array(&source, &values, matrix, shape_is_valid)

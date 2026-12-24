@@ -214,7 +214,17 @@ pub(crate) fn write_editor_geometry(
     bounds: PdfRect,
 ) {
     let [x1, y1, x2, y2] = rect;
-    let stored = rect_object(settled(annotation, PdfRect { x1, y1, x2, y2 }));
+    let stored = settled(annotation, PdfRect { x1, y1, x2, y2 });
+    write_editor_geometry_with_rect(annotation, stored, rotation, page_rotation, bounds);
+}
+
+fn write_editor_geometry_with_rect(
+    annotation: &mut Dictionary,
+    stored: PdfRect,
+    rotation: i64,
+    page_rotation: i64,
+    bounds: PdfRect,
+) {
     annotation.set("Rect", rect_object(bounds));
     annotation.set("Rotate", rotation);
     annotation.set(
@@ -223,7 +233,7 @@ pub(crate) fn write_editor_geometry(
             "Version" => 1,
             "Rotation" => rotation,
             "PageRotation" => page_rotation,
-            "Rect" => stored,
+            "Rect" => rect_object(stored),
         },
     );
 }
@@ -250,9 +260,9 @@ pub(crate) fn transform_editor_geometry(
     visible: PdfRect,
     matrix: [f64; 6],
     page_rotation: i64,
-) -> Result<()> {
+) -> Result<[f64; 6]> {
     if editor_geometry(annotation).is_none() {
-        return Ok(());
+        return Ok(matrix);
     }
     let rotation = document
         .resolved(annotation.get(b"Rotate").unwrap_or(&Object::Integer(0)))?
@@ -261,18 +271,52 @@ pub(crate) fn transform_editor_geometry(
     let (source, rotation) =
         stored_editor_geometry(document, annotation, visible, rotation, page_rotation)?;
     let original = geometry(source, rotation, page_rotation)?;
-    let transform = crate::split_pages::PdfMatrix::from_values(matrix);
-    let scale = transform.a.hypot(transform.b);
-    let angle = transform.b.atan2(transform.a).to_degrees();
-    let quarter_turn = (angle / 90.0).round() * 90.0;
-    let tolerance = 1e-6 * scale.max(1.0);
-    if (angle - quarter_turn).abs() > 1e-6
-        || scale <= 0.0
-        || (transform.c + transform.b).abs() > tolerance
-        || (transform.d - transform.a).abs() > tolerance
+    let [a, b, c, d, e, f] = matrix;
+    let determinant = a * d - b * c;
+    if !matrix.iter().all(|value| value.is_finite())
+        || !determinant.is_finite()
+        || determinant <= 0.0
     {
         return Err("Affine transform cannot preserve editable text-box geometry".into());
     }
+    // Preserve the old path exactly for an already editable similarity. For
+    // other positive affines, the polar factor gives the nearest rotation;
+    // snap to an editor quarter turn and preserve area and the visible centre.
+    let exact_quarter_similarity = a == d && b == -c && (a == 0.0 || b == 0.0);
+    let scale = if exact_quarter_similarity {
+        a.hypot(b)
+    } else {
+        determinant.sqrt()
+    };
+    let matrix = if exact_quarter_similarity {
+        matrix
+    } else {
+        let turn = ((b - c).atan2(a + d).to_degrees() / 90.0).round() as i64;
+        let (sa, sb, sc, sd) = match turn.rem_euclid(4) {
+            0 => (scale, 0.0, 0.0, scale),
+            1 => (0.0, scale, -scale, 0.0),
+            2 => (-scale, 0.0, 0.0, -scale),
+            _ => (0.0, -scale, scale, 0.0),
+        };
+        let (x, y) = (
+            (visible.x1 + visible.x2) / 2.0,
+            (visible.y1 + visible.y2) / 2.0,
+        );
+        let mapped_x = a * x + c * y + e;
+        let mapped_y = b * x + d * y + f;
+        [
+            sa,
+            sb,
+            sc,
+            sd,
+            mapped_x - sa * x - sc * y,
+            mapped_y - sb * x - sd * y,
+        ]
+    };
+    if !matrix.iter().all(|value| value.is_finite()) {
+        return Err("Affine transform cannot preserve editable text-box geometry".into());
+    }
+    let transform = crate::split_pages::PdfMatrix::from_values(matrix);
     let orientation = transform.concat(crate::split_pages::PdfMatrix::from_values(original.matrix));
     let rotation = (page_rotation
         - (orientation.b.atan2(orientation.a).to_degrees() / 90.0).round() as i64 * 90)
@@ -283,7 +327,7 @@ pub(crate) fn transform_editor_geometry(
         (original.height * scale, original.width * scale)
     };
     let (x, y) = transform.transform((source.x1 + source.x2) / 2.0, (source.y1 + source.y2) / 2.0);
-    if (scale - 1.0).abs() > 1e-6 {
+    if (scale - 1.0).abs() > 1e-6 || (!exact_quarter_similarity && scale != 1.0) {
         let mut bytes = document
             .resolved(annotation.get(b"DA")?)?
             .as_str()?
@@ -302,16 +346,34 @@ pub(crate) fn transform_editor_geometry(
         }
         annotation.set("DA", Object::string_literal(bytes));
     }
-    let PdfRect { x1, y1, x2, y2 } = centred(x, y, width, height);
     let bounds = transform.bounds(visible);
-    write_editor_geometry(
-        annotation,
-        [x1, y1, x2, y2],
-        rotation,
-        page_rotation,
-        bounds,
-    );
-    Ok(())
+    if exact_quarter_similarity {
+        let PdfRect { x1, y1, x2, y2 } = centred(x, y, width, height);
+        write_editor_geometry(
+            annotation,
+            [x1, y1, x2, y2],
+            rotation,
+            page_rotation,
+            bounds,
+        );
+    } else {
+        // The transformed visible rectangle is authoritative. Reversing its
+        // quarter turn gives the stored layout rectangle in this page frame,
+        // even if the input had sub-centipoint PDF rounding between the two.
+        let (width, height) = if rotation % 180 == 0 {
+            (bounds.width(), bounds.height())
+        } else {
+            (bounds.height(), bounds.width())
+        };
+        let stored = centred(
+            (bounds.x1 + bounds.x2) / 2.0,
+            (bounds.y1 + bounds.y2) / 2.0,
+            width,
+            height,
+        );
+        write_editor_geometry_with_rect(annotation, stored, rotation, page_rotation, bounds);
+    }
+    Ok(matrix)
 }
 
 pub(crate) fn stored_editor_geometry(
