@@ -347,9 +347,22 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
     /// `null`, or reports unsupported `/ActualText` or unmapped text are
     /// omitted (distinct from `Some("")` for an empty page).
     pub fn probe_page_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, String>> {
+        self.probe_texts(page_numbers, true)
+    }
+
+    /// The same classification probe, but without annotation appearances.
+    pub fn probe_page_body_texts(&mut self, page_numbers: &[u32]) -> Result<HashMap<u32, String>> {
+        self.probe_texts(page_numbers, false)
+    }
+
+    fn probe_texts(
+        &mut self,
+        page_numbers: &[u32],
+        include_annotation_text: bool,
+    ) -> Result<HashMap<u32, String>> {
         let options = TextOptions {
             text_box: TextBox::Media,
-            include_annotation_text: true,
+            include_annotation_text,
             apply_actual_text: true,
             disable_normalization: true,
             include_marked_content: false,
@@ -387,6 +400,7 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
         &mut self,
         increment: Option<&[u8]>,
         page_numbers: &[u32],
+        include_annotation_text: bool,
     ) -> Result<HashMap<u32, Vec<[f64; 4]>>> {
         if page_numbers.is_empty() {
             return Ok(HashMap::new());
@@ -406,10 +420,22 @@ impl<'a, H: Host> OcrPdfSession<'a, H> {
                     },
                     total_len,
                 )?;
-                collect_painted_boxes(&mut reader, self.page_count, page_numbers, &mut out);
+                collect_painted_boxes(
+                    &mut reader,
+                    self.page_count,
+                    page_numbers,
+                    include_annotation_text,
+                    &mut out,
+                );
             }
             _ => {
-                collect_painted_boxes(&mut self.viewer, self.page_count, page_numbers, &mut out);
+                collect_painted_boxes(
+                    &mut self.viewer,
+                    self.page_count,
+                    page_numbers,
+                    include_annotation_text,
+                    &mut out,
+                );
             }
         }
         Ok(out)
@@ -607,9 +633,13 @@ fn collect_painted_boxes<S: ByteSource>(
     reader: &mut ViewerSourceSession<S>,
     page_count: u32,
     page_numbers: &[u32],
+    include_annotation_text: bool,
     out: &mut HashMap<u32, Vec<[f64; 4]>>,
 ) {
-    let options = TextOptions::default();
+    let options = TextOptions {
+        include_annotation_text,
+        ..TextOptions::default()
+    };
     for &page_number in page_numbers {
         if page_number == 0 || page_number > page_count {
             continue;

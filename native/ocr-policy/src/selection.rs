@@ -13,6 +13,13 @@ pub struct Visibility {
 }
 
 impl Visibility {
+    /// The image coverage needed to treat a page with a small amount of
+    /// painted text as a scan rather than a digital-text page.
+    pub fn scan_with_painted_text(&self, text_units: usize) -> bool {
+        (self.bitonal_image_coverage >= 0.15 && text_units <= 40)
+            || (self.image_coverage >= 0.45 && text_units <= 300)
+    }
+
     fn foreign(&self) -> bool {
         !self.evb_ocr_layer && self.hidden_text && !self.painted_text && self.uncertain.is_none()
     }
@@ -121,11 +128,7 @@ pub fn classify(text: &str, v: &Visibility, languages: &[String]) -> Classificat
     if v.foreign() {
         return ForeignHiddenOcr;
     }
-    if v.painted_text
-        && !v.hidden_text
-        && v.uncertain.is_none()
-        && ((v.bitonal_image_coverage >= 0.15 && n <= 40) || (v.image_coverage >= 0.45 && n <= 300))
-    {
+    if v.painted_text && !v.hidden_text && v.uncertain.is_none() && v.scan_with_painted_text(n) {
         NoText
     } else {
         NativeText
