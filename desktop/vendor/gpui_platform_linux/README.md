@@ -54,3 +54,9 @@ the filter `wheel_axis_is_used_only_without_step_counts`.
 
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
+
+**Large X11 clipboard (EVB Viewer).** `src/linux/x11/clipboard.rs` sends a
+selection larger than one X request (about 16 MiB) incrementally (ICCCM INCR),
+and a request it cannot answer no longer ends the serving thread. Run
+`xvfb-run -a cargo test --locked -p gpui_platform_linux -p evb-desktop --lib -- --ignored large_selections`
+from `desktop/` on Linux.

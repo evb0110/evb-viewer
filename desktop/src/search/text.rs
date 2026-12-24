@@ -133,7 +133,7 @@ impl Mapped {
 // ---- Character classes, as JavaScript's `u`-mode regular expressions see them.
 
 /// `\s`: ECMAScript WhiteSpace and LineTerminator.
-fn space(c: char) -> bool {
+pub(super) fn space(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'

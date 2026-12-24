@@ -34,13 +34,13 @@ use std::{
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use x11rb::{
     COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, NONE,
-    connection::Connection,
+    connection::{Connection, RequestConnection as _},
     protocol::{
         Event,
         xproto::{
-            Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
-            PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
-            SelectionRequestEvent, Time, WindowClass,
+            Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux,
+            EventMask, PropMode, Property, PropertyNotifyEvent, SELECTION_NOTIFY_EVENT,
+            SelectionNotifyEvent, SelectionRequestEvent, Time, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -117,6 +117,19 @@ struct GlobalClipboard {
 
     /// Join handle to the thread which serves selection requests.
     server_handle: JoinHandle<()>,
+}
+
+/// The most one property write of an incremental transfer holds.
+const INCR_CHUNK: usize = 1 << 20;
+
+/// A selection too large for one X request, sent piece by piece as the
+/// requestor deletes the property (ICCCM section 2.7.2).
+struct Transfer {
+    requestor: u32,
+    property: Atom,
+    target: Atom,
+    bytes: Vec<u8>,
+    sent: usize,
 }
 
 struct XContext {
@@ -672,7 +685,35 @@ impl Inner {
         Ok(false)
     }
 
-    fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
+    /// Writes the next piece. The piece after the last one is empty, which
+    /// tells the requestor that it has everything.
+    fn send_piece(&self, transfers: &mut Vec<Transfer>, window: u32, property: Atom) -> Result<()> {
+        let Some(at) = transfers
+            .iter()
+            .position(|t| t.requestor == window && t.property == property)
+        else {
+            return Ok(());
+        };
+        let transfer = &mut transfers[at];
+        let end = transfer.bytes.len().min(transfer.sent + INCR_CHUNK);
+        let piece = &transfer.bytes[transfer.sent..end];
+        self.server
+            .conn
+            .change_property8(PropMode::REPLACE, window, property, transfer.target, piece)
+            .map_err(into_unknown)?;
+        if piece.is_empty() {
+            transfers.remove(at);
+        } else {
+            transfer.sent = end;
+        }
+        self.server.conn.flush().map_err(into_unknown)
+    }
+
+    fn handle_selection_request(
+        &self,
+        event: SelectionRequestEvent,
+        transfers: &mut Vec<Transfer>,
+    ) -> Result<()> {
         let selection = match self.kind_of(event.selection) {
             Some(kind) => kind,
             None => {
@@ -729,16 +770,55 @@ impl Inner {
                 );
                 success = match data_list.iter().find(|d| d.format == format) {
                     Some(data) => {
-                        self.server
-                            .conn
-                            .change_property8(
-                                PropMode::REPLACE,
-                                event.requestor,
-                                event.property,
-                                event.target,
-                                &data.bytes,
-                            )
-                            .map_err(into_unknown)?;
+                        // A new request replaces what was left unfinished there.
+                        transfers.retain(|t| {
+                            t.requestor != event.requestor || t.property != event.property
+                        });
+                        let limit = self.server.conn.maximum_request_bytes() - 64;
+                        if data.bytes.len() <= limit {
+                            self.server
+                                .conn
+                                .change_property8(
+                                    PropMode::REPLACE,
+                                    event.requestor,
+                                    event.property,
+                                    event.target,
+                                    &data.bytes,
+                                )
+                                .map_err(into_unknown)?;
+                        } else {
+                            // Watch for the requestor's deletes before it
+                            // can learn that there is something to delete.
+                            self.server
+                                .conn
+                                .change_window_attributes(
+                                    event.requestor,
+                                    &ChangeWindowAttributesAux::new()
+                                        .event_mask(EventMask::PROPERTY_CHANGE),
+                                )
+                                .map_err(into_unknown)?;
+                            self.server
+                                .conn
+                                .change_property32(
+                                    PropMode::REPLACE,
+                                    event.requestor,
+                                    event.property,
+                                    self.atoms.INCR,
+                                    &[u32::try_from(data.bytes.len()).unwrap_or(u32::MAX)],
+                                )
+                                .map_err(into_unknown)?;
+                            // A requestor that gave up never deletes again.
+                            if transfers.len() >= 8 {
+                                transfers.remove(0);
+                            }
+                            transfers.push(Transfer {
+                                requestor: event.requestor,
+                                property: event.property,
+                                target: event.target,
+                                bytes: data.bytes.clone(),
+                                sent: 0,
+                            });
+                        }
                         self.server.conn.flush().map_err(into_unknown)?;
                         true
                     }
@@ -862,6 +942,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 
     let mut written = false;
     let mut notified = false;
+    let mut transfers = Vec::new();
 
     loop {
         match context.server.conn.wait_for_event().map_err(into_unknown)? {
@@ -897,9 +978,11 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     context.atom_name(event.target),
                 );
                 // Someone is requesting the clipboard content from us.
-                context
-                    .handle_selection_request(event)
-                    .map_err(into_unknown)?;
+                // One requestor's failure must not end serving the others.
+                if let Err(error) = context.handle_selection_request(event, &mut transfers) {
+                    log::error!("Could not answer a clipboard request: {error}");
+                    continue;
+                }
 
                 // if we are in the progress of saving to the clipboard manager
                 // make sure we save that we have finished writing
@@ -947,6 +1030,11 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     if written {
                         handover_finished(&context, handover_state);
                     }
+                }
+            }
+            Event::PropertyNotify(event) if event.state == Property::DELETE => {
+                if let Err(error) = context.send_piece(&mut transfers, event.window, event.atom) {
+                    log::error!("Could not send a piece of the clipboard: {error}");
                 }
             }
             _event => {
@@ -1313,6 +1401,37 @@ mod served_format_tests {
     fn advertised_text_aliases_are_served_from_the_utf8_string() {
         for (target, stored) in [(1, 1), (2, 1), (3, 1), (4, 4)] {
             assert_eq!(served_format(target, 1, [2, 3]), stored);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Another program, on a connection of its own, reads a selection larger
+    /// than the X server takes in one request (16 MiB).
+    #[test]
+    #[ignore = "needs an X server in DISPLAY"]
+    fn large_selections_reach_another_program() {
+        let display = std::env::var("DISPLAY").unwrap();
+        let clipboard = Clipboard::new(&display).unwrap();
+        for size in [1 << 10, 40 << 20] {
+            let text: String = "0123456789abcde\n".repeat(size / 16);
+            clipboard
+                .set_text(
+                    Cow::Borrowed(&text),
+                    ClipboardKind::Secondary,
+                    WaitConfig::None,
+                )
+                .unwrap();
+            let inner = &clipboard.inner;
+            let reader = XContext::new(&display).unwrap();
+            let read = inner
+                .read_single(&reader, ClipboardKind::Secondary, inner.atoms.UTF8_STRING)
+                .unwrap();
+            assert_eq!(read.bytes.len(), text.len());
+            assert!(read.bytes == text.as_bytes());
         }
     }
 }
