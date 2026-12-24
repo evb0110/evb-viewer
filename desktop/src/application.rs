@@ -624,7 +624,11 @@ pub fn run(
     .map_err(failure)?;
     let store = crate::store::Store::for_session(owner, settings.error).map_err(failure)?;
     let updates = match update::start(profile.clone(), &settings) {
-        Some(evb_desktop::updates::Launch::YieldToInstaller) => return Ok(()),
+        Some(evb_desktop::updates::Launch::YieldToInstaller) => {
+            #[cfg(windows)]
+            startup::installing_notice(store, &settings.active.strings);
+            return Ok(());
+        }
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
         None => None,
     };
