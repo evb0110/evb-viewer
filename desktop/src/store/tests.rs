@@ -1578,3 +1578,22 @@ fn the_copy_of_a_locked_file_can_be_removed() {
     lock("nouchg,nouappnd,nohidden");
     removed.unwrap();
 }
+
+#[test]
+fn cr2_drafts_roundtrip_sixty_four_levels() {
+    let fixture = Fixture::new("cr2-depth-drafts");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    let mut items = Vec::new();
+    for level in (0..64).rev() {
+        items = vec![json!({"title":format!("Level {level}"),"pageIndex":0,"items":items})];
+    }
+    let drafts = json!({"metadata":{"bookmarks":{"revision":1,"dirty":true,"items":items}}});
+    assert_eq!(
+        doc.set_drafts(None, Some(drafts.clone()), DraftGuard::default())
+            .unwrap(),
+        DraftResult::Stored(None)
+    );
+    drop(doc);
+    assert_eq!(fixture.reopen().drafts().unwrap(), Some(drafts));
+}

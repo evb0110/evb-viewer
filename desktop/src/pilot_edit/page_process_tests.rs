@@ -3377,3 +3377,124 @@ fn save_batches_bookmarks_and_page_labels_across_limit() {
     assert_eq!(saved_children[5_001]["title"], "Child 5001");
     assert_eq!(saved_children[5_001]["pageIndex"], 5_001 % PAGES);
 }
+
+fn cr2_outline_titles(mut items: &[serde_json::Value]) -> Vec<String> {
+    let mut titles = Vec::new();
+    while !items.is_empty() {
+        assert_eq!(items.len(), 1);
+        titles.push(items[0]["title"].as_str().unwrap().to_owned());
+        items = items[0]["items"].as_array().unwrap();
+    }
+    titles
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, EVB_NEXT_STORE_DIR and qpdf"]
+fn cr2_sixty_four_level_outline_saves_and_reopens_through_real_engine() {
+    let mut doc = check("cr2-depth64", 1);
+    doc.edits
+        .import_metadata(super::metadata::read(&doc.source, 1).unwrap());
+    let mut items = Vec::new();
+    for level in (0..64).rev() {
+        items = vec![
+            serde_json::json!({"title":format!("Level {level}"),"pageIndex":0,"pageYRatio":0.0,
+            "namedDest":null,"bold":false,"italic":false,"color":null,"items":items}),
+        ];
+    }
+    let expected = cr2_outline_titles(&items);
+    let mut next = doc.edits.metadata().clone();
+    next.bookmarks = Some(items);
+    assert!(doc.edits.set_metadata(next).unwrap());
+    let pages = boxes(&doc);
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(!doc.edits.dirty());
+    qpdf_check_strict(&doc.source);
+    let reopened = super::metadata::read(&doc.source, 1).unwrap();
+    assert_eq!(
+        cr2_outline_titles(reopened.bookmarks.as_deref().unwrap()),
+        expected
+    );
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable, EVB_PAGES_CHECK_DIR, EVB_NEXT_STORE_DIR and qpdf"]
+fn cr2_existing_eighty_level_outline_survives_unrelated_save() {
+    use crate::history::metadata::LabelRange;
+    let mut doc = check_pdf("cr2-existing-depth80", |path| {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_owned(),
+            "<< /Length 0 >>\nstream\n\nendstream".to_owned(),
+            "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 80 >>".to_owned(),
+        ];
+        for level in 0..80 {
+            let id = 7 + level;
+            let children = if level + 1 < 80 {
+                format!(
+                    " /First {} 0 R /Last {} 0 R /Count {}",
+                    id + 1,
+                    id + 1,
+                    79 - level
+                )
+            } else {
+                String::new()
+            };
+            objects.push(format!(
+                "<< /Title (Level {level}) /Parent {} 0 R /Dest [4 0 R /Fit]{children} >>",
+                id - 1
+            ));
+        }
+        write_pdf(path, objects);
+    });
+    qpdf_check_strict(&doc.source);
+    let initial = super::metadata::read(&doc.source, 1).unwrap();
+    let original_tree = initial.bookmarks.clone().unwrap();
+    assert_eq!(
+        cr2_outline_titles(&original_tree),
+        (0..80).map(|i| format!("Level {i}")).collect::<Vec<_>>()
+    );
+    doc.edits.import_metadata(initial);
+    let mut next = doc.edits.metadata().clone();
+    next.labels = Some(vec![LabelRange {
+        start_page: 1,
+        style: Some("r".into()),
+        prefix: "Chapter ".into(),
+        start_number: 1,
+    }]);
+    assert!(doc.edits.set_metadata(next).unwrap());
+    assert!(doc.edits.undo());
+    assert!(doc.edits.redo());
+    assert!(!doc.edits.bookmarks_dirty());
+    let pages = boxes(&doc);
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    qpdf_check_strict(&doc.source);
+    let reopened = super::metadata::read(&doc.source, 1).unwrap();
+    assert_eq!(reopened.bookmarks, Some(original_tree));
+    assert_eq!(reopened.labels.as_ref().unwrap()[0].prefix, "Chapter ");
+    let mut reduced = reopened;
+    let mut branch = reduced.bookmarks.as_mut().unwrap();
+    for _ in 1..64 {
+        branch = branch[0]["items"].as_array_mut().unwrap();
+    }
+    branch[0]["items"] = serde_json::json!([]);
+    assert!(doc.edits.set_metadata(reduced).unwrap());
+    let revision = crate::engine::file_revision(&doc.source).unwrap();
+    doc.edits.save(None, &revision, &pages).unwrap();
+    qpdf_check_strict(&doc.source);
+    let reopened = super::metadata::read(&doc.source, 1).unwrap();
+    assert_eq!(
+        cr2_outline_titles(reopened.bookmarks.as_deref().unwrap()),
+        (0..64).map(|i| format!("Level {i}")).collect::<Vec<_>>()
+    );
+    let generation = doc.edits.generation();
+    let command = doc.edits.last_command_key();
+    assert!(
+        doc.edits
+            .step(crate::history::ledger::Direction::Undo, false)
+            .is_err()
+    );
+    assert_eq!(doc.edits.generation(), generation);
+    assert_eq!(doc.edits.last_command_key(), command);
+}

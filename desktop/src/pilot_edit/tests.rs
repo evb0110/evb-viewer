@@ -1967,3 +1967,96 @@ fn preview_cache_invalidates_on_a_one_point_move_on_a_14400_pt_page() {
     assert!(!edits.stale_previews());
     assert_eq!(edits.appearances()[0].digest, "shaped");
 }
+
+fn cr2_tree(levels: usize) -> Vec<Value> {
+    let mut items = Vec::new();
+    for level in (0..levels).rev() {
+        items = vec![json!({"title":format!("Level {level}"),"pageIndex":0,
+            "pageYRatio":0.0,"namedDest":null,"bold":false,"italic":false,
+            "color":null,"items":items})];
+    }
+    items
+}
+
+#[test]
+fn cr2_metadata_depth_limit_preserves_generation_and_history() {
+    use crate::history::metadata::{Metadata, Opening};
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(vec![], "1").unwrap();
+    edits.import_metadata(Metadata {
+        bookmarks: Some(cr2_tree(63)),
+        opening: Some(Opening(None)),
+        ..Default::default()
+    });
+    let mut at_limit = edits.metadata().clone();
+    at_limit.bookmarks = Some(cr2_tree(64));
+    assert!(edits.set_metadata(at_limit.clone()).unwrap());
+    let generation = edits.generation();
+    let command = edits.last_command_key();
+    let mut too_deep = at_limit.clone();
+    too_deep.bookmarks = Some(cr2_tree(65));
+    assert!(edits.set_metadata(too_deep).is_err());
+    assert_eq!(edits.generation(), generation);
+    assert_eq!(edits.last_command_key(), command);
+    assert_eq!(edits.metadata(), &at_limit);
+    assert!(edits.undo());
+    assert_eq!(edits.metadata().bookmarks, Some(cr2_tree(63)));
+    assert!(edits.redo());
+    assert_eq!(edits.metadata(), &at_limit);
+}
+
+#[test]
+fn cr2_deep_import_is_preserved_by_unrelated_metadata_and_undo() {
+    use crate::history::metadata::{Metadata, Opening};
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(vec![], "1").unwrap();
+    let deep = cr2_tree(80);
+    edits.import_metadata(Metadata {
+        bookmarks: Some(deep.clone()),
+        opening: Some(Opening(None)),
+        ..Default::default()
+    });
+    let mut next = edits.metadata().clone();
+    next.opening = Some(Opening(Some(1)));
+    assert!(edits.set_metadata(next.clone()).unwrap());
+    assert!(!edits.bookmarks_dirty());
+    assert!(edits.undo());
+    assert_eq!(edits.metadata().bookmarks.as_ref(), Some(&deep));
+    assert!(edits.redo());
+    assert_eq!(edits.metadata(), &next);
+    let mut deeper = next;
+    deeper.bookmarks = Some(cr2_tree(81));
+    assert!(edits.set_metadata(deeper).is_err());
+}
+
+#[test]
+fn cr2_reducing_imported_outline_cannot_undo_to_unsaveable_depth() {
+    use crate::history::{document::Settled, ledger::Direction, metadata::Metadata};
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(vec![], "1").unwrap();
+    edits.import_metadata(Metadata {
+        bookmarks: Some(cr2_tree(80)),
+        ..Default::default()
+    });
+    let mut reduced = edits.metadata().clone();
+    reduced.bookmarks = Some(cr2_tree(64));
+    assert!(edits.set_metadata(reduced.clone()).unwrap());
+    let generation = edits.generation();
+    let command = edits.last_command_key();
+    // The reduction Save is already captured and may change working bytes.
+    let save = Arc::make_mut(&mut edits.history).begin_save(Some("1".into()));
+    assert!(edits.step(Direction::Undo, false).is_err());
+    assert_eq!(edits.generation(), generation);
+    assert_eq!(edits.last_command_key(), command);
+    assert_eq!(edits.metadata(), &reduced);
+    assert!(!edits.can_redo());
+    Arc::make_mut(&mut edits.history)
+        .settle(save, Settled::Published(&[]))
+        .unwrap();
+    assert!(edits.step(Direction::Undo, false).is_err());
+    assert_eq!(edits.generation(), generation);
+    assert_eq!(edits.last_command_key(), command);
+    assert_eq!(edits.metadata(), &reduced);
+    assert!(!edits.dirty());
+    assert!(!edits.can_redo());
+}
