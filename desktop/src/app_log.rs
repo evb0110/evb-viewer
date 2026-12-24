@@ -954,3 +954,174 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_orders_backups_header_and_redacts_every_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().join("logs"));
+        fs::create_dir_all(&config.dir).unwrap();
+        let home = dir.path().join("private-user");
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(backup_path(&config.log_path(), 3), "oldest\n").unwrap();
+        fs::write(backup_path(&config.log_path(), 1), "middle\n").unwrap();
+        fs::write(
+            config.log_path(),
+            format!(
+                "newest {} api_key=not-for-export\n",
+                home.join("book.pdf").display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            profile.join(evb_updater::health::LEGACY_MARKER_FILE),
+            format!(
+                "{}\npassword=very-secret\n",
+                home.join("pending.pdf").display()
+            ),
+        )
+        .unwrap();
+        let header = export_header("en", "test-GPU");
+        let text = snapshot(
+            &config,
+            &profile,
+            Some(&home),
+            &header,
+            Some("Bearer another-secret"),
+            LOG_EXPORT_LIMIT,
+        )
+        .unwrap();
+        for label in [
+            "may contain document names",
+            "version=",
+            "commit=",
+            "os=",
+            "arch=",
+            "Graphics: test-GPU",
+            "Language: en",
+            "Time:",
+        ] {
+            assert!(text.contains(label), "{label}");
+        }
+        assert!(text.find("oldest").unwrap() < text.find("middle").unwrap());
+        assert!(text.find("middle").unwrap() < text.find("newest").unwrap());
+        assert!(text.find("newest").unwrap() < text.find("update-health.json").unwrap());
+        assert!(
+            text.find("update-health.json").unwrap()
+                < text.find("Last update handoff result").unwrap()
+        );
+        for forbidden in [
+            home.to_string_lossy().as_ref(),
+            "not-for-export",
+            "very-secret",
+            "another-secret",
+        ] {
+            assert!(!text.contains(forbidden), "{forbidden}");
+        }
+        assert!(text.contains("book.pdf"));
+        assert!(text.contains("pending.pdf"));
+        assert!(text.contains('~'));
+    }
+
+    #[test]
+    fn newest_log_budget_cuts_at_line_start_and_handles_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().to_owned());
+        fs::write(backup_path(&config.log_path(), 1), "αααααααααα\nkeep\n").unwrap();
+        fs::write(config.log_path(), "newest\n").unwrap();
+        let text = snapshot(&config, dir.path(), None, "header", None, 13).unwrap();
+        assert!(text.contains("Older log lines omitted"));
+        assert!(text.ends_with("keep\nnewest\n"));
+        assert!(!text.contains('α'));
+        fs::write(config.log_path(), "token=x\ntoken=y\n").unwrap();
+        let text = snapshot(&config, dir.path(), None, "header", None, 18).unwrap();
+        assert!(text.contains("Older log lines omitted"));
+        assert!(text.ends_with("token=[redacted]\n"));
+        assert_eq!(text.matches("token=[redacted]").count(), 1);
+        fs::remove_file(config.log_path()).unwrap();
+        fs::remove_file(backup_path(&config.log_path(), 1)).unwrap();
+        assert_eq!(
+            snapshot(&config, dir.path(), None, "header", None, 13).unwrap(),
+            "header\n"
+        );
+        fs::write(
+            dir.path().join(evb_updater::health::LEGACY_MARKER_FILE),
+            b"",
+        )
+        .unwrap();
+        assert!(
+            snapshot(&config, dir.path(), None, "header", None, 13)
+                .unwrap()
+                .contains("update-health.json")
+        );
+    }
+
+    #[test]
+    fn snapshot_recovers_last_recorded_handoff_from_older_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().to_owned());
+        fs::write(
+            backup_path(&config.log_path(), 1),
+            format!(
+                "{}\n",
+                format_line(Level::Info, "update handoff result: older")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            config.log_path(),
+            format!(
+                "{}\n{}\n",
+                format_line(Level::Info, "update handoff result: latest"),
+                format_line(
+                    Level::Info,
+                    "ordinary message contains update handoff result: ignored"
+                )
+            ),
+        )
+        .unwrap();
+        let text = snapshot(&config, dir.path(), None, "header", None, LOG_EXPORT_LIMIT).unwrap();
+        assert!(text.ends_with("--- Last update handoff result ---\nlatest\n"));
+    }
+
+    #[test]
+    fn a_failed_atomic_snapshot_publication_leaves_existing_destination_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::default_in(dir.path().to_owned());
+        let output = snapshot(&config, dir.path(), None, "header", None, 13).unwrap();
+        let destination = dir.path().join("log.txt");
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("keep"), b"unchanged").unwrap();
+        assert!(crate::store::fsio::write_atomic(&destination, output.as_bytes()).is_err());
+        assert_eq!(fs::read(destination.join("keep")).unwrap(), b"unchanged");
+        assert!(
+            fs::read_dir(dir.path()).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn export_home_redaction_recognizes_path_spellings() {
+        let path = Path::new(r"C:\Users\Private Name");
+        let pattern = home_pattern(path);
+        for input in [
+            r"C:\Users\Private Name\book.pdf",
+            r"c:/users/private name/book.pdf",
+            r"C:\\Users\\Private Name\\book.pdf",
+        ] {
+            let safe = pattern.replace_all(input, "~");
+            assert!(
+                safe.starts_with('~') && safe.ends_with("book.pdf"),
+                "{safe}"
+            );
+        }
+    }
+}

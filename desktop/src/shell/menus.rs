@@ -992,6 +992,45 @@ mod tests {
     }
 
     #[test]
+    fn save_log_follows_show_log_even_without_a_document() {
+        for (index, (code, _)) in super::super::catalog::LANGUAGES.iter().enumerate() {
+            let strings = Strings::new(index);
+            assert!(strings.text("menu.saveLog").ends_with('…'), "{code}");
+            assert_ne!(
+                strings.text("menu.logFileName"),
+                "menu.logFileName",
+                "{code}"
+            );
+            for is_mac in [false, true] {
+                for start in [false, true] {
+                    let mut context = pdf_context(is_mac);
+                    if start {
+                        context.focus = Focus::default();
+                    }
+                    let menus = build(context, &strings);
+                    let help = menus
+                        .iter()
+                        .find(|menu| menu.name.as_ref() == strings.text("menu.help"))
+                        .unwrap();
+                    let mut actions = Vec::new();
+                    collect_items(&help.items, &mut actions);
+                    let show = actions
+                        .iter()
+                        .position(|(_, action, _)| action.as_any().is::<commands::ShowLog>())
+                        .unwrap();
+                    let (name, action, disabled) = actions[show + 1];
+                    assert_eq!(name, strings.text("menu.saveLog"));
+                    assert!(!disabled);
+                    assert_eq!(
+                        crate::shell::menu_icons::gpui_action(action),
+                        "ph:floppy-disk"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn help_menu_places_show_log_next_to_task_manager_on_all_platforms_and_locales() {
         for (index, (code, _)) in super::super::catalog::LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
