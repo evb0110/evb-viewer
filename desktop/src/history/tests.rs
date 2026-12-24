@@ -263,7 +263,7 @@ fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
         true,
     );
     store
-        .replace_from_document(vec![z.clone(), a.clone()], false, None)
+        .replace_from_document(vec![z.clone(), a.clone()], false, None, &[], false)
         .unwrap();
     let ids = |store: &AnnotationStore| {
         store
@@ -277,7 +277,7 @@ fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
         true,
     );
     assert!(
-        matches!(store.replace_from_document(vec![renamed.clone(),z],false,None),
+        matches!(store.replace_from_document(vec![renamed.clone(),z],false,None,&[],false),
                      Err(Error::DuplicateParse(id)) if id=="z")
     );
     assert_eq!(store.get("z").unwrap().fields["contents"], "first");
@@ -287,7 +287,7 @@ fn indexed_import_preserves_parse_order_and_rolls_back_a_duplicate() {
         true,
     );
     store
-        .replace_from_document(vec![by_content, renamed], false, None)
+        .replace_from_document(vec![by_content, renamed], false, None, &[], false)
         .unwrap();
     assert_eq!(ids(&store), ["z", "a"]);
     assert_eq!(store.get("z").unwrap().fields["contents"], "new");
@@ -303,7 +303,7 @@ fn saved_comparison_tracks_undo_pending_save_and_page_exchange() {
     let mut store = AnnotationStore::default();
     let original = note(&json!({"id":"a","contents":"original"}), true);
     store
-        .replace_from_document(vec![original], false, None)
+        .replace_from_document(vec![original], false, None, &[], false)
         .unwrap();
     assert!(!store.has_changes_since_saved_baseline());
     let edit = store
@@ -324,7 +324,7 @@ fn saved_comparison_tracks_undo_pending_save_and_page_exchange() {
     assert!(store.has_changes_since_saved_baseline());
     store.replay(&later, true);
     assert!(!store.has_changes_since_saved_baseline());
-    let mut previous = store.take_pages(Vec::new(), None).unwrap();
+    let mut previous = store.take_pages(Vec::new(), None, &[]).unwrap();
     assert!(store.has_changes_since_saved_baseline());
     let empty = store.begin_save(None);
     store.mark_persisted(&empty, &[], None, false).unwrap();
@@ -414,7 +414,7 @@ fn run_store(steps: &[Value]) -> Vec<Value> {
                     .iter()
                     .map(|entity| note(entity, true))
                     .collect();
-                match history.read(entities, step["preserve"] == true, token) {
+                match history.read(entities, step["preserve"] == true, token, &[], false) {
                     Ok(()) => true.into(),
                     Err(e) => error(e),
                 }
@@ -507,7 +507,7 @@ fn contents(history: &DocumentHistory) -> Value {
 fn a27_undo_after_save_reverses_the_saved_edit_and_needs_a_new_write() {
     let mut history = DocumentHistory::default();
     history
-        .read(vec![saved_note("before")], false, None)
+        .read(vec![saved_note("before")], false, None, &[], false)
         .unwrap();
     let mut patch = Map::new();
     patch.insert("contents".into(), "after".into());
@@ -539,7 +539,7 @@ fn a19_linked_views_replay_one_semantic_edit_once() {
     let history = RefCell::new(DocumentHistory::default());
     history
         .borrow_mut()
-        .read(vec![saved_note("one")], false, None)
+        .read(vec![saved_note("one")], false, None, &[], false)
         .unwrap();
     for text in ["two", "three"] {
         let mut patch = Map::new();
@@ -751,7 +751,13 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
     use super::pages::PageMap;
     let mut history = DocumentHistory::default();
     history
-        .read(vec![on_page("a", 0), on_page("b", 2)], false, None)
+        .read(
+            vec![on_page("a", 0), on_page("b", 2)],
+            false,
+            None,
+            &[],
+            false,
+        )
         .unwrap();
     let mut patch = Map::new();
     patch.insert("contents".into(), "edited".into());
@@ -775,6 +781,7 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
             vec![on_page("a", 0), read],
             Default::default(),
             None,
+            &[],
         )
         .unwrap();
     assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
@@ -814,7 +821,9 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
     use super::document::DocumentHistory;
     use super::pages::PageMap;
     let mut history = DocumentHistory::default();
-    history.read(vec![on_page("a", 0)], false, None).unwrap();
+    history
+        .read(vec![on_page("a", 0)], false, None, &[], false)
+        .unwrap();
     let mut patch = Map::new();
     patch.insert("contents".into(), "edited".into());
     history.update("a", patch, 1).unwrap();
@@ -827,6 +836,7 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
                 vec![on_page("a", 0)],
                 Default::default(),
                 None,
+                &[],
             )
             .unwrap();
     }
@@ -852,6 +862,8 @@ fn saving_a_page_operation_leaves_the_document_clean() {
             vec![on_page("a", 0), on_page("b", 2), on_page("gone", 2)],
             false,
             None,
+            &[],
+            false,
         )
         .unwrap();
     history.delete("gone", 1).unwrap();
@@ -871,6 +883,7 @@ fn saving_a_page_operation_leaves_the_document_clean() {
             vec![renamed, on_page("b", 1)],
             Default::default(),
             None,
+            &[],
         )
         .unwrap();
     assert!(history.dirty(), "the operation is unsaved");
@@ -999,38 +1012,66 @@ fn placing_and_editing_a_large_photo_keeps_30_earlier_undo_steps_and_shares_imag
 }
 
 #[test]
-fn one_point_move_on_a_14400_pt_page_and_rounding_boundaries() {
+fn border_preserves_authored_numbers_on_reread_and_unknown_page_falls_back_to_different() {
     use super::annotations::AnnotationStore;
+    use crate::layout::PageBox;
+    let crop = PageBox {
+        view_box: [10_000.0, 0.0, 10_100.0, 792.0],
+        rotation: 0,
+        user_unit: 1.0,
+    };
     let mut store = AnnotationStore::default();
+    let authored_left = (10_012.000_45 - 10_000.0) / 100.0;
+    let file_left = (10_012.0 - 10_000.0) / 100.0;
     let mut original = note(
         &json!({"id": "n1", "pdfRef": "10 0 R", "contents": "Pin"}),
         true,
     );
     original.fields["position"] =
-        json!({"left": 0.100_049_9, "top": 0.2, "width": 0.02, "height": 0.02});
+        json!({"left": authored_left, "top": 0.2, "width": 0.02, "height": 0.02});
     store
-        .replace_from_document(vec![original.clone()], false, Some("1".into()))
+        .replace_from_document(
+            vec![original.clone()],
+            false,
+            Some("1".into()),
+            &[crop],
+            false,
+        )
         .unwrap();
     assert!(!store.has_changes_since_saved_baseline());
 
-    // A PDF round-trip that crosses what used to be a 1e-4 / 1e-6 grid boundary stays clean.
+    // Border 1: a re-read whose coordinate only suffered page f32 rounding keeps the authored
+    // number in memory and baselines, so the document stays clean.
     let mut reread = original.clone();
     reread.fields["position"] =
-        json!({"left": 0.100_050_1, "top": 0.2, "width": 0.02, "height": 0.02});
+        json!({"left": file_left, "top": 0.2, "width": 0.02, "height": 0.02});
     store
-        .replace_from_document(vec![reread.clone()], true, Some("1".into()))
+        .replace_from_document(vec![reread.clone()], true, Some("1".into()), &[crop], false)
         .unwrap();
     assert!(!store.has_changes_since_saved_baseline());
     assert!(store.pending_changes().is_empty());
+    assert_eq!(
+        store.get("n1").unwrap().fields["position"]["left"],
+        json!(authored_left)
+    );
 
-    // Moving by 1 pt on a 14,400 pt wide page (~6.94e-5) is dirty and recorded in pending_changes.
-    let one_pt = 1.0 / 14_400.0;
+    // Without a PageBox, the safe direction is "different": a rounding drift is not assumed equal.
+    let mut no_page = AnnotationStore::default();
+    no_page
+        .replace_from_document(vec![original.clone()], false, Some("1".into()), &[], false)
+        .unwrap();
+    no_page
+        .replace_from_document(vec![reread.clone()], true, Some("1".into()), &[], false)
+        .unwrap();
+    assert!(no_page.has_changes_since_saved_baseline());
+
+    // In-memory edits are compared EXACTLY: even a 3.8e-6 move on a 14,400 pt page is dirty.
     let edit = store
         .update(
             "n1",
             Map::from_iter([(
                 "position".into(),
-                json!({"left": 0.100_049_9 + one_pt, "top": 0.2, "width": 0.02, "height": 0.02}),
+                json!({"left": authored_left + 3.8e-6, "top": 0.2, "width": 0.02, "height": 0.02}),
             )]),
             2,
         )
@@ -1040,14 +1081,20 @@ fn one_point_move_on_a_14400_pt_page_and_rounding_boundaries() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].1, vec!["position"]);
 
-    // Undo back to saved state clears the unsaved mark.
+    // Undo back to authored baseline clears the unsaved mark exactly.
     store.replay(&edit, true);
     assert!(!store.has_changes_since_saved_baseline());
 }
 
 #[test]
-fn reconcile_buckets_match_across_rounding_boundaries_without_guessing_ambiguity() {
+fn reconcile_buckets_match_within_page_rounding_without_guessing_ambiguity() {
     use super::annotations::AnnotationStore;
+    use crate::layout::PageBox;
+    let crop = PageBox {
+        view_box: [10_000.0, 0.0, 10_612.0, 792.0],
+        rotation: 0,
+        user_unit: 1.0,
+    };
     let mut store = AnnotationStore::default();
     let mut first = note(
         &json!({"id": "a", "pdfRef": "10 0 R", "contents": "same"}),
@@ -1061,11 +1108,11 @@ fn reconcile_buckets_match_across_rounding_boundaries_without_guessing_ambiguity
     );
     second.fields["position"] = json!({"left": 0.5, "top": 0.2, "width": 0.02, "height": 0.02});
     store
-        .replace_from_document(vec![first, second.clone()], false, None)
+        .replace_from_document(vec![first, second.clone()], false, None, &[crop], false)
         .unwrap();
 
-    // Parsed entity lost both id and pdfRef, and its float straddles a rounding boundary:
-    // float-free ReconcileKey + same_entity still uniquely binds it to "a" (not "b").
+    // Parsed entity lost both id and pdfRef, and its float drifted by 2e-7 (within crop's ~8e-7
+    // f32 half-step): float-free ReconcileKey + page-aware border comparison binds it to "a".
     let mut renamed = note(
         &json!({"id": "new-name", "pdfRef": "99 0 R", "contents": "same"}),
         true,
@@ -1073,7 +1120,7 @@ fn reconcile_buckets_match_across_rounding_boundaries_without_guessing_ambiguity
     renamed.fields["position"] =
         json!({"left": 0.100_050_1, "top": 0.2, "width": 0.02, "height": 0.02});
     store
-        .replace_from_document(vec![renamed, second], false, None)
+        .replace_from_document(vec![renamed, second], false, None, &[crop], false)
         .unwrap();
     assert_eq!(
         store.get("a").unwrap().identity.pdf_ref.as_deref(),
@@ -1092,14 +1139,14 @@ fn reconcile_buckets_match_across_rounding_boundaries_without_guessing_ambiguity
         true,
     );
     dup_store
-        .replace_from_document(vec![x1, x2], false, None)
+        .replace_from_document(vec![x1, x2], false, None, &[crop], false)
         .unwrap();
     let unmatched = note(
         &json!({"id": "other", "pdfRef": "9 0 R", "contents": "dup"}),
         true,
     );
     dup_store
-        .replace_from_document(vec![unmatched], false, None)
+        .replace_from_document(vec![unmatched], false, None, &[crop], false)
         .unwrap();
     assert!(dup_store.get("other").is_some());
     assert!(dup_store.get("x1").is_none() && dup_store.get("x2").is_none());

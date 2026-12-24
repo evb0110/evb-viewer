@@ -159,6 +159,7 @@ pub struct Committed {
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
+    pages: Vec<PageBox>,
     metadata: crate::history::metadata::Metadata,
     equalized: Option<EqualizeOutcome>,
     source_text_not_preserved: bool,
@@ -287,6 +288,7 @@ impl PilotEdit {
             after,
             map,
             parsed,
+            pages,
             metadata,
             equalized,
             source_text_not_preserved,
@@ -300,6 +302,7 @@ impl PilotEdit {
                 parsed,
                 metadata,
                 Some(format!("r{after}")),
+                &pages,
             )
             .map_err(|error| Error::new("history", error))?;
         self.unpublished = true;
@@ -329,6 +332,7 @@ impl PilotEdit {
                 parsed,
                 Default::default(),
                 Some(format!("r{after}")),
+                &[],
             )
             .unwrap();
         self.unpublished = true;
@@ -409,6 +413,25 @@ fn with_edits(
     }
     let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot))?;
     Ok((Some(scratch), output))
+}
+
+/// The page boxes of the PDF at `path`, reopened by the engine.
+fn page_boxes(path: &Path) -> Result<Vec<PageBox>, Error> {
+    let sizes = engine::read_page_sizes(path)?;
+    Ok(sizes
+        .pages
+        .iter()
+        .map(|page| PageBox {
+            view_box: [
+                page.x_points,
+                page.y_points,
+                page.x_points + page.width_points,
+                page.y_points + page.height_points,
+            ],
+            rotation: crate::layout::quarter(page.rotation),
+            user_unit: page.user_unit,
+        })
+        .collect())
 }
 
 /// The page count of the PDF at `path`, reopened by the engine.
@@ -682,8 +705,9 @@ impl PageTicket {
         let output = current;
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
+        let next_pages = page_boxes(&output)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
-            || page_count(&output)? != predicted
+            || next_pages.len() as u32 != predicted
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
@@ -734,6 +758,7 @@ impl PageTicket {
                         after: committed.id,
                         map,
                         parsed,
+                        pages: next_pages,
                         metadata: read_metadata,
                         equalized,
                         source_text_not_preserved,

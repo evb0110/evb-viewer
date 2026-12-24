@@ -12,6 +12,7 @@ use super::ledger::{Direction, Ledger, Outcome, Registration, Source};
 use super::metadata::{Metadata, MetadataCommand, MetadataSide, MetadataStore};
 use super::pages::PageMap;
 use super::plan::{self, Plan};
+use crate::layout::PageBox;
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -247,6 +248,7 @@ impl DocumentHistory {
     /// Records a page operation from revision `before` to `after` (M18). The edits were written into
     /// `after`'s bytes first; `parsed` is the read of them, and becomes the live state. Undo swaps the
     /// state before back.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_pages(
         &mut self,
         before: u64,
@@ -255,8 +257,9 @@ impl DocumentHistory {
         parsed: Vec<Entity>,
         metadata: Metadata,
         read_revision: Option<String>,
+        pages: &[PageBox],
     ) -> Result<u64, Error> {
-        let annotations = self.annotations.take_pages(parsed, read_revision)?;
+        let annotations = self.annotations.take_pages(parsed, read_revision, pages)?;
         let metadata = self.metadata.take_pages(metadata);
         let key = self.record_checkpoint(before, after, Some(Arc::new(map)));
         self.sides.insert(
@@ -394,10 +397,16 @@ impl DocumentHistory {
         entities: Vec<Entity>,
         preserve_saved_baseline: bool,
         revision: Option<String>,
+        pages: &[PageBox],
+        recovering: bool,
     ) -> Result<(), Error> {
-        let forgotten =
-            self.annotations
-                .replace_from_document(entities, preserve_saved_baseline, revision)?;
+        let forgotten = self.annotations.replace_from_document(
+            entities,
+            preserve_saved_baseline,
+            revision,
+            pages,
+            recovering,
+        )?;
         let discarded = self.ledger.forget(Source::Annotation, &forgotten);
         self.release(discarded);
         Ok(())

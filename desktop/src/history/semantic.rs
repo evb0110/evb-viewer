@@ -1,54 +1,92 @@
 //! The semantic identity and comparison of one annotation: a whitelist per kind, colours as
-//! `#rrggbb`, text without editor placeholders, and one numeric rule for numbers that pass through
-//! a PDF file. Identity, revisions, timestamps and derived values (replies, selected text,
-//! recovery graphs, a label's frame) are not read. Stored values keep authored precision.
+//! `#rrggbb`, text without editor placeholders, and exact numeric comparison in memory. Identity,
+//! revisions, timestamps and derived values (replies, selected text, recovery graphs, a label's
+//! frame) are not read. Stored values keep authored precision.
 //!
-//! A PDF stores coordinates as `f32` and content-stream numbers (font sizes, stroke widths) to
-//! four decimals. Two values that differ by no more than that rounding are the same; anything
-//! larger is a real edit (no quantization grid, so no grid boundaries and no dropped 1 pt moves
-//! on 14,400 pt pages).
+//! PDF rounding is considered ONLY at file borders where values read from a PDF meet values in
+//! memory, measured from that page's `PageBox` (`PageRounding`: half an `f32` ULP per axis plus
+//! the writer's integer snap, and four decimals for content-stream numbers). When a `PageBox` is
+//! not known, the border falls back to exact comparison ("different", never "same").
 //!
 //! D28: text is not put in Unicode NFC here. The writers store what the editor committed, and a
 //! read of the same bytes returns the same code points, so a round trip is unaffected.
 use super::annotations::{Entity, Kind};
+use crate::layout::PageBox;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-/// Marker-space (`[0, 1]` page fraction) and opacity tolerance: covers PDF `f32` rounding even on
-/// a narrow crop box (200 pt) at a large crop origin (> 10,000 pt), while keeping a 5e-6 move and
-/// a 1 pt move on a 14,400 pt page (~6.94e-5) distinct.
-pub const PAGE_TOLERANCE: f64 = 4e-6;
-/// PDF point/degree tolerance for font sizes, stroke widths and rotations: content streams format
-/// numbers to four decimals (max rounding 5e-5).
-pub const POINT_TOLERANCE: f64 = 1e-4;
+/// PDF point/degree tolerance for content-stream numbers (font sizes, stroke widths, rotations):
+/// content streams format numbers to four decimals (max rounding 5e-5).
+const POINT_TOLERANCE: f64 = 1e-4;
+/// PDF `/CA` opacity tolerance: `f32` in `[0, 1]` (half-step ~6e-8) plus `1e-6` integer snap.
+const OPACITY_TOLERANCE: f64 = 2e-6;
 
-pub fn same_page_number(a: f64, b: f64) -> bool {
-    (a - b).abs() < PAGE_TOLERANCE
+/// Half the distance to the next `f32` value at `x`: the tightest upper bound on
+/// `|x - (x as f32) as f64|` evaluated at either the original or the rounded coordinate.
+pub fn f32_half_step(x: f64) -> f64 {
+    let abs = x.abs();
+    if !abs.is_finite() {
+        return 0.0;
+    }
+    let f = abs as f32;
+    if !f.is_finite() {
+        return 0.0;
+    }
+    0.5 * (f64::from(f.next_up()) - f64::from(f))
 }
 
-pub fn same_point_number(a: f64, b: f64) -> bool {
-    (a - b).abs() < POINT_TOLERANCE
+fn axis_tolerance(lo: f64, hi: f64) -> f64 {
+    let span = (hi - lo).abs();
+    if !lo.is_finite() || !hi.is_finite() || !span.is_finite() || span <= 0.0 {
+        return 0.0;
+    }
+    // Each PDF edge rounds by at most half an f32 ULP at the largest coordinate on the axis,
+    // plus the writer's 1e-6 integer snap (and up to 1e-6 cm rounding on placed images).
+    (f32_half_step(lo.abs().max(hi.abs())) + 2e-6) / span
 }
 
-pub fn same_angle(a: f64, b: f64) -> bool {
-    ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs() < POINT_TOLERANCE
+/// Per-axis PDF file rounding in marker space (`[0, 1]` fractions of the displayed page),
+/// derived from one `PageBox`. Used only at borders where file reads meet in-memory values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageRounding {
+    pub x: f64,
+    pub y: f64,
 }
 
-/// Compares two marker-space `[left, top, width, height]` rectangles by the four edges the PDF
-/// stores (`[x1, y1, x2, y2]`), so independent rounding of opposite edges does not double the
-/// apparent difference on width or height.
-pub fn same_rect(a: [f64; 4], b: [f64; 4]) -> bool {
-    let [al, at, aw, ah] = a;
-    let [bl, bt, bw, bh] = b;
-    same_page_number(al, bl)
-        && same_page_number(at, bt)
-        && same_page_number(al + aw, bl + bw)
-        && same_page_number(at + ah, bt + bh)
+impl PageRounding {
+    pub fn for_page(page: PageBox) -> Self {
+        let [x0, y0, x1, y1] = page.view_box;
+        let (px, py) = (axis_tolerance(x0, x1), axis_tolerance(y0, y1));
+        if page.rotation % 180 == 90 {
+            Self { x: py, y: px }
+        } else {
+            Self { x: px, y: py }
+        }
+    }
 }
 
-fn same_point(a: [f64; 2], b: [f64; 2]) -> bool {
-    same_page_number(a[0], b[0]) && same_page_number(a[1], b[1])
+/// Compares two marker-space `[left, top, width, height]` rectangles. Under file rounding, edges
+/// `[left, top, right, bottom]` are compared independently so opposite-edge rounding never doubles.
+pub fn same_rect_within(a: [f64; 4], b: [f64; 4], rounding: Option<PageRounding>) -> bool {
+    match rounding {
+        None => a == b,
+        Some(r) => {
+            let [al, at, aw, ah] = a;
+            let [bl, bt, bw, bh] = b;
+            (al - bl).abs() <= r.x
+                && (at - bt).abs() <= r.y
+                && ((al + aw) - (bl + bw)).abs() <= r.x
+                && ((at + ah) - (bt + bh)).abs() <= r.y
+        }
+    }
+}
+
+fn same_point_within(a: [f64; 2], b: [f64; 2], rounding: Option<PageRounding>) -> bool {
+    match rounding {
+        None => a == b,
+        Some(r) => (a[0] - b[0]).abs() <= r.x && (a[1] - b[1]).abs() <= r.y,
+    }
 }
 
 const NAMED: [(&str, &str); 17] = [
@@ -231,7 +269,7 @@ enum Val<'a> {
     Rects(Vec<[f64; 4]>),
     Points(Vec<[f64; 2]>),
     Strokes(Vec<Vec<[f64; 2]>>),
-    Page(f64),
+    Opacity(f64),
     Point(f64),
     Angle(f64),
     Flag(bool),
@@ -244,6 +282,19 @@ enum Val<'a> {
 }
 
 impl Val<'_> {
+    fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            Self::Rect(_)
+                | Self::Rects(_)
+                | Self::Points(_)
+                | Self::Strokes(_)
+                | Self::Opacity(_)
+                | Self::Point(_)
+                | Self::Angle(_)
+        )
+    }
+
     fn into_owned(self) -> Val<'static> {
         match self {
             Self::Text(s) => Val::Text(Cow::Owned(s.into_owned())),
@@ -253,7 +304,7 @@ impl Val<'_> {
             Self::Rects(v) => Val::Rects(v),
             Self::Points(v) => Val::Points(v),
             Self::Strokes(v) => Val::Strokes(v),
-            Self::Page(n) => Val::Page(n),
+            Self::Opacity(n) => Val::Opacity(n),
             Self::Point(n) => Val::Point(n),
             Self::Angle(n) => Val::Angle(n),
             Self::Flag(b) => Val::Flag(b),
@@ -266,28 +317,22 @@ impl Val<'_> {
         }
     }
 
-    fn same(&self, other: &Val<'_>, exact: bool) -> bool {
+    fn same(&self, other: &Val<'_>, rounding: Option<PageRounding>) -> bool {
         use Val::*;
         match (self, other) {
             (Text(a), Text(b)) | (Color(a), Color(b)) | (Str(a), Str(b)) => a == b,
-            (Rect(a), Rect(b)) => {
-                if exact {
-                    a == b
-                } else {
-                    same_rect(*a, *b)
-                }
-            }
+            (Rect(a), Rect(b)) => same_rect_within(*a, *b, rounding),
             (Rects(a), Rects(b)) => {
                 a.len() == b.len()
                     && a.iter()
                         .zip(b)
-                        .all(|(x, y)| if exact { x == y } else { same_rect(*x, *y) })
+                        .all(|(x, y)| same_rect_within(*x, *y, rounding))
             }
             (Points(a), Points(b)) => {
                 a.len() == b.len()
                     && a.iter()
                         .zip(b)
-                        .all(|(x, y)| if exact { x == y } else { same_point(*x, *y) })
+                        .all(|(x, y)| same_point_within(*x, *y, rounding))
             }
             (Strokes(a), Strokes(b)) => {
                 a.len() == b.len()
@@ -295,30 +340,21 @@ impl Val<'_> {
                         x.len() == y.len()
                             && x.iter()
                                 .zip(y)
-                                .all(|(p, q)| if exact { p == q } else { same_point(*p, *q) })
+                                .all(|(p, q)| same_point_within(*p, *q, rounding))
                     })
             }
-            (Page(a), Page(b)) => {
-                if exact {
-                    a == b
-                } else {
-                    same_page_number(*a, *b)
-                }
-            }
-            (Point(a), Point(b)) => {
-                if exact {
-                    a == b
-                } else {
-                    same_point_number(*a, *b)
-                }
-            }
-            (Angle(a), Angle(b)) => {
-                if exact {
-                    a == b
-                } else {
-                    same_angle(*a, *b)
-                }
-            }
+            (Opacity(a), Opacity(b)) => match rounding {
+                None => a == b,
+                Some(_) => (a - b).abs() <= OPACITY_TOLERANCE,
+            },
+            (Point(a), Point(b)) => match rounding {
+                None => a == b,
+                Some(_) => (a - b).abs() <= POINT_TOLERANCE,
+            },
+            (Angle(a), Angle(b)) => match rounding {
+                None => a.rem_euclid(360.0) == b.rem_euclid(360.0),
+                Some(_) => ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs() <= POINT_TOLERANCE,
+            },
             (Flag(a), Flag(b)) => a == b,
             (
                 Image {
@@ -353,7 +389,7 @@ impl Val<'_> {
             Self::Rects(v) => KeyVal::Len(v.len()),
             Self::Points(v) => KeyVal::Len(v.len()),
             Self::Strokes(v) => KeyVal::Len(v.len()),
-            Self::Rect(_) | Self::Page(_) | Self::Point(_) | Self::Angle(_) => KeyVal::Numeric,
+            Self::Rect(_) | Self::Opacity(_) | Self::Point(_) | Self::Angle(_) => KeyVal::Numeric,
             Self::Raw(_) | Self::Absent => KeyVal::Absent,
         }
     }
@@ -397,9 +433,9 @@ fn read_value<'a>(kind: Kind, key: &str, value: Option<&'a Value>) -> Val<'a> {
         (Kind::TextBox | Kind::PlacedImage, "rotation") => value
             .and_then(Value::as_f64)
             .map_or(Val::Absent, Val::Angle),
-        (Kind::TextMarkup | Kind::Shape, "opacity") => {
-            value.and_then(Value::as_f64).map_or(Val::Absent, Val::Page)
-        }
+        (Kind::TextMarkup | Kind::Shape, "opacity") => value
+            .and_then(Value::as_f64)
+            .map_or(Val::Absent, Val::Opacity),
         (Kind::TextBox | Kind::Note | Kind::TextMarkup, "color")
         | (Kind::Shape, "strokeColor" | "fill") => value
             .and_then(Value::as_str)
@@ -436,21 +472,99 @@ fn read<'a>(kind: Kind, key: &str, fields: &'a Map<String, Value>) -> Val<'a> {
     }
 }
 
-/// Compares one authored field of `kind` using the PDF-rounding rule for numeric fields and
-/// canonical normalization for text and colours. Non-semantic keys fall back to exact equality.
+/// Exact comparison of one authored field in memory (canonical text/colour normalization, exact numbers).
 pub fn same_field(kind: Kind, key: &str, a: Option<&Value>, b: Option<&Value>) -> bool {
-    read_value(kind, key, a).same(&read_value(kind, key, b), false)
+    same_field_within(kind, key, a, b, None)
 }
 
-/// Compares two live entities directly under the PDF-rounding rule.
+/// Border comparison of one authored field under `rounding` (`None` = exact).
+pub fn same_field_within(
+    kind: Kind,
+    key: &str,
+    a: Option<&Value>,
+    b: Option<&Value>,
+    rounding: Option<PageRounding>,
+) -> bool {
+    read_value(kind, key, a).same(&read_value(kind, key, b), rounding)
+}
+
+/// Exact comparison of two live entities in memory.
 pub fn same_entity(a: &Entity, b: &Entity) -> bool {
+    same_entity_within(a, b, None)
+}
+
+/// Border comparison of two entities under `rounding` (`None` = exact).
+pub fn same_entity_within(a: &Entity, b: &Entity, rounding: Option<PageRounding>) -> bool {
     a.kind == b.kind
         && a.page_index == b.page_index
         && a.deleted == b.deleted
         && normalize_author(a.author.as_deref()) == normalize_author(b.author.as_deref())
         && authored_names(a.kind)
             .iter()
-            .all(|&key| read(a.kind, key, &a.fields).same(&read(b.kind, key, &b.fields), false))
+            .all(|&key| read(a.kind, key, &a.fields).same(&read(b.kind, key, &b.fields), rounding))
+}
+
+fn keep_numeric_within(
+    base: &Entity,
+    preferred: &Entity,
+    rounding: Option<PageRounding>,
+    keep: impl Fn(&str) -> bool,
+) -> Entity {
+    let mut out = base.clone();
+    let Some(rounding) = rounding else {
+        return out;
+    };
+    if base.kind != preferred.kind {
+        return out;
+    }
+    for &key in authored_names(base.kind) {
+        if !keep(key) {
+            continue;
+        }
+        let b = read(base.kind, key, &base.fields);
+        if !b.is_numeric() {
+            continue;
+        }
+        let p = read(preferred.kind, key, &preferred.fields);
+        if !b.same(&p, None)
+            && b.same(&p, Some(rounding))
+            && let Some(value) = preferred.fields.get(key)
+        {
+            out.fields.insert(key.to_owned(), value.clone());
+        }
+    }
+    out
+}
+
+/// Border 1 (re-read after Save or page operation): returns `parsed` while keeping `authored`'s
+/// exact numeric fields wherever `parsed` equals `authored` within `rounding`.
+pub fn preserve_authored_fields(
+    authored: &Entity,
+    parsed: &Entity,
+    rounding: Option<PageRounding>,
+) -> Entity {
+    keep_numeric_within(parsed, authored, rounding, |_| true)
+}
+
+/// Border 1 for a dirty entity: preserves `authored`'s exact numeric fields only for keys selected
+/// by `keep` (the fields still at the working baseline that were written to the file).
+pub fn preserve_authored_fields_matching(
+    authored: &Entity,
+    parsed: &Entity,
+    rounding: Option<PageRounding>,
+    keep: impl Fn(&str) -> bool,
+) -> Entity {
+    keep_numeric_within(parsed, authored, rounding, keep)
+}
+
+/// Border 2 (crash recovery): returns `envelope` while adopting `file`'s exact numeric fields
+/// wherever `envelope` equals `file` within `rounding`.
+pub fn adopt_file_fields(
+    envelope: &Entity,
+    file: &Entity,
+    rounding: Option<PageRounding>,
+) -> Entity {
+    keep_numeric_within(envelope, file, rounding, |_| true)
 }
 
 /// An owned, unquantized semantic snapshot of one annotation: what `SavedEntry`, original-label
@@ -486,7 +600,7 @@ impl Snapshot {
         self.deleted
     }
 
-    /// Tolerant comparison between two snapshots (PDF rounding counts as equal).
+    /// Exact comparison between two snapshots.
     pub fn matches(&self, other: &Self) -> bool {
         self.kind == other.kind
             && self.page_index == other.page_index
@@ -496,21 +610,16 @@ impl Snapshot {
                 .values
                 .iter()
                 .zip(&other.values)
-                .all(|(a, b)| a.same(b, false))
+                .all(|(a, b)| a.same(b, None))
     }
 
-    /// Tolerant comparison against a live `Entity`.
+    /// Exact comparison against a live `Entity`.
     pub fn matches_entity(&self, entity: &Entity) -> bool {
-        self.matches_entity_mode(entity, false)
+        self.matches_entity_within(entity, None)
     }
 
-    /// Exact float comparison against a live `Entity`: for the in-memory FreeText preview cache,
-    /// which never crosses a PDF write/read round-trip.
-    pub fn exact_matches_entity(&self, entity: &Entity) -> bool {
-        self.matches_entity_mode(entity, true)
-    }
-
-    fn matches_entity_mode(&self, entity: &Entity, exact: bool) -> bool {
+    /// Border comparison against a live `Entity` under `rounding` (`None` = exact).
+    pub fn matches_entity_within(&self, entity: &Entity, rounding: Option<PageRounding>) -> bool {
         self.kind == entity.kind
             && self.page_index == entity.page_index
             && self.deleted == entity.deleted
@@ -518,10 +627,39 @@ impl Snapshot {
             && authored_names(entity.kind)
                 .iter()
                 .zip(&self.values)
-                .all(|(&key, base)| base.same(&read(entity.kind, key, &entity.fields), exact))
+                .all(|(&key, base)| base.same(&read(entity.kind, key, &entity.fields), rounding))
     }
 
-    /// Semantic field names of `entity` that differ from `self`, in Electron's v3 `changedFields` order.
+    /// Border 1: rebuilds this baseline from `parsed` while preserving any authored numeric value
+    /// from `self` that `parsed` matches within `rounding`.
+    pub fn preserve_within(&self, parsed: &Entity, rounding: Option<PageRounding>) -> Self {
+        let Some(rounding) = rounding else {
+            return Self::from_entity(parsed);
+        };
+        if self.kind != parsed.kind || self.page_index != parsed.page_index {
+            return Self::from_entity(parsed);
+        }
+        Self {
+            kind: parsed.kind,
+            page_index: parsed.page_index,
+            deleted: parsed.deleted,
+            author: normalize_author(parsed.author.as_deref()).map(Cow::into_owned),
+            values: authored_names(parsed.kind)
+                .iter()
+                .zip(&self.values)
+                .map(|(&key, base)| {
+                    let read_val = read(parsed.kind, key, &parsed.fields);
+                    if base.is_numeric() && base.same(&read_val, Some(rounding)) {
+                        base.clone()
+                    } else {
+                        read_val.into_owned()
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Semantic field names of `entity` that differ from `self` (exact), in Electron's v3 `changedFields` order.
     pub fn changed_fields(&self, entity: &Entity) -> Vec<String> {
         let mut changed = Vec::new();
         if self.kind != entity.kind {
@@ -540,7 +678,7 @@ impl Snapshot {
             changed.extend(authored_names(entity.kind).iter().map(|&k| k.to_owned()));
         } else {
             for (&key, base) in authored_names(entity.kind).iter().zip(&self.values) {
-                if !base.same(&read(entity.kind, key, &entity.fields), false) {
+                if !base.same(&read(entity.kind, key, &entity.fields), None) {
                     changed.push(key.to_owned());
                 }
             }
@@ -548,7 +686,7 @@ impl Snapshot {
         changed
     }
 
-    /// Authored semantic field names of `entity` still matching `self`.
+    /// Authored semantic field names of `entity` still matching `self` (exact).
     pub fn unchanged_authored_fields(&self, entity: &Entity) -> BTreeSet<String> {
         if self.kind != entity.kind {
             return BTreeSet::new();
@@ -556,15 +694,15 @@ impl Snapshot {
         authored_names(entity.kind)
             .iter()
             .zip(&self.values)
-            .filter(|&(&key, base)| base.same(&read(entity.kind, key, &entity.fields), false))
+            .filter(|&(&key, base)| base.same(&read(entity.kind, key, &entity.fields), None))
             .map(|(&key, _)| key.to_owned())
             .collect()
     }
 }
 
 /// Exact, float-free bucket key for matching parsed annotations without an id or object reference.
-/// Any two annotations with `same_entity(a, b)` share one `ReconcileKey`, so no rounding boundary
-/// can hide a match; candidates inside the bucket are then filtered with `same_entity`.
+/// Any two annotations with `same_entity_within(a, b, r)` share one `ReconcileKey`, so no rounding
+/// boundary can hide a match; candidates inside the bucket are then filtered with `same_entity_within`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReconcileKey {
     kind: Kind,
@@ -619,8 +757,18 @@ mod tests {
         }
     }
 
+    fn page(view_box: [f64; 4], rotation: u16, user_unit: f64) -> PageBox {
+        PageBox {
+            view_box,
+            rotation,
+            user_unit,
+        }
+    }
+
     #[test]
-    fn writer_precision_and_spellings_compare_equal() {
+    fn in_memory_comparison_is_exact_while_border_uses_page_rounding() {
+        let letter = page([0.0, 0.0, 612.0, 792.0], 0, 1.0);
+        let rounding = Some(PageRounding::for_page(letter));
         let authored = entity(
             Kind::TextMarkup,
             json!({"subtype": "Underline", "contents": "a\u{200B}", "opacity": 0.8,
@@ -633,44 +781,73 @@ mod tests {
                 "selectedText": "derived"}),
         );
         let snap = Snapshot::from_entity(&authored);
-        assert!(snap.matches_entity(&read));
-        assert!(snap.matches(&Snapshot::from_entity(&read)));
-        assert!(same_entity(&authored, &read));
-        assert!(snap.changed_fields(&read).is_empty());
+        // In memory: exact, so even f32 opacity/coord drift differs until reconciled at a border.
+        assert!(!snap.matches_entity(&read));
+        assert!(!same_entity(&authored, &read));
+        // At the border with the page box: within letter's f32 rounding.
+        assert!(snap.matches_entity_within(&read, rounding));
+        assert!(same_entity_within(&authored, &read, rounding));
+        // Without a page box: safe direction is different.
+        assert!(!same_entity_within(&authored, &read, None));
         assert_eq!(reconcile_key(&authored), reconcile_key(&read));
+
+        // Border 1 preserves authored numbers; after that, exact comparison matches.
+        let kept = preserve_authored_fields(&authored, &read, rounding);
+        assert!(snap.matches_entity(&kept));
+        assert_eq!(kept.fields["selectedText"], "derived");
+        // Border 2 adopts the file's numbers; after that, exact comparison matches the file.
+        let adopted = adopt_file_fields(&authored, &read, rounding);
+        assert!(same_entity(&adopted, &read));
     }
 
     #[test]
-    fn no_grid_boundary_and_one_point_on_a_14400_pt_page_differs() {
-        let before = entity(
-            Kind::TextBox,
-            json!({"text": "Hi", "rect": {"left": 0.100_049_9, "top": 0.2, "width": 0.3, "height": 0.05},
-                "rotation": 0, "fontSize": 14.12344, "color": "#111827"}),
+    fn case_a_and_case_b_satisfy_both_rules_simultaneously() {
+        // Case A: 14,400-unit page with /UserUnit 2, 7 px drag at 6400% zoom = 3.8e-6 of page.
+        let wide = page([0.0, 0.0, 14_400.0, 14_400.0], 0, 2.0);
+        let wide_round = PageRounding::for_page(wide);
+        assert!(
+            wide_round.x < 1e-7,
+            "14400 pt page rounding should be ~3.4e-8, got {}",
+            wide_round.x
         );
-        let read_back = entity(
+        let a_before = entity(
             Kind::TextBox,
-            json!({"text": "Hi", "rect": {"left": 0.100_050_1, "top": 0.2, "width": 0.3, "height": 0.05},
-                "rotation": 0, "fontSize": 14.1235, "color": "#111827"}),
+            json!({"text": "Wide", "rect": {"left": 0.1, "top": 0.2, "width": 0.05, "height": 0.02},
+                "rotation": 0, "fontSize": 24, "color": "#111827"}),
         );
-        let snap = Snapshot::from_entity(&before);
-        assert!(snap.matches_entity(&read_back));
-        assert!(snap.changed_fields(&read_back).is_empty());
+        let a_moved = entity(
+            Kind::TextBox,
+            json!({"text": "Wide", "rect": {"left": 0.1 + 3.8e-6, "top": 0.2, "width": 0.05, "height": 0.02},
+                "rotation": 0, "fontSize": 24, "color": "#111827"}),
+        );
+        assert!(!same_entity(&a_before, &a_moved));
+        assert!(!same_entity_within(&a_before, &a_moved, Some(wide_round)));
 
-        let moved = entity(
-            Kind::TextBox,
-            json!({"text": "Hi", "rect": {"left": 0.100_049_9 + 1.0 / 14_400.0, "top": 0.2, "width": 0.3, "height": 0.05},
-                "rotation": 0, "fontSize": 14.12344, "color": "#111827"}),
+        // Case B: narrow crop X [10000, 10100], authored 10012.00045 vs file 10012 (4.5e-6 of page).
+        let crop = page([10_000.0, 0.0, 10_100.0, 792.0], 0, 1.0);
+        let crop_round = PageRounding::for_page(crop);
+        assert!(
+            crop_round.x > 4.5e-6 && crop_round.x < 5.0e-6,
+            "narrow crop rounding should cover 4.5e-6 without reaching 5e-6, got {}",
+            crop_round.x
         );
-        assert!(!snap.matches_entity(&moved));
-        assert_eq!(snap.changed_fields(&moved), vec!["rect"]);
+        let authored_left = (10_012.000_45 - 10_000.0) / 100.0;
+        let file_left = (10_012.0 - 10_000.0) / 100.0;
+        let b_authored = [authored_left, 0.2, 0.68 - (authored_left - file_left), 0.1];
+        let b_file = [file_left, 0.2, 0.68, 0.1];
+        assert!(same_rect_within(b_authored, b_file, Some(crop_round)));
+        assert!(!same_rect_within(b_authored, b_file, None));
+        // A real 0.001 pt move (1e-5 of page) on the same crop still differs.
+        let b_moved = [file_left + 1e-5, 0.2, 0.68, 0.1];
+        assert!(!same_rect_within(b_moved, b_file, Some(crop_round)));
+    }
 
-        // 5e-6 remains a real move above PAGE_TOLERANCE (4e-6).
-        let five_micro = entity(
-            Kind::TextBox,
-            json!({"text": "Hi", "rect": {"left": 0.100_049_9 + 5e-6, "top": 0.2, "width": 0.3, "height": 0.05},
-                "rotation": 0, "fontSize": 14.12344, "color": "#111827"}),
-        );
-        assert!(!snap.matches_entity(&five_micro));
+    #[test]
+    fn rotated_page_swaps_axis_rounding() {
+        let rotated = page([10_000.0, 0.0, 10_100.0, 792.0], 90, 1.0);
+        let r = PageRounding::for_page(rotated);
+        assert!(r.y > 4.5e-6);
+        assert!(r.x < 1e-7);
     }
 
     #[test]
@@ -687,7 +864,6 @@ mod tests {
         );
         let bad_snap = Snapshot::from_entity(&bad_quads);
         assert!(bad_snap.matches_entity(&bad_quads));
-        assert!(bad_snap.exact_matches_entity(&bad_quads));
         assert!(bad_snap.matches(&bad_snap));
         assert!(same_entity(&bad_quads, &bad_quads));
         assert!(same_field(

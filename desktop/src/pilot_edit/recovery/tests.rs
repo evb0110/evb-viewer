@@ -56,6 +56,8 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
         base: Arc::new(host.clone()),
         style: Default::default(),
         generation: 1,
+        recovered: false,
+        recovered_style_keys: Default::default(),
         text: "draft comment".into(),
     };
     let notes = NoteDrafts::from([("tab".into(), draft)]);
@@ -1170,7 +1172,8 @@ fn unopened_style_on_saved_label_does_not_put_font_size_into_recovered_style_pat
         Some(square_page())
     })
     .unwrap();
-    let legacy_draft = &legacy_read.notes["tab"];
+    let mut legacy_draft = legacy_read.notes["tab"].clone();
+    file_rounded.reconcile_recovered_note(&mut legacy_draft, square_page());
     assert!(!legacy_draft.style_changed(file_rounded.get("anno_t1").unwrap()));
     file_rounded
         .update("anno_t1", legacy_draft.style_snapshot())

@@ -1,8 +1,8 @@
 //! The native parser limits inline FreeText recovery graphs across a document.
 //! Keep the original object numbers for the rest, so Undo after Save can
 //! restore the appearance from the bytes that supplied those objects.
-use super::{Entity, Error, Kind, PilotEdit, Scratch, Slot, store};
-use crate::history::semantic::Snapshot;
+use super::{Entity, Error, Kind, PageBox, PilotEdit, Scratch, Slot, store};
+use crate::history::semantic::{PageRounding, Snapshot};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs::File, path::PathBuf};
 
@@ -43,6 +43,7 @@ impl Slot {
         &self,
         payload: &mut Value,
         written: &[Entity],
+        pages: &[PageBox],
         scratch: &Scratch,
     ) -> Result<Option<PathBuf>, Error> {
         let (Some(originals), Some(boxes)) = (
@@ -56,8 +57,12 @@ impl Slot {
             .iter_mut()
             .zip(written.iter().filter(|e| e.kind == Kind::TextBox))
         {
+            let rounding = pages
+                .get(entity.page_index as usize)
+                .copied()
+                .map(PageRounding::for_page);
             if let Some((object, original)) = originals.labels.get(&entity.identity.id)
-                && original.matches_entity(entity)
+                && original.matches_entity_within(entity, rounding)
             {
                 request["originalAppearance"] = json!({"sourceAnnotationId": object});
                 restore = true;

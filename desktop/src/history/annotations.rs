@@ -11,6 +11,7 @@
 //! The semantic comparison is `semantic.rs`. A page operation (M18) takes the read of its result as the
 //! live state, and its Undo swaps the state before back (`take_pages`, `exchange`).
 
+use crate::layout::PageBox;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -1001,6 +1002,7 @@ impl AnnotationStore {
         &mut self,
         parsed: Vec<Entity>,
         read_revision: Option<String>,
+        pages: &[PageBox],
     ) -> Result<PageState, Error> {
         let mut next = PageState {
             read_revision,
@@ -1009,6 +1011,13 @@ impl AnnotationStore {
         for mut entity in parsed {
             entity.detach_image_data();
             let id = entity.id().to_owned();
+            if let Some(live) = self.entities.get(&id).filter(|live| !live.deleted) {
+                let rounding = pages
+                    .get(entity.page_index as usize)
+                    .copied()
+                    .map(super::semantic::PageRounding::for_page);
+                entity = super::semantic::preserve_authored_fields(live, &entity, rounding);
+            }
             // Revisions only grow, so a Save frontier taken before can never claim the new state.
             let revision = self.entities.get(&id).map_or(0, |live| live.revision + 1);
             let entity = Entity {
@@ -1042,12 +1051,28 @@ impl AnnotationStore {
     /// (with `preserve_saved_baseline`, only the working bytes'). A dirty entity or tombstone takes the
     /// parsed object reference and merges field by field. Returns the ids the read removed, whose
     /// commands the caller forgets.
+    ///
+    /// At this file border, `pages` supplies each page's PDF rounding:
+    /// - Normal re-read (`!recovering`, Border 1): parsed numeric fields within the page's rounding
+    ///   keep memory's authored numbers in both the live entity and the baselines.
+    /// - Crash recovery (`recovering`, Border 2): the file is the truth, so envelope numeric fields
+    ///   within the page's rounding adopt the file's numbers.
+    ///
+    /// When a page box is absent, numeric comparisons stay exact ("different", never "same").
     pub fn replace_from_document(
         &mut self,
         parsed: Vec<Entity>,
         preserve_saved_baseline: bool,
         read_revision: Option<String>,
+        pages: &[PageBox],
+        recovering: bool,
     ) -> Result<BTreeSet<String>, Error> {
+        let rounding_for = |page_index: u32| {
+            pages
+                .get(page_index as usize)
+                .copied()
+                .map(super::semantic::PageRounding::for_page)
+        };
         let scoped: Vec<String> = self.order.clone();
         // Keep the parse order for insertion and use the index only for lookups.
         let mut indices = HashMap::with_capacity(parsed.len());
@@ -1096,12 +1121,17 @@ impl AnnotationStore {
                         }
                         buckets
                     });
+                    let rounding = rounding_for(entity.page_index);
                     let mut matches = buckets
                         .get(&super::semantic::reconcile_key(&entity))?
                         .iter()
                         .filter(|candidate| {
                             !indices.contains_key(candidate.as_str())
-                                && super::semantic::same_entity(&self.entities[*candidate], &entity)
+                                && super::semantic::same_entity_within(
+                                    &self.entities[*candidate],
+                                    &entity,
+                                    rounding,
+                                )
                         });
                     let first = matches.next()?;
                     matches.next().is_none().then(|| first.clone())
@@ -1117,7 +1147,7 @@ impl AnnotationStore {
             parsed_by_id.push((id, entity));
         }
         let parsed_of = |id: &str| indices.get(id).map(|&i| &parsed_by_id[i].1);
-        let working: HashMap<_, _> = parsed_by_id
+        let mut working: HashMap<_, _> = parsed_by_id
             .iter()
             .map(|(id, entity)| (id.clone(), entity.entry()))
             .collect();
@@ -1134,17 +1164,61 @@ impl AnnotationStore {
             let current = &self.entities[id];
             let parsed = parsed_of(id);
             let saved = self.saved.get(id).cloned();
-            if preserve_saved_baseline {
-                let reconciled = match parsed {
-                    None => current.clone(),
-                    Some(parsed) if !current.deleted && !current.is_dirty() => Entity {
-                        revision: current.revision,
-                        ..parsed.clone()
+            let rounding = parsed
+                .filter(|parsed| parsed.page_index == current.page_index)
+                .and_then(|parsed| rounding_for(parsed.page_index));
+
+            // Border 1 (!recovering): keep authored numbers where the file only rounded them.
+            let effective_parsed = parsed.map(|parsed| {
+                if recovering {
+                    parsed.clone()
+                } else if !current.is_dirty() {
+                    super::semantic::preserve_authored_fields(current, parsed, rounding)
+                } else if let Some(base) = self
+                    .working
+                    .get(id)
+                    .filter(|base| base.kind() == current.kind && parsed.kind == current.kind)
+                {
+                    let unchanged = base.snapshot.unchanged_authored_fields(current);
+                    super::semantic::preserve_authored_fields_matching(
+                        current,
+                        parsed,
+                        rounding,
+                        |key| unchanged.contains(key),
+                    )
+                } else {
+                    parsed.clone()
+                }
+            });
+            if !recovering && let Some(parsed) = parsed {
+                let working_entry = match self.working.get(id) {
+                    Some(prev) => SavedEntry {
+                        snapshot: Arc::new(prev.snapshot.preserve_within(parsed, rounding)),
                     },
-                    Some(parsed) => merge_reread(current, parsed, self.working.get(id)),
+                    None => effective_parsed.as_ref().unwrap().entry(),
                 };
-                let represented =
-                    parsed.is_some_and(|parsed| super::semantic::same_entity(parsed, &reconciled));
+                working.insert(id.clone(), working_entry);
+            }
+
+            if preserve_saved_baseline {
+                let reconciled = match (&effective_parsed, parsed) {
+                    (None, _) => current.clone(),
+                    (Some(_), Some(parsed)) if recovering => {
+                        if current.deleted {
+                            current.clone()
+                        } else {
+                            super::semantic::adopt_file_fields(current, parsed, rounding)
+                        }
+                    }
+                    (Some(effective), _) if !current.deleted && !current.is_dirty() => Entity {
+                        revision: current.revision,
+                        ..effective.clone()
+                    },
+                    (Some(effective), _) => merge_reread(current, effective, self.working.get(id)),
+                };
+                let represented = effective_parsed
+                    .as_ref()
+                    .is_some_and(|effective| super::semantic::same_entity(effective, &reconciled));
                 let keeps_saved_delete = parsed.is_none()
                     && current.deleted
                     && saved.as_ref().is_some_and(SavedEntry::deleted);
@@ -1187,22 +1261,51 @@ impl AnnotationStore {
                 }
                 continue;
             };
-            let parsed_entry = working[id].clone();
+            let effective = effective_parsed.unwrap();
+            let saved_entry = if recovering {
+                working[id].clone()
+            } else {
+                match &saved {
+                    Some(prev) => SavedEntry {
+                        snapshot: Arc::new(prev.snapshot.preserve_within(parsed, rounding)),
+                    },
+                    None => working[id].clone(),
+                }
+            };
             if current.is_dirty() {
-                let merged = merge_reread(current, parsed, self.working.get(id));
-                next.push(merged.with_pdf_ref(parsed.identity.pdf_ref.clone()));
+                if recovering {
+                    let reconciled = if current.deleted {
+                        current.clone()
+                    } else {
+                        super::semantic::adopt_file_fields(current, parsed, rounding)
+                    };
+                    let persisted_revision = if !reconciled.deleted
+                        && super::semantic::same_entity(parsed, &reconciled)
+                    {
+                        current.revision
+                    } else {
+                        reconciled.persisted_revision
+                    };
+                    next.push(Entity {
+                        persisted_revision,
+                        ..reconciled.with_pdf_ref(parsed.identity.pdf_ref.clone())
+                    });
+                } else {
+                    let merged = merge_reread(current, &effective, self.working.get(id));
+                    next.push(merged.with_pdf_ref(parsed.identity.pdf_ref.clone()));
+                }
             } else {
                 next.push(Entity {
                     identity: Identity {
                         id: id.clone(),
-                        ..parsed.identity.clone()
+                        ..effective.identity.clone()
                     },
                     revision: current.revision,
                     persisted_revision: current.revision,
-                    ..parsed.clone()
+                    ..effective
                 });
             }
-            next_saved.push((id.clone(), Some(parsed_entry)));
+            next_saved.push((id.clone(), Some(saved_entry)));
         }
         for (id, parsed) in parsed_by_id {
             if self.entities.contains_key(&id) {

@@ -1058,6 +1058,16 @@ impl Viewer {
         else {
             return;
         };
+        if edits.ready()
+            && let Some(draft) = self.editor.draft.as_mut()
+            && draft.note.is_recovered()
+            && let Some(&page) = self
+                .document
+                .as_ref()
+                .and_then(|doc| doc.pages.get(draft.note.annotation().page_index as usize))
+        {
+            edits.reconcile_recovered_note(&mut draft.note, page);
+        }
         let Some(draft) = self.editor.draft.as_ref() else {
             return;
         };
@@ -1096,9 +1106,7 @@ impl Viewer {
             let text_changed = next_text != current_text;
             let bounds = crate::pilot_edit::kinds::bounds;
             let place_changed = entity.page_index != snapshot.annotation().page_index
-                || !bounds(entity)
-                    .zip(bounds(snapshot.annotation()))
-                    .is_some_and(|(now, before)| now.same_place(before));
+                || bounds(entity) != bounds(snapshot.annotation());
             if let Some(draft) = &mut self.editor.draft {
                 draft.in_history = true;
                 draft.note.follow_entity(entity);

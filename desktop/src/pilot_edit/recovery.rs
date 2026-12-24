@@ -924,7 +924,7 @@ pub(crate) fn decode(
                 // A new, uncommitted field has no earlier box to restore.
                 entity.fields.insert("rect".into(), json!(marker));
             } else if !super::kinds::bounds(&entity)
-                .is_some_and(|box_rect| box_rect.same_place(marker))
+                .is_some_and(|box_rect| box_rect.same_place_on(marker, page))
             {
                 style.insert("rect".into(), json!(marker));
             }
@@ -947,6 +947,7 @@ pub(crate) fn decode(
                 style.insert("fontSize".into(), patch["fontSize"].clone());
             }
         }
+        let recovered_style_keys: BTreeSet<String> = style.keys().cloned().collect();
         recovered.notes.insert(
             editor.owner_tab_id.unwrap_or_else(|| tab.to_owned()),
             NoteDraft {
@@ -955,6 +956,8 @@ pub(crate) fn decode(
                 text: editor.text,
                 generation: editor.generation,
                 grows,
+                recovered: true,
+                recovered_style_keys,
             },
         );
     }
