@@ -330,12 +330,29 @@ impl DocumentHistory {
         self.step_with(direction, &mut |_, _| Outcome::NoWork)
     }
 
+    /// Check the metadata target before beginning a ledger inverse. File
+    /// entries restore their actual bytes and matching metadata side, not
+    /// a newly generated bookmark tree.
+    pub(crate) fn bookmark_step_allowed(&self, direction: Direction) -> bool {
+        let Some(Command::Metadata(command)) = self.ledger.next_command(direction) else {
+            return true;
+        };
+        let next = match direction {
+            Direction::Undo => &command.before,
+            Direction::Redo => &command.after,
+        };
+        self.metadata.bookmark_target_allowed(next)
+    }
+
     /// As `step`, with `file` making a file entry's revision current in the store.
     pub fn step_with(
         &mut self,
         direction: Direction,
         file: &mut dyn FnMut(&FileCheckpoint, Direction) -> Outcome,
     ) -> bool {
+        if !self.bookmark_step_allowed(direction) {
+            return false;
+        }
         let begun = match direction {
             Direction::Undo => self.ledger.begin_undo(),
             Direction::Redo => self.ledger.begin_redo(),

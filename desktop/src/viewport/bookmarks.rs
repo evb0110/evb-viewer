@@ -42,8 +42,7 @@ const BOOKMARK_AUTO_SCROLL_MAX_STEP: f32 = 20.0;
 const BOOKMARK_AUTO_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 const BOOKMARK_AUTO_EXPAND_DELAY: Duration = Duration::from_millis(550);
 const BOOKMARK_ACTION_TOOLTIP_DELAY: Duration = Duration::from_millis(800);
-/// Matches `PDF_NATIVE_MUTATION_LIMITS.bookmarkDepth` (`nativePdfMutationAdmission.ts`).
-const MAX_BOOKMARK_DEPTH: usize = 64;
+use crate::history::metadata::MAX_BOOKMARK_DEPTH;
 
 /// A path of child indexes from the top level to one entry.
 pub(super) type Path = Vec<usize>;

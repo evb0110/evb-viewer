@@ -145,7 +145,7 @@ fn document(dir: &Path) -> io::Result<()> {
     }
     if let Some(name) = manifest.drafts.as_deref() {
         let bytes = read(&dir.join(name))?;
-        let drafts = serde_json::from_slice(&bytes)?;
+        let drafts = crate::bounded_json::from_slice(&bytes)?;
         let current = manifest.current.as_ref();
         if current.is_none() {
             let path = destination.ok_or_else(|| fsio::invalid("draft has no source"))?;

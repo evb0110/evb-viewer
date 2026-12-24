@@ -271,7 +271,7 @@ struct TypedOutcome<R> {
 
 /// Runs one durable job through `evb-engine run`, streaming its reply directly
 /// into `R` without an intermediate `serde_json::Value` tree.
-fn run_typed<R: DeserializeOwned>(
+fn run_typed<R: DeserializeOwned + Send>(
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
@@ -285,7 +285,7 @@ fn run_typed<R: DeserializeOwned>(
     stdin.write_all(&line)?;
     drop(stdin);
     let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-    let result = parse_reply_typed::<R>(reader, &mut |_| ());
+    let result = parse_job_reply::<R>(reader, &mut |_| (), catalog_job(&job));
     if let Err(error) = &result {
         log_failed_job(&job, error);
     }
@@ -426,13 +426,16 @@ impl RunProcess {
         let stdout = engine.child.stdout.take().expect("piped stdout");
         stdin.write_all(&line)?;
         drop(stdin);
+        let catalog = catalog_job(job);
         thread::Builder::new()
             .name("evb-run-events".into())
             .spawn(move || {
                 let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
-                let result = parse_reply_typed::<R>(reader, &mut |progress| {
-                    events(RunEvent::Progress(progress))
-                });
+                let result = parse_job_reply::<R>(
+                    reader,
+                    &mut |progress| events(RunEvent::Progress(progress)),
+                    catalog,
+                );
                 events(RunEvent::Finished(result));
             })?;
         Ok(Self { engine })
@@ -490,6 +493,29 @@ fn parse_reply(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<JobResult, Error> {
     parse_reply_typed::<Value>(reader, progress)
+}
+
+fn catalog_job(job: &Value) -> bool {
+    job["kind"] == "pdf-operation" && job["options"]["operation"] == "readCatalog"
+}
+
+/// Only the complete catalog carries recursive bookmark trees. Keep ordinary
+/// typed job replies streaming; capture this report raw before bounded decode.
+fn parse_job_reply<R: DeserializeOwned + Send>(
+    reader: impl BufRead,
+    progress: &mut dyn FnMut(Progress),
+    catalog: bool,
+) -> Result<JobResult<R>, Error> {
+    if !catalog {
+        return parse_reply_typed(reader, progress);
+    }
+    let raw = parse_reply_typed::<Box<serde_json::value::RawValue>>(reader, progress)?;
+    let report = crate::bounded_json::from_slice(raw.report.get().as_bytes())
+        .map_err(|error| Error::new("protocol", error))?;
+    Ok(JobResult {
+        output: raw.output,
+        report,
+    })
 }
 
 /// Streams NDJSON replies from `evb-engine run` directly into `R`.
@@ -1583,5 +1609,33 @@ mod tests {
         .unwrap();
         assert_eq!(payload["cores"], 4);
         assert_eq!(payload["memoryMb"], 4096);
+    }
+}
+
+#[test]
+fn cr2_catalog_reply_reads_deep_existing_outlines_without_changing_other_jobs() {
+    for depth in [64, 80, 256] {
+        let mut items = vec![];
+        for i in (0..depth).rev() {
+            items = vec![json!({"title":format!("Level {i}"),"items":items})];
+        }
+        let report = json!({"data":{"bookmarks":items}});
+        let message =
+            serde_json::to_vec(&json!({"type":"result","result":{"output":null,"report":report}}))
+                .unwrap();
+        let job = json!({"kind":"pdf-operation","options":{"operation":"readCatalog"}});
+        assert!(catalog_job(&job));
+        assert!(!catalog_job(
+            &json!({"kind":"pdf-operation","options":{"operation":"readOpeningCatalog"}})
+        ));
+        let actual = parse_job_reply::<Value>(std::io::Cursor::new(message), &mut |_| (), true)
+            .unwrap()
+            .report;
+        let mut items = actual["data"]["bookmarks"].as_array().unwrap();
+        for _ in 0..depth {
+            assert_eq!(items.len(), 1);
+            items = items[0]["items"].as_array().unwrap();
+        }
+        assert!(items.is_empty());
     }
 }

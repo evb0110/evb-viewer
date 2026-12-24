@@ -36,6 +36,7 @@ macro_rules! stderr_line {
 mod app_log;
 mod application;
 mod assistant;
+mod bounded_json;
 mod default_app;
 mod djvu;
 mod djvu_check;
