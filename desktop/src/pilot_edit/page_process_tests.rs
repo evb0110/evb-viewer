@@ -400,7 +400,9 @@ fn revision_id(check: &Check) -> Option<u64> {
 fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
     use crate::store::drill::{Forced, testing};
 
-    let mut check = check("retain-failure", 3);
+    let mut check = check("retain-failure", 4);
+    // Two, so that a revision is left to prune: the opened bytes stay for the next Save to compare with.
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
     run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
     Arc::make_mut(&mut check.edits.history).reset();
     let delete = || PageOp::Delete { pages: vec![0] };
@@ -409,7 +411,7 @@ fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
     let failed = run(&mut check, delete());
     testing::clear();
     assert!(failed.is_err());
-    assert_eq!(numbers(&current(&check)), ["2", "3"]);
+    assert_eq!(numbers(&current(&check)), ["3", "4"]);
 
     let commits = std::rc::Rc::new(std::cell::Cell::new(0));
     let seen = commits.clone();
@@ -426,7 +428,7 @@ fn page_operation_reports_the_new_order_when_pruning_old_revisions_fails() {
 
     assert_eq!(commits.get(), 2);
     result.unwrap();
-    assert_eq!(numbers(&current(&check)), ["3"]);
+    assert_eq!(numbers(&current(&check)), ["4"]);
 }
 
 #[test]
@@ -461,6 +463,46 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     drop(check);
     let reopened = DocumentDirectory::open(&store, &id).unwrap();
     assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
+}
+
+/// As above for Undo and Redo of a page change, which restore a kept revision.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn page_undo_keeps_view_and_store_in_step_after_directory_sync_fails() {
+    use crate::history::ledger::Direction;
+    use crate::store::directory::DocumentDirectory;
+    use crate::store::drill::{Forced, testing};
+
+    let mut check = check("page-undo-sync", 4);
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    for (direction, expected) in [
+        (Direction::Undo, ["2", "3", "4"].as_slice()),
+        (Direction::Redo, &["3", "4"]),
+    ] {
+        testing::on("atomic-directory-sync", || {
+            Err(std::io::Error::other(Forced))
+        });
+        let stepped = check.edits.step(direction, false);
+        testing::clear();
+        assert!(stepped.unwrap());
+        assert_eq!(numbers(&current(&check)), expected);
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let stored = store.root().join("documents").join(&id);
+        let shown = current(&check);
+        assert!(shown.starts_with(&stored));
+        let manifest = fs::read_to_string(stored.join("manifest.json")).unwrap();
+        assert!(manifest.contains(shown.file_name().unwrap().to_str().unwrap()));
+    }
+    // The next change starts from the pages shown.
+    run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+    assert_eq!(numbers(&current(&check)), ["4"]);
+    let store = check.edits.document.store.clone().unwrap();
+    let id = check.edits.directory_id().unwrap();
+    drop(check);
+    let reopened = DocumentDirectory::open(&store, &id).unwrap();
+    assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["4"]);
 }
 
 /// Section 9.2's page-index control: rotation indices are zero-based, extraction pages one-based. On

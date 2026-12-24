@@ -305,6 +305,16 @@ impl Slot {
             });
         }
         if let Some((path, fact)) = destination {
+            // No copy: the store must still know the opened bytes once a Save replaces them.
+            if directory.snapshot().opened_content().is_none() && !self.changed_since_crash {
+                let opened = match self.content.get() {
+                    Some(content) => content.clone(),
+                    None => content(&mut File::open(&path)?)?,
+                };
+                directory
+                    .describe_opened(&opened, None)
+                    .map_err(store_error)?;
+            }
             return Ok(Base {
                 path,
                 kept: Kept::Destination(fact),
@@ -2825,6 +2835,14 @@ fn publish(
     let base = match slot.base(document) {
         Ok(base) => base,
         Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
+    };
+    // Before the engine writes, which can take long: what the reader approved is the file as it is now.
+    let save_as_expected = match save_as {
+        Some(target) => match document.approve(target, save_as_expected) {
+            Ok(expected) => expected,
+            Err(error) => return (Outcome::Unwritten, Err(error.into()), Vec::new()),
+        },
+        None => save_as_expected,
     };
     let state = document.state();
     let expected = state.current.as_ref().map(|current| current.id);

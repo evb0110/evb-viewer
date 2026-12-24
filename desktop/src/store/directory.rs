@@ -16,7 +16,7 @@
 //! A crash at any point leaves state `open` recovers: it cuts unfinished appends, removes files the manifest
 //! does not name, and settles a publish whose outcome is unknown.
 
-use super::lease::{Leases, ReadLease};
+use super::lease::{self, Leases, ReadLease};
 use super::manifest::{
     self, DOCUMENTS_DIR, Foreign, HistoryRevision, MANIFEST_NAME, Manifest, PendingPublish,
     Revision,
@@ -654,26 +654,19 @@ impl DocumentDirectory {
             Vec::new()
         };
         let baseline = revision.witness.clone().or(manifest.baseline.clone());
-        if let Err(error) = self.commit_with(
-            Manifest {
-                next: id + 1,
-                current: Some(revision.clone()),
-                history,
-                destination: next_destination,
-                baseline,
-                drafts,
-                ..manifest
-            },
-            false,
-        ) {
-            if self.manifest.current.as_ref() != Some(&revision) {
-                return Err(error);
-            }
-            log::warn!(
-                "Document revision {} committed with a sync error: {error}",
-                revision.id
-            );
+        let mut next = Manifest {
+            next: id + 1,
+            current: Some(revision.clone()),
+            history,
+            destination: next_destination,
+            baseline,
+            drafts,
+            ..manifest
+        };
+        if revision.witness.is_some() {
+            next.forget_opened();
         }
+        self.commit_change(next)?;
         Ok(MutationResult::Committed(revision))
     }
 
@@ -744,16 +737,13 @@ impl DocumentDirectory {
             HistoryRevision::Destination { text_identity, .. } => text_identity.clone(),
             HistoryRevision::File(_) => manifest.destination_text_identity.clone(),
         };
-        self.commit_with(
-            Manifest {
-                current: restored.clone(),
-                destination_text_identity,
-                history,
-                drafts: None,
-                ..manifest
-            },
-            false,
-        )?;
+        self.commit_change(Manifest {
+            current: restored.clone(),
+            destination_text_identity,
+            history,
+            drafts: None,
+            ..manifest
+        })?;
         Ok(RestoreResult::Committed(restored))
     }
 
@@ -770,7 +760,7 @@ impl DocumentDirectory {
             .history
             .iter()
             .filter(|revision| {
-                self.retained.contains(&revision.id()) || self.is_pending_verification(revision)
+                self.retained.contains(&revision.id()) || self.is_needed_to_verify(revision)
             })
             .cloned()
             .collect();
@@ -929,6 +919,36 @@ impl DocumentDirectory {
                 witness::same(revision.witness.as_deref(), manifest.baseline.as_deref())
             })?;
         Some(self.leases.acquire(&self.dir, &copy.file, copy.length))
+    }
+
+    /// What is known of the bytes the destination held when it was opened or last saved.
+    fn original(&self) -> Option<publication::Original> {
+        use publication::Original;
+        // First, as a copy made after the opening can hold a later change.
+        if let Some(content) = self.manifest.opened_content() {
+            return Some(Original::Content(content.into()));
+        }
+        self.baseline_copy().map(Original::Copy)
+    }
+
+    fn is_destination(&self, path: &Path) -> bool {
+        self.manifest
+            .destination
+            .as_deref()
+            .is_some_and(|own| lease::lookup_key(Path::new(own)) == lease::lookup_key(path))
+    }
+
+    /// Completes the version a Save As may replace with its content, unless `target` is the document's own
+    /// file, whose bytes it knows. Reads the whole file.
+    pub fn approve(
+        &self,
+        target: &Path,
+        expected: publication::Expected,
+    ) -> io::Result<publication::Expected> {
+        if self.is_destination(target) && self.original().is_some() {
+            return Ok(expected);
+        }
+        publication::with_content(target, expected)
     }
 
     /// Gives the document a private copy of its destination where the disk can share the bytes.
@@ -1106,18 +1126,21 @@ impl DocumentDirectory {
         if save_as.is_none() && witness::same(current.witness.as_deref(), baseline.as_deref()) {
             return Ok(saved_result(Some(current)));
         }
-        self.keep_destination_revision()?;
+        let destination = PathBuf::from(destination);
         let expected = if save_as.is_some() {
             save_as_expected
         } else {
             baseline.map_or(publication::Expected::Any, publication::Expected::Version)
         };
-        let result = self.publish_revision(
-            current,
-            PathBuf::from(destination),
-            expected,
-            save_as.is_some(),
-        );
+        // Before the destination is copied: the copy could already hold another program's bytes.
+        let expected = self.approve(&destination, expected)?;
+        let original = self
+            .is_destination(&destination)
+            .then(|| self.original())
+            .flatten();
+        self.keep_destination_revision()?;
+        let result =
+            self.publish_revision(current, destination, expected, original, save_as.is_some());
         if save_as.is_some() && matches!(result, Ok(SaveResult::Saved { .. })) {
             signed::clear(&self.root, &self.id);
             self.protected = None;
@@ -1189,6 +1212,7 @@ impl DocumentDirectory {
         current: Revision,
         destination: PathBuf,
         expected: publication::Expected,
+        original: Option<publication::Original>,
         save_as: bool,
     ) -> Result<SaveResult, StoreError> {
         struct Progress {
@@ -1236,6 +1260,7 @@ impl DocumentDirectory {
                     length: current.length,
                 },
                 &expected,
+                original.as_ref(),
                 publication::Journal {
                     reserve: &mut |temp| {
                         record(
@@ -1538,14 +1563,23 @@ impl DocumentDirectory {
             }
         };
         // `None`: the destination could not be read, so the record stays.
+        let original = self.original();
         let settle = |record: &PendingPublish, baseline: Option<&str>, with_expected: bool| {
+            // The document knows the bytes of its own destination's present baseline only.
+            let original = original.as_ref().filter(|_| {
+                self.is_destination(Path::new(&record.destination))
+                    && witness::same(
+                        record.baseline.as_deref().or(baseline),
+                        manifest.baseline.as_deref(),
+                    )
+            });
             let mut expected = expected_content;
             let expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)> =
                 match (&expected_source, with_expected) {
                     (Some((_, length)), true) => Some((*length, &mut expected)),
                     _ => None,
                 };
-            publication::settle(record, baseline, discard, expected).ok()
+            publication::settle(record, baseline, original, discard, expected).ok()
         };
         let mut kept_originals = Vec::new();
         let mut left = Vec::new();
@@ -1629,8 +1663,15 @@ impl DocumentDirectory {
             .collect()
     }
 
-    /// Whether `revision` must stay so an unsettled metadata-only publish can verify its bytes.
-    fn is_pending_verification(&self, revision: &HistoryRevision) -> bool {
+    /// Whether `revision` must stay so a publish can verify bytes: those of an unsettled metadata-only one,
+    /// or those the destination holds, which the next one replaces.
+    fn is_needed_to_verify(&self, revision: &HistoryRevision) -> bool {
+        if revision.as_file().is_none() {
+            return false;
+        }
+        if witness::same(revision.witness(), self.manifest.baseline.as_deref()) {
+            return true;
+        }
         let pending = self
             .manifest
             .pending_publish
@@ -1638,7 +1679,6 @@ impl DocumentDirectory {
             .and_then(|pending| pending.witness.as_deref());
         pending.is_some_and(|pending| {
             witness::content_fact(pending).is_none()
-                && revision.as_file().is_some()
                 && witness::same(revision.witness(), Some(pending))
         })
     }
@@ -1669,7 +1709,7 @@ impl DocumentDirectory {
         history
             .iter()
             .filter(|revision| {
-                (self.retained.contains(&revision.id()) || self.is_pending_verification(revision))
+                (self.retained.contains(&revision.id()) || self.is_needed_to_verify(revision))
                     && Some(revision.id()) != replaced_id
             })
             .cloned()
@@ -1731,6 +1771,18 @@ impl DocumentDirectory {
 
     fn commit(&mut self, next: Manifest) -> Result<(), StoreError> {
         self.commit_with(next, false)
+    }
+
+    /// Commits a change of the current bytes. One that landed although the folder did not sync is a change
+    /// like any other: the view must follow it.
+    fn commit_change(&mut self, next: Manifest) -> Result<(), StoreError> {
+        match self.commit(next.clone()) {
+            Err(error) if self.manifest == next => {
+                log::warn!("A document change committed with a sync error: {error}");
+                Ok(())
+            }
+            result => result,
+        }
     }
 
     /// Replaces the manifest, the only commit point, then deletes the files the new manifest no longer names

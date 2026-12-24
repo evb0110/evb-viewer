@@ -102,6 +102,23 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
     content_of_file(&mut File::open(path)?, length)
 }
 
+/// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
+pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
+    let (mut left, mut right) = (File::open(left)?, File::open(right)?);
+    let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
+    let mut rest = length;
+    while rest > 0 {
+        let count = READ_BYTES.min(usize::try_from(rest).unwrap_or(READ_BYTES));
+        left.read_exact(&mut buffers.0[..count])?;
+        right.read_exact(&mut buffers.1[..count])?;
+        if buffers.0[..count] != buffers.1[..count] {
+            return Ok(false);
+        }
+        rest -= count as u64;
+    }
+    Ok(true)
+}
+
 /// What Node's bigint `stat` reports of a file, as far as the store compares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
