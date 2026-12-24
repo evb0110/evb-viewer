@@ -4667,3 +4667,296 @@ fn pdf_rect_to_marker_rect_snaps_f32_edge_overshoot_on_exact_f64_a4_page_view() 
     };
     assert!(pdf_rect_to_marker_rect(outside_high_precision, high_precision_view, 0).is_err());
 }
+
+#[test]
+fn evb_affine_copy_keeps_editable_geometry_and_appearance_through_save() {
+    use crate::split_pages::{transform_annotation_geometry, PdfMatrix};
+
+    let linear = |angle: f64, sx: f64, sy: f64| {
+        let (s, c) = angle.to_radians().sin_cos();
+        [sx * c, sx * s, -sy * s, sy * c]
+    };
+    let cases = [
+        (linear(1.3, 1., 1.), 0i64, 1.),
+        (linear(-4., 1., 1.), 0, 1.),
+        (linear(0., 1.001, 1.), 0, 1.001f64.sqrt()),
+        (linear(0., 1.03, 1.), 0, 1.03f64.sqrt()),
+        (linear(92., 1.03, 0.97), 90, (1.03f64 * 0.97).sqrt()),
+        // Polar rotation is nearest 0 even though the first column is >45 degrees.
+        ([1., 2., 0., 4.], 0, 2.),
+        ([0., 1., -1., 0.], 90, 1.),
+    ];
+    for page_rotation in [0, 90] {
+        for rotation in [0u16, 90] {
+            for (linear, quarter, unit_scale) in cases {
+                let (mut doc, page_id) = create_test_document();
+                let page = doc.get_dictionary_mut(page_id).unwrap();
+                page.set("MediaBox", vec![0.into(), 0.into(), 800.into(), 800.into()]);
+                page.set("CropBox", vec![0.into(), 0.into(), 800.into(), 800.into()]);
+                page.set("Rotate", page_rotation);
+                let make_editor =
+                    |annotation_id: Option<String>,
+                     text: String,
+                     rect: [f64; 4],
+                     rotation: u16,
+                     font_size: f64| TextBoxMutation {
+                        source: None,
+                        original_appearance: None,
+                        page_index: 0,
+                        stable_key: "affine-box".into(),
+                        annotation_id,
+                        text,
+                        rect,
+                        rotation,
+                        font_size,
+                        color: [0, 0, 0],
+                        author: None,
+                        created_at: None,
+                        modified_at: None,
+                    };
+                apply_native_mutations(
+                    &mut doc,
+                    &NativeMutationsFile {
+                        text_boxes: vec![make_editor(
+                            None,
+                            "Label".into(),
+                            [60., 80., 140., 120.],
+                            rotation,
+                            10.,
+                        )],
+                        ..Default::default()
+                    },
+                    "D:20261010000000Z",
+                )
+                .unwrap();
+                let id = get_page_annots(&doc, page_id).unwrap()[0]
+                    .as_reference()
+                    .unwrap();
+                let get_normal = |annotation: &Dictionary| {
+                    annotation
+                        .get(b"AP")
+                        .unwrap()
+                        .as_dict()
+                        .unwrap()
+                        .get(b"N")
+                        .unwrap()
+                        .clone()
+                };
+
+                // Transform, serialize, parse and edit the same object twice.
+                for step in 0..2 {
+                    let mut annotation = doc.get_dictionary(id).unwrap().clone();
+                    let old = parse_rect(annotation.get(b"Rect").unwrap()).unwrap();
+                    let old_center = ((old.x1 + old.x2) / 2., (old.y1 + old.y2) / 2.);
+                    let [a, b, c, d] = linear;
+                    let target = (300. + f64::from(step) * 20., 350. + f64::from(step) * 10.);
+                    let matrix = [
+                        a,
+                        b,
+                        c,
+                        d,
+                        target.0 - a * old_center.0 - c * old_center.1,
+                        target.1 - b * old_center.0 - d * old_center.1,
+                    ];
+                    let (sa, sb, sc, sd) = if quarter == 90 {
+                        (0., unit_scale, -unit_scale, 0.)
+                    } else {
+                        (unit_scale, 0., 0., unit_scale)
+                    };
+                    let effective = PdfMatrix::from_values([
+                        sa,
+                        sb,
+                        sc,
+                        sd,
+                        target.0 - sa * old_center.0 - sc * old_center.1,
+                        target.1 - sb * old_center.0 - sd * old_center.1,
+                    ]);
+                    let expected = effective.bounds(old);
+                    let old_ap_ref = get_normal(&annotation);
+                    let old_ap = doc.resolved(&old_ap_ref).unwrap().as_stream().unwrap();
+                    let old_box = parse_rect(old_ap.dict.get(b"BBox").unwrap()).unwrap();
+                    let old_matrix = PdfMatrix::from_values(
+                        old_ap
+                            .dict
+                            .get(b"Matrix")
+                            .unwrap()
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(object_to_f64)
+                            .collect::<Result<Vec<_>>>()
+                            .unwrap()
+                            .try_into()
+                            .unwrap(),
+                    );
+                    let old_bounds = old_matrix.bounds(old_box);
+                    let sx = old.width() / old_bounds.width();
+                    let sy = old.height() / old_bounds.height();
+                    let expected_ap = effective.concat(PdfMatrix::from_values([
+                        sx,
+                        0.,
+                        0.,
+                        sy,
+                        old.x1 - sx * old_bounds.x1,
+                        old.y1 - sy * old_bounds.y1,
+                    ]));
+                    transform_annotation_geometry(
+                        &mut doc,
+                        &mut annotation,
+                        matrix,
+                        None,
+                        page_rotation,
+                    )
+                    .unwrap();
+                    assert!(crate::text_box_appearance::near(
+                        parse_rect(annotation.get(b"Rect").unwrap()).unwrap(),
+                        expected,
+                        0.001
+                    ));
+                    let normal = get_normal(&annotation);
+                    let ap = doc.resolved(&normal).unwrap().as_stream().unwrap();
+                    assert!(crate::text_box_appearance::near(
+                        parse_rect(ap.dict.get(b"BBox").unwrap()).unwrap(),
+                        expected,
+                        0.001
+                    ));
+                    let numbers: Vec<f64> = std::str::from_utf8(&ap.content)
+                        .unwrap()
+                        .split_whitespace()
+                        .filter_map(|n| n.parse().ok())
+                        .collect();
+                    assert_eq!(numbers.len(), 6);
+                    for (actual, expected) in numbers.iter().zip([
+                        expected_ap.a,
+                        expected_ap.b,
+                        expected_ap.c,
+                        expected_ap.d,
+                        expected_ap.e,
+                        expected_ap.f,
+                    ]) {
+                        assert!((actual - expected).abs() < 0.001);
+                    }
+                    doc.set_object(id, annotation);
+                    doc = Document::load_mem(&saved_bytes(&mut doc)).unwrap();
+                    let entries = collect_parsed_annotations(&doc, "D:20261010000000Z").unwrap();
+                    let PdfAnnotationParseEntry::TextBox(parsed) = &entries[0] else {
+                        panic!("{entries:?}")
+                    };
+                    assert_eq!(
+                        parsed.rotation,
+                        (i64::from(rotation) - quarter * i64::from(step + 1)).rem_euclid(360)
+                    );
+                    let scale = unit_scale.powi(step + 1);
+                    assert!((parsed.font_size - 10. * scale).abs() < 0.001);
+                    let source = marker_rect_to_pdf_rect(
+                        parsed.rect,
+                        resolve_page_view(&doc, page_id).unwrap(),
+                        page_rotation,
+                    )
+                    .unwrap();
+                    for (actual, expected) in [
+                        (source.width(), 80. * scale),
+                        (source.height(), 40. * scale),
+                        ((source.x1 + source.x2) / 2., target.0),
+                        ((source.y1 + source.y2) / 2., target.1),
+                    ] {
+                        assert!((actual - expected).abs() < 0.002);
+                    }
+                    let edit = NativeMutationsFile {
+                        text_boxes: vec![make_editor(
+                            Some(format_pdf_object_ref(id)),
+                            format!("Label {}", step + 1),
+                            [source.x1, source.y1, source.x2, source.y2],
+                            parsed.rotation as u16,
+                            parsed.font_size,
+                        )],
+                        ..Default::default()
+                    };
+                    apply_native_mutations(&mut doc, &edit, "D:20261010000100Z").unwrap();
+                    validate_text_box_document_postconditions(
+                        &doc,
+                        &edit.text_boxes,
+                        "D:20261010000100Z",
+                    )
+                    .unwrap();
+                    doc = Document::load_mem(&saved_bytes(&mut doc)).unwrap();
+                    let entries = collect_parsed_annotations(&doc, "D:20261010000100Z").unwrap();
+                    let PdfAnnotationParseEntry::TextBox(edited) = &entries[0] else {
+                        panic!("{entries:?}")
+                    };
+                    assert_eq!(edited.text, format!("Label {}", step + 1));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn evb_affine_copy_refuses_mirror_singular_nonfinite_and_keeps_foreign_matrix() {
+    use crate::split_pages::{transform_annotation_geometry, PdfMatrix};
+    let (mut doc, page_id) = create_test_document();
+    let editor = TextBoxMutation {
+        source: None,
+        original_appearance: None,
+        page_index: 0,
+        stable_key: "affine-box".into(),
+        annotation_id: None,
+        text: "Label".into(),
+        rect: [20., 30., 60., 45.],
+        rotation: 0,
+        font_size: 6.,
+        color: [0, 0, 0],
+        author: None,
+        created_at: None,
+        modified_at: None,
+    };
+    apply_native_mutations(
+        &mut doc,
+        &NativeMutationsFile {
+            text_boxes: vec![editor],
+            ..Default::default()
+        },
+        "D:20261010000000Z",
+    )
+    .unwrap();
+    let id = get_page_annots(&doc, page_id).unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let original = doc.get_dictionary(id).unwrap().clone();
+    for matrix in [
+        [1., 0., 0., -1., 0., 0.],
+        [1., 2., 2., 4., 0., 0.],
+        [1., 0., 0., 1., f64::NAN, 0.],
+    ] {
+        let mut annotation = original.clone();
+        assert!(transform_annotation_geometry(&mut doc, &mut annotation, matrix, None, 0).is_err());
+        assert_eq!(annotation, original);
+    }
+    let mut foreign = original.clone();
+    foreign.remove(b"EVBTextGeometry");
+    let original_da = foreign.get(b"DA").unwrap().clone();
+    let rect = parse_rect(foreign.get(b"Rect").unwrap()).unwrap();
+    let matrix = [1., 2., 0., 4., 0., 0.];
+    transform_annotation_geometry(&mut doc, &mut foreign, matrix, None, 0).unwrap();
+    let expected = PdfMatrix::from_values(matrix).bounds(rect);
+    assert!(crate::text_box_appearance::near(
+        parse_rect(foreign.get(b"Rect").unwrap()).unwrap(),
+        expected,
+        0.001
+    ));
+    let normal = foreign
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap();
+    let ap = doc.resolved(normal).unwrap().as_stream().unwrap();
+    assert!(crate::text_box_appearance::near(
+        parse_rect(ap.dict.get(b"BBox").unwrap()).unwrap(),
+        expected,
+        0.001
+    ));
+    assert_eq!(foreign.get(b"DA").unwrap(), &original_da);
+    assert!(foreign.get(b"EVBTextGeometry").is_err());
+}

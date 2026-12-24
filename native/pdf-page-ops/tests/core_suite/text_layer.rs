@@ -4615,7 +4615,7 @@ fn run_text_box_command(input: &Path, output: &Path, mutations: Option<&Path>) {
 }
 
 #[test]
-fn overlay_preserves_editable_text_box_geometry_and_refuses_unrepresentable_affines() {
+fn overlay_preserves_editable_text_box_geometry_and_refuses_mirrored_affines() {
     let blank = path("canonical-blank", "pdf");
     let source = path("canonical-source", "pdf");
     let mutations = path("canonical-mutations", "json");
@@ -4650,6 +4650,13 @@ fn overlay_preserves_editable_text_box_geometry_and_refuses_unrepresentable_affi
             0,
             [40.0, 60.0, 120.0, 90.0],
             12,
+        ),
+        (
+            false,
+            [1.0, 0.0, 0.2, 1.0, 0.0, 0.0],
+            0,
+            [27.5, 30.0, 67.5, 45.0],
+            6,
         ),
     ] {
         let input = path("canonical-input", "pdf");
@@ -4705,7 +4712,7 @@ fn overlay_preserves_editable_text_box_geometry_and_refuses_unrepresentable_affi
     write(&output, b"existing output").unwrap();
     write(
         &instructions,
-        br#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[1,0,0.2,1,0,0]}]}"#,
+        br#"{"pages":[{"sourcePageIndex":0,"outputPageIndex":0,"matrix":[-1,0,0,1,120,0]}]}"#,
     )
     .unwrap();
     let result = run_overlay_text(&blank, &source, &output, &instructions);
