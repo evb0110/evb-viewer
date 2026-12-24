@@ -1395,6 +1395,11 @@ impl Field {
         self.paste_primary_at(event.position, window, cx);
     }
 
+    /// Later typing starts its own undo step: one Undo then returns to the text as it is now.
+    pub(crate) fn end_undo_step(&mut self) {
+        self.typing = false;
+    }
+
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled || self.read_only {
             return;

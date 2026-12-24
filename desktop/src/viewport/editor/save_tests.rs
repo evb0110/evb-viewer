@@ -1100,6 +1100,20 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
         let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
         field.update(cx, |f, cx| f.select_range_for_test(5, 5, window, cx));
     });
+    cx.simulate_input(" there");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).note_draft(cx).unwrap().text,
+            "Hello",
+            "one Undo after Save returns to the saved text"
+        );
+    });
     cx.simulate_input(" world");
     cx.run_until_parked();
     cx.read(|cx| {
@@ -2062,4 +2076,52 @@ fn export_failure_toast_with_retry_survives_tab_snapshot_transfer(cx: &mut gpui:
     });
 
     let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_save_from_the_other_pane_writes_the_note_left_open_here(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-left-for-other-pane");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        let shared = a.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            let mut note = sticky("Typed on the right");
+            note.text.push('!');
+            viewer.edit_draft(note, window, cx);
+            assert!(viewer.has_unsaved_note(cx));
+            // What a press in the other pane does first.
+            viewer.leave_toolbar_transients(window, cx);
+            assert!(viewer.editor.composing(), "the card stays open");
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        a.update(cx, |viewer, cx| {
+            assert!(viewer.unsaved(cx), "both views show the change");
+            viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(!a.read(cx).unsaved(cx) && !b.read(cx).unsaved(cx));
+        let edits = a.read(cx).edit_snapshot().unwrap().1;
+        let note = edits.live().next().expect("the note was saved");
+        assert_eq!(note.fields["contents"], "Typed on the right!");
+        assert_eq!(
+            b.read(cx).note_draft(cx).unwrap().text,
+            "Typed on the right!"
+        );
+    });
+    fs::remove_dir_all(dir).unwrap();
 }

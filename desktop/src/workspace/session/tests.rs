@@ -1871,7 +1871,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         seed_a.tab.shared = Some(shared.clone());
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
-        note.text = "keep this uncommitted line".into();
+        note.text = "a first line".into();
         let mut seed_b = Seed::opened(Ok(opened_b));
         seed_b.tab.shared = Some(shared);
         seed_b.tab.note = Some(note);
@@ -1903,6 +1903,15 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         })
         .unwrap();
     view.run_until_parked();
+    // Leaving B shared its text with the document. A note can still be unfinished there: the
+    // engine may refuse it.
+    view.update(|_, cx| {
+        viewer_b.update(cx, |viewer, cx| {
+            let mut note = viewer.note_draft(cx).unwrap();
+            note.text = "keep this uncommitted line".into();
+            viewer.restore_note_for_test(note, cx);
+        });
+    });
     assert_eq!(panes(handle, &mut view).len(), 2);
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).note_draft(cx).map(|d| d.text)),

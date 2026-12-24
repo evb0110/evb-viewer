@@ -2528,6 +2528,26 @@ mod tests {
         assert_eq!(field("strokeColor", cx), "#22c55e");
         cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
 
+        // A press on the page also ends the selection the value belongs to.
+        let page =
+            cx.read(|cx| view.read(cx).page_area().bottom_right() - gpui::point(px(60.), px(60.)));
+        for (text, name, value) in [
+            ("7", "strokeWidth", serde_json::json!(7.0)),
+            ("#ff3366", "strokeColor", serde_json::json!("#ff3366")),
+        ] {
+            if name == "strokeWidth" {
+                type_width(text, cx);
+            } else {
+                type_color(text, cx);
+            }
+            press(page, cx);
+            assert_eq!(field(name, cx), value);
+            cx.read(|cx| {
+                let editor = &view.read(cx).editor;
+                assert!(editor.style_entry.is_none() && editor.selected.is_empty());
+            });
+        }
+
         type_width("7.5", cx);
         save(cx);
         assert_eq!(field("strokeWidth", cx), 7.5);

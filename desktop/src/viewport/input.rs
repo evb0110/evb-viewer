@@ -184,6 +184,8 @@ impl Viewer {
                 {
                     return;
                 }
+                // This press can change the selection a typed value belongs to.
+                viewer.commit_inline_editors(window, cx);
                 let sample = evb_pointer::current();
                 let source = sample.source;
                 if viewer.editor.eraser.is_some()

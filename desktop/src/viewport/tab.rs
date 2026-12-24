@@ -2439,6 +2439,7 @@ pub(super) mod tests {
         let mut viewer = Viewer::new(test_options(), id.into(), window, cx);
         viewer.tab._observe = Some(cx.observe(&shared, |viewer, _, cx| viewer.shared_changed(cx)));
         let edits = shared.read(cx).edits.clone();
+        shared.update(cx, |shared, _| shared.attach());
         viewer.tab.shared = Some(shared);
         viewer.tab.attached = true;
         viewer.status = Status::Open;

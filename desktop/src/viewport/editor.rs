@@ -1198,17 +1198,33 @@ impl Viewer {
     }
 
     /// Flushes any open note or label into the document history without closing
-    /// the window, then runs `run` (Save, Save As, or Repair and Save).
+    /// the window, then runs `run` (Save, Save As, Repair and Save, or leaving the view).
     pub(super) fn keep_note_open_then(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.editor.composing() {
+        if let Some(draft) = &self.editor.draft {
+            draft.field.update(cx, |field, _| field.end_undo_step());
             self.finish_note(FinishNote::KeepOpenThen(Box::new(run)), window, cx);
         } else {
             run(self, window, cx);
+        }
+    }
+
+    /// Another view of this document, or its window, takes over. What is written here joins the
+    /// shared history now, so a Save there writes it too. The card stays open.
+    pub(crate) fn share_open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shared = self
+            .shared()
+            .is_some_and(|shared| shared.read(cx).views() > 1);
+        if shared
+            && !self.editor.busy()
+            && self.has_unsaved_note(cx)
+            && !self.note_waits_for_pages(cx)
+        {
+            self.keep_note_open_then(window, cx, |_, _, _| {});
         }
     }
 

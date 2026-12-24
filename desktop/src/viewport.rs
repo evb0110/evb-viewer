@@ -5140,9 +5140,11 @@ impl Viewer {
             && self.controls.zoom_popover_field().is_none()
     }
 
-    /// Commits active inline editors and closes any open menu when leaving a pane or tab.
+    /// Commits active inline editors, shares an open note with the document's other views and
+    /// closes any open menu when leaving a pane or tab.
     pub(crate) fn leave_toolbar_transients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors(window, cx);
+        self.share_open_note(window, cx);
         self.close_menu(window, cx);
     }
 

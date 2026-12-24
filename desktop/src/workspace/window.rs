@@ -618,6 +618,8 @@ impl WorkspaceWindow {
                 // re-entrant borrow and falls back to the no-document menu set.
                 workspace.sync_menus(window, cx);
                 cx.defer(shell::menus);
+            } else if let Some(viewer) = workspace.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
             }
         });
         let restored = !model.tabs().is_empty();
