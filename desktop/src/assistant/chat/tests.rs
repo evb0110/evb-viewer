@@ -532,6 +532,48 @@ fn ending_the_process_keeps_the_waiting_message_and_the_next_one_resumes() {
 }
 
 #[test]
+fn unexpected_provider_exit_during_an_answer_preserves_partial_text_and_next_turn() {
+    for driver in Driver::ALL {
+        let mut rig = rig("");
+        let key = rig.key(driver.id(), "tab-a");
+        let inst = instance(driver.id(), driver);
+        rig.chats
+            .send(
+                &key,
+                &inst,
+                1,
+                rig.guard("tab-a"),
+                say("[exit-mid-answer] first", None),
+            )
+            .unwrap();
+        // The synthetic child flushes partial text, then exits. Do not depend
+        // on how long the transient Streaming presentation lasts.
+        rig.pump(|chats| {
+            chats
+                .get(&key)
+                .is_some_and(|c| !c.busy() && c.process_id().is_none())
+        });
+        let chat = rig.chats.get(&key).unwrap();
+        assert!(
+            chat.messages
+                .iter()
+                .any(|m| m.role == Role::Assistant && m.text == "Partial answer"),
+            "{driver:?} partial answer lost"
+        );
+        assert!(
+            chat.messages.iter().any(|m| m.role == Role::Notice),
+            "{driver:?} no interruption notice"
+        );
+        rig.chats
+            .send(&key, &inst, 1, rig.guard("tab-a"), say("next", None))
+            .unwrap();
+        rig.settle(&key);
+        assert!(rig.last(&key).ends_with("you said: next"), "{driver:?}");
+        rig.chats.shutdown();
+    }
+}
+
+#[test]
 fn provider_error_keeps_its_original_text() {
     let mut rig = rig("");
     let key = rig.key("codex", "tab-a");

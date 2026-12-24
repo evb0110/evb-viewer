@@ -488,12 +488,17 @@ impl Viewer {
         let seq = toast.seq;
         let dismiss_viewer = viewer.downgrade();
         let expire_viewer = viewer.downgrade();
-        let id = format!("review-toast-{tab_id}-{seq}");
         let item = if toast.error {
+            let id = format!("review-toast-{tab_id}-{seq}");
             ui::ToastItem::error(id, title, Option::<String>::None, toast.detail.clone())
         } else {
-            ui::ToastItem::new(id, ui::ToastTone::Success, title)
-                .lifetime(ui::ToastLifetime::Default)
+            ui::ToastItem::new(
+                format!("review-toast-{tab_id}-{}", toast.key),
+                ui::ToastTone::Success,
+                title,
+            )
+            .revision(seq)
+            .lifetime(ui::ToastLifetime::Default)
         }
         .on_dismiss(move |_, cx| {
             let _ = dismiss_viewer.update(cx, |viewer, cx| {

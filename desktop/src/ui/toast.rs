@@ -321,7 +321,7 @@ impl ToastItem {
         self
     }
 
-    fn signature(&self) -> u64 {
+    fn signature(&self) -> ToastSignature {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.id.hash(&mut hasher);
         self.tone.hash(&mut hasher);
@@ -341,14 +341,23 @@ impl ToastItem {
             action.style.hash(&mut hasher);
             action.icon.hash(&mut hasher);
         }
-        hasher.finish()
+        ToastSignature {
+            digest: hasher.finish(),
+            revision: self.revision,
+        }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ToastSignature {
+    digest: u64,
+    revision: Option<u64>,
 }
 
 struct Entry {
     group: Option<&'static str>,
     item: ToastItem,
-    signature: u64,
+    signature: ToastSignature,
     remaining: Option<Duration>,
     visible: bool,
     /// Has been on screen. The countdown starts then and keeps running in a hidden tab,
@@ -374,8 +383,8 @@ impl Entry {
 /// Toast countdown and retirement state carried across a tab transfer to another window.
 #[derive(Clone, Default)]
 pub struct ToastCarryover {
-    retired: HashMap<SharedString, u64>,
-    remaining: HashMap<(SharedString, u64), Duration>,
+    retired: HashMap<SharedString, ToastSignature>,
+    remaining: HashMap<(SharedString, ToastSignature), Duration>,
 }
 
 /// Per-window toast stack host.
@@ -385,7 +394,7 @@ pub struct ToastHost {
     transient_slots: usize,
     /// Declarative `(group, id) -> signature` entries already dismissed or
     /// expired so steady-state renders do not immediately reopen them.
-    retired: HashMap<(&'static str, SharedString), u64>,
+    retired: HashMap<(&'static str, SharedString), ToastSignature>,
     /// Last language synced per group so a language change retranslates active and
     /// retired toasts in place without restarting timers or reviving dismissed ones.
     group_languages: HashMap<&'static str, usize>,
@@ -554,15 +563,17 @@ impl ToastHost {
             let key = (group, item.id.clone());
 
             if locale_changed {
-                if let Some(retired_sig) = self.retired.get_mut(&key) {
+                if let Some(retired_sig) = self.retired.get_mut(&key)
+                    && retired_sig.revision == item.revision
+                {
                     *retired_sig = signature;
                     continue;
                 }
-                if let Some(existing) = self
-                    .entries
-                    .iter_mut()
-                    .find(|entry| entry.group == Some(group) && entry.item.id == item.id)
-                {
+                if let Some(existing) = self.entries.iter_mut().find(|entry| {
+                    entry.group == Some(group)
+                        && entry.item.id == item.id
+                        && entry.signature.revision == item.revision
+                }) {
                     existing.item = item;
                     existing.signature = signature;
                     existing.visible = visible;
