@@ -70,6 +70,15 @@ pub(super) struct RenameState {
     _blur: std::rc::Rc<gpui::Subscription>,
 }
 
+impl RenameState {
+    /// Whether leaving the field would give the bookmark another name.
+    pub(super) fn changed(&self, cx: &gpui::App) -> bool {
+        let field = self.field.read(cx);
+        let title = field.text().trim();
+        !field.is_composing() && !title.is_empty() && self.target.entry["title"] != title
+    }
+}
+
 /// External PDF bookmark action parsed from preserved `originalAction`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ExternalAction {

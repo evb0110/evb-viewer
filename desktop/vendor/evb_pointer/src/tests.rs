@@ -60,6 +60,6 @@ fn file_types_reach_only_the_dialog_they_were_offered_to() {
     assert_eq!(images.spec(), "*.png;*.tif");
     assert_eq!(
         images.globs().collect::<Vec<_>>(),
-        ["*.png", "*.PNG", "*.tif", "*.TIF"]
+        ["*.[pP][nN][gG]", "*.[tT][iI][fF]"]
     );
 }

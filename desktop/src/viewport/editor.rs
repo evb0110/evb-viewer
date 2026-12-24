@@ -768,6 +768,7 @@ impl Viewer {
         }
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
+        self.sync_note_lock(cx);
         self.editor.select(Some(note_id.clone()));
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
@@ -975,6 +976,7 @@ impl Viewer {
         draft.label = label;
         window.focus(&draft.field.focus_handle(cx), cx);
         self.editor.draft = Some(draft);
+        self.sync_note_lock(cx);
         self.editor.select(Some(note_id.clone()));
         self.suppress_note_tooltip(&note_id, cx);
         self.sync_note(cx);
@@ -999,6 +1001,26 @@ impl Viewer {
         if let Some(shared) = self.shared() {
             let note = self.unsaved_note_draft(cx);
             shared.update(cx, |shared, cx| shared.set_note(&self.tab.id, note, cx));
+        }
+    }
+
+    /// A page operation starts only without unsaved notes. Until this view knows where the pages
+    /// went, an open card takes no text, so none can be left without its page.
+    pub(super) fn note_waits_for_pages(&self, cx: &gpui::App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            shared.paging
+                || (shared.generation != self.shown_generation()
+                    && !matches!(shared.moves_since(self.shown_generation()), Ok(None)))
+        })
+    }
+
+    pub(super) fn sync_note_lock(&mut self, cx: &mut Context<Self>) {
+        let waits = self.note_waits_for_pages(cx);
+        if let Some(draft) = &self.editor.draft {
+            draft
+                .field
+                .update(cx, |field, cx| field.set_read_only(waits, cx));
         }
     }
 
@@ -1037,6 +1059,7 @@ impl Viewer {
         >,
         cx: &mut Context<Self>,
     ) {
+        self.sync_note_lock(cx);
         let Some(edits) = self
             .document
             .as_ref()
@@ -1052,7 +1075,9 @@ impl Viewer {
         let current_text = draft.field.read(cx).text().to_owned();
         let mut snapshot = draft.note.clone();
         snapshot.text = current_text.clone();
-        let has_local_changes = snapshot.has_local_changes();
+        // An emptied label has nothing to save, but the writer is still at work in it.
+        let has_local_changes =
+            snapshot.has_local_changes() || (snapshot.touched() && edits.get(&id).is_some());
         let in_history = draft.in_history;
         let sticky = draft.note.sticky_note();
 

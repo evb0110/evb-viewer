@@ -1842,6 +1842,182 @@ fn note_follow_open_freetext_label_follows_undo_page_move_and_delete(
 }
 
 #[gpui::test]
+fn an_open_note_takes_no_text_while_its_pages_are_moving(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-locked-while-paging");
+    let (a, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    let note_id = "saved-note-paging";
+    let seed = saved_sticky_entity(note_id, 1, "Old");
+    cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+        a.update(cx, |viewer, cx| {
+            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    // This window paints nothing, so the lock is read from the field the keys would reach.
+    let locked = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let draft = a.read(cx).editor.draft.as_ref().unwrap();
+            draft.field.read(cx).is_read_only()
+        })
+    };
+    assert!(!locked(cx));
+
+    // An operation that changed nothing gives the card back.
+    for paging in [true, false] {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.paging = paging;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(locked(cx), paging);
+    }
+
+    // Page 2 is gone, and this view has not read the new file yet.
+    let path = dir.join("pages.pdf");
+    let gate = cx.update(|_, cx| {
+        let readers = &cx.global::<crate::workspace::session::Session>().readers;
+        readers.inert_pdf_pages(path, vec![PAGE; 3]);
+        readers.push_open_gate()
+    });
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            let map = crate::history::pages::PageMap::delete(4, &[1]).unwrap();
+            doc.commit_pages_for_test(map, vec![], cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(locked(cx), "the view does not know yet where the page went");
+    drop(gate);
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        assert!(!viewer.editor.composing(), "the note left with its page");
+        assert!(!shared.read(cx).has_open_note());
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn text_typed_into_a_saved_note_survives_undo_of_its_creation(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "note-undone-creation");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let write = |text: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+                field.update(cx, |field, cx| field.set_text(text, window, cx));
+                viewer.sync_note(cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let save = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    };
+    let id = cx.update(|window, cx| {
+        window.activate_window();
+        shared.update(cx, |doc, _| {
+            doc.edits.as_mut().unwrap().set_fake_publish_for_test();
+        });
+        let note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+        let id = note.id().to_owned();
+        a.update(cx, |viewer, cx| viewer.edit_draft(note, window, cx));
+        id
+    });
+    write("First", cx);
+    save(cx);
+    write("First and second", cx);
+    cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(false, cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let edits = shared.read(cx).edits.as_ref().unwrap();
+        assert!(edits.get(&id).is_none(), "Undo removed the note");
+    });
+
+    save(cx);
+    cx.read(|cx| {
+        assert_eq!(a.read(cx).editor.feedback_state().1, "");
+        let edits = shared.read(cx).edits.as_ref().unwrap();
+        assert_eq!(
+            edits.get(&id).unwrap().fields["contents"],
+            "First and second"
+        );
+        assert!(!a.read(cx).has_unsaved_note(cx));
+    });
+    // Undo takes the note away again, Redo brings it back.
+    for (redo, there) in [(false, false), (true, true)] {
+        cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(redo, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let edits = shared.read(cx).edits.as_ref().unwrap();
+            assert_eq!(edits.get(&id).is_some(), there);
+        });
+    }
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn an_emptied_label_keeps_its_new_style_when_the_document_changes(cx: &mut gpui::TestAppContext) {
+    let (views, cx) = linked(cx, "label-emptied-style");
+    let (a, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    let seed = saved_label_entity("saved-label-emptied", 0, "Old label");
+    cx.update(|window, cx| {
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+        a.update(cx, |viewer, cx| {
+            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+            viewer.restyle_label("fontSize", serde_json::json!(20.0), cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |field, cx| field.set_text("", window, cx));
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| shared.update(cx, |_, cx| cx.notify()));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let note = a.read(cx).note_draft(cx).unwrap();
+        assert_eq!(note.text, "");
+        assert_eq!(note.label_field("fontSize"), Some(&serde_json::json!(20.0)));
+    });
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn export_failure_toast_with_retry_survives_tab_snapshot_transfer(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
     let (dir, view, cx) = editable_tab("export-toast-transfer", cx);

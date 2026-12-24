@@ -619,17 +619,25 @@ impl AnnotationStore {
         self.saved.retain(|id, _| self.entities.contains_key(id));
     }
 
+    /// A deleted annotation still waiting for its Save comes back under its id, bound to its object.
     pub fn create(&mut self, mut entity: Entity) -> Result<AnnotationCommand, Error> {
-        if self.entities.contains_key(entity.id()) {
+        let deleted = self.entities.get(entity.id()).cloned();
+        if deleted.as_ref().is_some_and(|live| !live.deleted) {
             return Err(Error::Duplicate(entity.id().to_owned()));
         }
         if entity.revision != 0 || entity.persisted_revision != -1 {
             return Err(Error::NotNew);
         }
         entity.detach_image_data();
+        if let Some(deleted) = &deleted {
+            entity.revision = deleted.revision + 1;
+            entity = self
+                .rebase(Some(entity), Some(deleted))
+                .expect("a snapshot stays one");
+        }
         Ok(self.commit(vec![Change {
             id: entity.id().to_owned(),
-            before: None,
+            before: deleted,
             after: Some(entity),
         }]))
     }

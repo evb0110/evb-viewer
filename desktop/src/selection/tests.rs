@@ -2126,6 +2126,24 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
     .unwrap();
     assert_eq!(single.hit([11., 94.]), None);
 
+    // A leaning block beside the line does not lie under it.
+    let mut beside = pairs();
+    for (word, along) in [("g", 0.), ("y", 12.)] {
+        let (sin, cos) = (-5_f64).to_radians().sin_cos();
+        let mut run = item(word, 0., 0.);
+        run["transform"] = json!([
+            24. * cos,
+            24. * sin,
+            -24. * sin,
+            24. * cos,
+            37. + along * cos,
+            75. + along * sin
+        ]);
+        beside.push(run);
+    }
+    let beside = Inventory::from_data(reply("monospace", widths.clone(), beside)).unwrap();
+    assert_eq!(beside.hit([11., 94.]), Some(0));
+
     let mut tight = pairs();
     tight.extend([item("g", 10., 75.), item("y", 22., 75.)]);
     let tight = Inventory::from_data(reply("monospace", widths, tight)).unwrap();

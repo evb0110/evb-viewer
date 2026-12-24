@@ -239,18 +239,21 @@ impl ColorPicker {
         }
     }
 
+    /// The new colour [`Self::commit_value`] would return now.
+    pub fn typed(&self, cx: &App) -> Option<String> {
+        if self.cancelled || self.hex_field.read(cx).is_composing() {
+            return None;
+        }
+        normalize_rrggbb(self.hex_field.read(cx).text())
+            .filter(|hex| self.value.as_deref() != Some(hex.as_str()))
+    }
+
     /// Commits a valid edited `#rrggbb` value at once, without a queued [`ColorCommitted`], and
     /// returns it when it is new. Like [`super::NumberField::commit_value`], for a caller that
     /// closes the picker or starts an action right after it.
     pub fn commit_value(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         self.hex_editing = false;
-        if self.cancelled || self.hex_field.read(cx).is_composing() {
-            return None;
-        }
-        let hex = normalize_rrggbb(self.hex_field.read(cx).text())?;
-        if self.value.as_deref() == Some(hex.as_str()) {
-            return None;
-        }
+        let hex = self.typed(cx)?;
         let color = parse_rrggbb(&hex)?;
         self.settle_color(color, &hex, window, cx);
         Some(hex)

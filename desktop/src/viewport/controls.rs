@@ -1723,6 +1723,22 @@ impl Viewer {
         self.commit_inline_editors_except(false, window, cx);
     }
 
+    /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
+    pub(super) fn has_typed_value(&self, cx: &App) -> bool {
+        self.has_typed_style(cx)
+            || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar
+                    .outline
+                    .rename
+                    .as_ref()
+                    .is_some_and(|rename| rename.changed(cx))
+                    || sidebar
+                        .numbering
+                        .as_ref()
+                        .is_some_and(|numbering| numbering.opening_field().read(cx).typed(cx))
+            })
+    }
+
     fn commit_inline_editors_except(
         &mut self,
         keep_page_editor: bool,

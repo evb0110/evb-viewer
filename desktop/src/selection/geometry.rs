@@ -132,7 +132,9 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
             }
             let below = across(row.up, row.origin) - across(row.up, next.origin);
             let gap = below - next.cap;
-            if below > 0. && row.left < next.right && next.left < row.right {
+            let [from, to] = [next.left, next.right]
+                .map(|at| along(row.up, next.origin) + at - along(next.up, next.origin));
+            if below > 0. && row.left < to && from < row.right {
                 descent = descent.min((gap - 1.0_f64.min(gap.max(0.) * 0.5)).max(0.));
             }
         }

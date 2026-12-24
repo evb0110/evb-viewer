@@ -514,6 +514,29 @@ impl NumberField {
         self.commit_with(None, cx, false)
     }
 
+    /// The value the text stands for. Text that is no number stands for the committed one.
+    fn entered(&self, raw: &str) -> Option<f64> {
+        if raw.trim().is_empty() {
+            return if self.config.allow_empty {
+                None
+            } else {
+                self.committed
+            };
+        }
+        parse_localized_number(raw, self.unit_suffix.as_deref())
+            .map(|parsed| self.config.clamp_and_round(parsed))
+            .or(self.committed)
+    }
+
+    /// Whether the text holds a number that is not committed yet.
+    pub fn typed(&self, cx: &App) -> bool {
+        let field = self.field.read(cx);
+        !field.is_composing()
+            && self
+                .entered(field.text())
+                .is_some_and(|value| self.committed != Some(value))
+    }
+
     fn commit_with(
         &mut self,
         window: Option<&mut Window>,
@@ -521,17 +544,7 @@ impl NumberField {
         emit: bool,
     ) -> Option<Option<f64>> {
         let raw = self.field.read(cx).text().to_owned();
-        let next = if raw.trim().is_empty() {
-            if self.config.allow_empty {
-                None
-            } else {
-                self.committed
-            }
-        } else if let Some(parsed) = parse_localized_number(&raw, self.unit_suffix.as_deref()) {
-            Some(self.config.clamp_and_round(parsed))
-        } else {
-            self.committed
-        };
+        let next = self.entered(&raw);
         let sep = active_decimal_separator(cx);
         let formatted = next
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))

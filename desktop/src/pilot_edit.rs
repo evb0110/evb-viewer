@@ -692,6 +692,12 @@ impl NoteDraft {
             .any(|(key, value)| field_differs(saved.fields.get(key), Some(value), key))
     }
 
+    /// Whether anything here was changed by hand, also an emptied label that would not be saved.
+    pub(crate) fn touched(&self) -> bool {
+        !self.style.is_empty()
+            || Self::editing(&self.base).is_none_or(|original| original.text != self.text)
+    }
+
     /// Whether this draft has uncommitted local edits relative to its own
     /// `base` snapshot (text, style, or place), independent of external changes
     /// made to the shared document elsewhere.
@@ -1574,12 +1580,10 @@ impl PilotEdit {
             }
             self.update_session(&id, patch, session_key)?
         } else {
-            if self.history.annotations().get(&id).is_none() {
-                note.entity.revision = 0;
-                note.entity.persisted_revision = -1;
-                note.entity.deleted = false;
-                note.entity.identity.pdf_ref = None;
-            }
+            note.entity.revision = 0;
+            note.entity.persisted_revision = -1;
+            note.entity.deleted = false;
+            note.entity.identity.pdf_ref = None;
             self.push(note.entity)?;
             self.history.last_command_key()
         };
@@ -1608,12 +1612,10 @@ impl PilotEdit {
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
         note.fields.insert("contents".into(), draft.text.into());
-        if self.history.annotations().get(&id).is_none() {
-            note.revision = 0;
-            note.persisted_revision = -1;
-            note.deleted = false;
-            note.identity.pdf_ref = None;
-        }
+        note.revision = 0;
+        note.persisted_revision = -1;
+        note.deleted = false;
+        note.identity.pdf_ref = None;
         self.push(note)?;
         Ok(self.history.last_command_key())
     }

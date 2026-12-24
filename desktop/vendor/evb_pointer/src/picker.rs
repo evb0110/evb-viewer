@@ -30,9 +30,13 @@ impl FileTypes {
 
     /// Patterns for a dialog that tells upper case from lower case.
     pub fn globs(&self) -> impl Iterator<Item = String> {
-        self.extensions
-            .iter()
-            .flat_map(|e| [format!("*.{e}"), format!("*.{}", e.to_uppercase())])
+        self.extensions.iter().map(|extension| {
+            let either = |c: char| match c.to_ascii_uppercase() {
+                upper if upper != c => format!("[{c}{upper}]"),
+                _ => c.to_string(),
+            };
+            format!("*.{}", extension.chars().map(either).collect::<String>())
+        })
     }
 
     /// The same as one Windows filter.

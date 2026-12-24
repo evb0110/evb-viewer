@@ -2536,6 +2536,23 @@ mod tests {
         assert_eq!(field("strokeColor", cx), "#2563eb");
         cx.read(|cx| assert!(view.read(cx).editor.style_entry.is_none()));
 
+        // One click on Save is enough, though nothing but the typed value is unsaved.
+        let click_save = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            press(cx.debug_bounds("save").unwrap().center(), cx);
+            cx.read(|cx| {
+                let shared = view.read(cx).shared().unwrap().read(cx);
+                assert!(!shared.save_failed() && !shared.dirty(), "one click saves");
+            });
+        };
+        type_width("8.5", cx);
+        click_save(cx);
+        assert_eq!(field("strokeWidth", cx), 8.5);
+        type_color("#0f766e", cx);
+        click_save(cx);
+        assert_eq!(field("strokeColor", cx), "#0f766e");
+        cx.read(|cx| assert!(!view.read(cx).unsaved(cx)));
+
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -258,6 +258,18 @@ impl Viewer {
         }
     }
 
+    pub(in crate::viewport) fn has_typed_style(&self, cx: &gpui::App) -> bool {
+        self.editor
+            .style_numbers
+            .iter()
+            .any(|entry| entry.entity.read(cx).typed(cx))
+            || self
+                .editor
+                .style_entry
+                .as_ref()
+                .is_some_and(|entry| entry.picker.read(cx).typed(cx).is_some())
+    }
+
     /// Closes the open colour picker. Focus goes to the page only when the picker held it.
     fn close_style_color(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.editor.style_entry.take() else {

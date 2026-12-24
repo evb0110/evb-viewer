@@ -812,7 +812,9 @@ impl Viewer {
     }
 
     pub fn unsaved(&self, cx: &gpui::App) -> bool {
-        self.has_unsaved_note(cx) || self.shared().is_some_and(|shared| shared.read(cx).dirty())
+        self.has_unsaved_note(cx)
+            || self.has_typed_value(cx)
+            || self.shared().is_some_and(|shared| shared.read(cx).dirty())
     }
 
     #[cfg(test)]
@@ -1280,6 +1282,8 @@ impl Viewer {
         }
         if matches!(moved, Ok(None)) {
             self.follow_note_draft(None, cx);
+        } else {
+            self.sync_note_lock(cx);
         }
         self.hide_edited_label();
         self.rested = false;
