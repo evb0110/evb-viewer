@@ -443,6 +443,35 @@ fn ocr_select_only_native_vs_scan() {
 }
 
 #[test]
+fn ocr_selects_scans_even_when_the_same_image_has_more_than_256_tiles() {
+    for n in [1, 256, 768] {
+        let pdf = read_fixture(&format!("tests/fixtures/ocr-tiled-scan/tiles-{n}.pdf"));
+        let host = MemoryHost::new(vec![pdf], 1);
+        let report = run(
+            &host,
+            &OcrOptions {
+                pages: OcrPageSelection::All {
+                    page_count: Some(1),
+                    languages: vec!["eng".into()],
+                },
+                models: vec![],
+                render_dpi: None,
+                quality_profile: None,
+                preprocessing_mode: None,
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Selected, "{n} tiles");
+        assert_eq!(report.needed_models, vec!["eng"]);
+        assert!(host.output().is_none());
+    }
+}
+
+#[test]
 fn ocr_checkpoint_resume_writer_and_supersession_roundtrip() {
     let scan_pdf = read_fixture("tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf");
     let host = MemoryHost::new(vec![scan_pdf], 1);

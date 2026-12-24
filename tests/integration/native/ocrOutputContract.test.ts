@@ -364,6 +364,19 @@ describe('hybrid OCR assembly', () => {
         await assertExpectedCounts(repeated.output!);
     });
 
+    it('writes the same searchable scanned text for one image or hundreds of tiles', async () => {
+        for (const n of [1, 256, 768]) {
+            const input = join('tests', 'fixtures', 'ocr-tiled-scan', `tiles-${n}.pdf`);
+            const result = await runOcrEnginePdf(input, [1], `tiled-${n}`, { supersessionPolicy: 'missing-only' });
+            expect(result.report.outcome, `${n} tiles`).toBe('written');
+            expect(result.output).not.toBeNull();
+            const text = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-raw', result.output!, '-'], { encoding: 'utf8' });
+            expect(text.trim()).toBe('Directory archive ledger\nDocument series and volume in the regional archive catalogue');
+            const render = (path: string) => execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-singlefile', path]);
+            expect(render(result.output!).equals(render(input))).toBe(true);
+        }
+    });
+
     it('skips already searchable hybrid pages under missing-only without rewriting the PDF', async () => {
         const skipped = await runOcrEnginePdf(initial, pages, 'missing-only-skip', {
             supersessionPolicy: 'missing-only',
