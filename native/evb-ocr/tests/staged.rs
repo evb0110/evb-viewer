@@ -194,3 +194,85 @@ fn multi_lang_and_poor_scan_threads_are_bit_identical() {
         assert_same(label, &seq, &par);
     }
 }
+
+fn page_with_side_caption(clockwise: bool) -> Image {
+    let png = include_bytes!("../../scan-cleanup/tests/fixtures/rescue/line-03-long-word.png");
+    let strip = decode_png_gray(
+        &png[..],
+        DecodeLimits {
+            max_pixels: 1_000_000,
+            max_dimension: 10_000,
+            max_compressed_bytes: png.len(),
+        },
+    )
+    .unwrap();
+    let (width, height, span) = (1280, 1000, 650);
+    let mut data = vec![255; width * height];
+    for y in 0..strip.height() {
+        let row = &strip.row(y)[..span];
+        for i in 0..6 {
+            let start = (100 + i * 75 + y) * width + 70;
+            data[start..start + span].copy_from_slice(row);
+        }
+        for (x, &sample) in row.iter().enumerate() {
+            let (dx, dy) = if clockwise {
+                (strip.height() - 1 - y, x)
+            } else {
+                (y, span - 1 - x)
+            };
+            data[(130 + dy) * width + 1060 + dx] = sample;
+        }
+    }
+    Image::Gray {
+        width,
+        height,
+        data,
+    }
+}
+
+#[test]
+fn side_caption_character_boxes_stay_inside_their_words() {
+    let engine = Recognizer::new(
+        vec![Model::from_path("eng", model_path("eng")).unwrap()],
+        Options {
+            characters: true,
+            dpi: 200,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let lines = engine.recognize(page_with_side_caption(false)).unwrap();
+    assert!(lines
+        .iter()
+        .any(|l| l.kind != evb_ocr::BlockKind::VerticalText && l.words[0].text == "griechische"));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.kind == evb_ocr::BlockKind::VerticalText)
+            .count(),
+        1
+    );
+    for line in lines {
+        if line.kind == evb_ocr::BlockKind::VerticalText {
+            assert_eq!(line.words[0].text, "griechische");
+        }
+        for word in line.words {
+            let b = word.bbox;
+            assert!(!word.characters.is_empty());
+            for c in word.characters {
+                let s = c.bbox;
+                assert!(
+                    s.width() > 0
+                        && s.height() > 0
+                        && s.left >= b.left
+                        && s.top >= b.top
+                        && s.right <= b.right
+                        && s.bottom <= b.bottom,
+                    "character {:?} outside word {:?}",
+                    s,
+                    b
+                );
+            }
+        }
+    }
+}
