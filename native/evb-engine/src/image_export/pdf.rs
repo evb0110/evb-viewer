@@ -4,8 +4,8 @@ use super::{
 };
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
-    export_page_is_mixed, job_source, page_export_dpi, page_slice, ExportPageCoverage,
-    ExportPageDpi,
+    export_page_is_mixed, job_source, page_export_dpi, page_slice, plan_exact_scan,
+    read_exact_scan, ExportPageCoverage, ExportPageDpi,
 };
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
@@ -412,6 +412,18 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         geometry.insert(page, info);
     }
     let mut resolutions = std::collections::HashMap::new();
+    let mut exact_scans = std::collections::HashMap::new();
+    let exact_budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
+    let cancel_token = host.cancellation();
+    let cancel = || -> Result<()> {
+        if cancel_token
+            .as_ref()
+            .is_some_and(|token| token.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        Ok(())
+    };
     let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
         (
             print_resolution.0,
@@ -451,6 +463,28 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                 session.finish_request();
                 evidence
             });
+            if matches!(
+                options.format,
+                ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
+            ) && !matches!(
+                evidence.map(|e| e.coverage),
+                Some(ExportPageCoverage::Mixed)
+            ) {
+                cancel()?;
+                let plan = plan_exact_scan(&mut session, page, max_pixels, exact_budget)?;
+                session.finish_request();
+                if let Some(plan) = plan {
+                    let (width, height, bits, components) = plan.output_layout();
+                    let row =
+                        (u64::from(width) * u64::from(bits) * u64::from(components)).div_ceil(8);
+                    if super::exact_scan_writer_peak(options, row, height, plan.dpi_x, plan.dpi_y)
+                        .is_some_and(|peak| peak <= exact_budget)
+                    {
+                        exact_scans.insert(page, plan);
+                        continue;
+                    }
+                }
+            }
             let requested = picture_resolution(detected, evidence, || {
                 export_page_is_mixed(job_source(host, 0), len, page).unwrap_or(false)
             });
@@ -477,6 +511,12 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         (0, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
     let mut report = export_encoded(host, options, &pages, |page| {
+        if let Some(&plan) = exact_scans.get(&page) {
+            let scan =
+                read_exact_scan(&mut session, page, plan, max_pixels, exact_budget, &cancel)?;
+            session.finish_request();
+            return super::encode_exact_scan(options, &scan, &cancel);
+        }
         let slice = page_slice(&mut session, page, intent)?;
         session.finish_request();
         geometry[&page].encode_page(
