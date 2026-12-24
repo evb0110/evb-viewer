@@ -1002,7 +1002,21 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
         });
     });
 
-    // 4. Clearing and running Save commits empty contents and publishes.
+    // 4. Submitting a brand-new empty sticky note still refuses with writeNote.
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let fresh = NoteDraft::sticky(0, PAGE, [80., 180.], "#ffd400").unwrap();
+            viewer.edit_draft(fresh, window, cx);
+            viewer.commit_note(window, cx);
+            assert!(viewer.editor.composing());
+            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
+            viewer.cancel_note(window, cx);
+        });
+    });
+
+    // 5. Clearing and running Save commits empty contents and publishes. Last: the fixture is not a
+    // readable PDF, so how the Save ends depends on whether an engine sits beside the test binary
+    // (with one, the viewer stays busy on a Save As prompt).
     cx.update(|window, cx| {
         view.update(cx, |viewer, cx| {
             let draft = NoteDraft::editing(&saved_note).unwrap();
@@ -1023,17 +1037,6 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
         });
     });
     cx.run_until_parked();
-
-    // 5. Submitting a brand-new empty sticky note still refuses with writeNote.
-    cx.update(|window, cx| {
-        view.update(cx, |viewer, cx| {
-            let fresh = NoteDraft::sticky(0, PAGE, [80., 180.], "#ffd400").unwrap();
-            viewer.edit_draft(fresh, window, cx);
-            viewer.commit_note(window, cx);
-            assert!(viewer.editor.composing());
-            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
-        });
-    });
 
     let _ = fs::remove_dir_all(dir);
 }

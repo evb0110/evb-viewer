@@ -77,9 +77,6 @@ pub struct SharedDocument {
     total_pages: usize,
     /// Page boxes of the open PDF, for file-border rounding during annotation import.
     pages: std::sync::Arc<[crate::layout::PageBox]>,
-    /// Open-time catalog metadata for `revision`, reused once by `import` so
-    /// `readCatalog` is not spawned twice on open.
-    initial_catalog: Option<(String, crate::history::metadata::Metadata)>,
     /// Completeness of the background annotation inventory once settled (ED-36).
     inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
@@ -161,7 +158,6 @@ impl SharedDocument {
             importing: None,
             total_pages: 0,
             pages: std::sync::Arc::from([]),
-            initial_catalog: None,
             inventory: None,
             ocr: Default::default(),
             search: Default::default(),
@@ -222,12 +218,6 @@ impl SharedDocument {
         }
     }
 
-    pub fn seed_catalog(&mut self, revision: &str, metadata: crate::history::metadata::Metadata) {
-        if self.working.is_none() && self.revision == revision {
-            self.initial_catalog = Some((revision.to_owned(), metadata));
-        }
-    }
-
     /// One whole-document read, shared by the linked views. Apply it to the
     /// live history so creations and undo during the read remain in it.
     pub fn import(&mut self, cx: &mut Context<Self>) {
@@ -248,15 +238,6 @@ impl SharedDocument {
         let total_pages = self.total_pages;
         let owner = self.key;
         let worker = stop.clone();
-        let prefetched_metadata = if self.working.is_none() {
-            self.initial_catalog
-                .take()
-                .filter(|(rev, _)| rev == &self.revision)
-                .map(|(_, metadata)| metadata)
-        } else {
-            self.initial_catalog = None;
-            None
-        };
         let task = cx.background_executor().spawn(async move {
             let _lease = lease;
             crate::pilot_edit::kinds::read_inventory(
@@ -265,7 +246,6 @@ impl SharedDocument {
                 owner,
                 &worker,
                 crate::pilot_edit::MAX_ANNOTATION_RECORDS,
-                prefetched_metadata,
             )
         });
         cx.notify();

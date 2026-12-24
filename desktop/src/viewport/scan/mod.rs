@@ -346,6 +346,7 @@ pub(super) struct Workspace {
     /// Preview zoom factor (`1.0` = Fit, up to `4.0`) and normalized pan offset (PR-S12).
     zoom: f32,
     pan: (f32, f32),
+    pan_slack: crate::layout::Slack,
     /// Zoomed high-DPI detail tiles rendered over the retained base preview (PR-S12).
     /// `Some(tiles)` when detail tiles landed; `None` when settled with no tiles or failure.
     detail: Kept<DetailKey, Option<Vec<DetailTile>>>,
@@ -405,6 +406,7 @@ impl Default for Workspace {
             preview_cache: LruCache::new(PREVIEW_CACHE_LIMIT),
             zoom: PREVIEW_ZOOM_FIT,
             pan: (0.0, 0.0),
+            pan_slack: Default::default(),
             detail: Kept::new(),
             drag: None,
             cutter_drag: None,
@@ -737,6 +739,7 @@ impl Viewer {
         let pan = self.scan.preview_ui.pan_drag.take();
         if let Some(pan) = pan {
             self.scan.pan = pan.start_pan;
+            self.scan.pan_slack = pan.start_slack;
         }
         pan.is_some()
             | self.scan.drag.take().is_some()
@@ -828,6 +831,7 @@ impl Viewer {
         if page != self.scan.page {
             self.scan.page = page;
             self.scan_drop_gestures();
+            self.scan_rest_pan();
             self.record(json!({"event": "scan-page", "page": page}));
             cx.notify();
         }
@@ -2165,7 +2169,7 @@ mod tests {
         assert_eq!(clamp_preview_pan(2.0, (2.0, -2.0)), (0.5, -0.5));
 
         let fitted = Bounds::new(point(px(100.), px(50.)), size(px(400.), px(600.)));
-        let half = zoomed_bounds(fitted, 0.5, (0.5, -0.5));
+        let half = zoomed_bounds(fitted, 0.5, (0.0, 0.0));
         assert_eq!(
             half,
             Bounds::new(point(px(200.), px(200.)), size(px(200.), px(300.)))
@@ -3419,8 +3423,7 @@ mod tests {
                 assert!((f32::from(fitted.size.width) - 200.0).abs() < 0.01);
                 viewer.scan_set_zoom(2.0, cx);
                 viewer.scan.preview_ui.stage_bounds = Some(stage);
-                viewer.scan.preview_ui.fitted_size =
-                    Some((f32::from(fitted.size.width), f32::from(fitted.size.height)));
+                viewer.scan.preview_ui.fitted = Some(fitted);
 
                 let before = zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
                 viewer.scan_start_pan(point(px(300.), px(300.)), cx);
@@ -3431,6 +3434,74 @@ mod tests {
                     (moved_x - 50.0).abs() < 0.5,
                     "expected 50px pointer drag to move sheet 50px, moved {moved_x}px"
                 );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_zoom_wheel_keeps_the_point_of_the_preview_under_the_pointer(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent};
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-zoom-pointer", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let stage = Bounds::new(point(px(50.), px(20.)), size(px(900.), px(600.)));
+                let fitted = preview::fit(stage, 400.0, 600.0);
+                viewer.scan.preview_ui.stage_bounds = Some(stage);
+                viewer.scan.preview_ui.fitted = Some(fitted);
+                let sheet =
+                    |viewer: &Viewer| zoomed_bounds(fitted, viewer.scan.zoom, viewer.scan.pan);
+                // Smaller than fitted, where the normal place is always the middle.
+                viewer.scan_set_zoom(0.3, cx);
+                let small = sheet(viewer);
+                let corner = |sheet: Bounds<gpui::Pixels>| {
+                    sheet.origin + point(sheet.size.width * 0.9, sheet.size.height * 0.1)
+                };
+                let at = corner(small);
+                let spin = |viewer: &mut Viewer, dy: f32, zoom: bool, cx: &mut Context<Viewer>| {
+                    let event = ScrollEvent {
+                        position: at,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                        modifiers: Modifiers {
+                            platform: zoom && cfg!(target_os = "macos"),
+                            control: zoom && !cfg!(target_os = "macos"),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    viewer.scan_scroll(&event, cx);
+                };
+                for dy in [40.; 10].into_iter().chain([-40.; 10]) {
+                    spin(viewer, dy, true, cx);
+                    let off = corner(sheet(viewer)) - at;
+                    assert!(
+                        f32::from(off.x).abs() < 0.5 && f32::from(off.y).abs() < 0.5,
+                        "at {} the point moved {off:?}",
+                        viewer.scan.zoom
+                    );
+                }
+                let back = sheet(viewer).origin - small.origin;
+                assert!(f32::from(back.x).abs() < 0.5 && f32::from(back.y).abs() < 0.5);
+
+                // Panning uses the slack up, evenly.
+                for _ in 0..4 {
+                    spin(viewer, 40., true, cx);
+                }
+                assert!(viewer.scan.zoom < 1.0 && viewer.scan.pan.1 > 0.01);
+                let mut last = viewer.scan.pan.1;
+                for _ in 0..200 {
+                    spin(viewer, -5., false, cx);
+                    let step = (last - viewer.scan.pan.1) * f32::from(fitted.size.height);
+                    assert!((-0.01..=5.01).contains(&step), "{step}");
+                    last = viewer.scan.pan.1;
+                }
+                assert_eq!(last, 0.0);
+                viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
+                assert_eq!(viewer.scan.pan, (0.0, 0.0));
+                assert_eq!(sheet(viewer), fitted);
             });
         });
         let _ = std::fs::remove_dir_all(dir);

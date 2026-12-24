@@ -705,8 +705,9 @@ pub struct Viewer {
     /// Elapsed milliseconds of the most recent `prepare()` pass (V-R12 telemetry).
     last_prepare_ms: f64,
     /// Committed reading anchor preserved across a resize burst so intermediate
-    /// clamps near the end of a document do not drift the reading point (L03).
-    resize_anchor: Option<(usize, Anchor, Option<layout::EdgeHold>)>,
+    /// clamps near the end of a document do not drift the reading point (L03). Its page is the
+    /// document's.
+    resize_anchor: Option<Anchor>,
     viewport: (f64, f64),
     scale_factor: f32,
     /// Window origin of the page area, logical.
@@ -2074,6 +2075,10 @@ impl Viewer {
                 geometry.scroll_for_anchor(&Anchor::page_start(self.geometry_page(self.page)), None)
             }
         };
+        self.show_relayout(geometry);
+    }
+
+    fn show_relayout(&mut self, geometry: Arc<Geometry>) {
         self.geometry = Some(geometry);
         self.resize_anchor = None;
         self.hold_picture(true);
@@ -2201,7 +2206,16 @@ impl Viewer {
         self.editor.note_tooltip.dismiss_on_viewport_change();
         self.zoom_settles = None;
         self.zoom_timer = None;
-        self.relayout_around(focus, |viewer| viewer.zoom = zoom);
+        match (zoom, self.geometry.clone()) {
+            (Zoom::Manual(_), Some(before)) => {
+                self.zoom = zoom;
+                let geometry = self.layout(self.viewport, self.scale_factor);
+                self.scroll = before.zoomed(self.scroll, &geometry, focus);
+                self.show_relayout(geometry);
+            }
+            // A fit has a place of its own.
+            _ => self.relayout_around(focus, |viewer| viewer.zoom = zoom),
+        }
     }
 
     fn centre(&self) -> (f64, f64) {
@@ -2306,6 +2320,24 @@ impl Viewer {
         }
     }
 
+    /// A turn made by scrolling arrives at the near edge of the next row.
+    fn step_to_edge(&mut self, forward: bool) {
+        self.step_row(forward);
+        if !forward {
+            let geometry = self.layout(self.viewport, self.scale_factor);
+            self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+        }
+    }
+
+    /// The height of the row shown in single-page mode, at its own zoom.
+    fn row_height(&self) -> f64 {
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        geometry
+            .rows
+            .first()
+            .map_or(1.0, |row| row.rect.height.max(1.0))
+    }
+
     /// An area drawn on the picture a zoom still shows, in the view behind it.
     fn behind_held_picture(
         &self,
@@ -2395,7 +2427,7 @@ impl Viewer {
         self.scroll_delta(dx, dy, None);
     }
 
-    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, bool)>) {
+    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, Option<f64>)>) {
         let Some(geometry) = &self.geometry else {
             return;
         };
@@ -2414,14 +2446,28 @@ impl Viewer {
             if sideways && self.wheel.turned() {
                 return;
             }
+            if wheel.is_some() && !sideways {
+                self.wheel.travel(dy);
+            }
             if !sideways && (forward || backward) {
-                if wheel.is_some_and(|(now, discrete)| !self.wheel.turn(now, dy, discrete)) {
-                    return;
+                if let Some((_, Some(notches))) = wheel {
+                    self.wheel.notch(notches);
                 }
-                self.step_row(forward);
-                if backward {
-                    let geometry = self.layout(self.viewport, self.scale_factor);
-                    self.scroll.top = (geometry.content_height - geometry.viewport_height).max(0.0);
+                // More travel than one row steps several at once.
+                loop {
+                    let Some((_, notches)) = wheel else {
+                        self.step_to_edge(forward);
+                        break;
+                    };
+                    let height = self.row_height();
+                    if !self.wheel.turn(height, notches.is_some()) {
+                        break;
+                    }
+                    let page = self.page;
+                    self.step_to_edge(forward);
+                    if self.page == page {
+                        break;
+                    }
                 }
                 return;
             }
@@ -2430,9 +2476,7 @@ impl Viewer {
             }
         }
         let before = self.scroll;
-        self.scroll.top = (self.scroll.top + dy).clamp(0.0, max_top);
-        let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
-        self.scroll.left = (self.scroll.left + dx).max(min_left).min(max_left);
+        self.scroll = geometry.scrolled(self.scroll, dx, dy);
         self.rested = false;
         if self.scroll != before {
             // The reader moved on: a held picture would look frozen.
@@ -2474,7 +2518,8 @@ impl Viewer {
                 } else {
                     (-dx, -dy)
                 };
-                self.scroll_delta(dx, dy, Some((now, !event.delta.precise())));
+                let notches = wheel::notches(event.delta);
+                self.scroll_delta(dx, dy, Some((now, notches)));
             }
         }
         cx.notify();
@@ -2790,22 +2835,32 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Fits the pages to `viewport`, keeping the reading point.
+    /// Puts `anchor`, which names its page by its number in the document, where it was.
+    fn land(&mut self, anchor: &Anchor) {
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        let page = anchor.page.clamp(1, self.pages().len().max(1));
+        let anchor = Anchor {
+            page: self.geometry_page(page),
+            ..*anchor
+        };
+        self.scroll = geometry.scroll_for_anchor(&anchor, None);
+        self.geometry = Some(geometry);
+    }
+
+    /// Fits the pages to `viewport`. The top edge keeps what it shows.
     fn fit(&mut self, viewport: (f64, f64), scale_factor: f32) -> Arc<Geometry> {
         let first_layout = self.geometry.is_none();
         if first_layout {
+            let same_area = viewport == self.viewport;
             self.viewport = viewport;
             self.scale_factor = scale_factor;
             self.position_page(self.page);
             // A restored, moved or linked view starts at its semantic anchor.
             if let Some(anchor) = self.tab.anchor.take() {
-                let geometry = self.layout(viewport, scale_factor);
-                let anchor = layout::Anchor {
-                    page: self.geometry_page(anchor.page.clamp(1, self.pages().len().max(1))),
-                    ..anchor
-                };
-                self.scroll = geometry.scroll_for_anchor(&anchor, None);
-                self.geometry = Some(geometry);
+                self.land(&anchor);
+                if let Some(scroll) = self.tab.reopen_at.take().filter(|_| same_area) {
+                    self.scroll = scroll;
+                }
             }
         } else {
             // Any scroll or navigation since the last frame commits a new
@@ -2819,70 +2874,17 @@ impl Viewer {
                 // Capture the committed reading anchor once at the start of the
                 // resize burst so intermediate clamps near the end of a document
                 // do not drift the reading point when the window shrinks back (L03).
-                if self.resize_anchor.is_none()
-                    && let Some(before) = &self.geometry
-                {
-                    let focus = self.centre();
-                    let anchor = before.anchor_from_scroll(
-                        self.scroll,
-                        (
-                            focus.0 / before.viewport_width.max(1.0),
-                            focus.1 / before.viewport_height.max(1.0),
-                        ),
-                    );
-                    let hold = before
-                        .page_rects
-                        .get(anchor.page.saturating_sub(1))
-                        .and_then(|rect| {
-                            read_edge_hold(
-                                rect.top - self.scroll.top,
-                                rect.height,
-                                before.viewport_height,
-                                before.inset_top,
-                            )
-                        });
-                    let page = anchor
-                        .page
-                        .checked_sub(1)
-                        .map(|index| self.page_of(index))
-                        .unwrap_or(self.page);
-                    self.resize_anchor = Some((page, anchor, hold));
-                }
+                let anchor = self.resize_anchor.unwrap_or_else(|| self.live_anchor());
+                self.resize_anchor = Some(anchor);
                 self.viewport = viewport;
                 self.scale_factor = scale_factor;
-                let geometry = self.layout(viewport, scale_factor);
-                self.scroll = match self.resize_anchor {
-                    Some((page, anchor, hold))
-                        if self.continuous || (self.row().0..=self.row().1).contains(&page) =>
-                    {
-                        geometry.scroll_for_anchor(
-                            &Anchor {
-                                page: self.geometry_page(page),
-                                ..anchor
-                            },
-                            hold,
-                        )
-                    }
-                    _ => geometry.scroll_for_anchor(
-                        &Anchor::page_start(self.geometry_page(self.page)),
-                        None,
-                    ),
-                };
-                self.geometry = Some(geometry);
+                self.land(&anchor);
                 self.clear_page_turn_hold();
                 self.rested = false;
-                if self.zoom == Zoom::FitHeight {
-                    // A07: the current row stays wholly framed as the chrome
-                    // above or below the pages changes height.
-                    self.position_page(self.page);
-                }
             }
         }
         let geometry = self.layout(viewport, scale_factor);
-        let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
-        self.scroll.top = self.scroll.top.clamp(0.0, max_top);
-        let (min_left, max_left) = geometry.visible_horizontal_bounds(self.scroll.top, None);
-        self.scroll.left = self.scroll.left.max(min_left).min(max_left);
+        self.scroll = geometry.settled(self.scroll);
         if first_layout {
             self.last_scroll = self.scroll;
         } else {
@@ -2952,14 +2954,19 @@ impl Viewer {
         }
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.continuous && (self.dragging_pages() || self.motion().moving);
-        self.quiet.observe(
-            now,
-            self.scroll.top,
-            geometry.content_height,
-            viewport.1,
-            driven,
-        );
+        let driven = self.dragging_pages() || self.motion().moving;
+        let (top, height) = if self.continuous {
+            (self.scroll.top, geometry.content_height)
+        } else {
+            // A row counts as half a view, so that one turn alone is no fast run.
+            let (row, rows) = self.row_position(&geometry);
+            (row * viewport.1 / 2.0, rows * viewport.1 / 2.0)
+        };
+        self.quiet.observe(now, top, height, viewport.1, driven);
+        // As on a scroll: in a fast run the old page would look frozen.
+        if !self.continuous && self.quiet.fast {
+            self.clear_page_turn_hold();
+        }
         let placed = self.place(&geometry, scale_factor);
         self.geometry = Some(geometry);
         self.navigation_tick(cx);
@@ -3281,12 +3288,8 @@ impl Viewer {
                     viewport,
                     scale_factor,
                 );
-                let mut target_scroll = target_geom.scroll_for_anchor(&Anchor::page_start(1), None);
-                let max_top = (target_geom.content_height - target_geom.viewport_height).max(0.0);
-                target_scroll.top = target_scroll.top.clamp(0.0, max_top);
-                let (min_left, max_left) =
-                    target_geom.visible_horizontal_bounds(target_scroll.top, None);
-                target_scroll.left = target_scroll.left.max(min_left).min(max_left);
+                let target_scroll = target_geom
+                    .settled(target_geom.scroll_for_anchor(&Anchor::page_start(1), None));
                 let cache = self.layout_cache.borrow();
                 for (index, rect) in target_geom.page_rects.iter().enumerate() {
                     let page = first + index;
@@ -3371,7 +3374,7 @@ impl Viewer {
                 if (probe_left - self.scroll.left).abs() > 1.0 {
                     let probe_scroll = Scroll {
                         left: probe_left,
-                        top: self.scroll.top,
+                        ..self.scroll
                     };
                     let mut horiz = self.place_at(geometry, probe_scroll, scale_factor);
                     horiz.sort_by_key(|page| page.page);
@@ -5242,6 +5245,51 @@ impl Viewer {
     #[cfg(test)]
     pub(crate) fn scroll_for_test(&mut self, dy: f64, cx: &mut Context<Self>) {
         self.scroll.top = (self.scroll.top + dy).max(0.0);
+        cx.notify();
+    }
+
+    /// Zoom, the share of the top page above the view, the space above it, the gap the layout has
+    /// there, the view's height, and that page.
+    #[cfg(test)]
+    pub(crate) fn place_for_test(&self) -> ([f64; 5], usize) {
+        let geometry = self.geometry.as_ref().unwrap();
+        let top = self.scroll.top;
+        let index = geometry
+            .page_rects
+            .iter()
+            .position(|rect| rect.bottom() > top)
+            .unwrap();
+        let rect = geometry.page_rects[index];
+        let down = ((top - rect.top) / rect.height).max(0.0);
+        let zoom = geometry.scale_for_page(index + 1, self.scale(self.viewport));
+        let above = (rect.top - top).max(0.0);
+        let gap = if index == 0 {
+            geometry.inset_top
+        } else {
+            geometry.row_gap.unwrap()
+        };
+        (
+            [zoom, down, above, gap, self.viewport.1],
+            self.page_of(index),
+        )
+    }
+
+    /// Lands on `page`, then scrolls by `offset`.
+    #[cfg(test)]
+    pub(crate) fn show_place_for_test(
+        &mut self,
+        continuous: bool,
+        zoom: Zoom,
+        page: usize,
+        offset: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_continuous(continuous);
+        self.zoom_to(zoom, self.centre());
+        self.jump(page);
+        if offset != 0.0 {
+            self.scroll_by(0.0, offset);
+        }
         cx.notify();
     }
 
@@ -8247,6 +8295,7 @@ mod tests {
             viewer.scroll = Scroll {
                 left: 0.0,
                 top: 200.0,
+                ..Default::default()
             };
             viewer.prepare(bounds, 1.0, false, cx);
             assert_eq!(viewer.page, 1);
@@ -8274,6 +8323,7 @@ mod tests {
             viewer.scroll = Scroll {
                 left: 0.0,
                 top: 200.0,
+                ..Default::default()
             };
             viewer.prepare(bounds, 1.0, false, cx);
             let eq_p2_before = viewer.geometry.as_ref().unwrap().page_rects[1];
