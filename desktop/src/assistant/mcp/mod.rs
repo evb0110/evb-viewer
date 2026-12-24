@@ -402,6 +402,13 @@ impl Context<'_> {
             }
             None => params.clone(),
         })?;
+        let command = match command {
+            Command::GoToPage { tab_id: None, page } => Command::GoToPage {
+                tab_id: Some(tab.tab_id.clone()),
+                page,
+            },
+            command => command,
+        };
         let guard = binding
             .as_ref()
             .map_or_else(|| tab.guard(), |b| b.guard.clone());
