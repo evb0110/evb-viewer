@@ -1,0 +1,11 @@
+.github/workflows/ci-nightly.yml
+  ai_agent 561-562
+tests/unit/scripts/changedAreaClassifier.test.ts
+  ai_agent 2178-2180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "56c3a6d93bde8c2a4bc665d61bb3345f1e235283",
+  "prompts": {}
+}
