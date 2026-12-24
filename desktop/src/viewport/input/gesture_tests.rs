@@ -1756,6 +1756,39 @@ fn the_three_draw_presets_set_the_next_stroke_width_and_opacity(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn a_tap_or_a_tiny_stroke_draws_a_dot_without_a_notice(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("ink-dot", cx);
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Draw, cx)));
+    cx.run_until_parked();
+    for (drawn, (x, moved)) in [(0.2, 0.), (0.4, 0.4), (0.9999, 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let p = at(&view, cx, x, 0.2);
+        cx.simulate_mouse_down(p, Left, Modifiers::none());
+        if moved > 0. {
+            cx.simulate_mouse_move(p + point(px(moved), px(0.)), Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(p + point(px(moved), px(0.)), Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let viewer = view.read(cx);
+            let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+            assert_eq!(edits.live().count(), drawn + 1, "the tap at {x} is kept");
+            let ink = edits.live().last().unwrap();
+            let path = ink.fields["strokes"][0].as_array().unwrap();
+            assert_eq!(path.len(), 2, "{path:?}");
+            assert_ne!(path[0], path[1], "a dot has a length to paint");
+            assert!(
+                path.iter()
+                    .all(|p| (0. ..=1.).contains(&p["x"].as_f64().unwrap()))
+            );
+        });
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn escape_peels_the_stroke_then_the_tool_and_keeps_styles(cx: &mut gpui::TestAppContext) {
     let (dir, view, cx) = editable_tab("ink-escape", cx);
     cx.update(|_, cx| {

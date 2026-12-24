@@ -1073,7 +1073,7 @@ impl Viewer {
                     for path in &stroke.paths {
                         let points: Vec<Point<Pixels>> =
                             path.iter().map(|p| placed.window(*p)).collect();
-                        stroke_path(window, &points, width, false, ink)
+                        ink_path(window, &points, width, ink)
                     }
                 });
             }
@@ -1240,6 +1240,40 @@ fn stroke_path(
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
     }
+}
+
+/// Freehand ink, with the round ends and joins its saved PDF appearance has.
+fn ink_path(window: &mut Window, points: &[Point<Pixels>], width: f32, color: Hsla) {
+    if let Some(path) = ink_outline(points, width) {
+        window.paint_path(path, color);
+    }
+}
+
+/// A single point, the pen just put down, is a dot like the one it leaves when lifted.
+fn ink_outline(points: &[Point<Pixels>], width: f32) -> Option<gpui::Path> {
+    let &first = points.first()?;
+    let mut path =
+        PathBuilder::default().with_style(gpui::PathStyle::Stroke(gpui::StrokeOptions {
+            line_width: width.max(1.0),
+            line_cap: gpui::LineCap::Round,
+            line_join: gpui::LineJoin::Round,
+            ..Default::default()
+        }));
+    if points.len() == 1 {
+        path.add_polygon(&[first, first + point(px(0.1), px(0.))], false);
+    } else {
+        path.add_polygon(points, false);
+    }
+    path.build().ok()
+}
+
+/// Freehand ink; imported polygons and polylines share its tool but keep their own line ends.
+fn is_ink(entity: &Entity) -> bool {
+    entity.fields.get("tool").and_then(Value::as_str) == Some("draw")
+        && !matches!(
+            entity.fields.get("pdfSubtype").and_then(Value::as_str),
+            Some("Polygon" | "PolyLine")
+        )
 }
 
 fn fill(window: &mut Window, points: &[Point<Pixels>], color: Hsla) {
@@ -1461,7 +1495,11 @@ fn paint_entity(
                 {
                     fill(window, &path, fill_ink);
                 }
-                stroke_path(window, &path, width, closed, ink);
+                if is_ink(entity) {
+                    ink_path(window, &path, width, ink);
+                } else {
+                    stroke_path(window, &path, width, closed, ink);
+                }
                 if matches!(tool, "line" | "arrow")
                     && let [a, b] = path[..]
                 {
@@ -1718,6 +1756,8 @@ mod tests {
         assert!(shape_is_closed(&circle));
         assert!(!shape_is_closed(&polyline));
         assert!(!shape_is_closed(&ink));
+        assert!(is_ink(&ink));
+        assert!(!is_ink(&polygon) && !is_ink(&polyline) && !is_ink(&rect));
 
         let a = point(px(100.0), px(200.0));
         let b = point(px(300.0), px(200.0));
@@ -1758,5 +1798,29 @@ mod tests {
         // Plain line with no arrow styles draws zero arrowheads.
         let plain_line = make(json!({"tool": "line"}));
         assert!(line_arrowheads(&plain_line, a, b, 2.0).is_empty());
+    }
+
+    #[test]
+    fn an_ink_dot_is_painted_as_wide_as_the_pen_at_every_zoom() {
+        let at = point(px(100.), px(200.));
+        for length in [0., 0.001, 0.02, 0.12, 1.3] {
+            let points = [at, at + point(px(length), px(0.))];
+            let points = if length == 0. { &points[..1] } else { &points };
+            // The outline is private; its debug text holds every coordinate, x near 100, y near 200.
+            let outline = format!("{:?}", ink_outline(points, 6.).unwrap());
+            let numbers = outline
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .filter_map(|number| number.parse::<f32>().ok());
+            let (xs, ys): (Vec<f32>, Vec<f32>) =
+                numbers.filter(|n| *n > 50.).partition(|n| *n < 150.);
+            let extent = |values: Vec<f32>| {
+                values.iter().copied().fold(f32::MIN, f32::max)
+                    - values.iter().copied().fold(f32::MAX, f32::min)
+            };
+            let (wide, high) = (extent(xs), extent(ys));
+            assert!((high - 6.).abs() < 0.2, "{length}: {high} high");
+            assert!((wide - 6. - length).abs() < 0.3, "{length}: {wide} wide");
+        }
+        assert!(ink_outline(&[], 6.).is_none());
     }
 }
