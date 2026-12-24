@@ -2466,6 +2466,9 @@ export default {
             passwordPromptTooLong: 'Пароль превышает ограничение в {limit} байт.',
             unsupportedEncryption: 'Этот PDF использует шифрование, которое EVB Viewer не может открыть.',
             djvuRasterLimit: 'Страница DjVu слишком велика для показа в полном разрешении.',
+            imageOverLimit: 'Размер изображения {width}×{height} пикселей ({size} Мп). Предел: {limit} Мп.',
+            pageTooLarge: 'Эта страница слишком велика для показа.',
+            tooLargeToOpen: 'Этот файл слишком велик для открытия.',
             djvuComponentsRequired:
                 'Этот индекс DjVu хранит страницы в отдельных файлах. Откройте его снова и выберите индекс вместе с файлами рядом с ним.',
             changedWhileOpening: 'Файл изменился во время открытия. Откройте его ещё раз.',

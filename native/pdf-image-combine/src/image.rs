@@ -2051,7 +2051,7 @@ pub(crate) fn assert_pixel_limit(width: u32, height: u32, max_pixels: u64) -> Re
     let pixels = width as u64 * height as u64;
     if width == 0 || height == 0 || pixels > max_pixels {
         return Err(too_large_error(format!(
-            "Image dimensions are too large to combine safely: {width}x{height}"
+            "Image dimensions are too large to combine safely: {width}x{height} exceeds the {max_pixels} px limit"
         )));
     }
     Ok(())

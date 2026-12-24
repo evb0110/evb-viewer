@@ -14,7 +14,9 @@
 //! render; a view holding tiles that did not render in that round is not on
 //! screen, and gives them all back at once.
 use super::{Frame, Viewer, visible_shell_rect};
+use crate::engine::Error;
 use crate::shell::{
+    catalog::Strings,
     settings::Settings,
     theme::{KeyboardControl, Theme},
 };
@@ -51,6 +53,21 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
             | "encrypted"
             | "needs-password"
     )
+}
+
+/// What a refused page says, and the label of its Retry. A page over a size limit has none:
+/// asking again cannot make it smaller.
+fn refusal_notice(strings: &Strings, error: Option<&Error>) -> (String, Option<String>) {
+    match error {
+        Some(error) if error.code == "too-large" => (
+            strings.size_refusal(&error.message, "errors.file.pageTooLarge"),
+            None,
+        ),
+        _ => (
+            strings.text("common.pageRenderFailed").to_owned(),
+            Some(strings.text("common.retry").to_owned()),
+        ),
+    }
 }
 
 /// When a starved view last asked every window to render.
@@ -156,14 +173,23 @@ impl Viewer {
             };
             let settings = &cx.global::<Settings>().active;
             let theme = Theme::new(settings.dark);
-            let message = settings.strings.text("common.pageRenderFailed").to_owned();
-            let retry = settings.strings.text("common.retry").to_owned();
+            let error = self
+                .document
+                .as_ref()
+                .and_then(|document| document.tiles.refusal(page));
+            let (message, retry) = refusal_notice(&settings.strings, error);
             let mut notice = div()
                 .id(("retry-page", page as usize))
                 .cursor_default()
-                .role(Role::Button)
-                .aria_label(format!("{message}. {retry}"))
-                .keyboard_control(theme)
+                .role(if retry.is_some() {
+                    Role::Button
+                } else {
+                    Role::Label
+                })
+                .aria_label(match &retry {
+                    Some(retry) => format!("{message}. {retry}"),
+                    None => message.clone(),
+                })
                 .max_w(visible.size.width)
                 .max_h(visible.size.height)
                 .overflow_hidden()
@@ -179,19 +205,23 @@ impl Viewer {
                 .text_sm()
                 .text_color(theme.strong)
                 .child(message)
-                .child(div().text_color(theme.primary).child(retry))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
                     cx.stop_propagation()
                 })
-                .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    if let Some(doc) = viewer.document.as_mut() {
-                        doc.tiles.retry_page(page);
-                        viewer.rested = false;
-                        window.focus(&viewer.focus, cx);
-                        cx.notify();
-                    }
-                }))
+                .when_some(retry, |notice, retry| {
+                    notice
+                        .keyboard_control(theme)
+                        .child(div().text_color(theme.primary).child(retry))
+                        .on_click(cx.listener(move |viewer, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(doc) = viewer.document.as_mut() {
+                                doc.tiles.retry_page(page);
+                                viewer.rested = false;
+                                window.focus(&viewer.focus, cx);
+                                cx.notify();
+                            }
+                        }))
+                })
                 .into_any_element();
             let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
             let measured = notice.layout_as_root(max, window, cx);
@@ -477,6 +507,35 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
+    use crate::{engine::Error, shell::catalog::Strings};
+
+    #[test]
+    fn a_size_refusal_names_the_picture_and_the_limit_and_offers_no_retry() {
+        let strings = Strings::default();
+        for (message, words) in [
+            (
+                "Embedded JPEG image 16000x12500 (200000000 px) exceeds the 160000000 px ceiling",
+                "The image is 16000×12500 pixels (200 MP). The limit is 160 MP.",
+            ),
+            (
+                "s600.jpg: Image dimensions are too large to combine safely: 20000x30000 exceeds the 512000000 px limit",
+                "The image is 20000×30000 pixels (600 MP). The limit is 512 MP.",
+            ),
+            (
+                "Direct scan exceeds its expanded pixel budget",
+                "This page is too large to display.",
+            ),
+        ] {
+            let error = Error::new("too-large", message);
+            assert_eq!(
+                super::refusal_notice(&strings, Some(&error)),
+                (words.to_owned(), None)
+            );
+        }
+        let damaged = Error::new("corrupt-xref", "broken");
+        assert!(super::refusal_notice(&strings, Some(&damaged)).1.is_some());
+    }
+
     use super::*;
 
     #[test]

@@ -40,6 +40,10 @@ enum Page {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Act {
     PageRange,
+    /// The text field under Page Range.
+    CustomRange,
+    /// The language search field.
+    Search,
     Languages,
     Policy,
     Options,
@@ -506,7 +510,11 @@ impl Viewer {
                         targets.push(Act::CopyLogs);
                     }
                 }
-                targets.extend([Act::PageRange, Act::Languages, Act::Policy, Act::Options]);
+                targets.push(Act::PageRange);
+                if form.page_range == PageRange::Custom {
+                    targets.push(Act::CustomRange);
+                }
+                targets.extend([Act::Languages, Act::Policy, Act::Options]);
                 targets.push(Act::Close);
                 let valid = (1..=registry::MAX_LANGUAGES_PER_PAGE).contains(&form.languages.len())
                     && !custom_range_invalid(form, dialog.custom.read(cx).text(), total);
@@ -515,6 +523,7 @@ impl Viewer {
                 }
             }
             (_, Page::Languages) => {
+                targets.push(Act::Search);
                 if states.is_some() {
                     let query = dialog.search.read(cx).text().to_owned();
                     let all = chooser::items(form, &state, &failed, &query, strings);
@@ -687,6 +696,16 @@ impl Viewer {
         }
     }
 
+    /// The text field a keyboard stop stands for.
+    fn ocr_field(&self, act: Act) -> Option<Entity<Field>> {
+        let dialog = self.ocr_dialog()?;
+        match act {
+            Act::CustomRange => Some(dialog.custom.clone()),
+            Act::Search => Some(dialog.search.clone()),
+            _ => None,
+        }
+    }
+
     fn ocr_activate(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.input("ocr", serde_json::json!({"act": act.id().to_string()}));
         match act {
@@ -702,6 +721,11 @@ impl Viewer {
                     select
                         .clone()
                         .update(cx, |select, cx| select.open(window, cx));
+                }
+            }
+            Act::CustomRange | Act::Search => {
+                if let Some(field) = self.ocr_field(act) {
+                    window.focus(&field.focus_handle(cx), cx);
                 }
             }
             Act::CopyLogs => self.copy_ocr_logs(cx),
@@ -828,6 +852,18 @@ impl Viewer {
         }
         let page = dialog.page;
         let targets = self.ocr_targets(cx);
+        let fields = [Act::CustomRange, Act::Search].map(|act| (act, self.ocr_field(act)));
+        let field_of = |act: Act| {
+            fields
+                .iter()
+                .find(|(stop, _)| *stop == act)
+                .and_then(|(_, field)| field.as_ref())
+                .map(|field| field.focus_handle(cx))
+        };
+        // A focused field is where the walk stands, however it got the focus.
+        let focused = targets
+            .iter()
+            .position(|&act| field_of(act).is_some_and(|field| field.is_focused(window)));
         let Some(state) = &mut self.controls.dialog else {
             return false;
         };
@@ -842,29 +878,18 @@ impl Viewer {
             }
             "tab" | "down" | "up" if len > 0 && !(in_field && key != "tab") => {
                 let back = key == "up" || (key == "tab" && shift);
-                if key == "tab"
-                    && page == Page::Languages
-                    && !in_field
-                    && ((back && state.selected == 0) || (!back && state.selected + 1 >= len))
-                {
-                    if let Panel::Ocr(ocr) = &state.panel {
-                        window.focus(&ocr.search.focus_handle(cx), cx);
-                    }
-                    cx.notify();
-                    return true;
+                let step = |at: usize| (at + if back { len - 1 } else { 1 }) % len;
+                let mut next = step(focused.unwrap_or(state.selected));
+                // The arrows walk the rows; only Tab enters a text field.
+                while key != "tab" && field_of(targets[next]).is_some() {
+                    next = step(next);
                 }
-                state.selected = if in_field {
-                    if back { len - 1 } else { 0 }
-                } else if back {
-                    (state.selected + len - 1) % len
-                } else {
-                    (state.selected + 1) % len
-                };
+                state.selected = next;
                 if let Panel::Ocr(ocr) = &mut state.panel {
                     ocr.keyboard_nav = true;
                     ocr.reveal_language.set(page == Page::Languages);
                 }
-                window.focus(&state.focus, cx);
+                window.focus(&field_of(targets[next]).unwrap_or(state.focus.clone()), cx);
                 cx.notify();
             }
             "left" | "right" if !in_field => {
@@ -2677,7 +2702,7 @@ mod tests {
             .next_back()
             .expect("available languages loaded");
         press("tab", cx);
-        for _ in 0..last {
+        for _ in 1..last {
             press("down", cx);
         }
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -2696,6 +2721,31 @@ mod tests {
             row.top() >= clip.top() && row.bottom() <= clip.bottom(),
             "keyboard left {code} outside list: {row:?} vs {clip:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn tab_and_shift_tab_come_back_to_the_custom_range(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-tab-custom-range", cx);
+        open(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.ocr_step(Act::PageRange, -1, window, cx)
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let custom = cx.read(|cx| view.read(cx).ocr_dialog().unwrap().custom.focus_handle(cx));
+        assert!(cx.update(|window, _| custom.is_focused(window)));
+        let stops = cx.read(|cx| view.read(cx).ocr_targets(cx).len());
+        for keys in ["tab", "shift-tab"] {
+            let mut visits = 0;
+            for _ in 0..stops {
+                press(keys, cx);
+                visits += usize::from(cx.update(|window, _| custom.is_focused(window)));
+            }
+            assert_eq!(visits, 1, "{keys} must pass the custom range once a round");
+            assert!(cx.update(|window, _| custom.is_focused(window)));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1583,7 +1583,7 @@ impl Viewer {
             {
                 let (_, key) = document.idle_preview_in_flight.take().expect("matched");
                 if health::permanent_refusal(&error.code) {
-                    document.tiles.refuse(key);
+                    document.tiles.refuse(key, error.clone());
                     cx.notify();
                 }
                 if self.can_schedule_preview_warm(cx) {
@@ -1685,7 +1685,7 @@ impl Viewer {
                                 replan = true;
                             }
                             Source::Pdf(_) if health::permanent_refusal(&error.code) => {
-                                document.tiles.refuse(key.clone());
+                                document.tiles.refuse(key.clone(), error.clone());
                                 replan = true;
                             }
                             Source::Pdf(_) => delay = document.tiles.still_wanted(key),
@@ -7154,7 +7154,12 @@ mod tests {
             viewer.prepare(bounds, 2.0, false, cx);
             assert!(viewer.page_turn_hold.is_some());
             let refused = viewer.planned[0].clone();
-            viewer.document.as_mut().unwrap().tiles.refuse(refused);
+            viewer
+                .document
+                .as_mut()
+                .unwrap()
+                .tiles
+                .refuse(refused, crate::engine::Error::new("too-large", "scan"));
             let frame = viewer.prepare(bounds, 2.0, false, cx);
             assert!(frame.images.is_empty());
             assert_eq!(frame.refused.len(), 1);
@@ -8683,7 +8688,7 @@ mod tests {
                 .as_mut()
                 .expect("document")
                 .tiles
-                .refuse(first_key);
+                .refuse(first_key, crate::engine::Error::new("too-large", "scan"));
 
             // First paint with the refused page shows the error card and ends Presenting.
             let frame1 = viewer.prepare(bounds, 2.0, false, cx);

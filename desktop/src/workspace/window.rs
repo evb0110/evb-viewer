@@ -2054,11 +2054,19 @@ impl WorkspaceWindow {
     ) {
         let strings = &cx.global::<Settings>().active.strings;
         let title = strings.text("errors.file.open");
-        let reason = strings.text(if key == "errors.file.open" {
-            "errors.file.openDescription"
+        // Opening the same file again cannot make it smaller.
+        let too_large = key == "errors.file.tooLargeToOpen";
+        let reason = if too_large {
+            strings.size_refusal(technical.as_deref().unwrap_or_default(), key)
         } else {
-            key
-        });
+            strings
+                .text(if key == "errors.file.open" {
+                    "errors.file.openDescription"
+                } else {
+                    key
+                })
+                .to_owned()
+        };
         let name = format!(
             "\u{2068}{}\u{2069}",
             path.file_name()
@@ -2081,7 +2089,7 @@ impl WorkspaceWindow {
             Some(details),
         )
         .lifetime(ui::ToastLifetime::QueuedFailure);
-        if path.is_absolute() {
+        if path.is_absolute() && !too_large {
             let workspace = cx.weak_entity();
             item = item.action(
                 ui::ToastAction::new(
