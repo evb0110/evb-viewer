@@ -305,6 +305,13 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         )));
     }
     let pages = options.pages(count)?;
+    // GDI requests one selected PNG per sheet and uses the original physical
+    // page size. Other print routes rely on the original oversized-job refusal.
+    let gdi_sheet = print
+        && options.desktop
+        && options.format == ExportFormat::Png
+        && options.page_numbers.as_ref().is_some_and(|p| p.len() == 1);
+    let mut print_resolution = (PRINT_DPI, None);
     let mut geometry = std::collections::HashMap::new();
     let mut total_print_pixels = 0u64;
     let mut page_sizes = print.then(|| Vec::with_capacity(pages.len()));
@@ -319,7 +326,15 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             rotation,
         };
         if print {
-            let size = info.size(PRINT_DPI)?;
+            if gdi_sheet {
+                print_resolution = resolution_for_pages(
+                    Some(PRINT_DPI.into()),
+                    &[info.physical_points()],
+                    PRINT_MAX_EDGE,
+                    PRINT_MAX_PIXELS,
+                )?;
+            }
+            let size = info.size(print_resolution.0)?;
             let page_pixels = u64::from(size.width) * u64::from(size.height);
             if size.width.max(size.height) > PRINT_MAX_EDGE || page_pixels > PRINT_MAX_PIXELS {
                 return Err(too_large(format!(
@@ -346,11 +361,11 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     let mut resolutions = std::collections::HashMap::new();
     let (dpi, max_edge, max_pixels, intent, dpi_clamped) = if print {
         (
-            PRINT_DPI,
+            print_resolution.0,
             PRINT_MAX_EDGE,
             PRINT_MAX_PIXELS,
             Intent::Print,
-            None,
+            print_resolution.1,
         )
     } else {
         // Unmeasurable scans do not prevent export. Use 300 DPI when no probe succeeds.
@@ -519,6 +534,17 @@ mod print_tests {
         pages: Option<&[u32]>,
         print: bool,
     ) -> (Value, Option<Vec<u8>>) {
+        run_selection_on_host(tag, pdf_bytes, format, pages, print, true)
+    }
+
+    fn run_selection_on_host(
+        tag: &str,
+        pdf_bytes: &[u8],
+        format: &str,
+        pages: Option<&[u32]>,
+        print: bool,
+        desktop: bool,
+    ) -> (Value, Option<Vec<u8>>) {
         let dir = std::env::temp_dir().join(format!("evb-print-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -530,7 +556,7 @@ mod print_tests {
             "scratch": &scratch,
             "job": {
                 "kind": "image-export",
-                "options": { "source": "pdf", "format": format, "desktop": true, "print": print }
+                "options": { "source": "pdf", "format": format, "desktop": desktop, "print": print }
             }
         });
         if let Some(pages) = pages {
@@ -798,6 +824,117 @@ mod print_tests {
             event["result"]["report"]["files"].as_array().unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn a_large_gdi_sheet_keeps_its_paper_size_at_a_bounded_raster_resolution() {
+        // The 3840x3200 pt sheet exceeds 64 MP at 180 DPI. Select it by physical
+        // page number, as GDI does, from a document with an ordinary first sheet.
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 72]", ""),
+                ("/MediaBox [0 0 3840 3200]", "0 0 1 rg 0 0 24 24 re f"),
+            ],
+        );
+        let (event, output) = run_print_selection("single-gdi-sheet", &pdf, "png", Some(&[2]));
+        assert_eq!(event["type"], "result", "{event}");
+        let report = &event["result"]["report"];
+        assert_eq!(
+            report["pageSizes"],
+            json!([{"widthPts":3840.0,"heightPts":3200.0}])
+        );
+        assert_eq!(
+            report["dpiClamped"],
+            json!({"requestedDpi":180,"usedDpi":164,"pageCount":1})
+        );
+        let png = output.unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let dimension = |i| u32::from_be_bytes(png[i..i + 4].try_into().unwrap());
+        assert_eq!((dimension(16), dimension(20)), (8747, 7289));
+        assert_eq!(report["files"].as_array().unwrap().len(), 1);
+        assert_eq!(report["files"][0]["offset"], 0);
+        assert_eq!(report["files"][0]["length"], png.len());
+        // The blue page mark remains in the correct physical corner. Decode
+        // rows rather than allocate another 64 MP raster solely for this test.
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&png))
+            .read_info()
+            .unwrap();
+        let density = reader.info().pixel_dims.unwrap();
+        assert_eq!((density.xppu, density.yppu), (6457, 6457));
+        assert_eq!(density.unit, png::Unit::Meter);
+        let mut y = 0;
+        while let Some(row) = reader.next_row().unwrap() {
+            let pixel = &row.data()[30 * 3..31 * 3];
+            if y == 10 {
+                assert_eq!(pixel, &[255, 255, 255]);
+            } else if y == 7260 {
+                assert_eq!(pixel, &[0, 0, 255]);
+            }
+            y += 1;
+        }
+        assert_eq!(y, 7289);
+    }
+
+    #[test]
+    fn oversized_print_fallback_refusals_are_preserved() {
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 72]", ""),
+                ("/MediaBox [0 0 3840 3200]", ""),
+            ],
+        );
+        // Stable's whole-book JPEG fallback, selected JPEG requests, whole-book
+        // PNG, multiple explicitly selected PNG sheets, and non-desktop requests
+        // retain the original refusal behavior.
+        for (format, selection, desktop) in [
+            ("jpeg", None, true),
+            ("jpeg", Some(&[2u32][..]), true),
+            ("png", None, true),
+            ("png", Some(&[1u32, 2][..]), true),
+            ("png", Some(&[2u32][..]), false),
+        ] {
+            let (event, output) =
+                run_selection_on_host("over-limit-print", &pdf, format, selection, true, desktop);
+            assert_eq!(event["code"], "too-large", "{event}");
+            assert!(output.is_none());
+        }
+    }
+
+    #[test]
+    fn single_gdi_sheet_preserves_normal_dpi_and_can_reduce_an_overwide_sheet() {
+        // An over-pixel-limit sheet exercises area clamping above; this cheap
+        // strip fixture exercises edge clamping and /UserUnit + rotation.
+        let pdf = build_raw_pdf(
+            "",
+            &[
+                ("/MediaBox [0 0 72 96]", ""),
+                ("/MediaBox [0 0 13200 10] /UserUnit 2 /Rotate 90", ""),
+            ],
+        );
+        for (page, points, dims, limit) in [
+            (1, (72.0, 96.0), (180, 240), None),
+            (2, (20.0, 26400.0), (50, 65267), Some(178)),
+        ] {
+            let (event, output) = run_print_selection("gdi-edge", &pdf, "png", Some(&[page]));
+            assert_eq!(event["type"], "result", "{event}");
+            let report = &event["result"]["report"];
+            assert_eq!(
+                report["pageSizes"],
+                json!([{"widthPts":points.0,"heightPts":points.1}])
+            );
+            match limit {
+                None => assert!(report.get("dpiClamped").is_none()),
+                Some(dpi) => assert_eq!(
+                    report["dpiClamped"],
+                    json!({"requestedDpi":180,"usedDpi":dpi,"pageCount":1})
+                ),
+            }
+            let png = output.unwrap();
+            let dimension = |i| u32::from_be_bytes(png[i..i + 4].try_into().unwrap());
+            assert_eq!((dimension(16), dimension(20)), dims);
+        }
     }
 
     #[test]
