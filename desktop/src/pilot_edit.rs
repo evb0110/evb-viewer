@@ -471,6 +471,25 @@ enum PageChange {
     Moved(Arc<crate::history::pages::PageMap>, Option<u64>),
 }
 
+/// The exact in-memory label state a preview was shaped (or refused) for. Unlike PDF round-trip
+/// dirty checks, previews live strictly in memory, so any edit invalidates a stale preview and an
+/// undo back to the exact state reuses it.
+#[derive(Clone)]
+enum Shaped {
+    Ready(crate::history::semantic::Snapshot),
+    Refused(crate::history::semantic::Snapshot),
+}
+
+impl Shaped {
+    fn ready_for(&self, entity: &Entity) -> bool {
+        matches!(self, Self::Ready(snapshot) if snapshot.exact_matches_entity(entity))
+    }
+
+    fn refused_for(&self, entity: &Entity) -> bool {
+        matches!(self, Self::Refused(snapshot) if snapshot.exact_matches_entity(entity))
+    }
+}
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -484,9 +503,9 @@ pub struct PilotEdit {
     unpublished: bool,
     /// Display previews of FreeText notes by annotation id; the saved note is generated from its text.
     appearances: HashMap<String, Arc<Appearance>>,
-    /// The fingerprint each preview was shaped for: a label changed since shows no stale preview, and an
-    /// undo back to that state shows it again.
-    shaped: HashMap<String, String>,
+    /// The exact label state each preview was shaped (or refused) for: a label changed since shows
+    /// no stale preview, and an undo back to that state shows it again.
+    shaped: HashMap<String, Shaped>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
     /// The steps of `generation` that left the content alone: a read of what the file holds, a Save.
@@ -663,7 +682,12 @@ impl NoteDraft {
     }
 
     pub(crate) fn restyle_label(&mut self, key: &str, value: Value) {
-        if field_differs(self.base.fields.get(key), Some(&value), key) {
+        if !crate::history::semantic::same_field(
+            self.base.kind,
+            key,
+            self.base.fields.get(key),
+            Some(&value),
+        ) {
             self.style.insert(key.into(), value);
         } else {
             self.style.remove(key);
@@ -682,8 +706,16 @@ impl NoteDraft {
         committed_style: &serde_json::Map<String, Value>,
     ) {
         self.base = Arc::new(committed.clone());
-        self.style
-            .retain(|key, value| committed_style.get(key) != Some(value));
+        self.style.retain(|key, value| {
+            !committed_style.get(key).is_some_and(|committed_value| {
+                crate::history::semantic::same_field(
+                    self.base.kind,
+                    key,
+                    Some(committed_value),
+                    Some(value),
+                )
+            })
+        });
     }
 
     /// Replaces the draft's baseline with `entity` when an unchanged card follows
@@ -700,9 +732,14 @@ impl NoteDraft {
 
     #[cfg(test)]
     pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
-        self.style
-            .iter()
-            .any(|(key, value)| field_differs(saved.fields.get(key), Some(value), key))
+        self.style.iter().any(|(key, value)| {
+            !crate::history::semantic::same_field(
+                saved.kind,
+                key,
+                saved.fields.get(key),
+                Some(value),
+            )
+        })
     }
 
     /// Whether anything here was changed by hand, also an emptied label that would not be saved.
@@ -805,20 +842,6 @@ impl NoteDraft {
 
 /// Compositions belong to the stable tab, including through a transfer.
 pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
-
-fn field_differs(saved: Option<&Value>, draft: Option<&Value>, key: &str) -> bool {
-    match key {
-        "fontSize" => saved.and_then(Value::as_f64) != draft.and_then(Value::as_f64),
-        "rect" | "position" => match (
-            saved.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
-            draft.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
-        ) {
-            (Some(a), Some(b)) => a != b,
-            _ => saved != draft,
-        },
-        _ => saved != draft,
-    }
-}
 
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,
@@ -1118,8 +1141,10 @@ impl PilotEdit {
             .filter(|entity| entity.kind == Kind::TextBox)
             .filter(|entity| self.preview(entity).is_none())
             .filter(|entity| {
-                self.shaped.get(&entity.identity.id)
-                    != Some(&format!("refused:{}", entity.fingerprint()))
+                !self
+                    .shaped
+                    .get(&entity.identity.id)
+                    .is_some_and(|shaped| shaped.refused_for(entity))
             })
             .cloned()
             .collect();
@@ -1128,8 +1153,10 @@ impl PilotEdit {
                 && let Ok(prepared) = preview(note, page, false)
             {
                 let note = prepared.entity;
-                self.shaped
-                    .insert(note.identity.id.clone(), note.fingerprint());
+                self.shaped.insert(
+                    note.identity.id.clone(),
+                    Shaped::Ready(crate::history::semantic::Snapshot::from_entity(&note)),
+                );
                 self.appearances
                     .insert(note.identity.id, prepared.appearance);
             }
@@ -1377,14 +1404,19 @@ impl PilotEdit {
     pub(crate) fn update_session(
         &mut self,
         id: &str,
-        patch: serde_json::Map<String, Value>,
+        mut patch: serde_json::Map<String, Value>,
         session_key: Option<u64>,
     ) -> Result<Option<u64>, Error> {
         let entity = self.editable_entity(id)?;
-        if patch
-            .keys()
-            .any(|key| entity.fields.get(key) != patch.get(key))
-        {
+        patch.retain(|key, value| {
+            !crate::history::semantic::same_field(
+                entity.kind,
+                key,
+                entity.fields.get(key),
+                Some(value),
+            )
+        });
+        if !patch.is_empty() {
             let key = Arc::make_mut(&mut self.history)
                 .update_coalesced(id, patch, now(), session_key)
                 .map_err(|error| Error::new("history", error))?;
@@ -1555,7 +1587,14 @@ impl PilotEdit {
             return Err(Error::new("free-text", "Enter text for this FreeText note"));
         }
         let mut note = Arc::unwrap_or_clone(draft.base);
-        let changed = note.fields["text"] != draft.text || !draft.style.is_empty();
+        let changed = !crate::history::semantic::same_field(
+            note.kind,
+            "text",
+            note.fields.get("text"),
+            Some(&Value::String(draft.text.clone())),
+        ) || draft.style.iter().any(|(key, value)| {
+            !crate::history::semantic::same_field(note.kind, key, note.fields.get(key), Some(value))
+        });
         if changed {
             note.fields.remove("recoveryData");
         }
@@ -1603,7 +1642,10 @@ impl PilotEdit {
             self.history.last_command_key()
         };
         if let Some(entity) = self.get(&id) {
-            self.shaped.insert(id.clone(), entity.fingerprint());
+            self.shaped.insert(
+                id.clone(),
+                Shaped::Ready(crate::history::semantic::Snapshot::from_entity(entity)),
+            );
         }
         self.appearances.insert(id, note.appearance);
         Ok(next_key)
@@ -1892,8 +1934,9 @@ impl PilotEdit {
 
     /// A label's preview, while it shows the label as it is.
     fn preview(&self, entity: &Entity) -> Option<&Arc<Appearance>> {
-        let shaped = self.shaped.get(&entity.identity.id)?;
-        (*shaped == entity.fingerprint())
+        self.shaped
+            .get(&entity.identity.id)?
+            .ready_for(entity)
             .then(|| self.appearances.get(&entity.identity.id))
             .flatten()
     }
@@ -1903,8 +1946,10 @@ impl PilotEdit {
         self.pending().any(|entity| {
             entity.kind == Kind::TextBox
                 && self.preview(entity).is_none()
-                && self.shaped.get(&entity.identity.id)
-                    != Some(&format!("refused:{}", entity.fingerprint()))
+                && !self
+                    .shaped
+                    .get(&entity.identity.id)
+                    .is_some_and(|shaped| shaped.refused_for(entity))
         })
     }
 
@@ -1912,7 +1957,7 @@ impl PilotEdit {
     pub fn adopt_previews(&mut self, shaped: &PilotEdit) {
         for (id, pdf) in &shaped.appearances {
             if let (Some(print), Some(entity)) = (shaped.shaped.get(id), self.get(id))
-                && *print == entity.fingerprint()
+                && print.ready_for(entity)
             {
                 self.shaped.insert(id.clone(), print.clone());
                 self.appearances.insert(id.clone(), pdf.clone());
@@ -1933,8 +1978,10 @@ impl PilotEdit {
             self.appearances.remove(id);
             // Not shaped again until the label changes: the engine refused this one.
             if let Some(entity) = self.history.annotations().get(id) {
-                self.shaped
-                    .insert(id.clone(), format!("refused:{}", entity.fingerprint()));
+                self.shaped.insert(
+                    id.clone(),
+                    Shaped::Refused(crate::history::semantic::Snapshot::from_entity(entity)),
+                );
             }
         }
         !ids.is_empty()
@@ -2240,7 +2287,7 @@ fn preview(mut note: Entity, page: PageBox, fit_text: bool) -> Result<PreparedNo
         let fitted = rect
             .fit_label_height(lines as usize, size / height)
             .label_in(upright, page);
-        if fitted != before {
+        if !fitted.same_place(before) {
             grew_from = Some(before);
         }
         note.fields["rect"] = json!(fitted);

@@ -1113,6 +1113,358 @@ fn label_write_accepts_a_saved_box_that_was_read_back_from_the_file() {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn one_point_move_on_a_14400_pt_page_is_dirty_saved_recovered_and_undone() {
+    let mut doc = check_pdf("wide-14400", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /Resources << >> >>"
+                    .into(),
+            ],
+        )
+    });
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [1000., 2000., 1400., 2120.], 24., "Wide")
+        .unwrap();
+    let mut sticky = super::NoteDraft::sticky(0, pages[0], [3000., 4000.], "#ffc400").unwrap();
+    sticky.text = "Pin".into();
+    doc.edits.accept_sticky(sticky).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+    let mut reopened = check_pdf("wide-14400-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    assert!(!reopened.edits.dirty());
+    let label_id = reopened
+        .edits
+        .live()
+        .find(|e| e.kind == crate::history::annotations::Kind::TextBox)
+        .unwrap()
+        .identity
+        .id
+        .clone();
+    let note_id = reopened
+        .edits
+        .live()
+        .find(|e| e.kind == crate::history::annotations::Kind::Note)
+        .unwrap()
+        .identity
+        .id
+        .clone();
+    let before = super::kinds::bounds(reopened.edits.get(&label_id).unwrap()).unwrap();
+
+    // Move by 1 pt on a 14,400 pt page (~6.94e-5 < old QUANTUM 1e-4).
+    let one_pt = 1.0 / 14_400.0;
+    assert!(reopened.edits.move_by(&label_id, one_pt, 0.0).unwrap());
+    assert!(
+        reopened.edits.dirty(),
+        "1 pt move on 14,400 pt page must be unsaved"
+    );
+    let pending = reopened.edits.history.annotations().pending_changes();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1, vec!["rect"]);
+
+    // Crash recovery keeps the 1 pt move.
+    let permit = Arc::new(());
+    reopened
+        .edits
+        .clone()
+        .store_drafts(
+            &reopened.revision,
+            &super::NoteDrafts::new(),
+            &Arc::downgrade(&permit),
+        )
+        .unwrap();
+    let dir_id = reopened.edits.directory_id().unwrap();
+    let store_root =
+        PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("wide-14400-reopened");
+    let store = Store::open(&store_root).unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
+    let (mut recovered, _) =
+        PilotEdit::recover(reopened.source.clone(), &store, directory, "tab", |i| {
+            pages.get(i as usize).copied()
+        })
+        .unwrap();
+    recovered
+        .import(
+            PilotEdit::read_annotations(&reopened.source).unwrap(),
+            &reopened.revision,
+        )
+        .unwrap();
+    assert!(recovered.dirty(), "recovered 1 pt move must stay unsaved");
+    let recovered_rect = super::kinds::bounds(recovered.get(&label_id).unwrap()).unwrap();
+    assert!((recovered_rect.left - (before.left + one_pt)).abs() < 1e-9);
+    drop(recovered);
+
+    // Save writes the 1 pt move to disk and re-read is clean.
+    reopened
+        .edits
+        .save(None, &reopened.revision, &pages)
+        .unwrap();
+    assert!(!reopened.edits.dirty());
+    let saved_entities = PilotEdit::read_annotations(&reopened.source).unwrap();
+    let saved_label = saved_entities
+        .iter()
+        .find(|e| e.identity.id == label_id)
+        .unwrap();
+    let saved_rect = super::kinds::bounds(saved_label).unwrap();
+    assert!((saved_rect.left - (before.left + one_pt)).abs() < 1e-6);
+    assert!(!saved_rect.same_place(before));
+    let new_rev = engine::file_revision(&reopened.source).unwrap();
+    reopened.edits.import(saved_entities, &new_rev).unwrap();
+    assert!(!reopened.edits.dirty());
+
+    // Undo back to the saved state clears the unsaved mark.
+    assert!(reopened.edits.move_by(&note_id, one_pt, 0.0).unwrap());
+    assert!(reopened.edits.dirty());
+    assert!(reopened.edits.undo());
+    assert!(!reopened.edits.dirty());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn rereading_saved_annotations_on_rotated_and_large_crop_origin_pages_stays_clean() {
+    let mut doc = check_pdf("large-crop-reread", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [10000 10000 10612 10792] /Rotate 90 /Resources << >> >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [10000 12000 10612 12792] /Rotate 270 /Resources << >> >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 20000] /CropBox [8000 9000 8612 9792] /Rotate 180 /Resources << >> >>".into(),
+            ],
+        )
+    });
+    let pages = boxes(&doc);
+
+    // Ink with 2,000 points on rotated + large-crop-origin page 1.
+    let stroke: Vec<[f64; 2]> = (0..2_000)
+        .map(|i| {
+            let t = i as f64 / 1_999.0;
+            [0.08 + 0.84 * t, 0.12 + 0.7 * (t * 17.0).sin().abs()]
+        })
+        .collect();
+    let ink_id = doc
+        .edits
+        .ink(1, &[stroke], "#1d4ed8", 2.3456, 0.85)
+        .unwrap();
+
+    // Highlight with 200 quads on rotated + large-crop-origin page 2.
+    let p2 = pages[2];
+    let quads: Vec<[f64; 8]> = (0..200)
+        .map(|i| {
+            let row = (i / 4) as f64;
+            let col = (i % 4) as f64;
+            let x0 = p2.view_box[0] + 20.0 + col * 140.0;
+            let x1 = x0 + 110.0;
+            let y0 = p2.view_box[1] + 20.0 + row * 14.0;
+            let y1 = y0 + 10.0;
+            [x0, y1, x1, y1, x0, y0, x1, y0]
+        })
+        .collect();
+    let hl_id = doc
+        .edits
+        .markup("Highlight", 2, p2, &quads, "#ffdf40", 0.5)
+        .unwrap();
+
+    // Picture on rotated + large-crop-origin page 3, plus a free-turned picture on page 0.
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([30, 120, 210, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let img = PilotEdit::image_draft(3, pages[3], &png).unwrap();
+    let img_id = doc.edits.accept_image(img).unwrap();
+    let mut turned_img = PilotEdit::image_draft(0, pages[0], &png).unwrap();
+    turned_img.fields["rotation"] = serde_json::json!(32.5);
+    let turned_img_id = doc.edits.accept_image(turned_img).unwrap();
+
+    // Label with fractional coords & fontSize on rotated + large-crop-origin page 1.
+    let p1 = pages[1];
+    doc.edits
+        .free_text(
+            1,
+            p1,
+            [
+                p1.view_box[0] + 40.123_456,
+                p1.view_box[1] + 80.654_321,
+                p1.view_box[0] + 280.987_654,
+                p1.view_box[1] + 130.333_333,
+            ],
+            14.123456,
+            "Cropped rotated label",
+        )
+        .unwrap();
+    let label_id = doc
+        .edits
+        .live()
+        .find(|e| e.kind == crate::history::annotations::Kind::TextBox)
+        .unwrap()
+        .identity
+        .id
+        .clone();
+
+    // Sticky note on page 0.
+    let mut sticky = super::NoteDraft::sticky(0, pages[0], [100.333, 400.777], "#ffc400").unwrap();
+    sticky.text = "Sticky".into();
+    let note_id = sticky.id().to_owned();
+    doc.edits.accept_sticky(sticky).unwrap();
+
+    let authored: std::collections::HashMap<_, _> = doc
+        .edits
+        .live()
+        .map(|e| (e.identity.id.clone(), e.clone()))
+        .collect();
+
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    assert!(!doc.edits.dirty());
+
+    let parsed = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(parsed.len(), 6);
+    for read in &parsed {
+        let before = &authored[&read.identity.id];
+        if read.identity.id == ink_id {
+            assert!(
+                crate::history::semantic::same_field(
+                    read.kind,
+                    "strokes",
+                    before.fields.get("strokes"),
+                    read.fields.get("strokes"),
+                ),
+                "2000-point ink strokes drifted past tolerance on large crop origin"
+            );
+            assert!(
+                crate::history::semantic::same_field(
+                    read.kind,
+                    "strokeWidth",
+                    before.fields.get("strokeWidth"),
+                    read.fields.get("strokeWidth"),
+                ),
+                "ink strokeWidth drifted past tolerance"
+            );
+        } else {
+            assert!(
+                crate::history::semantic::same_entity(before, read),
+                "annotation {} ({:?}) drifted past tolerance after PDF round-trip: before={:?} read={:?}",
+                read.identity.id,
+                read.kind,
+                before.fields,
+                read.fields
+            );
+        }
+    }
+
+    // Re-reading the same bytes (both normal and preserve-baseline) stays clean.
+    let rev = engine::file_revision(&doc.source).unwrap();
+    doc.edits.import(parsed.clone(), &rev).unwrap();
+    assert!(!doc.edits.dirty());
+    Arc::make_mut(&mut doc.edits.history)
+        .read(parsed.clone(), true, Some(rev.clone()))
+        .unwrap();
+    assert!(!doc.edits.dirty());
+    assert!(doc.edits.history.annotations().pending_changes().is_empty());
+
+    // Sanity-check all six survived round-trip cleanly.
+    for id in [
+        &ink_id,
+        &hl_id,
+        &img_id,
+        &turned_img_id,
+        &label_id,
+        &note_id,
+    ] {
+        assert!(doc.edits.get(id).is_some(), "missing {id}");
+    }
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() {
+    let mut doc = check("rounded-fontsize", 1);
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [20., 80., 180., 120.], 14.123456, "Unchanged")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let placed = doc.edits.live().next().unwrap().clone();
+    let saved_on_disk = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_ne!(
+        saved_on_disk[0].fields["fontSize"].as_f64(),
+        Some(14.123456),
+        "PDF must round fontSize"
+    );
+
+    // Open the label without changing fontSize, crash, recover, and commit against the PDF read.
+    let draft = super::NoteDraft::editing(&placed).unwrap();
+    let notes = super::NoteDrafts::from([("tab".into(), draft)]);
+    let permit = Arc::new(());
+    let rev = engine::file_revision(&doc.source).unwrap();
+    doc.edits
+        .clone()
+        .store_drafts(&rev, &notes, &Arc::downgrade(&permit))
+        .unwrap();
+    let dir_id = doc.edits.directory_id().unwrap();
+    let store_root =
+        PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("rounded-fontsize");
+    let store = Store::open(&store_root).unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
+    let mut raw_drafts = directory.drafts().unwrap().unwrap();
+    let (mut recovered, mut restored_notes) =
+        PilotEdit::recover(doc.source.clone(), &store, directory, "tab", |i| {
+            pages.get(i as usize).copied()
+        })
+        .unwrap();
+    recovered.import(saved_on_disk.clone(), &rev).unwrap();
+    let restored = restored_notes.remove("tab").unwrap();
+    assert!(!restored.has_local_changes());
+    recovered
+        .accept_note(PilotEdit::prepare_note(restored, pages[0]).unwrap())
+        .unwrap();
+    assert!(!recovered.dirty());
+    assert!(!recovered.can_undo());
+    assert_eq!(
+        recovered.save(None, &rev, &pages).unwrap_err().code,
+        "unchanged"
+    );
+    drop(recovered);
+
+    // Even a pre-fix Next draft without `draftStyle` (so decode places the unrounded fontSize
+    // into `draft.style`) must not create an edit or Undo entry when committed.
+    raw_drafts["annotationRecovery"]["payload"]["entities"][0]["identity"]
+        .as_object_mut()
+        .unwrap()
+        .remove("draftStyle");
+    let mut directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
+    let expected = directory.snapshot().current.as_ref().map(|c| c.id);
+    directory
+        .set_drafts(
+            expected,
+            Some(raw_drafts),
+            crate::store::directory::DraftGuard::default(),
+        )
+        .unwrap();
+    drop(directory);
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
+    let (mut recovered, mut restored_notes) =
+        PilotEdit::recover(doc.source.clone(), &store, directory, "tab", |i| {
+            pages.get(i as usize).copied()
+        })
+        .unwrap();
+    recovered.import(saved_on_disk, &rev).unwrap();
+    let restored = restored_notes.remove("tab").unwrap();
+    recovered
+        .accept_note(PilotEdit::prepare_note(restored, pages[0]).unwrap())
+        .unwrap();
+    assert!(!recovered.dirty());
+    assert!(!recovered.can_undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_keeps_the_width_and_direction_of_a_quarter_turned_drag() {
     use super::geometry::{Rect, label_page};
     let mut doc = check("turned-labels", 2);

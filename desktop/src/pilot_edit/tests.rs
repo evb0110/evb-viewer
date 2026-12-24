@@ -221,7 +221,9 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
         }),
     );
     edits.push(note).unwrap();
-    let print = edits.get(&id).unwrap().fingerprint();
+    let print = Shaped::Ready(crate::history::semantic::Snapshot::from_entity(
+        edits.get(&id).unwrap(),
+    ));
     edits.shaped.insert(id.clone(), print);
     let request = kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap();
     assert!(!edits.discard_preview("superseded"));
@@ -698,7 +700,9 @@ fn a_corner_resizes_labels_and_shapes_and_their_previews_follow_the_label() {
             document: "pdf".into(),
         }),
     );
-    let print = shaped.get(&label).unwrap().fingerprint();
+    let print = Shaped::Ready(crate::history::semantic::Snapshot::from_entity(
+        shaped.get(&label).unwrap(),
+    ));
     shaped.shaped.insert(label.clone(), print);
     edits.adopt_previews(&shaped);
     assert!(!edits.stale_previews());
@@ -1732,4 +1736,39 @@ fn large_placed_image_preserves_30_earlier_steps_in_undo_and_roundtrips_recovery
         decoded.entities[0].image_data_base64(),
         Some(small_b64.as_str())
     );
+}
+
+#[test]
+fn preview_cache_invalidates_on_a_one_point_move_on_a_14400_pt_page() {
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    let id = edits
+        .create(
+            Kind::TextBox,
+            0,
+            json!({"text": "Wide", "rect": {"left": 0.1, "top": 0.1, "width": 0.2, "height": 0.05},
+                "fontSize": 14, "rotation": 0, "color": "#111827"}),
+        )
+        .unwrap();
+    edits.appearances.insert(
+        id.clone(),
+        Arc::new(Appearance {
+            digest: "shaped".into(),
+            document: "pdf".into(),
+        }),
+    );
+    edits.shaped.insert(
+        id.clone(),
+        Shaped::Ready(crate::history::semantic::Snapshot::from_entity(
+            edits.get(&id).unwrap(),
+        )),
+    );
+    assert!(!edits.stale_previews());
+
+    // Moving by 1 pt on a 14,400 pt page invalidates the preview; Undo restores it.
+    assert!(edits.move_by(&id, 1.0 / 14_400.0, 0.0).unwrap());
+    assert!(edits.stale_previews());
+    assert!(edits.appearances().is_empty());
+    assert!(edits.undo());
+    assert!(!edits.stale_previews());
+    assert_eq!(edits.appearances()[0].digest, "shaped");
 }

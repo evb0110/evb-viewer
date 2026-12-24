@@ -1128,3 +1128,75 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
         ])
     );
 }
+
+#[test]
+fn unopened_style_on_saved_label_does_not_put_font_size_into_recovered_style_patch() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    let mut saved = read_of_the_same_bytes();
+    let label = saved
+        .iter_mut()
+        .find(|e| e.identity.id == "anno_t1")
+        .unwrap();
+    label.fields["fontSize"] = json!(14.123456);
+    edits.import(saved, "2").unwrap();
+
+    // Open label without changing fontSize or color; encode + decode leaves style empty.
+    let draft = NoteDraft::editing(edits.get("anno_t1").unwrap()).unwrap();
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2).unwrap();
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    let recovered = &read.notes["tab"];
+    assert!(recovered.style.is_empty());
+    assert!(!recovered.has_local_changes());
+
+    // Even if an older draft lacked `draftStyle`, committing against a file-rounded fontSize
+    // produces no history edit and no Undo entry.
+    let mut file_rounded = PilotEdit::new("unused.pdf".into(), None);
+    let mut parsed = read_of_the_same_bytes();
+    parsed
+        .iter_mut()
+        .find(|e| e.identity.id == "anno_t1")
+        .unwrap()
+        .fields["fontSize"] = json!(14.1235);
+    file_rounded.import(parsed, "2").unwrap();
+    let mut legacy_data = data;
+    legacy_data["annotationRecovery"]["payload"]["entities"][0]["identity"]
+        .as_object_mut()
+        .unwrap()
+        .remove(DRAFT_STYLE);
+    let legacy_read = decode(&legacy_data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    let legacy_draft = &legacy_read.notes["tab"];
+    assert!(!legacy_draft.style_changed(file_rounded.get("anno_t1").unwrap()));
+    file_rounded
+        .update("anno_t1", legacy_draft.style_snapshot())
+        .unwrap();
+    assert!(!file_rounded.dirty());
+    assert!(!file_rounded.can_undo());
+}
+
+#[test]
+fn one_point_move_on_a_14400_pt_page_records_changed_fields_in_v3_recovery() {
+    let wide_page = PageBox {
+        view_box: [0., 0., 14_400., 14_400.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    assert!(edits.move_by("anno_t1", 1.0 / 14_400.0, 0.0).unwrap());
+    assert!(edits.dirty());
+
+    let data = encode(&edits, &NoteDrafts::new(), "book", 2).unwrap();
+    assert_eq!(
+        data["annotationRecovery"]["payload"]["changedFields"]["anno_t1"],
+        json!(["rect"])
+    );
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| Some(wide_page)).unwrap();
+    assert_eq!(read.entities.len(), 1);
+    assert_eq!(read.entities[0].identity.id, "anno_t1");
+}

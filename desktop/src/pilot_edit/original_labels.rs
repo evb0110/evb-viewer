@@ -2,11 +2,12 @@
 //! Keep the original object numbers for the rest, so Undo after Save can
 //! restore the appearance from the bytes that supplied those objects.
 use super::{Entity, Error, Kind, PilotEdit, Scratch, Slot, store};
+use crate::history::semantic::Snapshot;
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs::File, path::PathBuf};
 
 pub(super) struct Originals {
-    labels: HashMap<String, (String, String)>,
+    labels: HashMap<String, (String, Snapshot)>,
     working: Option<store::lease::ReadLease>,
 }
 
@@ -22,7 +23,7 @@ impl PilotEdit {
             .filter_map(|e| {
                 Some((
                     e.identity.id.clone(),
-                    (e.identity.pdf_ref.clone()?, e.fingerprint()),
+                    (e.identity.pdf_ref.clone()?, Snapshot::from_entity(e)),
                 ))
             })
             .collect::<HashMap<_, _>>();
@@ -55,8 +56,8 @@ impl Slot {
             .iter_mut()
             .zip(written.iter().filter(|e| e.kind == Kind::TextBox))
         {
-            if let Some((object, fingerprint)) = originals.labels.get(&entity.identity.id)
-                && *fingerprint == entity.fingerprint()
+            if let Some((object, original)) = originals.labels.get(&entity.identity.id)
+                && original.matches_entity(entity)
             {
                 request["originalAppearance"] = json!({"sourceAnnotationId": object});
                 restore = true;

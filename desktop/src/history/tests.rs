@@ -997,3 +997,110 @@ fn placing_and_editing_a_large_photo_keeps_30_earlier_undo_steps_and_shares_imag
         26 * 1024 * 1024
     );
 }
+
+#[test]
+fn one_point_move_on_a_14400_pt_page_and_rounding_boundaries() {
+    use super::annotations::AnnotationStore;
+    let mut store = AnnotationStore::default();
+    let mut original = note(
+        &json!({"id": "n1", "pdfRef": "10 0 R", "contents": "Pin"}),
+        true,
+    );
+    original.fields["position"] =
+        json!({"left": 0.100_049_9, "top": 0.2, "width": 0.02, "height": 0.02});
+    store
+        .replace_from_document(vec![original.clone()], false, Some("1".into()))
+        .unwrap();
+    assert!(!store.has_changes_since_saved_baseline());
+
+    // A PDF round-trip that crosses what used to be a 1e-4 / 1e-6 grid boundary stays clean.
+    let mut reread = original.clone();
+    reread.fields["position"] =
+        json!({"left": 0.100_050_1, "top": 0.2, "width": 0.02, "height": 0.02});
+    store
+        .replace_from_document(vec![reread.clone()], true, Some("1".into()))
+        .unwrap();
+    assert!(!store.has_changes_since_saved_baseline());
+    assert!(store.pending_changes().is_empty());
+
+    // Moving by 1 pt on a 14,400 pt wide page (~6.94e-5) is dirty and recorded in pending_changes.
+    let one_pt = 1.0 / 14_400.0;
+    let edit = store
+        .update(
+            "n1",
+            Map::from_iter([(
+                "position".into(),
+                json!({"left": 0.100_049_9 + one_pt, "top": 0.2, "width": 0.02, "height": 0.02}),
+            )]),
+            2,
+        )
+        .unwrap();
+    assert!(store.has_changes_since_saved_baseline());
+    let pending = store.pending_changes();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1, vec!["position"]);
+
+    // Undo back to saved state clears the unsaved mark.
+    store.replay(&edit, true);
+    assert!(!store.has_changes_since_saved_baseline());
+}
+
+#[test]
+fn reconcile_buckets_match_across_rounding_boundaries_without_guessing_ambiguity() {
+    use super::annotations::AnnotationStore;
+    let mut store = AnnotationStore::default();
+    let mut first = note(
+        &json!({"id": "a", "pdfRef": "10 0 R", "contents": "same"}),
+        true,
+    );
+    first.fields["position"] =
+        json!({"left": 0.100_049_9, "top": 0.2, "width": 0.02, "height": 0.02});
+    let mut second = note(
+        &json!({"id": "b", "pdfRef": "11 0 R", "contents": "same"}),
+        true,
+    );
+    second.fields["position"] = json!({"left": 0.5, "top": 0.2, "width": 0.02, "height": 0.02});
+    store
+        .replace_from_document(vec![first, second.clone()], false, None)
+        .unwrap();
+
+    // Parsed entity lost both id and pdfRef, and its float straddles a rounding boundary:
+    // float-free ReconcileKey + same_entity still uniquely binds it to "a" (not "b").
+    let mut renamed = note(
+        &json!({"id": "new-name", "pdfRef": "99 0 R", "contents": "same"}),
+        true,
+    );
+    renamed.fields["position"] =
+        json!({"left": 0.100_050_1, "top": 0.2, "width": 0.02, "height": 0.02});
+    store
+        .replace_from_document(vec![renamed, second], false, None)
+        .unwrap();
+    assert_eq!(
+        store.get("a").unwrap().identity.pdf_ref.as_deref(),
+        Some("99 0 R")
+    );
+    assert!(store.get("new-name").is_none());
+
+    // Two live entities at the same place stay ambiguous and are not guessed.
+    let mut dup_store = AnnotationStore::default();
+    let x1 = note(
+        &json!({"id": "x1", "pdfRef": "1 0 R", "contents": "dup"}),
+        true,
+    );
+    let x2 = note(
+        &json!({"id": "x2", "pdfRef": "2 0 R", "contents": "dup"}),
+        true,
+    );
+    dup_store
+        .replace_from_document(vec![x1, x2], false, None)
+        .unwrap();
+    let unmatched = note(
+        &json!({"id": "other", "pdfRef": "9 0 R", "contents": "dup"}),
+        true,
+    );
+    dup_store
+        .replace_from_document(vec![unmatched], false, None)
+        .unwrap();
+    assert!(dup_store.get("other").is_some());
+    assert!(dup_store.get("x1").is_none() && dup_store.get("x2").is_none());
+}
