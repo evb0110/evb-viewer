@@ -351,6 +351,9 @@ impl LineStrokeBudget {
                 continue;
             }
             group.sort_by(|left, right| left.1.center_x.total_cmp(&right.1.center_x));
+            if is_code128_bar_line(&group, &map) {
+                continue;
+            }
             let components = group
                 .iter()
                 .map(|(_, component)| component.clone())
@@ -427,6 +430,100 @@ impl LineStrokeBudget {
             .0;
         local_stroke_budget_with_scratch(line, center_x, self.dpi, scratch)
     }
+}
+
+// Code 128 symbol widths indexed by symbol value. Each integer represents
+// six alternating bar/space modules (ISO/IEC 15417). Stop has seven.
+const CODE128_SYMBOL_WIDTHS: [u32; 106] = [
+    212222, 222122, 222221, 121223, 121322, 131222, 122213, 122312, 132212, 221213, 221312, 231212,
+    112232, 122132, 122231, 113222, 123122, 123221, 223211, 221132, 221231, 213212, 223112, 312131,
+    311222, 321122, 321221, 312212, 322112, 322211, 212123, 212321, 232121, 111323, 131123, 131321,
+    112313, 132113, 132311, 211313, 231113, 231311, 112133, 112331, 132131, 113123, 113321, 133121,
+    313121, 211331, 231131, 213113, 213311, 213131, 311123, 311321, 331121, 312113, 312311, 332111,
+    314111, 221411, 431111, 111224, 111422, 121124, 121421, 141122, 141221, 112214, 112412, 122114,
+    122411, 142112, 142211, 241211, 221114, 413111, 241112, 134111, 111242, 121142, 121241, 114212,
+    124112, 124211, 411212, 421112, 421211, 212141, 214121, 412121, 111143, 111341, 131141, 114113,
+    114311, 411113, 411311, 113141, 114131, 311141, 411131, 211412, 211214, 211232,
+];
+
+/// Code 128 widths encode data, not typography. Only a complete,
+/// checksum-verified run of clean modular bars bypasses stroke normalization.
+fn is_code128_bar_line(group: &[(u32, StrokeBudgetComponent)], map: &ComponentMap) -> bool {
+    if group.len() < 13 || !(group.len() - 4).is_multiple_of(3) {
+        return false;
+    }
+    let component = |label: u32| &map.components()[label as usize - 1];
+    let first = component(group[0].0);
+    let start_width = first.right - first.left + 1;
+    let module = start_width / 2;
+    if module == 0 || start_width != 2 * module {
+        return false;
+    }
+    let height = first.bottom - first.top + 1;
+    let quiet = 10 * module;
+    let last = component(group[group.len() - 1].0);
+    if first.left < quiet || map.width() - 1 - last.right < quiet {
+        return false;
+    }
+    let mut runs = Vec::new();
+    let mut previous_right = None;
+    for &(label, _) in group {
+        let bar = component(label);
+        let width = bar.right - bar.left + 1;
+        if bar.top != first.top
+            || bar.bottom != first.bottom
+            || bar.area != width.saturating_mul(height)
+            || !width.is_multiple_of(module)
+            || !(1..=4).contains(&(width / module))
+            || 3 * width > height
+        {
+            return false;
+        }
+        if let Some(right) = previous_right {
+            let Some(gap) = bar.left.checked_sub(right + 1) else {
+                return false;
+            };
+            if !gap.is_multiple_of(module) || !(1..=4).contains(&(gap / module)) {
+                return false;
+            }
+            runs.push(gap / module);
+        }
+        runs.push(width / module);
+        previous_right = Some(bar.right);
+    }
+    let (symbols, stop) = runs.split_at(runs.len() - 7);
+    if stop != [2, 3, 3, 1, 1, 1, 2] {
+        return false;
+    }
+    let Some(codes) = symbols
+        .chunks_exact(6)
+        .map(|symbol| {
+            let widths = symbol
+                .iter()
+                .fold(0u32, |sum, &width| sum * 10 + width as u32);
+            CODE128_SYMBOL_WIDTHS
+                .iter()
+                .position(|&value| value == widths)
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    if !(103..=105).contains(&codes[0]) || codes[1..].iter().any(|&code| code > 102) {
+        return false;
+    }
+    let (checksum, data) = codes.split_last().expect("start, data and checksum");
+    let expected = data.iter().enumerate().fold(0usize, |sum, (i, &code)| {
+        (sum + code * (i.max(1) % 103)) % 103
+    });
+    if *checksum != expected {
+        return false;
+    }
+    (first.top..=first.bottom).all(|y| {
+        (first.left - quiet..first.left)
+            .chain(last.right + 1..last.right + 1 + quiet)
+            .all(|x| map.label_at(x, y) == 0)
+    })
 }
 
 fn local_stroke_budget_with_scratch(
@@ -4011,10 +4108,40 @@ pub(crate) fn is_dark_background_ocr_candidate(source: &GrayImage) -> bool {
 /// this page-level polarity only for OCR preprocessing and keep the mask
 /// global: it is a shared raster decision, not a fixture-specific crop.
 pub(crate) fn dark_background_ocr_mask(source: &GrayImage) -> Option<BinaryImage> {
+    dark_background_ocr_mask_impl(source, None)
+}
+
+/// Polarity-only OCR retains small marks bracketed by nearby real glyphs.
+pub(crate) fn dark_background_ocr_polarity_mask(
+    source: &GrayImage,
+    dpi: f64,
+) -> Option<BinaryImage> {
+    dark_background_ocr_mask_impl(source, Some(dpi))
+}
+
+fn dark_background_ocr_mask_impl(
+    source: &GrayImage,
+    polarity_dpi: Option<f64>,
+) -> Option<BinaryImage> {
     let threshold = dark_background_ocr_threshold(source)?;
     let mask = threshold_global(source, threshold).invert();
-    let mask = ComponentMap::from_binary(&mask)
-        .retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA);
+    let components = ComponentMap::from_binary(&mask);
+    let mask = if let Some(dpi) = polarity_dpi {
+        let mut seeds = vec![false; components.components().len() + 1];
+        for component in components.components() {
+            seeds[component.label as usize] =
+                component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA;
+        }
+        // Specks alone must never establish a dark-cover foreground.
+        if !seeds.iter().any(|&seed| seed) {
+            return None;
+        }
+        let mut keep = seeds.clone();
+        protect_line_supported_marks_impl(components.components(), &seeds, dpi, &mut keep, true);
+        components.retain(|component| keep[component.label as usize])
+    } else {
+        components.retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA)
+    };
     (mask.count_black() > 0).then_some(mask)
 }
 
@@ -6323,6 +6450,16 @@ fn protect_line_supported_marks(
     dpi: f64,
     keep: &mut [bool],
 ) {
+    protect_line_supported_marks_impl(components, seeds, dpi, keep, false);
+}
+
+fn protect_line_supported_marks_impl(
+    components: &[scan_primitives::Component],
+    seeds: &[bool],
+    dpi: f64,
+    keep: &mut [bool],
+    local_glyph_reach: bool,
+) {
     // Cautious mode treats an entire bracketed text row as supporting evidence.
     // This protects long dot leaders and isolated punctuation without making
     // them graph bridges: they are retained but never added to the Dijkstra queue.
@@ -6386,6 +6523,11 @@ fn protect_line_supported_marks(
             if mark_center_y < anchor.y_min || mark_center_y > anchor.y_max {
                 continue;
             }
+            let horizontal_reach = if local_glyph_reach {
+                horizontal_reach.min(anchor.y_max.saturating_sub(anchor.y_min).max(2))
+            } else {
+                horizontal_reach
+            };
             if anchor.right < mark.left && mark.left - anchor.right - 1 <= horizontal_reach {
                 supported_left = true;
             }
