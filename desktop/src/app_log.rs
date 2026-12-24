@@ -1292,12 +1292,12 @@ mod snapshot_tests {
     #[cfg(windows)]
     #[test]
     fn export_home_redaction_recognizes_path_spellings() {
-        let path = Path::new(r"C:\Users\Private Name");
+        let path = Path::new(r"C:\Users\example name");
         let pattern = home_pattern(path);
         for input in [
-            r"C:\Users\Private Name\book.pdf",
-            r"c:/users/private name/book.pdf",
-            r"C:\\Users\\Private Name\\book.pdf",
+            r"C:\Users\example name\book.pdf",
+            r"c:/users/EXAMPLE NAME/book.pdf",
+            r"C:\\Users\\example name\\book.pdf",
         ] {
             let safe = pattern.replace_all(input, "~");
             assert!(
