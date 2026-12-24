@@ -1,0 +1,23 @@
+scripts/lib/local-artifact-cache.d.mts
+  s_d8647bbbefec28::t_549e26caaf6773 1-3
+scripts/verify.mjs
+  s_d8647bbbefec28::t_549e26caaf6773 276
+tests/unit/scripts/verify.test.ts
+  s_d8647bbbefec28::t_549e26caaf6773 317-327
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a17de99a7dc75d9e76a14f14a4f977321df02eb6",
+  "prompts": {},
+  "sessions": {
+    "s_d8647bbbefec28": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a39f83b8-f1e5-4303-ab42-e19bcd135e1d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
