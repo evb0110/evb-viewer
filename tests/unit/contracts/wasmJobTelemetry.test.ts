@@ -1,5 +1,5 @@
 import { beforeSendSentryEvent } from '@contracts/diagnostics/scrubSentryEvent';
-import { readWasmJobIoRatios, sanitizeWasmJobTelemetry, sanitizeWasmJobWorkerSummary } from '@contracts/diagnostics/wasmJobTelemetry';
+import { sanitizeWasmJobTelemetry, sanitizeWasmJobWorkerSummary } from '@contracts/diagnostics/wasmJobTelemetry';
 import { describe, expect, it, vi } from 'vitest';
 
 const counts = {
@@ -94,22 +94,6 @@ describe('WASM telemetry value contract', () => {
             }),
         ).toEqual({ phases, io, trap, trapped: true });
         expect(sanitizeWasmJobWorkerSummary({ phases: false, io, trap })).toBeNull();
-    });
-
-    it('computes each ratio from its own denominator and preserves missing I/O', () => {
-        expect(readWasmJobIoRatios({ io: counts })).toEqual({
-            physicalPerHostRead: 2,
-            physicalPerHostWrite: 2,
-            readAheadPerPhysicalRead: 0.75,
-            overlapPerHostRead: 0.25,
-        });
-        expect(readWasmJobIoRatios({ io: { ...counts, hostReadBytes: 0, hostWriteBytes: 0, physicalReadBytes: 0 } })).toEqual({
-            physicalPerHostRead: null,
-            physicalPerHostWrite: null,
-            readAheadPerPhysicalRead: null,
-            overlapPerHostRead: null,
-        });
-        expect(readWasmJobIoRatios({ io: null })).toBeNull();
     });
 
     it('keeps local telemetry and its source text out of a Sentry event', () => {

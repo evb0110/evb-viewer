@@ -76,14 +76,6 @@ export interface IWasmJobWorkerSummary {
     trap: IWasmJobTrap | null;
 }
 
-/** Local-only I/O amplification ratios; null when the denominator is zero or no I/O was observed. */
-export interface IWasmJobIoRatios {
-    physicalPerHostRead: number | null;
-    physicalPerHostWrite: number | null;
-    readAheadPerPhysicalRead: number | null;
-    overlapPerHostRead: number | null;
-}
-
 const MAX_UINT32 = 0xffff_ffff;
 
 function readOwn(source: object, key: string): unknown {
@@ -212,22 +204,5 @@ export function sanitizeWasmJobTelemetry(value: unknown): IWasmJobTelemetry | nu
         phases,
         io: sanitizeIo(readOwn(value, 'io')),
         trap: sanitizeTrap(readOwn(value, 'trap')),
-    };
-}
-
-function ratio(numerator: number, denominator: number): number | null {
-    return denominator === 0 ? null : numerator / denominator;
-}
-
-export function readWasmJobIoRatios(record: Pick<IWasmJobTelemetry, 'io'>): IWasmJobIoRatios | null {
-    const { io } = record;
-    if (io === null) {
-        return null;
-    }
-    return {
-        physicalPerHostRead: ratio(io.physicalReadBytes, io.hostReadBytes),
-        physicalPerHostWrite: ratio(io.physicalWriteBytes, io.hostWriteBytes),
-        readAheadPerPhysicalRead: ratio(io.readAheadBytes, io.physicalReadBytes),
-        overlapPerHostRead: ratio(io.overlapReadBytes, io.hostReadBytes),
     };
 }

@@ -1,9 +1,4 @@
-import type {
-    IAgentAssistantEffortOption,
-    IAgentAssistantModelOption,
-    TAgentAssistantEffort,
-    TAgentAssistantSpeedMode,
-} from '@contracts/agent';
+import type { IAgentAssistantEffortOption, TAgentAssistantEffort, TAgentAssistantSpeedMode } from '@contracts/agent';
 export { ASSISTANT_KNOWN_EFFORTS } from '@contracts/agent';
 
 // Start with balanced reasoning; users can choose more depth or a slower tier.
@@ -66,16 +61,4 @@ export function createAssistantEffortOptions(
             },
         ];
     });
-}
-
-export function getAssistantDefaultModelId(models: readonly IAgentAssistantModelOption[], fallback = 'default') {
-    return models[0]?.id ?? fallback;
-}
-
-export function getAssistantPreferredModelId(models: readonly IAgentAssistantModelOption[], preferredFamily: string, fallback = 'default') {
-    const normalizedFamily = preferredFamily.toLowerCase();
-    return (
-        models.find((model) => model.id.toLowerCase().includes(normalizedFamily) || model.label.toLowerCase().includes(normalizedFamily))
-            ?.id ?? getAssistantDefaultModelId(models, fallback)
-    );
 }

@@ -2,8 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { MAX_DOCUMENT_ALLOCATION_BYTES, assertDocumentAllocationSize, FILE_STAT_RESULT_SCHEMA } from '@contracts/electronApiDocuments';
 import { decodeHostEnvironmentSnapshot } from '@contracts/hostPlatformFeature';
 import { decodeWindowTabsAction } from '@contracts/windowTabsValidation';
-import { decodeDocumentRevisionChangedEvent } from '@contracts/documentRevision';
-import { decodeOcrLanguages } from '@contracts/ocrLanguages';
 import * as v from 'valibot';
 
 describe('trusted IPC payload decoders', () => {
@@ -62,104 +60,5 @@ describe('trusted IPC payload decoders', () => {
             }),
         ).toBeNull();
         expect(decodeWindowTabsAction({ kind: 'future-action' })).toBeNull();
-    });
-
-    it('validates document revision change events and nested revision fields', () => {
-        const valid = {
-            version: 1,
-            token: 'revision-2',
-            previousToken: 'revision-1',
-            documentRef: '/tmp/document.pdf',
-            authority: 'electron-working-copy',
-            contentRevision: 2,
-            mintedAt: 123,
-            reason: 'write',
-        };
-        expect(decodeDocumentRevisionChangedEvent(valid)).toEqual(valid);
-        expect(
-            decodeDocumentRevisionChangedEvent({
-                ...valid,
-                reason: 'future-reason',
-            }),
-        ).toBeNull();
-        expect(
-            decodeDocumentRevisionChangedEvent({
-                ...valid,
-                token: 't'.repeat(513),
-            }),
-        ).toBeNull();
-        expect(
-            decodeDocumentRevisionChangedEvent({
-                ...valid,
-                previousToken: '',
-            }),
-        ).toBeNull();
-    });
-
-    it('validates OCR language arrays and rejects invalid nested entries', () => {
-        expect(
-            decodeOcrLanguages([
-                {
-                    code: 'eng',
-                    script: 'latin',
-                    direction: 'ltr',
-                },
-                {
-                    code: 'ara',
-                    script: 'arabic',
-                    direction: 'rtl',
-                },
-            ]),
-        ).toEqual([
-            {
-                code: 'eng',
-                script: 'latin',
-                direction: 'ltr',
-            },
-            {
-                code: 'ara',
-                script: 'arabic',
-                direction: 'rtl',
-            },
-        ]);
-        expect(
-            decodeOcrLanguages({
-                code: 'eng',
-                script: 'latin',
-                direction: 'ltr',
-            }),
-        ).toBeNull();
-        expect(
-            decodeOcrLanguages([
-                {
-                    code: 'eng',
-                    script: 'rtl',
-                    direction: 'rtl',
-                },
-            ]),
-        ).toBeNull();
-        expect(
-            decodeOcrLanguages([
-                {
-                    code: 'eng',
-                    script: 'latin',
-                    direction: 'ltr',
-                },
-                {
-                    code: 'eng',
-                    script: 'latin',
-                    direction: 'ltr',
-                },
-            ]),
-        ).toBeNull();
-        expect(
-            decodeOcrLanguages(
-                Array.from({ length: 129 }, (_, index) => ({
-                    code: `lang_${index}`,
-                    script: 'latin',
-                    direction: 'ltr',
-                })),
-            ),
-        ).toBeNull();
     });
 });

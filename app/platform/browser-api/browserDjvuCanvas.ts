@@ -123,11 +123,6 @@ export const MAX_FIREFOX_DJVU_CANVAS_EDGE = 32_767;
 // iOS/iPadOS WebKit caps 2D canvas backing stores at 8,192^2 pixels (CanvasBase.cpp).
 export const MAX_IOS_WEBKIT_DJVU_CANVAS_PIXELS = 67_108_864;
 export const MAX_IOS_WEBKIT_DJVU_CANVAS_EDGE = 16_384;
-// Tiles of a raster larger than one 4,096 px tile; each is drawn scaled.
-const DJVU_TILE_EDGE = 4096;
-// Each tile is drawn with this much of its neighbours, so smoothing at a tile
-// edge samples real pixels instead of the transparent canvas border.
-const DJVU_TILE_OVERLAP = 2;
 
 function readCanvasRuntimeUserAgent(options?: { userAgent?: string }): string {
     return options?.userAgent ?? (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string' ? navigator.userAgent : '');
@@ -173,70 +168,4 @@ export function canAllocateDjvuCanvas(width: number, height: number, options?: {
         height <= maxEdge &&
         width * height <= maxPixels
     );
-}
-
-/**
- * Draws a decoded page scaled onto `context`. A page within one tile is drawn
- * through a single canvas; a larger one is drawn tile by tile so scaling never
- * allocates an oversized intermediate source canvas.
- */
-export function drawDjvuImageDataScaled(
-    context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
-    imageData: ImageData,
-    targetWidth: number,
-    targetHeight: number,
-) {
-    const scaleX = targetWidth / imageData.width;
-    const scaleY = targetHeight / imageData.height;
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-    if (imageData.width <= DJVU_TILE_EDGE && imageData.height <= DJVU_TILE_EDGE) {
-        const source = createDjvuCanvas(imageData.width, imageData.height);
-        try {
-            const sourceContext = getDjvuCanvas2dContext(source);
-            if (!sourceContext) {
-                throw new DjvuCanvasAllocationError('Canvas 2D context is unavailable');
-            }
-            sourceContext.putImageData(imageData, 0, 0);
-            context.drawImage(source, 0, 0, targetWidth, targetHeight);
-        } finally {
-            releaseDjvuCanvas(source);
-        }
-        return;
-    }
-
-    const tile = createDjvuCanvas(1, 1);
-    try {
-        const tileContext = getDjvuCanvas2dContext(tile);
-        if (!tileContext) {
-            throw new DjvuCanvasAllocationError('Canvas 2D context is unavailable');
-        }
-        for (let y = 0; y < imageData.height; y += DJVU_TILE_EDGE) {
-            for (let x = 0; x < imageData.width; x += DJVU_TILE_EDGE) {
-                // Each tile paints only its interior, on whole target pixels, so
-                // neighbouring tiles neither leave a seam nor stack. Its source
-                // covers that clip plus the overlap, and the tile holds exactly
-                // those pixels, so resampling never reads an empty margin.
-                const left = Math.round(x * scaleX);
-                const top = Math.round(y * scaleY);
-                const right = Math.round(Math.min(imageData.width, x + DJVU_TILE_EDGE) * scaleX);
-                const bottom = Math.round(Math.min(imageData.height, y + DJVU_TILE_EDGE) * scaleY);
-                const sourceX = Math.max(0, Math.floor(left / scaleX) - DJVU_TILE_OVERLAP);
-                const sourceY = Math.max(0, Math.floor(top / scaleY) - DJVU_TILE_OVERLAP);
-                const sourceWidth = Math.min(imageData.width, Math.ceil(right / scaleX) + DJVU_TILE_OVERLAP) - sourceX;
-                const sourceHeight = Math.min(imageData.height, Math.ceil(bottom / scaleY) + DJVU_TILE_OVERLAP) - sourceY;
-                tile.width = sourceWidth;
-                tile.height = sourceHeight;
-                tileContext.putImageData(imageData, -sourceX, -sourceY, sourceX, sourceY, sourceWidth, sourceHeight);
-                context.save();
-                context.beginPath();
-                context.rect(left, top, right - left, bottom - top);
-                context.clip();
-                context.drawImage(tile, sourceX * scaleX, sourceY * scaleY, sourceWidth * scaleX, sourceHeight * scaleY);
-                context.restore();
-            }
-        }
-    } finally {
-        releaseDjvuCanvas(tile);
-    }
 }

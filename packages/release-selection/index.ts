@@ -21,7 +21,6 @@ export {
     parsePlatformHint,
     parseUserAgent,
     recommendInstaller,
-    selectPreferredInstallers,
 } from '@releaseSelection/releaseSelection';
 
 export type {

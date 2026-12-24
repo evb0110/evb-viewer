@@ -1960,28 +1960,6 @@ export function resolveMainJobBrokerCapacity(
     };
 }
 
-/**
- * Upper bound on resources a long-lived batch lease may hold so at least one
- * maximum single job (`MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES`) can still be
- * admitted concurrently without waiting for the batch to finish.
- */
-export function resolveBatchLeaseCeiling(
-    capacity: Readonly<IJobResourceVector>,
-): IJobResourceVector {
-    return {
-        cpuTokens: Math.max(1, Math.floor(capacity.cpuTokens) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.cpuTokens),
-        estimatedResidentBytes: Math.max(
-            0,
-            Math.floor(capacity.estimatedResidentBytes) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
-        ),
-        nativeProcesses: Math.max(
-            1,
-            Math.floor(capacity.nativeProcesses) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.nativeProcesses,
-        ),
-        ioWeight: Math.max(1, Math.floor(capacity.ioWeight) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.ioWeight),
-    };
-}
-
 let mainJobBrokerConfigured = false;
 
 export function configureMainJobBroker(profile: IHostResourceProfileSnapshot) {

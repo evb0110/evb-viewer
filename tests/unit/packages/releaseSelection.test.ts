@@ -13,7 +13,6 @@ import {
     normalizeInstallers,
     parseUserAgent,
     recommendInstaller,
-    selectPreferredInstallers,
 } from '@releaseSelection';
 
 type TInstallerFixture = Simplify<SetRequired<Partial<IReleaseInstaller>, 'id' | 'name' | 'extension' | 'arch'>>;
@@ -263,30 +262,5 @@ describe('release selection', () => {
         const unlabelled = createInstaller({ id: 1, name: 'mac.dmg', extension: 'dmg', arch: 'unknown' });
 
         expect(recommendInstaller([unlabelled], { platform: 'macos', arch: 'unknown' })).toBeNull();
-    });
-
-    it('selects one preferred installer per effective architecture', () => {
-        const preferred = selectPreferredInstallers([
-            createInstaller({
-                arch: 'x64',
-                extension: 'zip',
-                id: 1,
-                name: 'EVB-Viewer-mac-x64.zip',
-            }),
-            createInstaller({
-                arch: 'x64',
-                extension: 'dmg',
-                id: 2,
-                name: 'EVB-Viewer-mac-x64.dmg',
-            }),
-            createInstaller({
-                arch: 'arm64',
-                extension: 'pkg',
-                id: 3,
-                name: 'EVB-Viewer-mac-arm64.pkg',
-            }),
-        ]);
-
-        expect(preferred.map((installer) => installer.name)).toEqual(['EVB-Viewer-mac-x64.dmg', 'EVB-Viewer-mac-arm64.pkg']);
     });
 });

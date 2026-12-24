@@ -1,6 +1,6 @@
 import type { TBrand } from '@contracts/brand';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
-import { isOneOf, isRecord } from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 import { isEpochMs, type TEpochMs } from '@contracts/timestamps';
 
 export type TDocumentRevisionToken = TBrand<string, 'DocumentRevisionToken'>;
@@ -19,17 +19,6 @@ export type TDocumentRevisionChangeReason =
     | 'browser-handle-refresh'
     | 'unknown';
 
-const DOCUMENT_REVISION_CHANGE_REASONS = [
-    'open',
-    'write',
-    'replace-working-copy',
-    'page-ops',
-    'ocr-apply',
-    'save-sync',
-    'native-mutation',
-    'browser-handle-refresh',
-    'unknown',
-] as const satisfies readonly TDocumentRevisionChangeReason[];
 const DOCUMENT_REVISION_TOKEN_MAX_LENGTH = 512;
 const DOCUMENT_REVISION_REF_MAX_LENGTH = 32_768;
 
@@ -86,28 +75,4 @@ export function isDocumentRevisionInfo(value: unknown): value is IDocumentRevisi
         isEpochMs(value.mintedAt) &&
         value.mintedAt > 0
     );
-}
-
-export function decodeDocumentRevisionChangedEvent(value: unknown): IDocumentRevisionChangedEvent | null {
-    const candidate = isRecord(value) ? value : null;
-    const previousToken = candidate?.previousToken === undefined ? undefined : parseDocumentRevisionToken(candidate.previousToken);
-    if (
-        candidate === null ||
-        !isDocumentRevisionInfo(candidate) ||
-        typeof candidate.reason !== 'string' ||
-        !isOneOf(DOCUMENT_REVISION_CHANGE_REASONS, candidate.reason) ||
-        previousToken === null
-    ) {
-        return null;
-    }
-    return {
-        version: candidate.version,
-        token: candidate.token,
-        documentRef: candidate.documentRef,
-        authority: candidate.authority,
-        contentRevision: candidate.contentRevision,
-        mintedAt: candidate.mintedAt,
-        reason: candidate.reason,
-        ...(previousToken === undefined ? {} : { previousToken }),
-    };
 }
