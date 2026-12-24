@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AVAILABLE_OCR_LANGUAGES } from '@contracts/ocrLanguages';
 import { cropPgmToPng, extractCheckpointParagraphs, parsePnmHeader, stagePinnedOcrModel } from '@scripts/lib/ocrLanguageBenchmarkEngine';
+import { foldOcrLanguageText } from '@scripts/lib/ocrLanguageFeatures';
 import { scoreLatinProbes } from '@scripts/ocrLanguageProbeBenchmark';
 
 const reference = Array.from({ length: 150 }, (_, i) => ['winter', 'café', 'early', 'morning', 'evening'][i % 5]).join(' ');
