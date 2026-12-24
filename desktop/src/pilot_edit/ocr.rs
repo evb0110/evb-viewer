@@ -196,7 +196,10 @@ impl PilotEdit {
                     "Undo or Redo would recreate a bookmark tree deeper than {} levels",
                     crate::history::metadata::MAX_BOOKMARK_DEPTH
                 ),
-            ));
+            )
+            .with_reason(crate::engine::UserReason::BookmarkDepth(
+                crate::history::metadata::MAX_BOOKMARK_DEPTH,
+            )));
         }
         let slot = self.document.clone();
         let kept = self.history.file_revisions();
@@ -252,10 +255,10 @@ impl PilotEdit {
             self.moved = moved.map(|change| (self.bytes, change));
         }
         if blocked {
-            return Err(Error::new(
-                "note",
-                "Finish or cancel the note being written first.",
-            ));
+            return Err(
+                Error::new("note", "Finish or cancel the note being written first.")
+                    .with_reason(crate::engine::UserReason::FinishNote),
+            );
         }
         self.generation += u64::from(changed);
         Ok(changed)

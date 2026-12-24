@@ -1462,8 +1462,9 @@ impl Viewer {
                     match &moved {
                         Ok(Some(map)) => {
                             selection.follow(map);
-                            let place =
-                                |page: usize| map.locate(page.saturating_sub(1) as u32) as usize + 1;
+                            let place = |page: usize| {
+                                map.locate(page.saturating_sub(1) as u32) as usize + 1
+                            };
                             viewer.tab.history.follow(&place);
                         }
                         Ok(None) => {}
@@ -1492,7 +1493,8 @@ impl Viewer {
                     {
                         doc.keep_settling(settling);
                     }
-                    if let (Some(mut old_tiles), Some(doc)) = (old_tiles, viewer.document.as_mut()) {
+                    if let (Some(mut old_tiles), Some(doc)) = (old_tiles, viewer.document.as_mut())
+                    {
                         match &moved {
                             Ok(map) => {
                                 let new_pages = doc.pages.len();
@@ -1550,9 +1552,10 @@ impl Viewer {
                 Err(error) => {
                     let was_reopening = std::mem::replace(&mut viewer.tab.reopening, false);
                     if matches!(moved, Ok(None)) {
-                        viewer.editor.feedback(format!(
-                            "The file was saved but could not reopen. Your edits are still open. {error}"
-                        ));
+                        viewer.editor.feedback_key_with_detail(
+                            "errors.save.reopenFailed",
+                            error.to_string(),
+                        );
                     } else {
                         viewer.editor.disarm();
                         viewer.editor.feedback_key("errors.pageOps.changed");

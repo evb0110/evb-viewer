@@ -440,7 +440,8 @@ pub(super) fn encode(
     }
     for (tab, note) in notes {
         if note.text.encode_utf16().count() > MAX_TEXT {
-            return Err(Error::new("drafts", "The open note is too long to recover"));
+            return Err(Error::new("drafts", "The open note is too long to recover")
+                .with_reason(crate::engine::UserReason::RecoveryNoteTooLong));
         }
         let id = note.base.identity.id.clone();
         // An editor reopened on an annotation the history holds edits its current revision.

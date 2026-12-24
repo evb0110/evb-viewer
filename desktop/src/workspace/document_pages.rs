@@ -133,16 +133,17 @@ impl SharedDocument {
         }
         // An open note is not in the history yet; its page could move or go away under it.
         if self.has_open_note() {
-            return Err(Error::new(
-                "note",
-                "Finish or cancel the note being written first.",
-            ));
+            return Err(
+                Error::new("note", "Finish or cancel the note being written first.")
+                    .with_reason(crate::engine::UserReason::FinishNote),
+            );
         }
         if self.has_open_picture() {
             return Err(Error::new(
                 "picture",
                 "Finish or cancel the picture being placed first.",
-            ));
+            )
+            .with_reason(crate::engine::UserReason::FinishPicture));
         }
         let name = op.name();
         let revision = self.revision.clone();

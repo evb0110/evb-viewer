@@ -41,7 +41,8 @@ impl PilotEdit {
     /// Makes `next` the metadata as one undoable edit; false when nothing changes.
     pub fn set_metadata(&mut self, next: Metadata) -> Result<bool, Error> {
         if !self.editable() {
-            return Err(Error::new("busy", "The document cannot be edited now"));
+            return Err(Error::new("busy", "The document cannot be edited now")
+                .with_reason(crate::engine::UserReason::DocumentNotEditable));
         }
         if !self.history.metadata().bookmark_target_allowed(&next) {
             return Err(Error::new(
@@ -50,7 +51,10 @@ impl PilotEdit {
                     "Bookmark edits require no more than {} levels",
                     crate::history::metadata::MAX_BOOKMARK_DEPTH
                 ),
-            ));
+            )
+            .with_reason(crate::engine::UserReason::BookmarkDepth(
+                crate::history::metadata::MAX_BOOKMARK_DEPTH,
+            )));
         }
         let changed = Arc::make_mut(&mut self.history).set_metadata(next);
         self.generation += u64::from(changed);

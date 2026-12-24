@@ -1286,7 +1286,7 @@ fn closing_the_tab_asks_before_committing_an_inline_label(cx: &mut gpui::TestApp
     cx.read(|cx| {
         let viewer = view.read(cx);
         assert_eq!(viewer.dialog_kind(), Some("confirm-close"));
-        assert_eq!(viewer.editor.feedback_state(), (None, ""));
+        assert!(viewer.editor.feedback_state().is_none());
         assert!(!viewer.editor.busy());
     });
     cx.simulate_keystrokes("escape");
@@ -1316,13 +1316,25 @@ fn a_refused_draft_keeps_its_text_and_shows_the_error_without_a_strip(
         cx.run_until_parked();
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
-                viewer.editor.feedback("Could not save this draft");
+                viewer.editor.feedback_key_with_detail(
+                    "errors.annotation.draftKept",
+                    "Could not save this draft".into(),
+                );
                 assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep this draft");
                 assert!(
                     viewer
                         .collect_toasts("tab-1", &cx.entity(), cx)
                         .iter()
-                        .any(|item| item.title.as_ref() == "Could not save this draft"),
+                        .any(|item| item.title.as_ref()
+                            == cx
+                                .global::<crate::shell::settings::Settings>()
+                                .active
+                                .strings
+                                .text("errors.annotation.draftKept")
+                            && item
+                                .details
+                                .as_ref()
+                                .is_some_and(|d| d.contains("Could not save this draft"))),
                     "{tool:?} has no visible error"
                 );
                 viewer.cancel_note(window, cx);

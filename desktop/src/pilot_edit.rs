@@ -1462,7 +1462,7 @@ impl PilotEdit {
                     "This highlight covers too many text fragments (maximum {}); split it into smaller highlights.",
                     kinds::limits::MARKUP_GEOMETRY_ITEMS
                 ),
-            ));
+            ).with_reason(crate::engine::UserReason::MarkupFragments(kinds::limits::MARKUP_GEOMETRY_ITEMS)));
         }
         if subtype == "Highlight" {
             return self.merged_highlight(page_index, lines, color, opacity);
@@ -1721,12 +1721,16 @@ impl PilotEdit {
             .annotations()
             .get(id)
             .filter(|entity| !entity.deleted)
-            .ok_or_else(|| Error::new("history", "That annotation is no longer here"))?;
+            .ok_or_else(|| {
+                Error::new("history", "That annotation is no longer here")
+                    .with_reason(crate::engine::UserReason::AnnotationGone)
+            })?;
         if entity.fields.get("readOnly") == Some(&Value::Bool(true)) {
             return Err(Error::new(
                 "read-only",
                 "This label's border style can't be edited here; it keeps its original look.",
-            ));
+            )
+            .with_reason(crate::engine::UserReason::ReadOnlyLabel));
         }
         Ok(entity)
     }
@@ -1793,7 +1797,8 @@ impl PilotEdit {
         let byte_revision = self.bytes;
         move || {
             if draft.text.trim().is_empty() {
-                return Err(Error::new("free-text", "Enter text for this FreeText note"));
+                return Err(Error::new("free-text", "Enter text for this FreeText note")
+                    .with_reason(crate::engine::UserReason::FreeTextEmpty));
             }
             let mut note = Arc::unwrap_or_clone(draft.base);
             // Finishing a recovered editor writes the text again, also after its box was removed.
@@ -1839,10 +1844,10 @@ impl PilotEdit {
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.rect_before {
                 if kinds::bounds(current) != Some(before) {
-                    return Err(Error::new(
-                        "changed",
-                        "The text box moved. Your draft was kept.",
-                    ));
+                    return Err(
+                        Error::new("changed", "The text box moved. Your draft was kept.")
+                            .with_reason(crate::engine::UserReason::TextBoxMoved),
+                    );
                 }
                 patch.insert("rect".into(), note.entity.fields["rect"].clone());
             }
@@ -1975,13 +1980,15 @@ impl PilotEdit {
     ) -> Result<String, Error> {
         let count: usize = paths.iter().map(Vec::len).sum();
         if paths.is_empty() || paths.iter().any(|path| path.len() < 2) {
-            return Err(Error::new("ink", "Draw a longer stroke"));
+            return Err(Error::new("ink", "Draw a longer stroke")
+                .with_reason(crate::engine::UserReason::InkTooShort));
         }
         if paths.len() > kinds::limits::SHAPE_STROKES || count > kinds::limits::SHAPE_POINTS {
             return Err(Error::new(
                 "ink",
                 "This ink drawing is too complex; split it into separate strokes.",
-            ));
+            )
+            .with_reason(crate::engine::UserReason::InkTooComplex));
         }
         let (mut left, mut top, mut right, mut bottom) = (1f64, 1f64, 0f64, 0f64);
         for &[x, y] in paths.iter().flatten() {
@@ -2548,7 +2555,7 @@ fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Va
     let inputs: Vec<_> = original.as_deref().into_iter().collect();
     let preview = engine::run(&inputs, &scratch, job).map_err(|mut error| {
         error.message.push_str(". The FreeText draft was kept.");
-        error
+        error.with_reason(crate::engine::UserReason::FreeTextDraftKept)
     })?;
     let path = preview
         .output
@@ -3189,7 +3196,8 @@ fn store_error(error: StoreError) -> Error {
                     "The save may not have completed. Your edits are still open. {}",
                     failure.cause
                 ),
-            ),
+            )
+            .with_reason(crate::engine::UserReason::PublicationUncertain),
         },
         other => Error::new("store", format!("{other}. Your edits are still open.")),
     }
@@ -3307,8 +3315,12 @@ pub(crate) fn places_image(format: image::ImageFormat) -> bool {
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
     use image::{ImageDecoder as _, metadata::Orientation};
 
-    let refuse = || Error::new("image", ACCEPTED_IMAGES);
-    let too_large = || Error::new("image", "This image is too large to place.");
+    let refuse =
+        || Error::new("image", ACCEPTED_IMAGES).with_reason(crate::engine::UserReason::ImageFormat);
+    let too_large = || {
+        Error::new("image", "This image is too large to place.")
+            .with_reason(crate::engine::UserReason::ImageTooLarge)
+    };
     if bytes.len() > MAX_IMAGE_FILE {
         return Err(too_large());
     }

@@ -30,8 +30,8 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
             assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 0);
             viewer.history(false, cx);
             assert_eq!(
-                viewer.editor.feedback_state().1,
-                "Finish or cancel the note being written first."
+                viewer.editor.feedback_state().map(|n| n.key()),
+                Some("errors.annotation.finishNote")
             );
             assert!(viewer.edit_snapshot().unwrap().1.can_undo());
         });
@@ -120,7 +120,7 @@ fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
         let key = cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.save_refused(crate::engine::Error::new(code, "untranslated"), cx);
-                viewer.editor.notice.unwrap()
+                viewer.editor.notice.as_ref().unwrap().key()
             })
         });
         assert_eq!(key, format!("errors.save.{suffix}"));
@@ -360,7 +360,10 @@ fn draft_commands_keep_a_refused_comment_and_do_not_publish(cx: &mut gpui::TestA
             viewer.run_action(Action::Reader(Command::Save), Origin::Toolbar, window, cx);
             assert_eq!(viewer.note_draft(cx).unwrap().text, "Keep this comment");
             assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
-            assert!(viewer.editor.message.contains("no longer here"));
+            assert_eq!(
+                viewer.editor.notice.as_ref().map(|n| n.key()),
+                Some("errors.annotation.gone")
+            );
             assert_eq!(viewer.editor.last_publish_target, None);
         })
     });
@@ -550,7 +553,7 @@ fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::Test
             assert_eq!(viewer.editor.last_publish_target, None);
             assert_eq!(viewer.note_draft(cx), Some(label));
             assert!(viewer.editor.draft_focus(cx).unwrap().is_focused(window));
-            assert!(!viewer.editor.message.is_empty());
+            assert!(viewer.editor.notice.is_some());
             assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
             viewer.run_action(save, Origin::Keyboard, window, cx);
             assert!(viewer.editor.busy());
@@ -1009,7 +1012,10 @@ fn emptying_an_existing_sticky_note_counts_as_unsaved_and_saves_empty_text(
             viewer.edit_draft(fresh, window, cx);
             viewer.commit_note(window, cx);
             assert!(viewer.editor.composing());
-            assert_eq!(viewer.editor.notice, Some("noteWindow.writeNote"));
+            assert_eq!(
+                viewer.editor.notice.as_ref().map(|n| n.key()),
+                Some("noteWindow.writeNote")
+            );
             viewer.cancel_note(window, cx);
         });
     });
@@ -1617,11 +1623,8 @@ fn note_follow_page_deleted_closes_clean_card_and_blocks_when_unsaved(
             assert!(!viewer.has_unsaved_note(cx));
             viewer.run_action(Action::Reader(Command::Save), Origin::Keyboard, window, cx);
             assert!(
-                !viewer
-                    .editor
-                    .feedback_state()
-                    .1
-                    .contains("page is no longer available"),
+                viewer.editor.feedback_state().map(|notice| notice.key())
+                    != Some("errors.annotation.notePageUnavailable"),
                 "Save must not refuse with missing page error"
             );
         });
@@ -1982,7 +1985,7 @@ fn text_typed_into_a_saved_note_survives_undo_of_its_creation(cx: &mut gpui::Tes
 
     save(cx);
     cx.read(|cx| {
-        assert_eq!(a.read(cx).editor.feedback_state().1, "");
+        assert!(a.read(cx).editor.feedback_state().is_none());
         let edits = shared.read(cx).edits.as_ref().unwrap();
         assert_eq!(
             edits.get(&id).unwrap().fields["contents"],
@@ -2171,7 +2174,7 @@ fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
     cx.update(|window, cx| {
         assert!(a.read(cx).focus.is_focused(window));
         let viewer = b.read(cx);
-        assert!(!viewer.editor.message.is_empty(), "the refusal is said");
+        assert!(viewer.editor.notice.is_some(), "the refusal is said");
         assert_eq!(viewer.note_draft(cx).unwrap().text, "New");
         assert!(viewer.has_unsaved_note(cx));
     });
@@ -2241,7 +2244,7 @@ fn text_typed_into_an_annotation_deleted_in_the_other_pane_is_never_lost(
             cx.read(|cx| {
                 assert!(a.read(cx).edit_snapshot().unwrap().1.get(id).is_none());
                 assert_eq!(a.read(cx).note_draft(cx).unwrap().text, "Typed in pane A");
-                assert_ne!(a.read(cx).editor.feedback_state().1, "");
+                assert!(a.read(cx).editor.feedback_state().is_some());
             });
         }
         cx.update(|_, cx| b.update(cx, |viewer, cx| viewer.history(false, cx)));
@@ -2280,5 +2283,66 @@ fn text_typed_into_an_annotation_deleted_in_the_other_pane_is_never_lost(
             assert!(!a.read(cx).has_unsaved_note(cx));
         });
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn raw_engine_save_failure_uses_localized_title_and_retains_details(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::{Strings, language},
+        settings::Settings,
+    };
+    let (dir, view, cx) = editable_tab("localized-save-failure", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+            let detail = "ENGINE_SENTINEL_UNTRANSLATED";
+            let key = "errors.save.nativeFailure";
+            viewer.save_refused(crate::engine::Error::new("native-failure", detail), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let s = &cx.global::<Settings>().active.strings;
+            assert_eq!(toast.title.as_ref(), s.text(key));
+            assert_ne!(toast.title.as_ref(), key);
+            assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
+            assert!(toast.details.as_ref().is_some_and(|d| d.contains(detail)));
+            assert!(!toast.title.contains(detail));
+        })
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+#[gpui::test]
+fn an_unrecognized_picture_uses_localized_format_help(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{
+        catalog::{Strings, language},
+        settings::Settings,
+    };
+    let (dir, view, cx) = editable_tab("localized-image-format", cx);
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            cx.global_mut::<Settings>().active.strings = Strings::new(language("de"));
+            let key = "errors.annotation.imageFormat";
+            viewer.place_image(vec![0, 1, 2], cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|t| t.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let s = &cx.global::<Settings>().active.strings;
+            assert_eq!(toast.title.as_ref(), s.text(key));
+            assert_ne!(toast.title.as_ref(), key);
+            assert_ne!(toast.title.as_ref(), Strings::new(language("en")).text(key));
+            assert!(
+                toast
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d.contains("PNG, JPEG"))
+            );
+            assert!(!viewer.editor.picture_pending());
+        })
+    });
     fs::remove_dir_all(dir).unwrap();
 }

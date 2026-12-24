@@ -409,7 +409,9 @@ impl Viewer {
                 self.record(json!({"event":"annotation-rotated","degrees":degrees}));
             }
             Ok(false) => {}
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.update", &error),
         }
         cx.notify();
     }
@@ -506,7 +508,9 @@ impl Viewer {
                 self.record(json!({"event":"annotation-restyled","field":field,"value":value}));
             }
             Ok(false) => {}
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.update", &error),
         }
     }
 

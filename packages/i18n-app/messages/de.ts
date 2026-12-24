@@ -2403,6 +2403,11 @@ export default {
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
         },
         file: {
+            renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
+            renderMemoryTiles: 'Wegen der Speichergrenze konnten Bildkacheln nicht bereitgestellt werden ({count}).',
+            renderUndrawnTiles: 'Einige Bildkacheln konnten nicht dargestellt werden ({count}).',
+            renderEngineSilent: 'Die Dokument-Engine hat nicht geantwortet.',
+            renderIncomplete: 'Die Seite wurde nicht vollständig dargestellt.',
             open: 'Datei konnte nicht geöffnet werden',
             openDescription: 'Die Datei konnte nicht geöffnet werden. „Details kopieren“ enthält den technischen Grund.',
             unsupportedFileType: 'Nicht unterstützter Dateityp. EVB Viewer öffnet PDF-, DjVu- und Bilddateien.',
@@ -2460,6 +2465,24 @@ export default {
                 'Diese PDF enthält dynamische XFA-Formularfunktionen, die EVB Viewer nicht anzeigen kann. Standard-Formularfelder bleiben sichtbar, aber dynamisches XFA-Verhalten ist nicht verfügbar.',
         },
         save: {
+            publicationUncertain:
+                'Der Speichervorgang wurde möglicherweise nicht abgeschlossen. Ihre Änderungen sind weiterhin geöffnet. Prüfen Sie die Datei, bevor Sie es erneut versuchen.',
+            publicationNotWritten: 'Es wurde nichts geschrieben. Ihre Änderungen sind weiterhin geöffnet.',
+            readingAnnotations: 'Warten Sie, bis die Anmerkungen eingelesen wurden, bevor Sie speichern.',
+            applyingOperation: 'Änderungen werden noch angewendet. Versuchen Sie in einem Moment erneut zu speichern.',
+            signedOriginal:
+                'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
+            reservedTarget:
+                'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner. Ihre Änderungen sind weiterhin geöffnet.',
+            chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
+            noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
+            reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            savedOtherKept:
+                'Gespeichert. Ein anderes Programm hat die Datei zwischenzeitlich geändert. Seine Version wurde als {fileName} beibehalten.',
+            savedUnacknowledged:
+                'Gespeichert. Der Speichervorgang konnte nicht vermerkt werden. Er wird beim nächsten Start erneut geprüft.',
+            savedUnadopted:
+                'Die Kopie wurde gespeichert, dieser Tab konnte jedoch nicht zu ihr wechseln. Er verwendet weiterhin die Originaldatei.',
             validation: 'Das Dokument hat die Gültigkeitsprüfung nicht bestanden, es wurde nichts geschrieben.',
             openNotes: 'Offene Notizen konnten nicht gespeichert werden, das Dokument wurde nicht geschrieben.',
             documentChanged: 'Das Dokument hat sich vor dem Ende des Speicherns geändert, es wurde nichts geschrieben.',
@@ -2583,6 +2606,31 @@ export default {
             equalizeSizes: 'Seitengröße konnte nicht angepasst werden',
         },
         annotation: {
+            gone: 'Diese Anmerkung ist nicht mehr vorhanden.',
+            readOnlyLabel:
+                'Der Rahmenstil dieses Textfelds kann hier nicht bearbeitet werden. Sein ursprüngliches Aussehen bleibt erhalten.',
+            enterText: 'Geben Sie Text für dieses Textfeld ein.',
+            textBoxMoved: 'Das Textfeld wurde verschoben. Ihr Entwurf wurde beibehalten.',
+            inkTooShort: 'Zeichnen Sie einen längeren Strich.',
+            inkTooComplex: 'Diese Zeichnung ist zu komplex. Teilen Sie sie in einzelne Striche auf.',
+            markupFragments:
+                'Diese Hervorhebung umfasst zu viele Textfragmente (maximal {limit}). Teilen Sie sie in kleinere Hervorhebungen auf.',
+            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF oder BMP.',
+            imageTooLarge: 'Dieses Bild ist zu groß, um es einzufügen.',
+            imageBytesMissing: 'Die Bilddaten sind nicht mehr verfügbar. Das Bild bleibt ungespeichert.',
+            finishNote: 'Schließen Sie zuerst die Eingabe der Notiz ab oder brechen Sie sie ab.',
+            finishPicture: 'Schließen Sie zuerst das Platzieren des Bildes ab oder brechen Sie es ab.',
+            finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',
+            pictureKept: 'Das Dokument wurde geändert. Ihr Bild wurde beibehalten.',
+            documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
+            bookmarkDepth: 'Durch diese Änderung hätte die Lesezeichenstruktur mehr als {limit} Ebenen.',
+            update: 'Diese Anmerkung konnte nicht aktualisiert werden.',
+            history: 'Diese Änderung konnte nicht rückgängig gemacht oder wiederholt werden.',
+            draftKept: 'Die Notiz konnte nicht gespeichert werden. Ihr Entwurf wurde beibehalten.',
+            bookmarks: 'Die Lesezeichen konnten nicht bearbeitet werden.',
+            pageLabels: 'Die Seitenlabels konnten nicht bearbeitet werden.',
+            notePageUnavailable: 'Die Seite der Notiz ist nicht mehr verfügbar.',
+            previewFailed: 'Die Vorschau der Notiz konnte nicht erstellt werden. Sie können die Notiz weiterhin speichern.',
             create: 'Diese Anmerkung konnte nicht erstellt werden.',
             selectionSpansPages: 'Markieren Sie Text auf einer einzelnen Seite, um diese Anmerkung hinzuzufügen.',
             delete: 'Diese Anmerkung konnte nicht aus dem aktuellen Dokument gelöscht werden.',
@@ -2595,6 +2643,9 @@ export default {
             convert: 'Konvertierung fehlgeschlagen',
         },
         workspace: {
+            recoveryNoteTooLong: 'Die offene Notiz ist zu lang für die Wiederherstellung.',
+            recoveryProtectionHint:
+                'Speichern Sie {fileName}, um die letzten Änderungen zu sichern. Die Erfassung der Wiederherstellungsdaten wurde abgelehnt.',
             revealInFolderFailed: 'Die Datei konnte nicht in ihrem Ordner angezeigt werden.',
             openExternalLinkFailed: 'Der Link konnte nicht im Browser geöffnet werden.',
             recoveryProtectionTitle: 'Die letzten Änderungen sind nicht geschützt',

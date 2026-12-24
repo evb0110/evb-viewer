@@ -1538,8 +1538,7 @@ impl Viewer {
             && edits.discard_preview(digest)
         {
             document.refresh_slices(None);
-            self.editor
-                .feedback("The note preview failed. Your note is still available to save.");
+            self.editor.feedback_key("errors.annotation.previewFailed");
         }
         // Intercept replies for low-priority idle preview cache warming (D44)
         // before `Tiles` sees them: zero ledger impact, zero repaint churn.
@@ -1830,7 +1829,8 @@ impl Viewer {
         // its lost request. Other views keep their queued work.
         let restarted = document.session.process_id() != 0;
         if !restarted {
-            self.editor.feedback(why.to_owned());
+            self.editor
+                .feedback_key_with_detail("common.pageRenderFailed", why.to_owned());
         }
         let line = json!({"event": "restart", "why": why, "ok": restarted});
         self.record(line);

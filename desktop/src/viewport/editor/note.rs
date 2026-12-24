@@ -234,7 +234,9 @@ impl Viewer {
                     }
                     self.commit_edits(edits, cx);
                 }
-                Err(error) => self.editor.feedback(error.message),
+                Err(error) => self
+                    .editor
+                    .feedback_error("errors.annotation.updateNote", &error),
             }
         } else if let Some(draft) = &mut self.editor.draft {
             draft.note.set_color(color);
@@ -441,7 +443,11 @@ impl Viewer {
     }
 
     fn floating_note(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let note_notice_key = match self.editor.feedback_state().0 {
+        let note_notice_key = match self
+            .editor
+            .feedback_state()
+            .map(crate::shell::catalog::NoticeText::key)
+        {
             Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
             _ => None,
         };

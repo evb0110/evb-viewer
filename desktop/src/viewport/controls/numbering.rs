@@ -425,7 +425,9 @@ impl Viewer {
                     json!({"event": "page-labels-edited", "edit": name, "changed": changed}),
                 );
             }
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.pageLabels", &error),
         }
     }
 

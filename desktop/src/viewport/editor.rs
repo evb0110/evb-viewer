@@ -10,7 +10,7 @@ use crate::{
     field::Field,
     pilot_edit::{AnnotationEdit, NoteDraft},
     shell::{
-        catalog::Command,
+        catalog::{Command, NoticeText},
         commands::Action,
         settings::{PreferenceEdit, Settings},
         theme::Theme,
@@ -262,9 +262,8 @@ pub(super) struct Editor {
     draft: Option<Draft>,
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
-    message: String,
-    /// A notice from the locale catalogue, shown in place of `message`.
-    notice: Option<&'static str>,
+    notice: Option<NoticeText>,
+    notice_warning: bool,
     /// Technical reason for the current error notice, shown in toast Details.
     detail: Option<String>,
     /// In selection order. The last member is focused for Enter and the sidebar.
@@ -324,8 +323,7 @@ impl Editor {
         if !self.busy() {
             self.tool = None;
             self.annotation_select = false;
-            self.message.clear();
-            self.notice = None;
+            self.feedback_key("");
         }
     }
 
@@ -349,41 +347,55 @@ impl Editor {
         }
     }
 
-    pub(super) fn feedback(&mut self, message: impl Into<String>) {
-        self.notice = None;
-        self.detail = None;
-        self.message = message.into();
+    pub(super) fn feedback_state(&self) -> Option<&NoticeText> {
+        self.notice.as_ref()
     }
-
-    pub(super) fn feedback_state(&self) -> (Option<&'static str>, &str) {
-        (self.notice, self.message.as_str())
-    }
-
     pub(super) fn feedback_detail(&self) -> Option<&str> {
         self.detail.as_deref()
     }
-
-    /// The notice shown, for the diagnostic log: its catalogue key, or that a runtime message shows.
+    pub(super) fn feedback_persistent_warning(&self) -> bool {
+        self.notice_warning
+    }
     pub(super) fn notice_json(&self) -> serde_json::Value {
-        match (self.notice, self.message.is_empty()) {
-            (Some(key), _) => json!({"key": key}),
-            (None, false) => json!({"message": true}),
-            (None, true) => serde_json::Value::Null,
-        }
+        self.notice.as_ref().map_or(
+            serde_json::Value::Null,
+            |notice| json!({"key":notice.key()}),
+        )
     }
-
-    /// A notice by its catalogue key, read in the user's language; `""` clears the notice.
     pub(super) fn feedback_key(&mut self, key: &'static str) {
-        self.message.clear();
+        self.notice = (!key.is_empty()).then_some(NoticeText::Key(key));
         self.detail = None;
-        self.notice = (!key.is_empty()).then_some(key);
+        self.notice_warning = false;
     }
-
-    /// A localized error notice paired with its underlying technical reason for Details + Copy.
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
-        self.message.clear();
-        self.notice = (!key.is_empty()).then_some(key);
-        self.detail = (!detail.trim().is_empty()).then_some(detail);
+        self.feedback_notice(NoticeText::Key(key), Some(detail), false);
+    }
+    pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
+        let detail = format!("[{}] {}", error.code, error.message);
+        crate::app_log::error(&detail);
+        let persistent_warning = matches!(
+            error.user_reason.as_ref(),
+            Some(
+                crate::engine::UserReason::PictureKept
+                    | crate::engine::UserReason::TextBoxMoved
+                    | crate::engine::UserReason::FreeTextDraftKept
+            )
+        );
+        self.feedback_notice(
+            NoticeText::from_error(error, fallback),
+            Some(detail),
+            persistent_warning,
+        );
+    }
+    fn feedback_notice(
+        &mut self,
+        notice: NoticeText,
+        detail: Option<String>,
+        persistent_warning: bool,
+    ) {
+        self.notice = Some(notice);
+        self.detail = detail.filter(|s| !s.trim().is_empty());
+        self.notice_warning = persistent_warning;
     }
 
     /// A tool is dragging out a stroke, a figure or a text box.
@@ -580,7 +592,9 @@ impl Viewer {
                     self.record(json!({"event":"annotation-recolored","color":color}));
                 }
                 Ok(false) => {}
-                Err(error) => self.editor.feedback(error.message),
+                Err(error) => self
+                    .editor
+                    .feedback_error("errors.annotation.update", &error),
             }
         } else {
             match self.editor.tool {
@@ -678,7 +692,9 @@ impl Viewer {
             Err(error) if error.code == "selection-empty" => {
                 self.editor.feedback_key("errors.annotation.create")
             }
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.create", &error),
         }
         None
     }
@@ -704,10 +720,10 @@ impl Viewer {
             Ok(changed) => changed,
             Err(error) => {
                 if picture_open && !note_open && error.code == "note" {
-                    self.editor
-                        .feedback("Finish or cancel the picture being placed first.");
+                    self.editor.feedback_key("errors.annotation.finishPicture");
                 } else {
-                    self.editor.feedback(error.message);
+                    self.editor
+                        .feedback_error("errors.annotation.history", &error);
                 }
                 cx.notify();
                 return;
@@ -799,7 +815,7 @@ impl Viewer {
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
-        self.editor.feedback("");
+        self.editor.feedback_key("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
     }
@@ -865,7 +881,9 @@ impl Viewer {
                 self.record(json!({"event":"ink-added","page":page_index + 1,
                     "points":paths.iter().map(Vec::len).sum::<usize>(),"paths":paths.len()}));
             }
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.create", &error),
         }
         cx.notify();
         true
@@ -975,7 +993,8 @@ impl Viewer {
         let note = match placed {
             Ok(note) => note.authored(Settings::author_name(cx)),
             Err(error) => {
-                self.editor.feedback(error.message);
+                self.editor
+                    .feedback_error("errors.annotation.create", &error);
                 cx.notify();
                 return true;
             }
@@ -995,7 +1014,7 @@ impl Viewer {
         self.editor.select(Some(note_id.clone()));
         self.suppress_note_tooltip(&note_id, cx);
         self.sync_note(cx);
-        self.editor.feedback("");
+        self.editor.feedback_key("");
         self.record(json!({"event":"note-draft","page":number}));
         cx.notify();
         true
@@ -1366,7 +1385,7 @@ impl Viewer {
         let (id, number) = (doc.id, note.page());
         let Some(&page) = number.checked_sub(1).and_then(|index| doc.pages.get(index)) else {
             self.editor
-                .feedback("The note's page is no longer available.");
+                .feedback_key("errors.annotation.notePageUnavailable");
             self.settle_close(false, cx);
             cx.notify();
             return;
@@ -1462,7 +1481,9 @@ impl Viewer {
                     }
                 }
                 Err(error) => {
-                    viewer.editor.feedback(error.message);
+                    viewer
+                        .editor
+                        .feedback_error("errors.annotation.draftKept", &error);
                     if !sharing {
                         window.focus(&field.focus_handle(cx), cx);
                     }
@@ -1553,7 +1574,8 @@ impl Viewer {
 
     #[cfg(test)]
     pub(crate) fn set_editor_feedback_for_test(&mut self, message: impl Into<String>) {
-        self.editor.feedback(message);
+        self.editor
+            .feedback_key_with_detail("errors.annotation.updateNote", message.into());
     }
 
     /// The `save` command: the edits into the current destination through the store. A document with no
@@ -1618,13 +1640,19 @@ impl Viewer {
             "disk-full" => "errors.save.diskFull",
             "revision" => "errors.save.documentChanged",
             "io" => "errors.save.writeFailed",
-            "publication" => "errors.save.notCompleted",
-            _ => {
-                self.editor.feedback(error.message);
-                return;
+            "publication" => "errors.save.publicationNotWritten",
+            "native-failure" | "protocol" | "save" | "free-text" | "shape" | "image" | "markup" => {
+                "errors.save.nativeFailure"
             }
+            "signed-original" => "errors.save.signedOriginal",
+            "reserved-target" => "errors.save.reservedTarget",
+            "save-as" => "errors.save.chooseName",
+            "unchanged" => "errors.save.noPendingEdits",
+            "unprotected" => "errors.save.unencryptedDescription",
+            "busy" => "errors.save.applyingOperation",
+            _ => "errors.file.save",
         };
-        self.editor.feedback_key_with_detail(key, detail);
+        self.editor.feedback_error(key, &error);
     }
 
     /// The `save-as` command: a destination from the picker, which proposes the current name.
@@ -1801,18 +1829,17 @@ impl Viewer {
                 }
                 let page = viewer.page;
                 match result {
-                    Ok(message) => {
-                        viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,
-                            "kept": message.contains("was kept"), "repair": repair}));
-                        if message == "Saved" && viewer.retained_output() {
-                            // The reader will open the published file in the same tab.
-                            viewer.editor.reset_tools();
-                        } else if message == "Saved" {
-                            viewer.editor.feedback_key("");
-                        } else {
-                            viewer.editor.feedback(message);
+                    Ok(saved)=>{
+                        use crate::pilot_edit::Saved;
+                        viewer.record(json!({"event":"saved","saveAs":save_as,"page":page,"kept":matches!(&saved,Saved::KeptOriginal(_)),"repair":repair}));
+                        match saved {
+                            Saved::Done if viewer.retained_output()=>viewer.editor.reset_tools(),
+                            Saved::Done=>viewer.editor.feedback_key(""),
+                            Saved::KeptOriginal(kept)=>viewer.editor.feedback_notice(NoticeText::FileName("errors.save.savedOtherKept",kept.file_name().unwrap_or_default().to_string_lossy().into_owned()),None,true),
+                            Saved::Unacknowledged=>viewer.editor.feedback_key("errors.save.savedUnacknowledged"),
+                            Saved::Unadopted=>viewer.editor.feedback_key("errors.save.savedUnadopted"),
                         }
-                        viewer.settle_close(true, cx);
+                        viewer.settle_close(true,cx);
                     }
                     Err(error)
                         if error.code == "conflict"

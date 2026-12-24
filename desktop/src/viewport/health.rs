@@ -118,6 +118,7 @@ pub(super) struct Problem {
     pub page: usize,
     pub reason: &'static str,
     pub detail: String,
+    pub notice: crate::shell::catalog::NoticeText,
 }
 
 #[derive(Default)]
@@ -442,27 +443,43 @@ impl Viewer {
         if since.elapsed() < limit || self.zoom_settles.is_some() || self.quiet.on {
             return false;
         }
-        let (reason, detail) = if let Some(error) = &self.health.paint_error {
-            ("paint-failed", error.clone())
+        use crate::shell::catalog::NoticeText;
+        let (reason, detail, notice) = if let Some(error) = &self.health.paint_error {
+            (
+                "paint-failed",
+                error.clone(),
+                NoticeText::Key("errors.file.renderFailedDescription"),
+            )
         } else if let Some(error) = &self.health.tile_error {
-            ("engine-failed", error.clone())
+            (
+                "engine-failed",
+                error.clone(),
+                NoticeText::Key("errors.file.renderFailedDescription"),
+            )
         } else if tiles.missing() > 0 {
             (
                 "memory-refused",
                 format!("{} tiles refused by the memory budget", tiles.missing()),
+                NoticeText::Count("errors.file.renderMemoryTiles", tiles.missing()),
             )
         } else if tiles.undrawn() > 0 {
             (
                 "not-drawn",
                 format!("{} tile images were made but never drawn", tiles.undrawn()),
+                NoticeText::Count("errors.file.renderUndrawnTiles", tiles.undrawn()),
             )
         } else if waiting {
             (
                 "engine-silent",
                 "the document engine has not answered".into(),
+                NoticeText::Key("errors.file.renderEngineSilent"),
             )
         } else {
-            ("not-at-rest", "the page did not finish rendering".into())
+            (
+                "not-at-rest",
+                "the page did not finish rendering".into(),
+                NoticeText::Key("errors.file.renderIncomplete"),
+            )
         };
         let mut line = self.stall_json();
         line["event"] = json!(if self.health.recovered {
@@ -482,6 +499,7 @@ impl Viewer {
                 page: self.page,
                 reason,
                 detail,
+                notice,
             });
         } else {
             self.health.recovered = true;
