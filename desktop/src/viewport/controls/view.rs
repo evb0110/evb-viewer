@@ -6568,6 +6568,88 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_system_file_dialog_changes_no_look_behind_it(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            shell::{
+                catalog::Command,
+                commands::{Action, Origin},
+            },
+            viewport::tab::tests::editable_tab,
+        };
+
+        let (dir, view, cx) = editable_tab("picker-look", cx);
+        // Extract writes through the store.
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        cx.update(|window, cx| {
+            cx.global_mut::<crate::workspace::session::Session>().store = Some(store);
+            window.resize(gpui::size(px(1440.), px(900.)));
+            view.update(cx, |viewer, cx| {
+                viewer.status = crate::viewport::Status::Open;
+                // Extract works on the selected pages.
+                viewer
+                    .rail
+                    .selection
+                    .click(1, gpui::Modifiers::secondary_key(cx));
+                viewer.sync_loading_delays(cx);
+            });
+        });
+        cx.simulate_accessibility_activation();
+        let look = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            // As if the dialog had been open longer than the 300 ms grace.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.sync_loading_delays(cx);
+                    viewer.force_busy_elapsed_for_test(std::time::Duration::from_secs(1));
+                });
+            });
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let disabled: std::collections::BTreeMap<String, bool> = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter_map(|node| {
+                        let label = node["aria"]["label"].as_str()?;
+                        Some((label.to_owned(), node["disabled"] == true))
+                    })
+                    .collect();
+                let viewer = view.read(cx);
+                let buttons: std::collections::BTreeMap<_, _> =
+                    viewer.buttons.iter().copied().collect();
+                (viewer.visual_focus_state(window, cx), buttons, disabled)
+            })
+        };
+        let before = look(cx);
+        for action in [
+            Action::Reader(Command::OpenFile),
+            Action::Reader(Command::SaveAs),
+            Action::InsertPagesAfter,
+            Action::ExtractPages,
+            Action::Image,
+        ] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let target = viewer.document.as_ref().map(|doc| doc.id);
+                    viewer.dispatch(action, Origin::Menu, target, window, cx);
+                });
+            });
+            let during = look(cx);
+            assert!(during == before, "{action:?} changed the window behind it");
+            if cx.did_prompt_for_new_path() {
+                cx.simulate_new_path_selection(|_| None);
+            } else {
+                assert!(cx.did_prompt_for_paths(), "{action:?} asked for no file");
+                cx.simulate_path_prompt_response(|_| None);
+            }
+            assert!(look(cx) == before, "{action:?} left the window changed");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn opening_modal_dialog_keeps_toolbar_status_bar_and_sidebar_ungreyed_while_refusing_commands(
         cx: &mut gpui::TestAppContext,
     ) {
