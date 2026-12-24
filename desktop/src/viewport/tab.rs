@@ -4824,4 +4824,390 @@ pub(super) mod tests {
             Zoom::Manual(1.25)
         );
     }
+    #[derive(Clone, Copy)]
+    enum RecoveredLabelEdit {
+        Text,
+        UndoDelete,
+        Move,
+        Style,
+        RedoDelete,
+    }
+
+    fn recovery_label_blank_pdf() -> Vec<u8> {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>",
+        ]
+        .iter()
+        .enumerate()
+        {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend(format!("{offset:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+        );
+        pdf
+    }
+
+    fn recovered_saved_label_repaints_and_saves(
+        mode: RecoveredLabelEdit,
+        linked: bool,
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            engine,
+            store::{Store, directory::DocumentDirectory},
+        };
+        use base64::Engine as _;
+        cx.executor().allow_parking();
+        let dir = crate::store::testing::scratch("recovered-freetext-repaint");
+        let path = dir.join("sample.pdf");
+        let blank = dir.join("blank.pdf");
+        fs::write(&path, recovery_label_blank_pdf()).unwrap();
+        fs::write(&blank, recovery_label_blank_pdf()).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let old_rev = engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store.clone()));
+        edits.import(vec![], &old_rev).unwrap();
+        edits
+            .free_text(0, PAGE, [40., 550., 300., 610.], 14.123456, "OLD")
+            .unwrap();
+        edits.save(None, &old_rev, &[PAGE]).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let parsed = PilotEdit::read_annotations(&path).unwrap();
+        assert_ne!(
+            parsed[0].fields["fontSize"].as_f64(),
+            Some(14.123456),
+            "PDF rounds the authored font"
+        );
+        let label = edits.live().next().unwrap().clone();
+        let id = label.identity.id.clone();
+        assert!(label.identity.pdf_ref.is_some());
+        assert_eq!(label.fields["fontSize"].as_f64(), Some(14.123456));
+        let original_rect = label.fields["rect"].clone();
+        match mode {
+            RecoveredLabelEdit::Text
+            | RecoveredLabelEdit::UndoDelete
+            | RecoveredLabelEdit::RedoDelete => {
+                let mut note = NoteDraft::editing(&label).unwrap();
+                note.text = "NEW".into();
+                edits
+                    .accept_note(edits.prepare_note(note, PAGE)().unwrap())
+                    .unwrap();
+                if !matches!(mode, RecoveredLabelEdit::Text) {
+                    edits.remove(&id).unwrap();
+                    assert!(edits.undo());
+                    assert!(edits.redo());
+                    if matches!(mode, RecoveredLabelEdit::UndoDelete) {
+                        assert!(edits.undo());
+                    }
+                }
+            }
+            RecoveredLabelEdit::Move => {
+                assert!(edits.move_by(&id, 0.05, 0.03).unwrap());
+                assert!(edits.undo());
+                assert!(edits.redo());
+            }
+            RecoveredLabelEdit::Style => {
+                assert!(edits.recolor(&id, "#dc2626").unwrap());
+                assert!(edits.undo());
+                assert!(edits.redo());
+            }
+        }
+        let deleted = matches!(mode, RecoveredLabelEdit::RedoDelete);
+        let expected_text = if matches!(mode, RecoveredLabelEdit::Move | RecoveredLabelEdit::Style)
+        {
+            "OLD"
+        } else {
+            "NEW"
+        };
+        let expected_rect = edits.get(&id).map(|entity| entity.fields["rect"].clone());
+        if matches!(mode, RecoveredLabelEdit::Move) {
+            assert_ne!(expected_rect.as_ref(), Some(&original_rect));
+        }
+        if !deleted {
+            assert_eq!(edits.get(&id).unwrap().fields["text"], expected_text);
+        }
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+        let key = edits.directory_id().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, &key).unwrap();
+        let (mut recovered, notes) =
+            PilotEdit::recover(path.clone(), &store, directory, "left", |_| Some(PAGE)).unwrap();
+        assert!(notes.is_empty());
+        // This is the same initial shaping step as the production crash claim.
+        recovered.regenerate_previews(|_| Some(PAGE));
+        let grant = Grant::acquire(path.clone()).unwrap();
+        install(cx, None, None);
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| {
+            cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(recovered), cx))
+        });
+        let (left, cx) =
+            cx.add_window_view(|window, cx| test_tab("left", shared.clone(), &grant, window, cx));
+        let right = linked.then(|| {
+            cx.update(|window, cx| {
+                cx.new(|cx| test_tab("right", shared.clone(), &grant, window, cx))
+            })
+        });
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.set_pages(Arc::from([PAGE]));
+                doc.import(cx);
+            })
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && !cx.read(|cx| {
+                let doc = shared.read(cx);
+                !doc.importing_annotations()
+                    && doc
+                        .edits
+                        .as_ref()
+                        .is_some_and(|e| e.ready() && (deleted || !e.appearances().is_empty()))
+            })
+        {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        cx.run_until_parked();
+        let mut saved = cx.read(|cx| {
+            let edits = shared.read(cx).edits.as_ref().unwrap();
+            assert!(edits.ready());
+            if deleted {
+                assert!(edits.get(&id).is_none());
+                assert!(edits.appearances().is_empty());
+            } else {
+                assert_eq!(edits.get(&id).unwrap().fields["text"], expected_text);
+                assert_eq!(
+                    edits.appearances().len(),
+                    1,
+                    "pending committed label must have a post-import preview"
+                );
+                assert!(!edits.stale_previews());
+                if matches!(mode, RecoveredLabelEdit::Move) {
+                    assert_ne!(edits.get(&id).unwrap().fields["rect"], original_rect);
+                }
+                if matches!(mode, RecoveredLabelEdit::Style) {
+                    assert_eq!(edits.get(&id).unwrap().fields["color"], "#dc2626");
+                }
+            }
+            for view in std::iter::once(&left).chain(right.iter()) {
+                let doc = view.read(cx).document.as_ref().unwrap();
+                assert_eq!(doc.previews.len(), if deleted { 0 } else { 1 });
+                assert_eq!(
+                    doc.changed_pages[&1].0["edits"]["entries"][0]["action"],
+                    if deleted { "delete" } else { "replace" }
+                );
+            }
+            edits.clone()
+        });
+        let render = |p: &std::path::Path| {
+            let r = std::process::Command::new("pdftoppm")
+                .args(["-r", "72", "-f", "1", "-singlefile"])
+                .arg(p)
+                .output()
+                .unwrap();
+            assert!(r.status.success() && r.stdout.starts_with(b"P6"));
+            r.stdout
+        };
+        let preview_path = dir.join("preview.pdf");
+        let expected = if deleted {
+            render(&blank)
+        } else {
+            fs::write(
+                &preview_path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(&saved.appearances()[0].document)
+                    .unwrap(),
+            )
+            .unwrap();
+            let pixels = render(&preview_path);
+            assert_ne!(pixels, render(&blank), "preview must actually draw text");
+            pixels
+        };
+        assert_ne!(render(&path), expected);
+        saved.save(None, &revision, &[PAGE]).unwrap();
+        let on_disk = PilotEdit::read_annotations(&path).unwrap();
+        if deleted {
+            assert!(on_disk.iter().all(|entity| entity.identity.id != id));
+        } else {
+            assert_eq!(
+                on_disk.iter().find(|e| e.identity.id == id).unwrap().fields["text"],
+                expected_text
+            );
+        }
+        assert_eq!(
+            render(&path),
+            expected,
+            "saved native appearance must equal the recovered preview"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    fn recovered_edited_saved_label_repaints_one_view_and_saves(cx: &mut TestAppContext) {
+        recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::Text, false, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    fn recovered_undone_saved_label_deletion_repaints_both_links_and_saves(
+        cx: &mut TestAppContext,
+    ) {
+        recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::UndoDelete, true, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    fn recovered_moved_saved_label_repaints_one_view_and_saves(cx: &mut TestAppContext) {
+        recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::Move, false, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    fn recovered_restyled_saved_label_repaints_both_links_and_saves(cx: &mut TestAppContext) {
+        recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::Style, true, cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    fn recovered_redone_saved_label_deletion_keeps_both_links_deleted_and_saves(
+        cx: &mut TestAppContext,
+    ) {
+        recovered_saved_label_repaints_and_saves(RecoveredLabelEdit::RedoDelete, true, cx);
+    }
+    #[gpui::test]
+    #[ignore = "requires the matching evb-engine beside the test executable and pdftoppm"]
+    fn pending_label_reshapes_after_a_save_settles_and_the_view_reopens(cx: &mut TestAppContext) {
+        use crate::{engine, store::Store, workspace::document::FailedSave};
+        use base64::Engine as _;
+        cx.executor().allow_parking();
+        let dir = crate::store::testing::scratch("pending-label-after-save");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, recovery_label_blank_pdf()).unwrap();
+        let old = engine::file_revision(&path).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), Some(store));
+        edits.import(vec![], &old).unwrap();
+        edits
+            .free_text(0, PAGE, [40., 550., 300., 610.], 14., "OLD")
+            .unwrap();
+        edits.save(None, &old, &[PAGE]).unwrap();
+        let revision = engine::file_revision(&path).unwrap();
+        let label = edits.live().next().unwrap().clone();
+        let id = label.identity.id.clone();
+        let mut note = NoteDraft::editing(&label).unwrap();
+        note.text = "A".into();
+        edits
+            .accept_note(edits.prepare_note(note, PAGE)().unwrap())
+            .unwrap();
+
+        let grant = Grant::acquire(path.clone()).unwrap();
+        install(cx, None, None);
+        cx.update(crate::field::install);
+        let shared = cx.update(|cx| {
+            cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx))
+        });
+        let (left, cx) = cx.add_window_view(|window, cx| {
+            let mut viewer = test_tab("saved-label", shared.clone(), &grant, window, cx);
+            viewer.tab.opened_ok = true;
+            viewer.tab.settled = true;
+            viewer
+        });
+        cx.update(|_, cx| shared.update(cx, |doc, _| doc.set_pages(Arc::from([PAGE]))));
+        let ticket = cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.begin_save(FailedSave::Save, &revision, Arc::from([PAGE]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        let done = ticket.run();
+        let gate = cx.update(|_, cx| cx.global::<session::Session>().readers.push_open_gate());
+        // The later color edit schedules a preview against the old generation.
+        // Settle the real Save before its callback can adopt that preview.
+        let _reopened = cx.update(|_, cx| {
+            let mut later = shared.read(cx).edits.as_ref().unwrap().clone();
+            assert!(later.recolor(&id, "#dc2626").unwrap());
+            assert!(later.stale_previews());
+            left.update(cx, |viewer, cx| viewer.commit_edits(later, cx));
+            shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+            let current = shared.read(cx).view_path();
+            cx.global::<session::Session>()
+                .readers
+                .inert_pdf_pages(current, vec![PAGE])
+        });
+        drop(gate);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && !cx.read(|cx| {
+                let doc = shared.read(cx);
+                left.read(cx).shown_generation() == doc.generation
+                    && doc.edits.as_ref().is_some_and(|e| {
+                        e.ready() && !e.stale_previews() && e.appearances().len() == 1
+                    })
+            })
+        {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        cx.run_until_parked();
+        let mut final_edits = cx.read(|cx| {
+            let doc = shared.read(cx);
+            let edits = doc.edits.as_ref().unwrap();
+            assert_eq!(left.read(cx).shown_generation(), doc.generation);
+            assert_eq!(edits.get(&id).unwrap().fields["text"], "A");
+            assert_eq!(edits.get(&id).unwrap().fields["color"], "#dc2626");
+            assert!(!edits.stale_previews());
+            assert_eq!(
+                edits.appearances().len(),
+                1,
+                "later edit must be shaped on the reopened bytes"
+            );
+            assert_eq!(
+                left.read(cx).document.as_ref().unwrap().changed_pages[&1].0["edits"]["entries"][0]
+                    ["action"],
+                "replace"
+            );
+            edits.clone()
+        });
+        let preview = dir.join("later-preview.pdf");
+        fs::write(
+            &preview,
+            base64::engine::general_purpose::STANDARD
+                .decode(&final_edits.appearances()[0].document)
+                .unwrap(),
+        )
+        .unwrap();
+        let render = |path: &std::path::Path| {
+            let result = std::process::Command::new("pdftoppm")
+                .args(["-r", "72", "-f", "1", "-singlefile"])
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(result.status.success() && result.stdout.starts_with(b"P6"));
+            result.stdout
+        };
+        let expected = render(&preview);
+        assert_ne!(render(&path), expected);
+        let new_revision = engine::file_revision(&path).unwrap();
+        final_edits.save(None, &new_revision, &[PAGE]).unwrap();
+        assert_eq!(render(&path), expected);
+        let _ = fs::remove_dir_all(dir);
+    }
 }
