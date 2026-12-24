@@ -2175,6 +2175,9 @@ describe('changed-area classifier', () => {
                     jobId,
                 ).toBe(true);
             }
+            expect(nightly.jobs.nightly_browser_wasm?.steps?.find((step) => step.with?.wasm === 'true')?.with).toMatchObject({
+                'scan-simd-oracle': 'true',
+            });
             expect(nightly.jobs.report?.needs).toContain('nightly_browser_wasm');
             expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
             expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
