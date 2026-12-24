@@ -440,7 +440,7 @@ export function restoreCachedWasmArtifact({ artifact, cacheDir, cacheKey, root }
     }
 }
 
-export const WASM_LOCAL_CACHE_KEEP_COUNT = 8;
+export const WASM_LOCAL_CACHE_KEEP_COUNT = 16;
 
 /**
  * Stores the artifact and its staged digest in the user-level cache.
