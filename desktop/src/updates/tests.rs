@@ -765,6 +765,50 @@ fn dismiss_offer_clears_ready_state_after_download() {
 }
 
 #[test]
+fn cancelling_a_stalled_download_does_not_offer_a_retry_against_the_held_lock() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let (blocked, waiting) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let download = app
+        .download(move |_| {
+            blocked.send(()).unwrap();
+            let _ = gate.recv();
+        })
+        .unwrap();
+    let worker = std::thread::spawn(move || download.run());
+    waiting
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(lock_held(&probe.dir.join(".lock")));
+    assert!(app.cancel_check());
+    let stopping = app.download_stopping();
+    let offered_check_while_locked = app.check().is_some();
+    release.send(()).unwrap();
+    let completion = worker.join().unwrap();
+    assert!(
+        stopping,
+        "cancelling does not release the worker's staging lock"
+    );
+    assert!(
+        !offered_check_while_locked,
+        "the old download still owns the staging lock"
+    );
+    assert!(!lock_held(&probe.dir.join(".lock")));
+    assert!(!app.download_stopping());
+    let check = app
+        .check()
+        .expect("the worker released the lock, before its stale reply");
+    assert_eq!(app.finish(completion), Event::Stale);
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let retry = app.download(|_| {}).unwrap();
+    assert_eq!(app.finish(retry.run()), Event::Ready);
+    probe.uncharged();
+}
+
+#[test]
 fn cancel_check_aborts_in_flight_download_and_removes_partial() {
     let payload = vec![0x3c_u8; 2 * 1024 * 1024];
     let server = Server::new();

@@ -203,6 +203,9 @@ pub struct Updates {
     engine: Option<Engine>,
     state: State,
     attempt: Arc<()>,
+    /// Tracks the download job until its staging lock can no longer be held.
+    /// Cancelling invalidates attempt but does not end the worker.
+    download_worker: Weak<()>,
 }
 
 impl Updates {
@@ -229,6 +232,7 @@ impl Updates {
                 engine: None,
                 state: State::Disabled(reason),
                 attempt: Arc::new(()),
+                download_worker: Weak::new(),
             }))
         };
         let running = match admission {
@@ -290,6 +294,7 @@ impl Updates {
             engine,
             state,
             attempt: Arc::new(()),
+            download_worker: Weak::new(),
         }))
     }
 
@@ -313,11 +318,19 @@ impl Updates {
         )
     }
 
+    /// A cancelled download may still have the staging lock until its
+    /// worker returns. Do not offer a new check during that interval.
+    pub fn download_stopping(&self) -> bool {
+        matches!(self.state, State::Idle) && self.download_worker.strong_count() > 0
+    }
+
     pub fn check(&mut self) -> Option<Job> {
-        if !matches!(
-            self.state,
-            State::Idle | State::Available(_) | State::Suppressed(_)
-        ) {
+        if self.download_stopping()
+            || !matches!(
+                self.state,
+                State::Idle | State::Available(_) | State::Suppressed(_)
+            )
+        {
             return None;
         }
         let engine = self.engine.clone()?;
@@ -368,6 +381,8 @@ impl Updates {
         let candidate = candidate.clone();
         self.attempt = Arc::new(());
         let attempt = Arc::downgrade(&self.attempt);
+        let worker = Arc::new(());
+        self.download_worker = Arc::downgrade(&worker);
         self.state = State::Downloading {
             tag: candidate.tag.clone(),
             percent: 0,
@@ -375,6 +390,7 @@ impl Updates {
         Some(Job {
             attempt: attempt.clone(),
             work: Box::new(move || {
+                let _worker = worker;
                 match engine.updater.stage(
                     &engine.request(),
                     &candidate,

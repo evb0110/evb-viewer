@@ -31,6 +31,7 @@ pub(crate) enum StateSummary {
     Disabled,
     Idle,
     Checking,
+    Stopping,
     Available { version: String },
     Downloading { version: String, percent: u8 },
     Ready { version: String },
@@ -81,6 +82,7 @@ impl From<&State> for StateSummary {
 pub(crate) enum StatusKind {
     Idle,
     Checking,
+    Stopping,
     Available,
     DownloadFailed,
     Preparing,
@@ -338,6 +340,7 @@ struct Owner {
 impl Owner {
     fn summary(&self) -> StateSummary {
         match &self.source {
+            Source::Live(updates) if updates.download_stopping() => StateSummary::Stopping,
             Source::Live(updates) => StateSummary::from(updates.state()),
             #[cfg(test)]
             Source::Mock(mock) => mock.state.clone(),
@@ -677,6 +680,7 @@ pub(crate) fn progress(cx: &App) -> Option<Option<u8>> {
             }
         }
         StateSummary::Checking
+        | StateSummary::Stopping
         | StateSummary::Preserving { .. }
         | StateSummary::Rechecking { .. } => Some(None),
         _ => None,
@@ -819,6 +823,19 @@ fn project_status(
                 action: None,
             })
         }
+        StateSummary::Stopping => {
+            let label = strings.text("taskManager.jobStopping").to_owned();
+            Some(StatusPresentation {
+                kind: StatusKind::Stopping,
+                tooltip: label.clone(),
+                announcement: Some(label.clone()),
+                label,
+                percent_label: None,
+                icon: "ph:circle-notch",
+                tone: StatusTone::Muted,
+                action: None,
+            })
+        }
         StateSummary::Available { version } => {
             if download_failed {
                 let tooltip = strings
@@ -946,6 +963,12 @@ fn project_panel_status(
     match state {
         StateSummary::Checking => Some(PanelStatus {
             text: strings.text("updates.checkingStatus").to_owned(),
+            detail: None,
+            error: false,
+            percent: None,
+        }),
+        StateSummary::Stopping => Some(PanelStatus {
+            text: strings.text("taskManager.jobStopping").to_owned(),
             detail: None,
             error: false,
             percent: None,
@@ -1093,6 +1116,14 @@ fn project_dialog(
                 cmd_item(Command::Cancel, DialogButtonRole::Ghost, "common.cancel"),
                 close_item(),
             ],
+        },
+        StateSummary::Stopping => DialogPresentation {
+            title: strings.text("settings.updates").to_owned(),
+            description: strings.text("taskManager.jobStopping").to_owned(),
+            detail: None,
+            error: false,
+            progress: Some(None),
+            actions: vec![close_item()],
         },
         StateSummary::Available { version } => {
             let (title, description, detail, error, download_label) = if download_failed {
@@ -2030,6 +2061,10 @@ fn run(job: Job, origin: Origin, cx: &mut App) {
                 .as_ref()
                 .is_some_and(|tag| cx.global::<Settings>().skipped(tag));
             if event == Event::Stale {
+                // A cancelled download's worker may have just released the
+                // staging lock; refresh the waiting status without applying
+                // its obsolete result.
+                cx.refresh_windows();
                 return;
             }
             if event == Event::Exit {
@@ -2315,6 +2350,25 @@ mod tests {
             );
             assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn stopping_download_presentation_offers_no_retry_until_idle() {
+        let strings = Strings::new(0);
+        let stopping = project_status(
+            &StateSummary::Stopping,
+            Origin::Manual,
+            false,
+            false,
+            &strings,
+        )
+        .unwrap();
+        assert_eq!(stopping.kind, StatusKind::Stopping);
+        assert_eq!(stopping.label, strings.text("taskManager.jobStopping"));
+        assert_eq!(stopping.action, None);
+        assert!(!Command::Check.admitted_summary(&StateSummary::Stopping));
+        assert!(!Command::Download.admitted_summary(&StateSummary::Stopping));
+        assert!(Command::Check.admitted_summary(&StateSummary::Idle));
     }
 
     #[test]
