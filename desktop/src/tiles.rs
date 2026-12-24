@@ -378,6 +378,14 @@ pub struct Tiles<I> {
     base_plan: Vec<TileKey>,
     /// Failed optional work must not repeatedly ask or refuse the real page.
     base_failures: std::collections::HashSet<TileKey>,
+    zoom_active: bool,
+    zoom_pending: Vec<TileKey>,
+    zoom_kept: Vec<TileKey>,
+    // Future GPU bytes are held in separate logical leases until paint/retire.
+    zoom_headroom: HashMap<TileKey, Lease>,
+    zoom_owed: Option<u64>,
+    zoom_disabled: bool,
+    zoom_basis: Option<u64>,
     /// Paged mode reserves up to two complete adjacent rows (`2x` viewport, 64 MiB cap)
     /// atomically; continuous mode keeps leading-edge read-ahead within `48 MiB`.
     two_neighbour_ahead: bool,
@@ -402,6 +410,13 @@ impl<I> Default for Tiles<I> {
             ahead: Vec::new(),
             base_plan: Vec::new(),
             base_failures: Default::default(),
+            zoom_active: false,
+            zoom_pending: Vec::new(),
+            zoom_kept: Vec::new(),
+            zoom_headroom: HashMap::new(),
+            zoom_owed: None,
+            zoom_disabled: false,
+            zoom_basis: None,
             two_neighbour_ahead: false,
             frame: 1,
             counts: Counts::default(),
@@ -410,6 +425,315 @@ impl<I> Default for Tiles<I> {
 }
 
 impl<I> Tiles<I> {
+    pub fn zoom_active(&self) -> bool {
+        self.zoom_active
+    }
+    pub fn zoom_has_work(&self) -> bool {
+        !self.zoom_pending.is_empty() || !self.zoom_kept.is_empty() || self.zoom_owed.is_some()
+    }
+    pub fn zoom_optional_reply(&self, generation: u64) -> bool {
+        self.zoom_owed == Some(generation)
+    }
+    pub fn zoom_owed_key(&self) -> Option<&TileKey> {
+        self.zoom_owed.and_then(|id| self.pending(id))
+    }
+    pub fn is_zoom_pending(&self, key: &TileKey) -> bool {
+        self.zoom_pending.contains(key)
+    }
+    pub fn is_zoom_kept(&self, key: &TileKey) -> bool {
+        self.zoom_kept.contains(key)
+    }
+    fn zoom_hidden(&self, key: &TileKey) -> bool {
+        self.is_zoom_pending(key) || self.is_zoom_kept(key)
+    }
+    fn cancel_zoom_pending(&mut self, ledger: &mut Ledger) {
+        for key in std::mem::take(&mut self.zoom_pending) {
+            if self
+                .entries
+                .get(&key)
+                .is_some_and(|entry| matches!(entry.state, State::Decoding))
+            {
+                self.entries.get_mut(&key).expect("decoding").wanted = false;
+                if let Some(lease) = self.zoom_headroom.remove(&key) {
+                    ledger.release(lease);
+                }
+            } else {
+                self.retire(&key, ledger);
+            }
+        }
+    }
+    fn retire_zoom_kept(&mut self, ledger: &mut Ledger) {
+        for key in std::mem::take(&mut self.zoom_kept) {
+            self.retire(&key, ledger);
+        }
+        if !self.zoom_active {
+            self.zoom_basis = None;
+        }
+    }
+    pub fn set_zoom_basis(&mut self, generation: u64, ledger: &mut Ledger) {
+        if self.zoom_basis != Some(generation) {
+            self.cancel_zoom_pending(ledger);
+            self.retire_zoom_kept(ledger);
+            self.zoom_basis = Some(generation);
+        }
+    }
+    pub fn zoom_basis_matches(&self, generation: u64) -> bool {
+        self.zoom_basis == Some(generation)
+    }
+    pub fn finish_zoom(&mut self, ledger: &mut Ledger) {
+        if !self.zoom_active {
+            return;
+        }
+        let changed = self.zoom_has_work();
+        self.zoom_active = false;
+        self.zoom_disabled = false;
+        self.cancel_zoom_pending(ledger);
+        // Keep complete provisional pixels distinct until the final exact
+        // plan takes over. Ordinary B underlays may use an older appearance;
+        // a provisional cohort must never fall into that mixed-revision path.
+        for key in &self.zoom_kept {
+            if let Some(entry) = self.entries.get_mut(key) {
+                entry.wanted = false;
+                entry.ahead = false;
+            }
+        }
+        if self.zoom_kept.is_empty() {
+            self.zoom_basis = None;
+        }
+        if changed {
+            self.replan = true;
+        }
+    }
+    pub fn discard_zoom(&mut self, ledger: &mut Ledger) {
+        self.finish_zoom(ledger);
+        self.retire_zoom_kept(ledger);
+    }
+    pub fn plan_zoom(&mut self, mut keys: Vec<TileKey>, ledger: &mut Ledger) {
+        if !ledger.policy().read_ahead {
+            return;
+        }
+        self.zoom_active = true;
+        let mut seen = std::collections::HashSet::new();
+        keys.retain(|key| seen.insert(key.clone()));
+        let valid = |group: &[TileKey], entries: &HashMap<TileKey, Entry<I>>| {
+            group.is_empty()
+                || (group.iter().all(|old| {
+                    entries.contains_key(old) && keys.iter().any(|now| now.same_picture(old))
+                }) && keys
+                    .iter()
+                    .all(|now| group.iter().any(|old| old.same_picture(now))))
+        };
+        let unsent = self.zoom_owed.is_none()
+            && self.zoom_pending.iter().all(|key| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved))
+            });
+        if !valid(&self.zoom_pending, &self.entries)
+            || !Self::base_fits(0, ledger)
+            || (unsent && self.zoom_pending != keys)
+        {
+            self.cancel_zoom_pending(ledger);
+        }
+        if !valid(&self.zoom_kept, &self.entries) || !Self::base_fits(0, ledger) {
+            self.retire_zoom_kept(ledger);
+        }
+        if keys.is_empty()
+            || self.zoom_disabled
+            || self.replan
+            || self.zoom_owed.is_some()
+            || !self.zoom_pending.is_empty()
+            || !self.in_flight.is_empty()
+            || !self.rail_in_flight.is_empty()
+            || self.viewport_plan_len == 0
+            || !self.plan[..self.viewport_plan_len].iter().all(|key| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|entry| entry.lease.gpu() > 0 && self.image(key).is_some())
+            })
+            || self.zoom_kept == keys
+            || keys
+                .iter()
+                .any(|key| self.refused(key) || self.entries.keys().any(|old| old.same_raster(key)))
+        {
+            return;
+        }
+        let bytes = keys
+            .iter()
+            .map(TileKey::bytes)
+            .sum::<u64>()
+            .saturating_mul(2);
+        if !Self::base_fits(bytes, ledger) {
+            return;
+        }
+        let mut reservations = Vec::new();
+        for key in &keys {
+            let Some(cpu) = ledger.reserve(key.bytes()) else {
+                break;
+            };
+            let Some(gpu_room) = ledger.reserve(key.bytes()) else {
+                ledger.release(cpu);
+                break;
+            };
+            reservations.push((key.clone(), cpu, gpu_room));
+        }
+        if reservations.len() != keys.len() {
+            for (_, cpu, gpu) in reservations {
+                ledger.release(cpu);
+                ledger.release(gpu);
+            }
+            return;
+        }
+        for (key, lease, gpu_room) in reservations {
+            self.zoom_headroom.insert(key.clone(), gpu_room);
+            self.entries.insert(
+                key,
+                Entry {
+                    state: State::Reserved,
+                    lease,
+                    wanted: true,
+                    ahead: true,
+                    thumbnail: false,
+                    base: false,
+                    painted: 0,
+                },
+            );
+        }
+        self.zoom_pending = keys;
+    }
+    pub fn next_zoom_request(&mut self, generation: u64) -> Option<TileKey> {
+        if !self.zoom_active
+            || self.zoom_owed.is_some()
+            || !self.in_flight.is_empty()
+            || !self.rail_in_flight.is_empty()
+        {
+            return None;
+        }
+        let key = self
+            .zoom_pending
+            .iter()
+            .find(|key| {
+                self.entries
+                    .get(*key)
+                    .is_some_and(|entry| matches!(entry.state, State::Reserved))
+            })?
+            .clone();
+        self.entries.get_mut(&key).expect("reserved").state = State::Decoding;
+        self.in_flight.push_back((key.clone(), generation));
+        self.zoom_owed = Some(generation);
+        self.counts.requests += 1;
+        Some(key)
+    }
+    pub fn defer_zoom(&mut self, generation: u64) {
+        if self.zoom_owed != Some(generation) {
+            return;
+        }
+        self.zoom_owed = None;
+        if let Some(pos) = self.in_flight.iter().position(|(_, id)| *id == generation) {
+            let (key, _) = self.in_flight.remove(pos).expect("positioned");
+            self.entries.get_mut(&key).expect("decoding").state = State::Reserved;
+            self.counts.requests = self.counts.requests.saturating_sub(1);
+        }
+    }
+    pub fn zoom_failed(&mut self, generation: u64, cancelled: bool, ledger: &mut Ledger) {
+        let active = self
+            .pending(generation)
+            .is_some_and(|key| self.is_zoom_pending(key));
+        if active {
+            self.zoom_disabled = !cancelled;
+        }
+        self.deliver(generation, false, cancelled, ledger);
+        if active {
+            self.cancel_zoom_pending(ledger);
+        } else if !self.zoom_active {
+            self.replan = true;
+        }
+    }
+    pub fn discard_zoom_ready(&mut self, key: &TileKey, ledger: &mut Ledger) -> bool {
+        if !self.is_zoom_pending(key) {
+            return false;
+        }
+        self.zoom_disabled = true;
+        self.cancel_zoom_pending(ledger);
+        true
+    }
+    fn promote_zoom(&mut self, ledger: &mut Ledger) {
+        if self.zoom_pending.is_empty()
+            || !self.zoom_pending.iter().all(|key| {
+                self.entries
+                    .get(key)
+                    .is_some_and(|entry| matches!(entry.state, State::Retained(_)))
+            })
+        {
+            return;
+        }
+        if !Self::base_fits(0, ledger) {
+            self.cancel_zoom_pending(ledger);
+            return;
+        }
+        self.retire_zoom_kept(ledger);
+        self.zoom_kept = std::mem::take(&mut self.zoom_pending);
+    }
+    fn zoom_reveal<'a>(
+        &'a self,
+        probe: &'a TileKey,
+        page_keys: &'a [TileKey],
+    ) -> Option<PageReveal<'a, I>> {
+        if self.zoom_kept.is_empty()
+            || !self.zoom_kept.iter().all(|key| {
+                self.entries.get(key).is_some_and(|entry| {
+                    matches!(
+                        entry.state,
+                        State::Retained(_) | State::Visible(_) | State::UploadPending(_)
+                    )
+                })
+            })
+        {
+            return None;
+        }
+        let first = self.zoom_kept.iter().find(|key| key.same_picture(probe))?;
+        let group = (
+            first.revision.as_ref(),
+            first.appearance,
+            first.rotation,
+            first.scale,
+            first.raster,
+        );
+        let refs: Vec<_> = page_keys.iter().collect();
+        let mut images = Vec::new();
+        if !self.group_covers_keys(probe, group, &refs) {
+            let base = self.whole_page_base_group(probe)?;
+            if base.0 != probe.revision.as_ref()
+                || base.1 != probe.appearance
+                || base.2 != probe.rotation
+                || base == group
+            {
+                return None;
+            }
+            let same_raster = base.3 == probe.scale && base.4 == probe.raster;
+            images.extend(
+                self.group_tiles(probe.document, probe.page, base)
+                    .into_iter()
+                    .filter(|(key, _)| !same_raster || self.is_base(key)),
+            );
+        }
+        images.extend(
+            self.zoom_kept
+                .iter()
+                .filter(|key| key.same_raster(first))
+                .filter_map(|key| {
+                    let (State::Retained(image)
+                    | State::Visible(image)
+                    | State::UploadPending(image)) = &self.entries.get(key)?.state
+                    else {
+                        return None;
+                    };
+                    Some((key, image))
+                }),
+        );
+        (!images.is_empty()).then_some(PageReveal::StandIns(images))
+    }
+
     /// Configures whether read-ahead reserves up to two complete neighbour pages
     /// atomically (paged mode) or uses continuous-mode leading-edge admission.
     pub fn set_two_neighbour_ahead(&mut self, enabled: bool) {
@@ -465,7 +789,51 @@ impl<I> Tiles<I> {
         mut bases: Vec<TileKey>,
         ledger: &mut Ledger,
     ) {
+        self.finish_zoom(ledger);
         self.replan = false;
+        if !self.zoom_kept.is_empty() {
+            // Exact final demand may directly adopt all of a complete group.
+            // For a different raster, protect the group as a stand-in only
+            // if it collides with no ordinary key and stays within headroom.
+            let intact = self
+                .zoom_kept
+                .iter()
+                .all(|key| self.entries.contains_key(key));
+            let exact = intact
+                && self.zoom_kept.len() == wanted.len()
+                && wanted.iter().all(|key| self.zoom_kept.contains(key));
+            if exact {
+                self.zoom_kept.clear();
+                self.zoom_basis = None;
+            } else {
+                let same_pages = intact
+                    && self
+                        .zoom_kept
+                        .iter()
+                        .all(|old| wanted.iter().any(|key| key.same_picture(old)))
+                    && wanted
+                        .iter()
+                        .all(|key| self.zoom_kept.iter().any(|old| key.same_picture(old)));
+                let collides = wanted
+                    .iter()
+                    .chain(&rail_visible)
+                    .chain(&rail_overscan)
+                    .chain(&ahead)
+                    .chain(&bases)
+                    .any(|key| self.zoom_kept.contains(key));
+                let needed = wanted
+                    .iter()
+                    .map(|key| match self.entries.get(key) {
+                        None => key.bytes().saturating_mul(2),
+                        Some(entry) if entry.lease.gpu() == 0 => key.bytes(),
+                        Some(_) => 0,
+                    })
+                    .sum();
+                if !same_pages || collides || !Self::base_fits(needed, ledger) {
+                    self.retire_zoom_kept(ledger);
+                }
+            }
+        }
         if !self.refusals.is_empty() {
             for keys in [
                 &mut wanted,
@@ -991,7 +1359,10 @@ impl<I> Tiles<I> {
             .filter(|(_, entry)| matches!(entry.state, State::Retained(_)))
             .filter_map(|(key, entry)| {
                 let stand_in = is_stand_in(key, entry);
-                if self.base_plan.contains(key) || protect_stand_ins && stand_in {
+                if self.zoom_hidden(key)
+                    || self.base_plan.contains(key)
+                    || protect_stand_ins && stand_in
+                {
                     return None;
                 }
                 let same_active_scale = entry.thumbnail
@@ -1101,20 +1472,30 @@ impl<I> Tiles<I> {
         })
     }
 
-    fn anticipated_base_paints(&self, wanted: &[TileKey]) -> Vec<TileKey> {
+    fn anticipated_base_paints(&self, wanted: &[TileKey], allow_zoom: bool) -> Vec<TileKey> {
         let mut anticipated = Vec::new();
-        let mut seen = Vec::<&TileKey>::new();
+        let mut groups: Vec<(&TileKey, Vec<TileKey>)> = Vec::new();
         for probe in wanted {
-            if seen.iter().any(|other| other.same_raster(probe)) {
+            if groups.iter().any(|(other, _)| other.same_raster(probe)) {
                 continue;
             }
-            seen.push(probe);
-            let keys: Vec<_> = wanted
+            let keys = wanted
                 .iter()
                 .filter(|key| key.same_raster(probe))
                 .cloned()
                 .collect();
-            if let PageReveal::StandIns(images) = self.reveal_page(probe, &keys) {
+            groups.push((probe, keys));
+        }
+        // Recheck coverage after each eviction; a provisional group must use
+        // the same all-pages rule as the actual paint.
+        let allow_zoom = allow_zoom
+            && groups
+                .iter()
+                .all(|(probe, keys)| self.zoom_has_reveal(probe, keys));
+        for (probe, keys) in groups {
+            if let PageReveal::StandIns(images) =
+                self.reveal_page_for_view(probe, &keys, allow_zoom)
+            {
                 anticipated.extend(images.into_iter().filter_map(|(key, _)| {
                     self.entries
                         .get(key)
@@ -1126,11 +1507,16 @@ impl<I> Tiles<I> {
         anticipated
     }
 
-    pub fn prepare_base_paint(&mut self, wanted: &[TileKey], ledger: &mut Ledger) {
+    pub fn prepare_base_paint(
+        &mut self,
+        wanted: &[TileKey],
+        allow_zoom: bool,
+        ledger: &mut Ledger,
+    ) {
         if !self.needs_base_paint() {
             return;
         }
-        let anticipated = self.anticipated_base_paints(wanted);
+        let anticipated = self.anticipated_base_paints(wanted, allow_zoom);
         let gpu = anticipated.iter().map(TileKey::bytes).sum::<u64>();
         if gpu == 0 || Self::base_fits(gpu, ledger) {
             return;
@@ -1152,7 +1538,7 @@ impl<I> Tiles<I> {
         // Re-evaluate the chosen underlay after eviction (an older one can
         // become the next candidate), and decline only uncharged bases.
         loop {
-            let pending = self.anticipated_base_paints(wanted);
+            let pending = self.anticipated_base_paints(wanted, allow_zoom);
             let bytes = pending.iter().map(TileKey::bytes).sum::<u64>();
             if bytes == 0 || Self::base_fits(bytes, ledger) {
                 break;
@@ -1176,6 +1562,9 @@ impl<I> Tiles<I> {
     }
 
     fn retire(&mut self, key: &TileKey, ledger: &mut Ledger) -> Option<I> {
+        if let Some(lease) = self.zoom_headroom.remove(key) {
+            ledger.release(lease);
+        }
         let entry = self.entries.remove(key)?;
         match entry.state {
             State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
@@ -1567,10 +1956,16 @@ impl<I> Tiles<I> {
         cancelled: bool,
         ledger: &mut Ledger,
     ) -> Delivery {
+        if self.zoom_owed == Some(generation) {
+            self.zoom_owed = None;
+        }
         while self.in_flight.front().is_some_and(|(key, sent)| {
             *sent < generation && !self.entries.get(key).is_some_and(|entry| entry.wanted)
         }) {
-            let (key, _) = self.in_flight.pop_front().expect("front");
+            let (key, sent) = self.in_flight.pop_front().expect("front");
+            if self.zoom_owed == Some(sent) {
+                self.zoom_owed = None;
+            }
             self.counts.stale += 1;
             let _ = self.retire(&key, ledger);
         }
@@ -1627,6 +2022,8 @@ impl<I> Tiles<I> {
 
     /// The view process ended: no reply will come for anything in flight.
     pub fn lost_in_flight(&mut self, ledger: &mut Ledger) {
+        self.discard_zoom(ledger);
+        self.zoom_owed = None;
         while let Some((key, _)) = self.in_flight.pop_front() {
             self.retire(&key, ledger);
         }
@@ -1650,16 +2047,21 @@ impl<I> Tiles<I> {
     /// Attaches the presentation image made from a ready engine tile, retiring
     /// any same-key disk thumbnail now superseded by lossless pixels.
     pub fn uploaded(&mut self, key: &TileKey, image: I, ledger: &mut Ledger) {
+        let zoom = self.is_zoom_pending(key);
         if let Some(entry) = self.entries.get_mut(key)
             && matches!(entry.state, State::CpuReady)
         {
             let base = entry.base;
-            entry.state = if base {
+            entry.state = if base || zoom {
                 State::Retained(image)
             } else {
                 State::UploadPending(image)
             };
             let _ = self.retire_disk_thumbnail(key, ledger);
+            if zoom {
+                self.promote_zoom(ledger);
+                return;
+            }
             if base {
                 // The current optional picture is ready. Superseded optional
                 // pictures for this visible page no longer need their lease.
@@ -1729,6 +2131,9 @@ impl<I> Tiles<I> {
 
     /// The lossless engine image to paint for a wanted key, if it has one.
     pub fn image(&self, key: &TileKey) -> Option<&I> {
+        if self.zoom_hidden(key) {
+            return None;
+        }
         match &self.entries.get(key)?.state {
             State::UploadPending(image) | State::Visible(image) | State::Retained(image) => {
                 Some(image)
@@ -1755,7 +2160,9 @@ impl<I> Tiles<I> {
 
     fn larger_committed_thumbnail_key(&self, demand: &TileKey) -> Option<&TileKey> {
         let engine = self.entries.iter().filter_map(|(existing, entry)| {
-            ((entry.thumbnail || existing.rect == [0, 0, existing.raster.0, existing.raster.1])
+            (!self.zoom_hidden(existing)
+                && (entry.thumbnail
+                    || existing.rect == [0, 0, existing.raster.0, existing.raster.1])
                 && matches!(
                     entry.state,
                     State::UploadPending(_) | State::Visible(_) | State::Retained(_)
@@ -1788,7 +2195,8 @@ impl<I> Tiles<I> {
     /// and appearance, then the newest retained thumbnail stand-in for the same
     /// `(document, page)` across Save, page-op reopens, and annotation edits.
     pub fn thumbnail_image<'a>(&'a self, demand: &'a TileKey) -> Option<(&'a TileKey, &'a I)> {
-        if let Some((key, entry)) = self.entries.get_key_value(demand)
+        if !self.zoom_hidden(demand)
+            && let Some((key, entry)) = self.entries.get_key_value(demand)
             && let State::UploadPending(image) | State::Visible(image) | State::Retained(image) =
                 &entry.state
         {
@@ -1902,7 +2310,8 @@ impl<I> Tiles<I> {
     /// (`painted + 1 < frame`) do not qualify, preventing patchwork reveals.
     pub fn has_painted_same_raster(&self, probe: &TileKey) -> bool {
         self.entries.iter().any(|(key, entry)| {
-            !entry.thumbnail
+            !self.zoom_hidden(key)
+                && !entry.thumbnail
                 && !entry.base
                 && key.same_raster(probe)
                 && matches!(entry.state, State::Visible(_))
@@ -1937,10 +2346,34 @@ impl<I> Tiles<I> {
 
     /// Which images to paint for one visible page raster `probe` covering
     /// `page_keys` (D33 complete reveal): never a sidebar thumbnail (D31/R09).
+    pub fn zoom_has_reveal(&self, probe: &TileKey, page_keys: &[TileKey]) -> bool {
+        !page_keys.is_empty()
+            && !self.refused(probe)
+            && !self.all_ready(page_keys)
+            && self.zoom_reveal(probe, page_keys).is_some()
+    }
+
     pub fn reveal_page<'a>(
         &'a self,
         probe: &'a TileKey,
         page_keys: &'a [TileKey],
+    ) -> PageReveal<'a, I> {
+        self.reveal_page_for_view(probe, page_keys, true)
+    }
+
+    pub fn reveal_page_without_zoom<'a>(
+        &'a self,
+        probe: &'a TileKey,
+        page_keys: &'a [TileKey],
+    ) -> PageReveal<'a, I> {
+        self.reveal_page_for_view(probe, page_keys, false)
+    }
+
+    fn reveal_page_for_view<'a>(
+        &'a self,
+        probe: &'a TileKey,
+        page_keys: &'a [TileKey],
+        allow_zoom: bool,
     ) -> PageReveal<'a, I> {
         if self.all_ready(page_keys) {
             let sharp = page_keys
@@ -1948,6 +2381,9 @@ impl<I> Tiles<I> {
                 .filter_map(|key| self.image(key).map(|image| (key, image)))
                 .collect();
             return PageReveal::Complete(sharp);
+        }
+        if allow_zoom && let Some(reveal) = self.zoom_reveal(probe, page_keys) {
+            return reveal;
         }
         // D44: once sharp tiles of this exact page raster are already painted
         // on screen, scrolling newly exposed tile rows into the viewport keeps
@@ -2004,7 +2440,8 @@ impl<I> Tiles<I> {
         self.entries
             .iter()
             .filter_map(|(key, entry)| {
-                (!entry.thumbnail
+                (!self.is_zoom_pending(key)
+                    && !entry.thumbnail
                     && matches!(
                         entry.state,
                         State::Retained(_) | State::Visible(_) | State::UploadPending(_)
@@ -2032,7 +2469,7 @@ impl<I> Tiles<I> {
             .entries
             .iter()
             .filter_map(|(key, entry)| {
-                if entry.thumbnail {
+                if self.is_zoom_pending(key) || entry.thumbnail {
                     return None;
                 }
                 let (State::Retained(image) | State::Visible(image) | State::UploadPending(image)) =
@@ -2131,7 +2568,8 @@ impl<I> Tiles<I> {
         type BaseRank = (bool, bool, bool, u64, u64);
         let mut candidates: Vec<(StandInGroup<'a>, BaseRank)> = Vec::new();
         for (key, entry) in &self.entries {
-            if entry.thumbnail
+            if self.zoom_hidden(key)
+                || entry.thumbnail
                 || !matches!(
                     entry.state,
                     State::Retained(_) | State::Visible(_) | State::UploadPending(_)
@@ -2178,7 +2616,8 @@ impl<I> Tiles<I> {
         type Rank = (u64, bool, bool, bool, u64);
         let mut best_group: Option<(StandInGroup<'a>, Rank)> = None;
         for (key, entry) in &self.entries {
-            if entry.thumbnail
+            if self.zoom_hidden(key)
+                || entry.thumbnail
                 || entry.base
                 || !matches!(
                     entry.state,
@@ -2258,7 +2697,8 @@ impl<I> Tiles<I> {
             }
         }
         for (key, entry) in &self.entries {
-            if entry.thumbnail
+            if self.zoom_hidden(key)
+                || entry.thumbnail
                 || entry.base
                 || !nearby_pages.contains(&key.page)
                 || covered_pages.contains(&key.page)
@@ -2335,12 +2775,13 @@ impl<I> Tiles<I> {
         self.frame = self.frame.max(previous.frame).max(1);
         let keys: Vec<TileKey> = previous.entries.keys().cloned().collect();
         for key in keys {
-            let can_adopt = previous.entries.get(&key).is_some_and(|entry| {
-                matches!(
-                    entry.state,
-                    State::Visible(_) | State::Retained(_) | State::UploadPending(_)
-                )
-            });
+            let can_adopt = !previous.zoom_headroom.contains_key(&key)
+                && previous.entries.get(&key).is_some_and(|entry| {
+                    matches!(
+                        entry.state,
+                        State::Visible(_) | State::Retained(_) | State::UploadPending(_)
+                    )
+                });
             let mapped_page = if !can_adopt || key.page == 0 {
                 None
             } else if let Some(map) = moved {
@@ -2372,6 +2813,9 @@ impl<I> Tiles<I> {
             adopted_key.document = new_document;
             adopted_key.page = new_page;
             let _ = self.retire_disk_thumbnail(&adopted_key, ledger);
+            if let Some(lease) = self.zoom_headroom.remove(&adopted_key) {
+                ledger.release(lease);
+            }
             if let Some(replaced) = self.entries.insert(
                 adopted_key,
                 Entry {
@@ -2470,6 +2914,9 @@ impl<I> Tiles<I> {
             )
         {
             entry.painted = frame;
+            if let Some(lease) = self.zoom_headroom.remove(key) {
+                ledger.release(lease);
+            }
             if entry.lease.gpu() == 0 {
                 ledger.charge_gpu(&mut entry.lease, key.bytes());
             }
@@ -2521,15 +2968,18 @@ impl<I> Tiles<I> {
     /// stay alive while any decode is pending, and same-revision/same-scale
     /// retained tiles for adjacent pages remain cached for scrolling.
     pub fn retire_other_scales(&mut self, ledger: &mut Ledger) -> usize {
-        if self.plan.is_empty() || !self.at_rest() {
+        if self.zoom_active || self.plan.is_empty() || !self.at_rest() {
             return 0;
         }
+        let zoom_count = self.zoom_kept.len();
+        self.retire_zoom_kept(ledger);
+        self.counts.evicted += zoom_count as u64;
         let active_viewport: Vec<&TileKey> = self.plan[..self.viewport_plan_len]
             .iter()
             .chain(&self.ahead)
             .collect();
         if active_viewport.is_empty() {
-            return 0;
+            return zoom_count;
         }
         let mut kept_bases: Vec<(u64, u32, StandInGroup<'_>)> = Vec::new();
         let mut seen_visible: Vec<&TileKey> = Vec::new();
@@ -2605,7 +3055,7 @@ impl<I> Tiles<I> {
             self.retire(&key, ledger);
             self.counts.evicted += 1;
         }
-        count
+        count + zoom_count
     }
 
     /// Retires every tile, for closing the document. Requests in flight are
@@ -2710,6 +3160,7 @@ impl<I> Tiles<I> {
     /// it again and makes a fresh image (G08 recovery). Requests in flight
     /// keep their slots: their replies are still owed.
     pub fn discard_settled(&mut self, ledger: &mut Ledger) -> Vec<I> {
+        self.discard_zoom(ledger);
         let keys: Vec<TileKey> = self
             .entries
             .iter()
@@ -2816,6 +3267,332 @@ mod tests {
     fn tile_reservation_counts_the_repeated_edge_border() {
         let tile = key(1, 1, 1.0, 0);
         assert_eq!(tile.bytes(), 514 * 514 * 4);
+    }
+
+    fn zoom_cohort(step: u32) -> Vec<TileKey> {
+        let side = 200 + step * 2;
+        (1..=2)
+            .map(|page| TileKey {
+                raster: (side, side),
+                rect: [0, 0, side, side],
+                ..key(1, page, 1.0 + f64::from(step) / 100., 0)
+            })
+            .collect()
+    }
+    #[test]
+    fn continuous_zoom_keeps_complete_newest_cohorts_and_releases_to_exact() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(8 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(zoom_cohort(0), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.set_zoom_basis(1, &mut ledger);
+        let mut flight: Option<(u32, u64, TileKey)> = None;
+        let mut attempt: Option<u32> = None;
+        let mut generation = 1000;
+        let mut promotions = 0;
+        let mut first_refresh = None;
+        let mut peak = ledger.used();
+        let mut last_promoted = None;
+        for tick in 1..=100u32 {
+            if flight.as_ref().is_some_and(|(due, _, _)| *due == tick) {
+                let (_, id, k) = flight.take().unwrap();
+                let step = attempt.unwrap();
+                let group = zoom_cohort(step);
+                assert!(tiles.zoom_optional_reply(id));
+                assert_eq!(
+                    tiles.delivered(id, true, &mut ledger),
+                    Delivery::Ready(k.clone())
+                );
+                tiles.uploaded(&k, id as u32, &mut ledger);
+                assert!(tiles.image(&k).is_none());
+                if tiles.is_zoom_kept(&k) {
+                    assert!(
+                        group.iter().all(|k| tiles.is_zoom_kept(k)),
+                        "cohort spans both pages"
+                    );
+                    promotions += 1;
+                    first_refresh.get_or_insert(tick);
+                    last_promoted = Some(step);
+                    attempt = None;
+                } else {
+                    assert!(group.iter().all(|k| !tiles.is_zoom_kept(k)));
+                }
+            }
+            let latest = zoom_cohort(tick);
+            tiles.plan_zoom(latest.clone(), &mut ledger);
+            generation += 1;
+            if let Some(k) = tiles.next_zoom_request(generation) {
+                assert!(flight.is_none());
+                let step = *attempt.get_or_insert(tick);
+                assert!(
+                    zoom_cohort(step).contains(&k),
+                    "start newest, finish same snapshot"
+                );
+                flight = Some((tick + 4, generation, k));
+            }
+            let expected = zoom_cohort(last_promoted.unwrap_or(0));
+            for target in &latest {
+                let PageReveal::StandIns(shown) =
+                    tiles.reveal_page(target, std::slice::from_ref(target))
+                else {
+                    panic!("stand-ins only during grace")
+                };
+                assert_eq!(shown.len(), 1);
+                assert!(expected.contains(shown[0].0));
+                assert!(!tiles.is_zoom_pending(shown[0].0));
+                let painted = shown[0].0.clone();
+                tiles.painted(&painted, &mut ledger);
+            }
+            assert!(tiles.in_flight_len() <= 1);
+            assert!(ledger.used() <= ledger.share());
+            peak = peak.max(ledger.used());
+            tiles.frame_painted(&mut ledger);
+        }
+        assert_eq!(promotions, 12);
+        assert_eq!(first_refresh, Some(9));
+        assert!(peak <= ledger.share());
+        let (_, late, old) = flight.unwrap();
+        assert_eq!(tiles.zoom_pending.len(), 2);
+        let exact = zoom_cohort(101);
+        tiles.finish_zoom(&mut ledger);
+        tiles.plan(exact.clone(), &mut ledger);
+        // No previously provisional tile becomes an ordinary mixed-revision
+        // stand-in before the exact viewport is complete.
+        for target in &exact {
+            let PageReveal::StandIns(shown) =
+                tiles.reveal_page(target, std::slice::from_ref(target))
+            else {
+                panic!("retain whole provisional cohort through release")
+            };
+            assert!(shown.iter().all(|(key, _)| tiles.is_zoom_kept(key)));
+            assert!(!tiles.all_ready(std::slice::from_ref(target)));
+        }
+        assert!(tiles.next_zoom_request(2000).is_none());
+        assert_eq!(
+            tiles.next_visible_request(2001, &ledger),
+            Some(exact[0].clone())
+        );
+        assert_eq!(tiles.delivered(late, true, &mut ledger), Delivery::Stale);
+        assert!(tiles.image(&old).is_none());
+        assert!(!tiles.zoom_optional_reply(late));
+        assert_eq!(
+            tiles.next_visible_request(2002, &ledger),
+            Some(exact[1].clone())
+        );
+    }
+
+    #[test]
+    fn zoom_cohorts_skip_constrained_or_insufficient_headroom() {
+        for policy in [Policy::CONSTRAINED, Policy::for_memory(Some(8 << 30))] {
+            let mut ledger = Ledger::new(policy);
+            let mut tiles = Tiles::<u32>::default();
+            tiles.plan(zoom_cohort(0), &mut ledger);
+            settle(&mut tiles, &mut ledger, 1);
+            let fill = policy
+                .read_ahead
+                .then(|| ledger.reserve(ledger.share() - ledger.used() - 1).unwrap());
+            let before = ledger.used();
+            tiles.plan_zoom(zoom_cohort(1), &mut ledger);
+            assert!(tiles.next_zoom_request(1000).is_none());
+            assert_eq!(ledger.used(), before);
+            assert!(tiles.zoom_pending.is_empty());
+            if let Some(lease) = fill {
+                ledger.release(lease);
+            }
+            tiles.close(&mut ledger);
+            tiles.frame_painted(&mut ledger);
+            tiles.frame_painted(&mut ledger);
+            assert!(ledger.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_complete_provisional_group_cannot_be_revealed_for_another_picture_identity() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(8 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(zoom_cohort(0), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        let provisional = zoom_cohort(1);
+        tiles.set_zoom_basis(1, &mut ledger);
+        tiles.plan_zoom(provisional.clone(), &mut ledger);
+        for (i, k) in provisional.iter().enumerate() {
+            let id = 1000 + i as u64;
+            assert_eq!(tiles.next_zoom_request(id), Some(k.clone()));
+            assert_eq!(
+                tiles.delivered(id, true, &mut ledger),
+                Delivery::Ready(k.clone())
+            );
+            tiles.uploaded(k, id as u32, &mut ledger);
+        }
+        let old = &provisional[0];
+        assert!(matches!(
+            tiles.zoom_reveal(old, std::slice::from_ref(old)),
+            Some(PageReveal::StandIns(_))
+        ));
+        for changed in [
+            TileKey {
+                revision: "r2".into(),
+                ..old.clone()
+            },
+            TileKey {
+                appearance: 1,
+                ..old.clone()
+            },
+            TileKey {
+                rotation: 90,
+                ..old.clone()
+            },
+            TileKey {
+                document: 2,
+                ..old.clone()
+            },
+        ] {
+            assert!(
+                tiles
+                    .zoom_reveal(&changed, std::slice::from_ref(&changed))
+                    .is_none()
+            );
+        }
+        tiles.set_zoom_basis(2, &mut ledger);
+        assert!(tiles.zoom_reveal(old, std::slice::from_ref(old)).is_none());
+        assert!(tiles.zoom_pending.is_empty());
+        assert!(tiles.zoom_kept.is_empty());
+    }
+
+    #[test]
+    fn a_busy_reader_drops_an_entirely_unsent_old_scale() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(8 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(zoom_cohort(0), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        tiles.plan_zoom(zoom_cohort(1), &mut ledger);
+        assert_eq!(
+            tiles.next_zoom_request(1000),
+            Some(zoom_cohort(1)[0].clone())
+        );
+        tiles.defer_zoom(1000);
+        tiles.plan_zoom(zoom_cohort(5), &mut ledger);
+        assert_eq!(
+            tiles.next_zoom_request(1001),
+            Some(zoom_cohort(5)[0].clone())
+        );
+        assert!(
+            zoom_cohort(1)
+                .iter()
+                .all(|key| !tiles.entries.contains_key(key))
+        );
+        assert!(ledger.used() <= ledger.share());
+    }
+
+    #[test]
+    fn a_provisional_viewport_with_one_uncovered_page_falls_back_together() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(8 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        let mut old = zoom_cohort(0);
+        old[1].rect = [0, 0, 100, 100];
+        tiles.plan(old, &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        let mut provisional = zoom_cohort(1);
+        provisional[1].rect = [0, 0, 100, 100];
+        tiles.plan_zoom(provisional.clone(), &mut ledger);
+        for (i, k) in provisional.iter().enumerate() {
+            let id = 1000 + i as u64;
+            assert_eq!(tiles.next_zoom_request(id), Some(k.clone()));
+            assert_eq!(
+                tiles.delivered(id, true, &mut ledger),
+                Delivery::Ready(k.clone())
+            );
+            tiles.uploaded(k, id as u32, &mut ledger);
+        }
+        let mut target = zoom_cohort(2);
+        target[1].rect = [104, 104, 100, 100];
+        assert!(tiles.zoom_has_reveal(&target[0], std::slice::from_ref(&target[0])));
+        assert!(!tiles.zoom_has_reveal(&target[1], std::slice::from_ref(&target[1])));
+        for key in &target {
+            if let PageReveal::StandIns(images) =
+                tiles.reveal_page_without_zoom(key, std::slice::from_ref(key))
+            {
+                assert!(images.iter().all(|(key, _)| !tiles.is_zoom_kept(key)));
+            }
+        }
+    }
+
+    #[test]
+    fn release_keeps_provisional_revision_provenance_and_does_not_mix_an_old_base() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(8 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        let base = TileKey {
+            revision: "r0".into(),
+            raster: (200, 200),
+            rect: [0, 0, 200, 200],
+            ..key(1, 1, 1., 0)
+        };
+        tiles.plan(vec![base.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        let sharp = TileKey {
+            revision: "r1".into(),
+            raster: (300, 300),
+            rect: [0, 0, 150, 150],
+            ..key(1, 1, 1.5, 0)
+        };
+        tiles.plan(vec![sharp.clone()], &mut ledger);
+        settle(&mut tiles, &mut ledger, 2);
+        let provisional = TileKey {
+            raster: (400, 400),
+            rect: [0, 0, 200, 200],
+            scale: 2.0_f64.to_bits(),
+            ..sharp
+        };
+        tiles.plan_zoom(vec![provisional.clone()], &mut ledger);
+        assert_eq!(tiles.next_zoom_request(1000), Some(provisional.clone()));
+        assert_eq!(
+            tiles.delivered(1000, true, &mut ledger),
+            Delivery::Ready(provisional.clone())
+        );
+        tiles.uploaded(&provisional, 1000, &mut ledger);
+        tiles.painted(&provisional, &mut ledger);
+        let target = TileKey {
+            raster: (500, 500),
+            rect: [0, 0, 500, 500],
+            scale: 2.5_f64.to_bits(),
+            ..provisional.clone()
+        };
+        assert!(!tiles.zoom_has_reveal(&target, std::slice::from_ref(&target)));
+        tiles.finish_zoom(&mut ledger);
+        tiles.plan(vec![target.clone()], &mut ledger);
+        assert!(tiles.is_zoom_kept(&provisional));
+        assert!(!tiles.zoom_has_reveal(&target, std::slice::from_ref(&target)));
+        assert!(tiles.image(&provisional).is_none());
+        if let PageReveal::StandIns(images) =
+            tiles.reveal_page_without_zoom(&target, std::slice::from_ref(&target))
+        {
+            assert!(images.iter().all(|(key, _)| !tiles.is_zoom_kept(key)));
+        }
+    }
+
+    #[test]
+    fn the_complete_exact_provisional_cohort_becomes_sharp_on_release() {
+        let mut ledger = Ledger::new(Policy::for_memory(Some(8 << 30)));
+        let mut tiles = Tiles::<u32>::default();
+        tiles.plan(zoom_cohort(0), &mut ledger);
+        settle(&mut tiles, &mut ledger, 1);
+        let exact = zoom_cohort(1);
+        tiles.plan_zoom(exact.clone(), &mut ledger);
+        for (i, k) in exact.iter().enumerate() {
+            let id = 1000 + i as u64;
+            assert_eq!(tiles.next_zoom_request(id), Some(k.clone()));
+            assert_eq!(
+                tiles.delivered(id, true, &mut ledger),
+                Delivery::Ready(k.clone())
+            );
+            tiles.uploaded(k, id as u32, &mut ledger);
+        }
+        assert!(exact.iter().all(|k| tiles.is_zoom_kept(k)));
+        tiles.finish_zoom(&mut ledger);
+        tiles.plan(exact.clone(), &mut ledger);
+        assert!(tiles.zoom_kept.is_empty());
+        assert!(tiles.viewport_ready());
+        assert!(tiles.next_visible_request(2000, &ledger).is_none());
     }
 
     fn ledger() -> Ledger {
@@ -5697,7 +6474,7 @@ mod tests {
         let remaining = ledger.share() - ledger.used();
         let competing = ledger.reserve_required(remaining - base.bytes() / 2);
         assert!(ledger.used() + base.bytes() > ledger.share());
-        tiles.prepare_base_paint(std::slice::from_ref(&target), &mut ledger);
+        tiles.prepare_base_paint(std::slice::from_ref(&target), false, &mut ledger);
         assert!(
             tiles.image(&base).is_none(),
             "optional GPU paint can be declined under actual pressure"
@@ -5734,7 +6511,7 @@ mod tests {
         let remaining = ledger.share() - ledger.used();
         let competing = ledger.reserve_required(remaining - base.bytes() / 2);
         assert!(ledger.used() + base.bytes() > ledger.share());
-        tiles.prepare_base_paint(std::slice::from_ref(&target), &mut ledger);
+        tiles.prepare_base_paint(std::slice::from_ref(&target), false, &mut ledger);
         assert!(
             tiles.image(&base).is_none(),
             "future drain bytes cannot fund an optional first paint this frame"

@@ -286,6 +286,7 @@ impl Reader {
                 key: None,
                 work: Work::Prepare(page, slice),
                 optional_base: false,
+                gesture: false,
             },
             Interest {
                 sender: Arc::new(sender),
@@ -367,6 +368,7 @@ struct Demand {
     key: Option<TileKey>,
     work: Work,
     optional_base: bool,
+    gesture: bool,
 }
 
 impl Demand {
@@ -381,6 +383,7 @@ impl Demand {
 
     fn shared_with(&self, other: &Self) -> bool {
         self.optional_base == other.optional_base
+            && self.gesture == other.gesture
             && self.key.is_some()
             && self.key == other.key
             && match (&self.work, &other.work) {
@@ -587,7 +590,8 @@ impl Client {
     }
 
     fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
-        self.submit_work(work, key, generation, false).map(|_| ())
+        self.submit_work(work, key, generation, false, false)
+            .map(|_| ())
     }
 
     fn submit_work(
@@ -596,6 +600,7 @@ impl Client {
         mut key: Option<TileKey>,
         generation: u64,
         optional_base: bool,
+        gesture: bool,
     ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
@@ -611,6 +616,7 @@ impl Client {
             key,
             work,
             optional_base,
+            gesture,
         };
         let view = Interest {
             sender: self.sender.clone(),
@@ -651,13 +657,25 @@ impl Client {
         key: TileKey,
         tile: TileRequest,
         appearances: Vec<Arc<Appearance>>,
+        gesture: bool,
     ) -> Result<bool, Error> {
         let generation = tile.generation;
-        self.submit_work(Work::Pdf(tile, appearances), Some(key), generation, true)
+        self.submit_work(
+            Work::Pdf(tile, appearances),
+            Some(key),
+            generation,
+            true,
+            gesture,
+        )
     }
 
-    pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
-        self.submit_work(Work::Djvu, Some(key), generation, true)
+    pub fn try_render_djvu_base(
+        &self,
+        key: TileKey,
+        generation: u64,
+        gesture: bool,
+    ) -> Result<bool, Error> {
+        self.submit_work(Work::Djvu, Some(key), generation, true, gesture)
     }
 
     pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
@@ -964,6 +982,21 @@ fn run(
             let demand = queue.lock().unwrap().next();
             let Some(demand) = demand else { break };
             serial += 1;
+            // A gesture is allowed to leave at most one running render ahead
+            // of release. Do not start serialized appearance intern/release
+            // work on its behalf, even if a second pane changed the session.
+            if demand.gesture {
+                let batch = queue.lock().unwrap().active.pop_front().unwrap();
+                deliver(
+                    batch.views,
+                    Ok(Reply::Failed {
+                        generation: Some(serial),
+                        error: Error::new("preview", "Gesture raster requires a single render"),
+                    }),
+                    None,
+                );
+                continue;
+            }
             let mut result = execute(&mut session, &demand, serial, queue);
             if let (Some(djvu), Ok(Reply::DjvuTile(tile))) = (&djvu_restart, &mut result) {
                 tile.counters.epoch = djvu.epoch;
@@ -1182,6 +1215,7 @@ mod tests {
     fn demand() -> Demand {
         Demand {
             optional_base: false,
+            gesture: false,
             work: Work::Pdf(
                 TileRequest {
                     generation: 0,
@@ -1484,6 +1518,7 @@ mod tests {
             key: None,
             work: Work::Prepare(page, json!({"intent":"display"})),
             optional_base: false,
+            gesture: false,
         };
         queue.submit(demand, interest(0).0);
     }
@@ -1617,6 +1652,47 @@ mod tests {
     }
 
     #[test]
+    fn one_running_optional_zoom_tile_and_exact_scale_goes_next() {
+        let mut q = Queue::default();
+        let mut provisional = demand();
+        provisional.optional_base = true;
+        provisional.gesture = true;
+        provisional.key.as_mut().unwrap().scale = 1.2_f64.to_bits();
+        let (old, replies) = interest(1);
+        assert!(q.try_submit_base(provisional, old));
+        assert!(q.next().unwrap().optional_base);
+        for step in 2..=20 {
+            let mut newer = demand();
+            newer.optional_base = true;
+            newer.gesture = true;
+            newer.key.as_mut().unwrap().scale = (1.2 + f64::from(step) / 100.).to_bits();
+            assert!(!q.try_submit_base(newer, interest(step as u64).0));
+            assert!(q.pending.is_empty());
+            assert_eq!(q.active.len(), 1);
+        }
+        let mut exact = demand();
+        exact.key.as_mut().unwrap().scale = 2.0_f64.to_bits();
+        q.submit(exact, interest(21).0);
+        assert!(!q.active[0].wanted());
+        assert_eq!(q.pending.len(), 1);
+        let retired = q.active.pop_front().unwrap();
+        deliver(retired.views, raster(), None);
+        assert!(matches!(
+            replies.try_recv().unwrap().reply,
+            Ok(Reply::Failed {
+                generation: Some(1),
+                ..
+            })
+        ));
+        assert!(!q.next().unwrap().optional_base);
+        assert_eq!(
+            q.active[0].demand.key.as_ref().unwrap().scale,
+            2.0_f64.to_bits()
+        );
+        assert!(q.pending.is_empty());
+    }
+
+    #[test]
     fn shared_reader_optional_base_never_queues_ahead_of_ordinary_work() {
         let mut queue = Queue::default();
         let mut base = demand_for(1, false);
@@ -1665,6 +1741,7 @@ mod tests {
                 key: None,
                 work: Work::Text(json!({})),
                 optional_base: false,
+                gesture: false,
             },
             interest(3).0,
         );

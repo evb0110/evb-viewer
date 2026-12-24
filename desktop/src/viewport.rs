@@ -101,9 +101,11 @@ enum ViewportPlanMode {
     Exact,
     Gesture,
 }
-fn viewport_plan_mode(settling: bool, _read_ahead: bool, asks_pages: bool) -> ViewportPlanMode {
+fn viewport_plan_mode(settling: bool, read_ahead: bool, asks_pages: bool) -> ViewportPlanMode {
     if !settling && asks_pages {
         ViewportPlanMode::Exact
+    } else if settling && read_ahead && asks_pages {
+        ViewportPlanMode::Gesture
     } else {
         ViewportPlanMode::None
     }
@@ -396,7 +398,10 @@ impl Document {
                         Ok(Some(key))
                     }
                     Err(error) => {
-                        if error.code == "memory" && self.tiles.discard_base_ready(&key, ledger) {
+                        if error.code == "memory"
+                            && (self.tiles.discard_zoom_ready(&key, ledger)
+                                || self.tiles.discard_base_ready(&key, ledger))
+                        {
                             return Ok(None);
                         }
                         self.tiles.discard_ready(&key, ledger);
@@ -1641,6 +1646,11 @@ impl Viewer {
             }
             _ => {}
         }
+        let zoom_reply = match &reply {
+            Ok(Reply::Tile(tile)) => document.tiles.zoom_optional_reply(tile.generation),
+            Ok(Reply::DjvuTile(tile)) => document.tiles.zoom_optional_reply(tile.generation),
+            _ => false,
+        };
         let mut tile_reply = false;
         let mut uploaded_tile: Option<TileKey> = None;
         let result = match reply {
@@ -1704,6 +1714,21 @@ impl Viewer {
                     self.record(json!({"event":"page-text","document":id,"page":page,"status":status,"bytes":bytes}));
                 }
                 Ok(())
+            }
+            Ok(Reply::Failed {
+                generation: Some(generation),
+                error,
+            }) if document.tiles.zoom_optional_reply(generation) => {
+                document
+                    .tiles
+                    .zoom_failed(generation, error.code == "cancelled", &mut self.ledger);
+                if self.zoom_settles.is_none() || document.tiles.zoom_has_work() {
+                    self.send_requests(cx);
+                }
+                if self.zoom_settles.is_none() {
+                    cx.notify();
+                }
+                return;
             }
             Ok(Reply::Failed {
                 generation: Some(generation),
@@ -1795,6 +1820,18 @@ impl Viewer {
         } else {
             false
         };
+        // Gesture input already supplies repaint frames; do not dispatch
+        // ordinary old work or add a frame on a provisional receipt.
+        if !errored && zoom_reply && self.zoom_settles.is_some() {
+            if self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.tiles.zoom_has_work())
+            {
+                self.send_requests(cx);
+            }
+            return;
+        }
         self.send_requests(cx);
         if errored || !tile_reply || self.should_notify_after_tile(uploaded_tile.as_ref()) {
             cx.notify();
@@ -3086,16 +3123,57 @@ impl Viewer {
         let settling = self
             .zoom_settles
             .is_some_and(|until| Instant::now() < until);
-        if viewport_plan_mode(
-            settling,
-            self.ledger.policy().read_ahead,
-            self.engine_asks(cx).pages,
-        ) == ViewportPlanMode::Exact
+        let asks_pages = self.engine_asks(cx).pages;
+        let optional = self.ledger.policy().read_ahead
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.previews.is_empty());
+        let mode = viewport_plan_mode(settling, optional, asks_pages);
+        if mode != ViewportPlanMode::Gesture
+            && let Some(document) = self.document.as_mut()
         {
-            self.zoom_settles = None;
-            self.zoom_timer = None;
-            self.plan(&placed, viewport, scale_factor);
-            self.send_requests(cx);
+            let refreshing = document.tiles.zoom_has_work();
+            if mode == ViewportPlanMode::Exact {
+                document.tiles.finish_zoom(&mut self.ledger);
+            } else {
+                document.tiles.discard_zoom(&mut self.ledger);
+            }
+            if refreshing && mode == ViewportPlanMode::None {
+                // Optional work must be withdrawn even if a memory-policy or
+                // quiet-view change ended admission before the gesture did.
+                let mut keep = self.planned.clone();
+                keep.extend(self.ahead.iter().cloned());
+                keep.extend(self.rail_overscan.iter().cloned());
+                keep.extend(document.tiles.base_plan().iter().cloned());
+                keep.retain(|key| document.tiles.zoom_owed_key() != Some(key));
+                document.session.plan(&keep);
+            }
+        }
+        match mode {
+            ViewportPlanMode::Gesture => {
+                let keys = self.viewport_keys(&placed, viewport, scale_factor);
+                if let Some(document) = self.document.as_mut() {
+                    document
+                        .tiles
+                        .set_zoom_basis(document.pages_generation, &mut self.ledger);
+                    document.tiles.plan_zoom(keys, &mut self.ledger);
+                }
+                if self
+                    .document
+                    .as_ref()
+                    .is_some_and(|document| document.tiles.zoom_has_work())
+                {
+                    self.send_requests(cx);
+                }
+            }
+            ViewportPlanMode::Exact => {
+                self.zoom_settles = None;
+                self.zoom_timer = None;
+                self.plan(&placed, viewport, scale_factor);
+                self.send_requests(cx);
+            }
+            ViewportPlanMode::None => {}
         }
         let mut frame = self.frame(&placed, bounds, scale_factor);
         // A page still opening has one loading mark, and a fast one has none.
@@ -3105,7 +3183,14 @@ impl Viewer {
             frame.shell_labels.clear();
         }
         self.start_page_turn_deadline(cx);
-        self.fade_stretched(&placed, &mut frame, cx);
+        if !(settling
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|document| document.tiles.zoom_has_work()))
+        {
+            self.fade_stretched(&placed, &mut frame, cx);
+        }
         if holding && self.page_turn_hold.is_none() {
             self.place_text(&places, bounds, read_notes);
             if self.reveal_match() {
@@ -3290,29 +3375,34 @@ impl Viewer {
             .find(available)
     }
 
-    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
+    fn viewport_keys(
+        &self,
+        placed: &[Placed],
+        viewport: (f64, f64),
+        scale_factor: f32,
+    ) -> Vec<TileKey> {
         let sf = f64::from(scale_factor);
         let device = (
             (viewport.0 * sf).ceil() as i64,
             (viewport.1 * sf).ceil() as i64,
         );
-        let tiles_of = |viewer: &Self, placed: &[Placed]| {
-            let mut keys = Vec::new();
-            for page in placed {
-                let visible = [
-                    -page.origin.0,
-                    -page.origin.1,
-                    device.0 - page.origin.0,
-                    device.1 - page.origin.1,
-                ];
-                for rect in tiles::grid(page.raster.0, page.raster.1, visible, viewer.options.tile)
-                {
-                    keys.extend(viewer.key(page, rect));
-                }
+        let mut keys = Vec::new();
+        for page in placed {
+            let visible = [
+                -page.origin.0,
+                -page.origin.1,
+                device.0 - page.origin.0,
+                device.1 - page.origin.1,
+            ];
+            for rect in tiles::grid(page.raster.0, page.raster.1, visible, self.options.tile) {
+                keys.extend(self.key(page, rect));
             }
-            keys
-        };
-        let viewport_wanted = tiles_of(self, placed);
+        }
+        keys
+    }
+
+    fn plan(&mut self, placed: &[Placed], viewport: (f64, f64), scale_factor: f32) {
+        let viewport_wanted = self.viewport_keys(placed, viewport, scale_factor);
         // The visible rail (rank 0), then its render overscan (rank 1, SB-T4/T5).
         let rail_wanted = self.rail.wanted().to_vec();
         let rail_overscan = self.rail.wanted_overscan().to_vec();
@@ -3363,7 +3453,11 @@ impl Viewer {
                 } else {
                     wanted.clone()
                 };
-                keep.retain(|key| !document.tiles.refused(key));
+                // A pending optional gesture call never survives release merely because
+                // its key also happens to match final exact/read-ahead demand.
+                keep.retain(|key| {
+                    !document.tiles.refused(key) && document.tiles.zoom_owed_key() != Some(key)
+                });
                 document.session.plan(&keep);
                 document.tiles.set_two_neighbour_ahead(!self.continuous);
                 document.tiles.plan_with_bases(
@@ -3668,55 +3762,87 @@ impl Viewer {
         let mut failed = None;
         let mut retry_base = false;
         let max_in_flight = self.ledger.policy().in_flight.max(1);
-        let send_tile =
-            |document: &mut Document, key: TileKey, next_id: u64| -> Result<bool, String> {
-                let optional = document.tiles.is_base(&key);
-                let Source::Pdf(slice) = &document.source else {
-                    return if optional {
-                        document.session.try_render_djvu_base(key, next_id)
-                    } else {
-                        document.session.render_djvu(key, next_id).map(|_| true)
-                    }
-                    .map_err(|error| error.to_string());
-                };
-                let Some(page) = document.pages.get(key.page as usize - 1) else {
-                    return Err("A tile requests an absent page".to_string());
-                };
-                let (mut matrix, _, _) = page_transform(
-                    page.view_box,
-                    page.user_unit,
-                    f64::from_bits(key.scale),
-                    key.rotation,
-                );
-                matrix[4] -= f64::from(key.rect[0]);
-                matrix[5] -= f64::from(key.rect[1]);
-                let request = TileRequest {
-                    generation: next_id,
-                    page: key.page,
-                    matrix,
-                    width: key.rect[2],
-                    height: key.rect[3],
-                    preview: document.tiles.is_thumbnail(&key),
-                    view: document.tiles.unfinished_area(&key),
-                    opaque: true,
-                    slice: document
-                        .changed_pages
-                        .get(&key.page)
-                        .map_or(slice, |(edited, _)| edited)
-                        .clone(),
-                };
-                if optional {
-                    document
-                        .session
-                        .try_render_base(key, request, document.previews.clone())
+        let send_tile = |document: &mut Document,
+                         key: TileKey,
+                         next_id: u64|
+         -> Result<bool, String> {
+            // B's idle shared-reader admission is also the single-call gesture lane.
+            let gesture = document.tiles.is_zoom_pending(&key);
+            let optional = document.tiles.is_base(&key) || gesture;
+            let Source::Pdf(slice) = &document.source else {
+                return if optional {
+                    document.session.try_render_djvu_base(key, next_id, gesture)
                 } else {
-                    document
-                        .session
-                        .render(key, request, document.previews.clone())
-                        .map(|_| true)
+                    document.session.render_djvu(key, next_id).map(|_| true)
                 }
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string());
             };
+            let Some(page) = document.pages.get(key.page as usize - 1) else {
+                return Err("A tile requests an absent page".to_string());
+            };
+            let (mut matrix, _, _) = page_transform(
+                page.view_box,
+                page.user_unit,
+                f64::from_bits(key.scale),
+                key.rotation,
+            );
+            matrix[4] -= f64::from(key.rect[0]);
+            matrix[5] -= f64::from(key.rect[1]);
+            let request = TileRequest {
+                generation: next_id,
+                page: key.page,
+                matrix,
+                width: key.rect[2],
+                height: key.rect[3],
+                preview: document.tiles.is_thumbnail(&key),
+                view: document.tiles.unfinished_area(&key),
+                opaque: true,
+                slice: document
+                    .changed_pages
+                    .get(&key.page)
+                    .map_or(slice, |(edited, _)| edited)
+                    .clone(),
+            };
+            if optional {
+                document
+                    .session
+                    .try_render_base(key, request, document.previews.clone(), gesture)
+            } else {
+                document
+                    .session
+                    .render(key, request, document.previews.clone())
+                    .map(|_| true)
+            }
+            .map_err(|error| error.to_string())
+        };
+        if let Some(until) = self.zoom_settles
+            && self.ledger.policy().read_ahead
+            && document.tiles.zoom_has_work()
+        {
+            if Instant::now() < until && document.previews.is_empty() {
+                let next_id = self.tile_request_id.wrapping_add(1);
+                if let Some(key) = document.tiles.next_zoom_request(next_id) {
+                    self.tile_request_id = next_id;
+                    // Reply-driven progress can race edits or streamed page sizes.
+                    if key.revision != document.revision
+                        || key.appearance != document.appearance_on(key.page)
+                        || !document.tiles.zoom_basis_matches(document.pages_generation)
+                    {
+                        document.tiles.zoom_failed(next_id, true, &mut self.ledger);
+                        return;
+                    }
+                    match send_tile(document, key, next_id) {
+                        Ok(true) => {}
+                        Ok(false) => document.tiles.defer_zoom(next_id),
+                        Err(error) => failed = Some(error),
+                    }
+                }
+            }
+            if let Some(error) = failed {
+                self.fault(&error, cx);
+            }
+            return;
+        }
         // Priority 1 (full-res): visible viewport tiles only.
         while failed.is_none() && document.tiles.in_flight_len() < max_in_flight {
             let next_id = self.tile_request_id.wrapping_add(1);
@@ -4148,15 +4274,27 @@ impl Viewer {
             return frame;
         };
         let doc_id = document.id;
+        // The provisional cohort is admitted for the whole viewport, not
+        // individual pages. If a later pan/zoom exposes an uncovered area in
+        // any page, use the previous ordinary stand-ins for every page.
+        let zoom_covered = |tiles: &Tiles<Arc<RenderImage>>| {
+            page_plans.iter().all(|(_, probe, keys)| {
+                probe
+                    .as_ref()
+                    .is_some_and(|probe| tiles.zoom_has_reveal(probe, keys))
+            })
+        };
         if document.tiles.needs_base_paint() {
             let frame_keys: Vec<_> = page_plans
                 .iter()
                 .flat_map(|(_, _, keys)| keys.iter().cloned())
                 .collect();
+            let allow_zoom = zoom_covered(&document.tiles);
             document
                 .tiles
-                .prepare_base_paint(&frame_keys, &mut self.ledger);
+                .prepare_base_paint(&frame_keys, allow_zoom, &mut self.ledger);
         }
+        let provisional_viewport = zoom_covered(&document.tiles);
         let mut all_complete = !page_plans.is_empty();
         let mut cannot_draw = false;
         for (page, probe, page_keys) in page_plans {
@@ -4183,7 +4321,12 @@ impl Viewer {
                 Shell,
             }
             let already_sharp = document.tiles.has_painted_same_raster(&probe);
-            let resolved = match document.tiles.reveal_page(&probe, &page_keys) {
+            let reveal = if provisional_viewport {
+                document.tiles.reveal_page(&probe, &page_keys)
+            } else {
+                document.tiles.reveal_page_without_zoom(&probe, &page_keys)
+            };
+            let resolved = match reveal {
                 PageReveal::Complete(sharp) => {
                     let sharp: Vec<_> = sharp
                         .into_iter()
@@ -4214,7 +4357,9 @@ impl Viewer {
                     Resolved::Shell
                 }
             };
-            if let Resolved::Complete(images) | Resolved::StandIns(images) = &resolved
+            let provisional = matches!(&resolved, Resolved::StandIns(images) if images.iter().any(|(key,_)|document.tiles.is_zoom_kept(key)));
+            if !provisional
+                && let Resolved::Complete(images) | Resolved::StandIns(images) = &resolved
                 && images.iter().any(|(key, _)| key.revision == probe.revision)
             {
                 document.page_settled(probe.page, generation);
@@ -4269,7 +4414,10 @@ impl Viewer {
                     frame.shell_labels.push((page_bounds, label));
                 }
             }
-            if enlarged {
+            if provisional {
+                self.stretched.clear();
+            }
+            if enlarged && !provisional {
                 let images = frame.images[first_image..].iter();
                 let images = images.map(|(bounds, image, _)| (*bounds, Arc::clone(image)));
                 self.stretched
@@ -5700,6 +5848,19 @@ impl Viewer {
 
     /// Another frame is needed to drain retired tiles or log a rest.
     fn busy(&self) -> bool {
+        // C drains through the ongoing gesture frames (or the final exact frame),
+        // never requests extra frames just to collect a provisional image.
+        if self.zoom_settles.is_some()
+            && self.document.as_ref().is_some_and(|document| {
+                document.tiles.zoom_active() && document.tiles.zoom_has_work()
+            })
+        {
+            return !self.closing.is_empty()
+                || self
+                    .document
+                    .as_ref()
+                    .is_some_and(|document| self.released && document.tiles.missing() > 0);
+        }
         !self.closing.is_empty()
             || self.document.as_ref().is_some_and(|document| {
                 document.tiles.draining() > 0 || (self.released && document.tiles.missing() > 0)
