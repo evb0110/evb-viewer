@@ -1049,6 +1049,68 @@ fn label_write_grows_a_reopened_box_at_the_chosen_type_size() {
     assert!((super::kinds::bounds(undone).unwrap().height - before.height).abs() < 1e-5);
 }
 
+/// After a crash the draft still holds the box as it was placed. The file holds it rounded.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn label_write_accepts_a_saved_box_that_was_read_back_from_the_file() {
+    let mut doc = check("read-back", 1);
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(
+            0,
+            pages[0],
+            [10.007_231_4, 50.123_456_7, 90.763_712_9, 71.333_333_3],
+            14.,
+            "First",
+        )
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let placed = doc.edits.live().next().unwrap().clone();
+    let mut reopened = check_pdf("read-back-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let read = reopened.edits.live().next().unwrap().clone();
+    assert_eq!(read.identity.id, placed.identity.id);
+    assert_ne!(
+        read.fields["rect"], placed.fields["rect"],
+        "nothing rounded"
+    );
+
+    let mut draft = super::NoteDraft::editing(&placed).unwrap();
+    draft.text = "First\nSecond\nThird".into();
+    let moved = draft.clone();
+    reopened
+        .edits
+        .accept_note(PilotEdit::prepare_note(draft, pages[0]).unwrap())
+        .unwrap();
+    reopened
+        .edits
+        .save(None, &reopened.revision, &pages)
+        .unwrap();
+    let saved = PilotEdit::read_annotations(&reopened.source).unwrap();
+    assert_eq!(saved[0].fields["text"], "First\nSecond\nThird");
+
+    // A box somebody really moved meanwhile is still not overwritten.
+    let mut other = check_pdf("read-back-moved", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let mut rect = super::kinds::bounds(&read).unwrap();
+    rect.left += 0.001;
+    other
+        .edits
+        .update(
+            &read.identity.id,
+            [("rect".into(), serde_json::json!(rect))]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+    let refused = other
+        .edits
+        .accept_note(PilotEdit::prepare_note(moved, pages[0]).unwrap());
+    assert_eq!(refused.unwrap_err().code, "changed");
+}
+
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn label_write_keeps_the_width_and_direction_of_a_quarter_turned_drag() {

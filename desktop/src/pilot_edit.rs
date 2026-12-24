@@ -1585,7 +1585,7 @@ impl PilotEdit {
             let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.rect_before {
-                if kinds::bounds(current) != Some(before) {
+                if !kinds::bounds(current).is_some_and(|now| now.same_place(before)) {
                     return Err(Error::new(
                         "changed",
                         "The text box moved. Your draft was kept.",

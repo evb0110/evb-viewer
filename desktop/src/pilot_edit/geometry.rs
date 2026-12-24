@@ -90,6 +90,19 @@ impl Rect {
         })
     }
 
+    /// A PDF keeps fewer digits than a fraction of the page. Two copies of one place, one of them
+    /// read back from the file, agree only up to that rounding.
+    pub(crate) fn same_place(self, other: Self) -> bool {
+        [
+            self.left - other.left,
+            self.top - other.top,
+            self.width - other.width,
+            self.height - other.height,
+        ]
+        .iter()
+        .all(|difference| difference.abs() < 1e-5)
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.width > 0.
             && self.height > 0.

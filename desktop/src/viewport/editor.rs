@@ -1094,9 +1094,11 @@ impl Viewer {
                 .map(|draft| draft.text)
                 .unwrap_or_default();
             let text_changed = next_text != current_text;
+            let bounds = crate::pilot_edit::kinds::bounds;
             let place_changed = entity.page_index != snapshot.annotation().page_index
-                || crate::pilot_edit::kinds::bounds(entity)
-                    != crate::pilot_edit::kinds::bounds(snapshot.annotation());
+                || !bounds(entity)
+                    .zip(bounds(snapshot.annotation()))
+                    .is_some_and(|(now, before)| now.same_place(before));
             if let Some(draft) = &mut self.editor.draft {
                 draft.in_history = true;
                 draft.note.follow_entity(entity);
