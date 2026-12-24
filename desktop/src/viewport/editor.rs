@@ -121,7 +121,7 @@ impl Stroke {
     }
 
     /// The pointer at `point`, or nowhere on the page while the page is not laid out.
-    pub(super) fn extend(&mut self, point: Option<[f64; 2]>) {
+    pub(super) fn extend(&mut self, point: Option<[f64; 2]>, page_pixels: [f64; 2]) {
         let previous = std::mem::replace(&mut self.last, point);
         let Some(current) = point else {
             return;
@@ -131,7 +131,11 @@ impl Stroke {
             (true, true) => {
                 let path = self.paths.last_mut().expect("a stroke has a path");
                 let last = *path.last().expect("a path has a point");
-                if (current[0] - last[0]).hypot(current[1] - last[1]) >= 0.0015 {
+                let (dx, dy) = (current[0] - last[0], current[1] - last[1]);
+                // Keep the old subpixel sampling at low zoom, but never
+                // discard a movement that is already a logical pixel on screen.
+                if dx.hypot(dy) >= 0.0015 || (dx * page_pixels[0]).hypot(dy * page_pixels[1]) >= 1.0
+                {
                     path.push(current);
                 }
             }
@@ -270,6 +274,7 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
+    pub(super) carry_scroll: Option<super::annotations::CarryScroll>,
     /// Stable's `PdfNoteTooltip` hover/focus state for sticky-note markers.
     pub(super) note_tooltip: note::NoteTooltip,
     #[cfg(test)]
@@ -330,6 +335,7 @@ impl Editor {
     pub(super) fn select(&mut self, id: Option<String>) {
         if id.is_none() {
             self.carry = None;
+            self.carry_scroll = None;
         }
         self.selected.clear();
         self.selected.extend(id);
@@ -815,6 +821,7 @@ impl Viewer {
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
+        self.editor.carry_scroll = None;
         self.editor.feedback_key("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
@@ -847,12 +854,28 @@ impl Viewer {
             return false;
         };
         let page = doc.pages[stroke.page_index as usize];
+        let page_pixels =
+            doc.text
+                .placement(stroke.page_index as usize + 1)
+                .map_or([0.; 2], |place| {
+                    let mut size = [
+                        f64::from(f32::from(place.bounds.size.width)),
+                        f64::from(f32::from(place.bounds.size.height)),
+                    ];
+                    // Marker axes already include intrinsic page rotation. Only the
+                    // additional view turn swaps them relative to the screen bounds.
+                    if self.rotation % 180 != 0 {
+                        size.swap(0, 1);
+                    }
+                    size
+                });
         let sample = evb_pointer::current();
         for [x, y] in sample.positions([position.x.into(), position.y.into()]) {
             stroke.extend(
                 doc.text
                     .pdf_point_on(stroke.page_index as usize + 1, gpui::point(px(x), px(y)))
                     .map(|pdf| crate::pilot_edit::geometry::marker_point(page, pdf)),
+                page_pixels,
             );
         }
         true
@@ -1065,6 +1088,7 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
+            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1291,6 +1315,7 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
+            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1370,6 +1395,7 @@ impl Viewer {
             return;
         }
         self.editor.carry = None;
+        self.editor.carry_scroll = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()

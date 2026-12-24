@@ -924,7 +924,43 @@ fn carrying_an_annotation_at_the_edge_scrolls_only_its_page_until_release(
         );
         assert_eq!(viewer.page, 1);
     });
-    cx.simulate_mouse_up(edge, Left, Modifiers::none());
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let old = viewer
+                .document
+                .as_ref()
+                .unwrap()
+                .text
+                .placement(1)
+                .unwrap()
+                .bounds;
+            let prior = viewer.editor.carry.as_ref().unwrap().last;
+            assert!(viewer.tick_carry_scroll(cx));
+            let carry = viewer.editor.carry.as_ref().unwrap();
+            assert!(carry.last[1] > prior[1] + 1e-6);
+            let expected = 0.1 + carry.last[1] - carry.start[1];
+            assert_eq!(
+                viewer
+                    .document
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .placement(1)
+                    .unwrap()
+                    .bounds,
+                old
+            );
+            assert!(viewer.release_annotation(edge, false, window, cx));
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            let top = edits.get(ID).unwrap().fields["rect"]["top"]
+                .as_f64()
+                .unwrap();
+            assert!(
+                (top - expected).abs() < 1e-6,
+                "release regressed to stale frame: {top} vs {expected}"
+            );
+        })
+    });
     cx.run_until_parked();
     let settled = cx.read(|cx| {
         let viewer = view.read(cx);
