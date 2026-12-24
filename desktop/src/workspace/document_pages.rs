@@ -463,12 +463,18 @@ mod draft_receipts {
                 .page_count,
             1
         );
-        let receipt = queued.run();
+        // The draft of r1 cannot replace what r2 committed.
+        let receipt = queued.run_attempt();
+        assert_eq!(
+            receipt.result.as_ref().unwrap_err().code,
+            "drafts-superseded"
+        );
         assert!(
             receipt.projection.is_none(),
             "a draft write does not own new working bytes"
         );
         deliver(&shared, receipt, cx);
+        assert!(cx.read(|cx| shared.read(cx).recovery_failure().is_none()));
         assert_eq!(cx.read(|cx| shared.read(cx).generation), generation);
         assert_eq!(cx.read(|cx| shared.read(cx).view_path()), r1);
         assert_eq!(crate::engine::read_page_sizes(&r1).unwrap().page_count, 2);

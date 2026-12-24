@@ -90,7 +90,7 @@ fn invalid_exif_orientation_is_identity_for_png_and_webp() {
         both,
         outside,
         bad_directory,
-        good[..22].to_vec(),
+        good[..20].to_vec(),
     ];
     for format in ["png", "webp"] {
         let name = format!("page.{format}");

@@ -106,7 +106,7 @@ struct Drafts {
     permit: std::sync::Arc<()>,
     writing: bool,
     again: bool,
-    failure: Option<String>,
+    failure: Option<Error>,
     /// What the directory holds: the history generation and the note.
     stored: Option<(u64, NoteDrafts)>,
     /// Shutdown waits for the drafts to reach the directory (W42).
@@ -566,8 +566,15 @@ impl SharedDocument {
         note
     }
 
+    /// Why the newest edits are not protected. A write that lost to the new bytes of a running
+    /// operation is not a failure: settling that operation writes them again.
     pub fn recovery_failure(&self) -> Option<&str> {
-        self.drafts.failure.as_deref()
+        let settling = self.saving || self.paging || self.correcting || self.ocr.applying();
+        self.drafts
+            .failure
+            .as_ref()
+            .filter(|error| !(settling && error.code == "drafts-superseded"))
+            .map(|error| error.message.as_str())
     }
 
     /// Unsaved edits or an open note, which a crash checkpoint keeps.
@@ -688,11 +695,11 @@ impl SharedDocument {
                 }
             }
             Err(error) => {
-                self.drafts.failure = Some(error.message);
                 session::log(
                     serde_json::json!({"event": "drafts-refused", "code": error.code}),
                     cx,
                 );
+                self.drafts.failure = Some(error);
             }
         }
         if std::mem::take(&mut self.drafts.again) {

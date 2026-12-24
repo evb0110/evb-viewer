@@ -2316,7 +2316,7 @@ impl PilotEdit {
         // A page or OCR worker may have committed new bytes before the UI
         // has settled its history. Keep the drafts from that transaction.
         if history_revision(document) != self.history_revision {
-            return Err(Error::new("drafts", "the document changed"));
+            return Err(Error::new("drafts-superseded", "the document changed"));
         }
         if document.snapshot().drafts.is_none() && !pending {
             return Ok(named(slot));
@@ -2335,7 +2335,9 @@ impl PilotEdit {
             .map_err(store_error)?
         {
             DraftResult::Stored(_) => Ok(named(slot)),
-            DraftResult::Stale { .. } => Err(Error::new("drafts", "the document changed")),
+            DraftResult::Stale { .. } => {
+                Err(Error::new("drafts-superseded", "the document changed"))
+            }
         }
     }
 

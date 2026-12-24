@@ -288,8 +288,8 @@ fn exif_metadata(payload: &[u8]) -> Option<ExifMetadata> {
     let count = read_u16(tiff.get(ifd..entries_start)?.try_into().ok()?);
     let entries_end = entries_start.checked_add(usize::from(count).checked_mul(12)?)?;
     let ifd_end = entries_end.checked_add(4)?;
-    tiff.get(entries_end..ifd_end)?;
-    let entries = tiff.get(entries_start..entries_end)?;
+    // A directory cut short still counts for the entries it holds.
+    let entries = tiff.get(entries_start..entries_end.min(tiff.len()))?;
     let mut orientation = None;
     let mut x_resolution = None;
     let mut y_resolution = None;
@@ -1900,6 +1900,14 @@ fn read_jfif_dpi(bytes: &[u8], offset: usize, segment_length: usize) -> Option<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rotation_counts_in_a_directory_without_an_end() {
+        // One entry of the two announced, and no offset of a next directory.
+        let exif = b"II*\0\x08\0\0\0\x02\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0";
+        assert_eq!(exif_orientation(exif), 6);
+        assert_eq!(exif_orientation(&exif[..20]), 1);
+    }
 
     #[test]
     fn parses_eight_bit_jpeg_sof_precision() {
