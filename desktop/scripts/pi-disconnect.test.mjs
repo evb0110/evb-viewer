@@ -14,10 +14,14 @@ test('losing the tool connection reports an unknown result without repeating the
     let committed = 0;
     const server = http.createServer(async (request, response) => {
         const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
+        for await (const chunk of request) {
+            chunks.push(chunk);
+        }
         const { method, id } = JSON.parse(Buffer.concat(chunks).toString());
         let result = {};
-        if (method === 'tools/list') result = { tools: [{ name: 'edit' }] };
+        if (method === 'tools/list') {
+            result = { tools: [{ name: 'edit' }] };
+        }
         if (method === 'tools/call') {
             calls++;
             admitted.resolve();
@@ -45,11 +49,22 @@ test('losing the tool connection reports an unknown result without repeating the
     for (const [key, value] of Object.entries(env)) {
         const previous = process.env[key];
         process.env[key] = value;
-        t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+        t.after(() => {
+            if (previous === undefined) {
+                Reflect.deleteProperty(process.env, key);
+            } else {
+                process.env[key] = previous;
+            }
+        });
     }
     const { default: extension } = await import(`data:text/javascript;base64,${Buffer.from(piExtension).toString('base64')}`);
     let tool;
-    await extension({ registerTool(value) { tool = value; }, on() {} });
+    await extension({
+        registerTool(value) {
+            tool = value;
+        },
+        on() {},
+    });
     const peer = new AbortController();
     const answer = tool.execute('call', {}, peer.signal);
     await admitted.promise;

@@ -557,7 +557,9 @@ describe('PdfOptimizeDialog', () => {
         };
         await choose('optimize-pdf-scope-embeddedImagesOnly');
         expect(await choose('optimize-pdf-color-blackAndWhite')).toMatchObject({ settings: { colorMode: 'blackAndWhite', scope: 'all' } });
-        expect(await choose('optimize-pdf-scope-embeddedImagesOnly')).toMatchObject({ settings: { colorMode: 'grayscale', scope: 'embeddedImagesOnly' } });
+        expect(await choose('optimize-pdf-scope-embeddedImagesOnly')).toMatchObject({
+            settings: { colorMode: 'grayscale', scope: 'embeddedImagesOnly' },
+        });
     });
 
     it('shows a ready candidate with its sizes and saves it from the click', async () => {

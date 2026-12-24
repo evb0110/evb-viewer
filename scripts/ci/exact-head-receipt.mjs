@@ -7,7 +7,13 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { classifyChangedFiles, getChangedFiles, getFileDiff, isValidRustShard, matchesChangedAreaPattern } from './classify-changed-areas.mjs';
+import {
+    classifyChangedFiles,
+    getChangedFiles,
+    getFileDiff,
+    isValidRustShard,
+    matchesChangedAreaPattern,
+} from './classify-changed-areas.mjs';
 import { DESKTOP_NATIVE_INPUTS, isDesktopFocusMode } from './lanes.ts';
 
 export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;

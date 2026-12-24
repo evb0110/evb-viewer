@@ -186,12 +186,14 @@ function createMcpClient(endpoint, token) {
     /** @param {string} method @param {unknown} params @param {AbortSignal} signal */
     const request = async (method, params, signal) => {
         const id = nextId++;
-        const response = await postLoopbackJson(endpoint, headers(), JSON.stringify({ jsonrpc: '2.0', id, method, params }), signal).catch((error) => {
-            if (method === 'tools/call' && (signal.aborted || error.code === 'ECONNRESET' || error.code === 'EPIPE')) {
-                throw new Error('Result unknown: no tool reply was received. Check the document before retrying.', { cause: error });
-            }
-            throw error;
-        });
+        const response = await postLoopbackJson(endpoint, headers(), JSON.stringify({ jsonrpc: '2.0', id, method, params }), signal).catch(
+            (error) => {
+                if (method === 'tools/call' && (signal.aborted || error.code === 'ECONNRESET' || error.code === 'EPIPE')) {
+                    throw new Error('Result unknown: no tool reply was received. Check the document before retrying.', { cause: error });
+                }
+                throw error;
+            },
+        );
         const nextSession = response.headers['mcp-session-id'];
         if (typeof nextSession === 'string' && nextSession) {
             sessionId = nextSession;
@@ -244,7 +246,9 @@ function createMcpClient(endpoint, token) {
         },
         /** @param {string} name @param {Record<string, unknown>} args @param {AbortSignal | undefined} signal */
         callTool(name, args, signal) {
-            if (signal) signal.throwIfAborted();
+            if (signal) {
+                signal.throwIfAborted();
+            }
             const timeoutSignal = AbortSignal.timeout(TOOL_CALL_TIMEOUT_MS);
             const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
             return request('tools/call', { name, arguments: args }, combinedSignal);

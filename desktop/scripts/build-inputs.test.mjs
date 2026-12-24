@@ -15,7 +15,14 @@ function fixture(t) {
     const desktop = join(dir, 'desktop');
     mkdirSync(join(desktop, 'src'), { recursive: true });
     mkdirSync(join(desktop, 'scripts'));
-    for (const path of ['desktop-shell-inputs.ts', 'packages/contracts', 'packages/i18n-app', 'packages/i18n-core', 'desktop/build.rs', 'desktop/scripts/export-shell.mjs']) {
+    for (const path of [
+        'desktop-shell-inputs.ts',
+        'packages/contracts',
+        'packages/i18n-app',
+        'packages/i18n-core',
+        'desktop/build.rs',
+        'desktop/scripts/export-shell.mjs',
+    ]) {
         cpSync(join(root, path), join(dir, path), { recursive: true });
     }
     writeFileSync(join(desktop, 'Cargo.toml'), '[package]\nname="build-inputs-test"\nversion="0.1.0"\nedition="2024"\n');
@@ -23,7 +30,8 @@ function fixture(t) {
     const env = { ...process.env, CARGO_TARGET_DIR: join(dir, 'target') };
     delete env.EVB_BUILD_GIT_SHA;
     delete env.GITHUB_SHA;
-    const run = (overrides = {}, cwd = desktop) => spawnSync('cargo', ['run', '--offline', '--quiet'], { cwd, encoding: 'utf8', env: { ...env, ...overrides } });
+    const run = (overrides = {}, cwd = desktop) =>
+        spawnSync('cargo', ['run', '--offline', '--quiet'], { cwd, encoding: 'utf8', env: { ...env, ...overrides } });
     return { dir, run };
 }
 
@@ -50,23 +58,52 @@ test('the planner covers all package modules loaded by the real exporter', (t) =
             if (url.startsWith(${JSON.stringify(packages)})) console.log('loaded:packages/' + url.slice(${packages.length}));
             return next(url, context);
         } });`;
-    const result = spawnSync(process.execPath, [
-        '--import', 'data:text/javascript,' + encodeURIComponent(preload), join(root, 'desktop/scripts/export-shell.mjs'), dir,
-    ], { encoding: 'utf8' });
+    const result = spawnSync(
+        process.execPath,
+        ['--import', 'data:text/javascript,' + encodeURIComponent(preload), join(root, 'desktop/scripts/export-shell.mjs'), dir],
+        { encoding: 'utf8' },
+    );
     assert.equal(result.status, 0, result.stderr);
-    const inputs = result.stdout.split('\n').filter((line) => line.startsWith('loaded:')).map((line) => line.slice(7));
+    const inputs = result.stdout
+        .split('\n')
+        .filter((line) => line.startsWith('loaded:'))
+        .map((line) => line.slice(7));
     assert.ok(inputs.includes('packages/contracts/timestamps.ts'));
     for (const input of inputs) {
-        assert.ok(classifyChangedFiles([input], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes('desktop_native'), input);
+        assert.ok(
+            classifyChangedFiles([input], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes(
+                'desktop_native',
+            ),
+            input,
+        );
     }
 });
 
 test('individual shell dependencies select desktop CI but unrelated changes do not', () => {
-    for (const input of ['readerCommands', 'ocrLanguages', 'nativePdfMutationAdmission', 'nativePdfIdentityBindings', 'timestamps', 'runtimeGuards']) {
-        assert.ok(classifyChangedFiles([`packages/contracts/${input}.ts`], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes('desktop_native'), input);
+    for (const input of [
+        'readerCommands',
+        'ocrLanguages',
+        'nativePdfMutationAdmission',
+        'nativePdfIdentityBindings',
+        'timestamps',
+        'runtimeGuards',
+    ]) {
+        assert.ok(
+            classifyChangedFiles([`packages/contracts/${input}.ts`], {
+                event: 'pull_request',
+                lanes: [],
+                readCargoWorkspace: () => [],
+            }).selected.includes('desktop_native'),
+            input,
+        );
     }
     for (const file of ['docs/example.md', 'packages/contracts/unrelated.ts']) {
-        assert.ok(!classifyChangedFiles([file], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes('desktop_native'), file);
+        assert.ok(
+            !classifyChangedFiles([file], { event: 'pull_request', lanes: [], readCargoWorkspace: () => [] }).selected.includes(
+                'desktop_native',
+            ),
+            file,
+        );
     }
 });
 

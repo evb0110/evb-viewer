@@ -58,12 +58,19 @@ test('zoom replay rejects common page placement errors', (t) => {
         writeFileSync(join(dir, 'zoom.jsonl'), log.map((event) => JSON.stringify(event)).join('\n'));
         return spawnSync(process.execPath, [join(here, 'compare.mjs'), dir, dir, 'zoom'], { encoding: 'utf8' });
     }
-    for (const [scale, title] of [[1, 0], [1.5, 36], [2, 54]]) {
+    for (const [scale, title] of [
+        [1, 0],
+        [1.5, 36],
+        [2, 54],
+    ]) {
         const aligned = compare(scale, title, 0, 0);
         assert.equal(aligned.status, 0, aligned.stderr);
         assert.match(aligned.stdout, /"changed":0,"editedPixels":[1-9]/);
     }
-    for (const [page, raster] of [[13, 0], [0, 11]]) {
+    for (const [page, raster] of [
+        [13, 0],
+        [0, 11],
+    ]) {
         const shifted = compare(1, 27, page, raster);
         assert.notEqual(shifted.status, 0, 'accepted a common placement error');
         assert.match(shifted.stderr, /source photo anchor/);
