@@ -3357,6 +3357,11 @@ fn image_page_to_layered_image(page: ImagePage) -> Result<LayeredPdfImage> {
         },
         ImagePayload::Jpeg { data } => LayeredImagePayload::Jpeg { data },
         ImagePayload::Jpx { data } => LayeredImagePayload::Jpx { data },
+        ImagePayload::PngFlate { .. } => {
+            return Err(
+                "Native Combine PNG payload cannot be used as a layered PDF background".into(),
+            )
+        }
         ImagePayload::Bilevel { .. } => {
             return Err("Bilevel images cannot be layered PDF backgrounds".into())
         }
@@ -6336,6 +6341,134 @@ mod tests {
         fn memory_mb(&self) -> Option<usize> {
             Some(2048)
         }
+    }
+
+    #[test]
+    fn job_combines_native_packed_png_and_fractional_density_without_resampling() {
+        fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], bytes: &[u8]) {
+            png.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            png.extend_from_slice(kind);
+            png.extend_from_slice(bytes);
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(kind);
+            crc.update(bytes);
+            png.extend_from_slice(&crc.finalize().to_be_bytes());
+        }
+        // 281.8 dpi quantizes to 11094 ppm; 300 dpi has canonical 11811 ppm.
+        // Odd width exercises packed row padding; asymmetric axes exercise natural
+        // size, and identical IDAT bytes prove no sample expansion/resampling.
+        let (w, h) = (13u32, 3u32);
+        for bits in [1u8, 2, 4, 8, 16] {
+            let row_bytes = (w as usize * bits as usize).div_ceil(8);
+            let mut raw = Vec::new();
+            for y in 0..h {
+                raw.push(0);
+                for x in 0..row_bytes {
+                    raw.push((x as u8).wrapping_mul(37).wrapping_add(y as u8 * 61));
+                }
+            }
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            z.write_all(&raw).unwrap();
+            let idat = z.finish().unwrap();
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            let mut ihdr = w.to_be_bytes().to_vec();
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[bits, 0, 0, 0, 0]);
+            chunk(&mut png, b"IHDR", &ihdr);
+            let mut phys = 11094u32.to_be_bytes().to_vec();
+            phys.extend_from_slice(&11811u32.to_be_bytes());
+            phys.push(1);
+            chunk(&mut png, b"pHYs", &phys);
+            chunk(&mut png, b"IDAT", &idat);
+            chunk(&mut png, b"IEND", &[]);
+            for match_width in [None, Some(595.0)] {
+                let host = TiffProgressHost {
+                    bytes: png.clone(),
+                    progress: RefCell::new(Vec::new()),
+                    cancel_after: None,
+                };
+                let mut pdf = Vec::new();
+                assert_eq!(
+                    job::write_images(&host, &mut pdf, &["scan.png".into()], 0, 1, match_width)
+                        .unwrap(),
+                    1
+                );
+                let text = String::from_utf8_lossy(&pdf);
+                let (mut wp, mut hp) = (
+                    f64::from(w) * 72.0 / (11094.0 * 0.0254),
+                    f64::from(h) * 72.0 / 300.0,
+                );
+                if let Some(target) = match_width {
+                    hp *= target / wp;
+                    wp = target;
+                }
+                assert!(
+                    text.contains(&format!("/MediaBox [0 0 {wp:.4} {hp:.4}]")),
+                    "{text}"
+                );
+                assert!(text.contains(&format!(
+                    "/Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent {bits}"
+                )));
+                assert!(text.contains(&format!(
+                    "/Predictor 15 /Colors 1 /BitsPerComponent {bits} /Columns {w}"
+                )));
+                assert_eq!(text.matches("/Subtype /Image").count(), 1);
+                if bits == 16 {
+                    assert!(pdf.starts_with(b"%PDF-1.5"));
+                }
+                assert!(pdf
+                    .windows(idat.len())
+                    .any(|bytes| bytes == idat.as_slice()));
+                assert_eq!(host.progress.into_inner(), [(1, 1)]);
+            }
+        }
+    }
+
+    #[test]
+    fn job_combines_512mp_packed_png_at_2gb_without_expansion() {
+        fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], bytes: &[u8]) {
+            png.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            png.extend_from_slice(kind);
+            png.extend_from_slice(bytes);
+            let mut crc = crc32fast::Hasher::new();
+            crc.update(kind);
+            crc.update(bytes);
+            png.extend_from_slice(&crc.finalize().to_be_bytes());
+        }
+        let (width, height) = (12_800u32, 40_000u32);
+        let row = vec![0u8; (width as usize).div_ceil(8) + 1];
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        for _ in 0..height {
+            z.write_all(&row).unwrap();
+        }
+        let idat = z.finish().unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = width.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[1, 0, 0, 0, 0]);
+        chunk(&mut png, b"IHDR", &ihdr);
+        chunk(&mut png, b"IDAT", &idat);
+        chunk(&mut png, b"IEND", &[]);
+        let host = TiffProgressHost {
+            bytes: png,
+            progress: RefCell::new(Vec::new()),
+            cancel_after: None,
+        };
+        let mut pdf = Vec::new();
+        assert_eq!(
+            job::write_images(&host, &mut pdf, &["book.png".into()], 0, 1, None).unwrap(),
+            1
+        );
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/Subtype /Image").count(), 1);
+        assert!(
+            text.contains("/Width 12800 /Height 40000 /ColorSpace /DeviceGray /BitsPerComponent 1")
+        );
+        assert!(text.contains("/Predictor 15 /Colors 1 /BitsPerComponent 1 /Columns 12800"));
+        assert!(pdf
+            .windows(idat.len())
+            .any(|bytes| bytes == idat.as_slice()));
+        assert_eq!(host.progress.into_inner(), [(1, 1)]);
     }
 
     #[test]

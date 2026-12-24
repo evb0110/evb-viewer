@@ -435,7 +435,7 @@ fn decode_raster(slot: Slot<'_>, data: Vec<u8>, max_pixels: u64) -> Result<Pages
             data, max_pixels, None, name,
         )?]
     } else if name_has_extension(name, &["png"]) {
-        vec![image::read_oriented_png_page(&data, max_pixels, None)?]
+        vec![image::read_combine_png_page(&data, max_pixels, None)?]
     } else if name_has_extension(name, &["webp"]) {
         vec![image::read_oriented_decoded_raster_page(
             "webp", &data, max_pixels, None,
@@ -648,15 +648,46 @@ pub fn write_images_planned(
                     }
                 } else {
                     let data = (|| -> Result<_> {
-                        if host.input_len(slot.index)? > plan.max_input_bytes {
+                        let len=host.input_len(slot.index)?;
+                        if len > plan.max_input_bytes {
                             return Err(too_large_error(format!(
                                 "Image is too large to combine: {}",
                                 slot.name
                             )));
                         }
-                        Ok(host.input(slot.index)?)
+                        // Header is a scheduling hint, not trust authority. The
+                        // same raster owner verifies the complete metadata/CRC
+                        // before any larger packed image is admitted.
+                        if name_has_extension(slot.name,&["png"]) && len>=29 {
+                            let mut header=[0u8;29];
+                            host.read_at(slot.index,0,&mut header)?;
+                            if &header[..16]==b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+                                && header[24..29]==[1,0,0,0,0]
+                            {
+                                let w=u32::from_be_bytes(header[16..20].try_into().expect("PNG width"));
+                                let h=u32::from_be_bytes(header[20..24].try_into().expect("PNG height"));
+                                if u64::from(w)*u64::from(h)>plan.max_pixels {
+                                    let reservation=image::large_packed_png_reservation(len);
+                                    if reservation>plan.budget {
+                                        return Err(too_large_error("Packed PNG exceeds this job's memory budget".to_owned()));
+                                    }
+                                    let reader=std::io::BufReader::new(Input::open(host,slot.index)?);
+                                    if !image::preflight_large_packed_png(reader,plan.max_pixels)? {
+                                        return Err(too_large_error("PNG requiring pixel normalization exceeds the ordinary pixel limit".to_owned()));
+                                    }
+                                    return Ok(None);
+                                }
+                            }
+                        }
+                        Ok(Some(host.input(slot.index)?))
                     })()
                     .map_err(|e| slot.error(e))?;
+                    let Some(data) = data else {
+                        return Ok(BatchStep::Work {
+                            input: Work::Serial(slot),
+                            weight: plan.budget,
+                        });
+                    };
                     let weight = decoded_image_weight(slot.name, &data, plan.max_pixels);
                     Ok(BatchStep::Work {
                         input: Work::Raster(slot, data),
@@ -699,6 +730,28 @@ pub fn write_images_planned(
                             }
                         }
                         (slot, pages)
+                    }
+                    Done::Serial(slot) if slot.frame.is_none() => {
+                        let data = (|| -> Result<_> {
+                            let len = host.input_len(slot.index)?;
+                            if len > plan.max_input_bytes
+                                || image::large_packed_png_reservation(len) > plan.budget
+                            {
+                                return Err(too_large_error(
+                                    "Packed PNG exceeds this job's memory budget".to_owned(),
+                                ));
+                            }
+                            let size = usize::try_from(len)?;
+                            let mut data = Vec::new();
+                            data.try_reserve_exact(size).map_err(io::Error::other)?;
+                            data.resize(size, 0);
+                            host.read_at(slot.index, 0, &mut data)?;
+                            Ok(data)
+                        })()
+                        .map_err(|e| slot.error(e))?;
+                        let page = image::read_large_packed_png_page(&data, plan.max_pixels)
+                            .map_err(|e| slot.error(e))?;
+                        (slot, Pages::Raster(vec![page]))
                     }
                     Done::Serial(slot) => {
                         let cached = serial.borrow_mut().take();
