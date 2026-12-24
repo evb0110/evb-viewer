@@ -427,6 +427,7 @@ struct GeometryKey {
     viewport_h_bits: u64,
     scale_factor_bits: u32,
     nav_top_inset_bits: u64,
+    trailing_height_bits: u64,
 }
 
 /// Constant-time (O(1) on cache hit) layout and fit-scale cache for large documents
@@ -440,12 +441,15 @@ pub struct LayoutCache {
     page_scales: Vec<f64>,
     /// Widest base row width for each column count `(columns, widest_width)` in first-seen order.
     fit_width_shapes: Vec<(usize, f64)>,
+    trailing_height: f64,
     geometry_key: Option<GeometryKey>,
     geometry: Option<Arc<Geometry>>,
 }
 
 impl LayoutCache {
-    pub fn set_trailing_height(&mut self, _height: f64) {}
+    pub fn set_trailing_height(&mut self, height: f64) {
+        self.trailing_height = height;
+    }
     pub fn clear(&mut self) {
         self.metrics_key = None;
         self.sizes.clear();
@@ -652,6 +656,11 @@ impl LayoutCache {
         );
         let (first, last) = view_mode.row_bounds(page, self.sizes.len());
         let row_start = if continuous { 0 } else { first };
+        let trailing_height = if !pages.is_empty() && (continuous || last == pages.len()) {
+            self.trailing_height
+        } else {
+            0.
+        };
         let key = GeometryKey {
             metrics,
             continuous,
@@ -666,6 +675,7 @@ impl LayoutCache {
             viewport_h_bits: viewport.1.to_bits(),
             scale_factor_bits: scale_factor.to_bits(),
             nav_top_inset_bits: navigation_top_inset.to_bits(),
+            trailing_height_bits: trailing_height.to_bits(),
         };
         if self.geometry_key == Some(key)
             && let Some(cached) = &self.geometry
@@ -687,7 +697,7 @@ impl LayoutCache {
             };
             (row, mode)
         };
-        let built = Arc::new(Geometry::layout(&LayoutInput {
+        let mut built = Geometry::layout(&LayoutInput {
             pages: shown,
             scale,
             target_row_height,
@@ -700,7 +710,12 @@ impl LayoutCache {
             padding_inline: GUTTER,
             navigation_top_inset,
             view_mode: effective_mode,
-        }));
+        });
+        if trailing_height > 0. {
+            built.physical_scroll_height += trailing_height;
+            built.content_height = built.viewport_height.max(built.physical_scroll_height);
+        }
+        let built = Arc::new(built);
         self.geometry_key = Some(key);
         self.geometry = Some(Arc::clone(&built));
         built

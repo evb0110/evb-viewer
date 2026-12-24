@@ -16,7 +16,7 @@ use super::{
 use crate::ui::swatch;
 use crate::{
     shell::{
-        commands::Action,
+        commands::{Action, Origin},
         settings::{PreferenceEdit, Settings},
         theme::{KeyboardControl, Theme},
     },
@@ -420,9 +420,7 @@ impl Viewer {
                 scale,
                 theme,
                 cx.listener(|viewer, _: &ClickEvent, window, cx| {
-                    viewer.after_note(window, cx, |viewer, _, cx| {
-                        viewer.add_whiteboard_page(cx);
-                    });
+                    viewer.run_action(Action::AddWhiteboardPage, Origin::Toolbar, window, cx);
                 }),
             ));
         }
@@ -2064,6 +2062,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn whiteboard_flow_strip_is_in_both_panes_only_for_whiteboards(cx: &mut gpui::TestAppContext) {
+        use crate::{pilot_edit::PilotEdit, viewport::tab::tests::linked};
+        let (linked, cx) = linked(cx, "whiteboard-flow");
+        let (a, b, ordinary, dir) = cx.read(|cx| {
+            let linked = linked.read(cx);
+            (
+                linked.a.clone(),
+                linked.b.clone(),
+                linked.shared.clone(),
+                linked.dir.clone(),
+            )
+        });
+        let board = crate::whiteboard::create_whiteboard_file(&dir).unwrap();
+        cx.update(|_, cx| {
+            let mut edits = PilotEdit::new(board.clone(), None);
+            edits.import(Vec::new(), "rev-1").unwrap();
+            let shared = crate::workspace::document::prepared(board, edits, cx);
+            for (view, width) in [(a, 350.), (b, 800.)] {
+                view.update(cx, |viewer, cx| {
+                    viewer.continuous = true;
+                    let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(width), px(500.)));
+                    for scale in [0.3, 1.0, 4.0] {
+                        viewer.zoom = super::super::Zoom::Manual(scale);
+                        viewer.set_owner(ordinary.clone());
+                        viewer.prepare(area, 1., false, cx);
+                        let before = viewer.geometry.as_ref().unwrap().clone();
+                        assert!(viewer.whiteboard_strip_bounds(area, cx).is_none());
+                        viewer.set_owner(shared.clone());
+                        viewer.prepare(area, 1., false, cx);
+                        let geometry = viewer.geometry.as_ref().unwrap().clone();
+                        assert_eq!(before.page_rects, geometry.page_rects);
+                        assert!(geometry.physical_scroll_height > before.physical_scroll_height);
+                        viewer.scroll.top =
+                            (geometry.content_height - geometry.viewport_height).max(0.);
+                        assert!(viewer.whiteboard_strip_bounds(area, cx).is_some());
+                    }
+                });
+            }
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn add_whiteboard_page_routes_through_page_op_insert(cx: &mut gpui::TestAppContext) {
         use crate::{
             pilot_edit::PilotEdit,
@@ -2087,6 +2128,7 @@ mod tests {
                 let shared = crate::workspace::document::prepared(board.clone(), edits, cx);
                 viewer.set_owner(shared);
                 viewer.add_whiteboard_page(cx);
+                viewer.add_whiteboard_page(cx); // immediate second press is a no-op
             });
         });
         cx.run_until_parked();

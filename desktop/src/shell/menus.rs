@@ -222,36 +222,43 @@ pub(crate) fn build(ctx: MenuContext, strings: &Strings) -> Vec<Menu> {
     if focus.pdf {
         let can_operate_on_selection = focus.total_pages > 0 && focus.selected_page_count > 0;
         let can_delete = can_operate_on_selection && focus.selected_page_count < focus.total_pages;
-        menus.push(
-            Menu::new(label("menu.pages")).items([
-                MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
-                    .disabled(!enabled(Action::InsertPagesAfter)),
+        let mut items = vec![
+            MenuItem::action(label("menu.insertPages"), commands::InsertPagesAfter)
+                .disabled(!enabled(Action::InsertPagesAfter)),
+            MenuItem::action(
+                label("menu.rotateClockwise"),
+                commands::RotatePagesClockwise,
+            )
+            .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesClockwise)),
+            MenuItem::action(
+                label("menu.rotateCounterclockwise"),
+                commands::RotatePagesCounterclockwise,
+            )
+            .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesCounterclockwise)),
+            MenuItem::action(label("toolbar.crop"), commands::Crop)
+                .disabled(!enabled(Action::Reader(Command::Crop))),
+            MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
+                .disabled(!enabled(Action::EqualizePageSizes)),
+            MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
+                .disabled(!enabled(Action::NumberPages)),
+            MenuItem::separator(),
+            MenuItem::action(label("menu.extractSelectedPages"), commands::ExtractPages)
+                .disabled(!can_operate_on_selection || !enabled(Action::ExtractPages)),
+            MenuItem::separator(),
+            MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
+                .disabled(!can_delete || !enabled(Action::DeletePages)),
+        ];
+        if focus.whiteboard {
+            items.insert(
+                1,
                 MenuItem::action(
-                    label("menu.rotateClockwise"),
-                    commands::RotatePagesClockwise,
+                    label("annotations.addWhiteboardPage"),
+                    commands::AddWhiteboardPage,
                 )
-                .disabled(!can_operate_on_selection || !enabled(Action::RotatePagesClockwise)),
-                MenuItem::action(
-                    label("menu.rotateCounterclockwise"),
-                    commands::RotatePagesCounterclockwise,
-                )
-                .disabled(
-                    !can_operate_on_selection || !enabled(Action::RotatePagesCounterclockwise),
-                ),
-                MenuItem::action(label("toolbar.crop"), commands::Crop)
-                    .disabled(!enabled(Action::Reader(Command::Crop))),
-                MenuItem::action(label("menu.equalizePageSizes"), commands::EqualizePageSizes)
-                    .disabled(!enabled(Action::EqualizePageSizes)),
-                MenuItem::action(label("pageNumbering.numberPages"), commands::NumberPages)
-                    .disabled(!enabled(Action::NumberPages)),
-                MenuItem::separator(),
-                MenuItem::action(label("menu.extractSelectedPages"), commands::ExtractPages)
-                    .disabled(!can_operate_on_selection || !enabled(Action::ExtractPages)),
-                MenuItem::separator(),
-                MenuItem::action(label("menu.deleteSelectedPages"), commands::DeletePages)
-                    .disabled(!can_delete || !enabled(Action::DeletePages)),
-            ]),
-        );
+                .disabled(!enabled(Action::AddWhiteboardPage)),
+            );
+        }
+        menus.push(Menu::new(label("menu.pages")).items(items));
     }
 
     // View menu (`electron/menu.ts::getViewMenu` plus Appendix A commands).

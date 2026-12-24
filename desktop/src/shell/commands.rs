@@ -85,6 +85,7 @@ actions!(
         DeleteAnnotation,
         InsertPagesBefore,
         InsertPagesAfter,
+        AddWhiteboardPage,
         RotatePagesClockwise,
         RotatePagesCounterclockwise,
         Crop,
@@ -179,6 +180,7 @@ pub enum Action {
     ConvertDjvu,
     InsertPagesBefore,
     InsertPagesAfter,
+    AddWhiteboardPage,
     /// Moves the selected pages one place up or down (the page list's keyboard move).
     MovePagesUp,
     MovePagesDown,
@@ -232,6 +234,7 @@ pub enum Composition {
 pub struct Focus {
     pub document: Option<u64>,
     pub pdf: bool,
+    pub whiteboard: bool,
     pub editable: bool,
     /// A new annotation may be made while the original PDF is being read.
     pub can_annotate: bool,
@@ -395,6 +398,11 @@ impl Action {
                 "ph:file-plus",
             ),
             Self::InsertPagesAfter => ("insert-pages-after", "pageOps.insertAfter", "ph:file-plus"),
+            Self::AddWhiteboardPage => (
+                "add-whiteboard-page",
+                "annotations.addWhiteboardPage",
+                "ph:plus",
+            ),
             Self::MovePagesUp => ("move-pages-up", "pageOps.movePagesUp", "ph:arrow-up"),
             Self::MovePagesDown => ("move-pages-down", "pageOps.movePagesDown", "ph:arrow-down"),
             Self::EqualizePageSizes => (
@@ -654,6 +662,7 @@ impl Action {
                 | ConvertDjvu
                 | InsertPagesBefore
                 | InsertPagesAfter
+                | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown
                 | NumberPages
@@ -780,6 +789,7 @@ impl Action {
             | DeletePages
             | InsertPagesBefore
             | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
+            AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
             ExtractPages => (focus.pdf, editing),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
             MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
@@ -916,6 +926,7 @@ impl Action {
             Self::ConvertDjvu => Box::new(ConvertDjvu),
             Self::InsertPagesBefore => Box::new(InsertPagesBefore),
             Self::InsertPagesAfter => Box::new(InsertPagesAfter),
+            Self::AddWhiteboardPage => Box::new(AddWhiteboardPage),
             Self::EqualizePageSizes => Box::new(EqualizePageSizes),
             Self::NumberPages => Box::new(NumberPages),
             Self::SetOpeningPage => Box::new(SetOpeningPage),
@@ -1090,6 +1101,8 @@ impl Action {
             Some(Self::InsertPagesBefore)
         } else if any.is::<InsertPagesAfter>() {
             Some(Self::InsertPagesAfter)
+        } else if any.is::<AddWhiteboardPage>() {
+            Some(Self::AddWhiteboardPage)
         } else if any.is::<EqualizePageSizes>() {
             Some(Self::EqualizePageSizes)
         } else if any.is::<NumberPages>() {
@@ -1392,6 +1405,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn add_whiteboard_page_is_only_available_for_a_whiteboard_pdf() {
+        let pdf = Focus {
+            document: Some(1),
+            pdf: true,
+            editable: true,
+            ..Default::default()
+        };
+        assert!(!Action::AddWhiteboardPage.state(pdf).visible);
+        let board = Focus {
+            whiteboard: true,
+            ..pdf
+        };
+        assert!(Action::AddWhiteboardPage.state(board).enabled);
+        assert!(
+            !Action::AddWhiteboardPage
+                .state(Focus {
+                    busy: true,
+                    ..board
+                })
+                .enabled
+        );
+    }
+
+    #[test]
     fn page_turns_keep_their_places_at_the_edges_of_a_document() {
         use Action::{NextPage, PreviousPage};
         let first = Focus {
@@ -1587,6 +1624,7 @@ mod tests {
             DeletePages,
             InsertPagesBefore,
             InsertPagesAfter,
+            AddWhiteboardPage,
             MovePagesUp,
             MovePagesDown,
             ExtractPages,
@@ -2002,6 +2040,7 @@ mod tests {
             ConvertDjvu,
             InsertPagesBefore,
             InsertPagesAfter,
+            AddWhiteboardPage,
             MovePagesUp,
             MovePagesDown,
             EqualizePageSizes,
@@ -2072,6 +2111,7 @@ mod tests {
                 | ConvertDjvu
                 | InsertPagesBefore
                 | InsertPagesAfter
+                | AddWhiteboardPage
                 | MovePagesUp
                 | MovePagesDown
                 | EqualizePageSizes
