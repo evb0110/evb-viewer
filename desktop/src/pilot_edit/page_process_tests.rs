@@ -2313,8 +2313,7 @@ fn unscanned_annotations_survive_edits_save_delete_and_undo() {
     let revision = engine::file_revision(&source).unwrap();
     let mut edits = PilotEdit::new(source.clone(), Some(store));
     let (entities, inventory, _) =
-        super::kinds::read_inventory(&source, COUNT, 1, &crate::jobs::Stop::default(), 1, None)
-            .unwrap();
+        super::kinds::read_inventory(&source, COUNT, 1, &crate::jobs::Stop::default(), 1).unwrap();
     assert!(!inventory.complete);
     assert_eq!(entities.len(), 1);
     assert_eq!(entities[0].page_index, 0);
@@ -2388,7 +2387,6 @@ fn large_book_includes_notes_after_page_two_thousand() {
         1,
         &crate::jobs::Stop::default(),
         super::MAX_ANNOTATION_RECORDS,
-        None,
     )
     .unwrap();
     assert!(inventory.complete, "{inventory:?}");

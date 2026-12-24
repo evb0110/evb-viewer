@@ -1158,20 +1158,10 @@ impl Viewer {
                     session::register(&shared, cx);
                     shared
                 });
-            let page_count = document.pages.len();
             let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
-            let catalog_metadata = document
-                .reader
-                .catalog
-                .as_ref()
-                .map(|catalog| catalog.metadata(page_count as u32));
-            let open_revision = document.revision.to_string();
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
                 shared.set_pages(pages);
-                if let Some(metadata) = catalog_metadata {
-                    shared.seed_catalog(&open_revision, metadata);
-                }
                 shared.import(cx);
             });
             let explicit = !self.tab.attached && self.tab.pending_view.is_none();
@@ -4456,6 +4446,41 @@ pub(super) mod tests {
             });
         });
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Opening leaves the bookmarks out for speed; the import must still read them.
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn an_opened_pdf_shows_its_bookmarks_before_any_edit(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = crate::store::testing::scratch("open-bookmarks");
+        install(cx, Some(dir.clone()), None);
+        let path = dir.join("outline.pdf");
+        fs::copy("../tests/fixtures/release/packaged-core-smoke.pdf", &path).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "outline".into(), window, cx)
+        });
+        view.update(cx, |viewer, cx| {
+            viewer.set_pane_visible(false);
+            viewer.open_path(path, cx);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let metadata = loop {
+            cx.run_until_parked();
+            let read = cx.read(|cx| {
+                let document = view.read(cx).shared()?.read(cx);
+                let edits = document.edits.as_ref().filter(|edits| edits.ready())?;
+                Some(edits.metadata().clone())
+            });
+            if let Some(read) = read {
+                break read;
+            }
+            assert!(std::time::Instant::now() < deadline, "the PDF was not read");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let bookmarks = metadata.bookmarks.expect("the bookmarks were not read");
+        assert!(!bookmarks.is_empty());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
