@@ -191,7 +191,8 @@ impl PilotEdit {
                 });
             }
         }
-        let edits = Self::new(PathBuf::from(source), Some(store.clone()));
+        let mut edits = Self::new(PathBuf::from(source), Some(store.clone()));
+        edits.history_revision = super::history_revision(&directory);
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)
     }
