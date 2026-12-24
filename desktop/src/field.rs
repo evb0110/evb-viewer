@@ -407,6 +407,20 @@ impl Field {
         }
     }
 
+    pub(crate) fn set_paragraph_direction(
+        &mut self,
+        direction: BaseDirection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.direction != direction {
+            self.direction = direction;
+            self.layout = None;
+            self.laid_out.clear();
+            self.goal_x = None;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn layout_width(&self) -> f32 {
         self.width
     }
@@ -1400,6 +1414,14 @@ impl Field {
         self.typing = false;
     }
 
+    /// With nothing left of its own typing, only a note or text box passes Undo and Redo on to the
+    /// document it belongs to. In any other field they never reach the pages.
+    fn pass_history_on(&self, cx: &mut Context<Self>) {
+        if self.mode == Mode::Draft {
+            cx.propagate();
+        }
+    }
+
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled || self.read_only {
             return;
@@ -1415,7 +1437,7 @@ impl Field {
             }
             self.restore(snapshot, window, cx);
         } else {
-            cx.propagate();
+            self.pass_history_on(cx);
         }
     }
 
@@ -1434,7 +1456,7 @@ impl Field {
             }
             self.restore(snapshot, window, cx);
         } else {
-            cx.propagate();
+            self.pass_history_on(cx);
         }
     }
 

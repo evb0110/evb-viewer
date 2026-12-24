@@ -259,7 +259,7 @@ impl Viewer {
 
         let strings = cx.global::<Settings>().active.strings.clone();
         let generation = self.shown_generation();
-        let editable = is_pdf && self.can_annotate() && !self.editor.blocked();
+        let editable = is_pdf && self.can_annotate() && !self.editor.busy();
         let mut entries: Vec<ui::MenuEntry<Choice>> = Vec::new();
 
         // 1. Link actions (handoff 7: activate_link(target, "context", cx)).
@@ -517,7 +517,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.composing() {
+        if self.editor.editing() {
             let open_id = self
                 .editor
                 .sticky_draft()

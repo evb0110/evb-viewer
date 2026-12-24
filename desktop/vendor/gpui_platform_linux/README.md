@@ -34,6 +34,9 @@ pixels to device pixels via `to_device_pixels(scale_factor)` before writing
 `WM_SIZE_HINTS.min_size`, matching `params.bounds` and preventing HiDPI X11
 displays from shrinking windows below their logical minimum size.
 
+**Long file drops (EVB Viewer, A22.02).** `src/linux/x11/client.rs` reads the whole dropped file list,
+not only its first 4 KiB, and refuses a list the source sends in pieces.
+
 **Pinch scale (EVB Viewer).** Both clients send each pinch update as the change relative to the
 previous scale, not the difference of the two, so the app's product of `1 + delta` follows the
 gesture and returns to its start. Run the command above with the filter `pinch_tests`.

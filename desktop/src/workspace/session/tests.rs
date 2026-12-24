@@ -2,6 +2,8 @@ use super::*;
 use crate::{field, shell::settings::Settings};
 use gpui::AppContext;
 
+mod pictures;
+
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));
@@ -9628,6 +9630,37 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     );
     assert!(cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
 
+    // Case 3: an empty search box has nothing to undo or redo, and never reaches the pages.
+    win1.update(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Find), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focused = win1
+        .update(cx, |_, window, cx| {
+            !viewer_b.read(cx).focus_handle(cx).is_focused(window)
+        })
+        .unwrap();
+    assert!(focused, "Find puts the keyboard into the search box");
+    let redo_key = if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-shift-z"
+    };
+    cx.simulate_keystrokes(win1.window(), redo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| shared_sticky
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .count()),
+        0,
+        "Redo in the search box must not bring back a page edit"
+    );
+
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -9747,4 +9780,430 @@ fn an_open_from_start_changes_the_window_only_when_its_first_page_is_ready(
     assert!(title.contains("next.pdf"), "{title}");
     assert!(menus.iter().any(|name| name == "Pages"), "{menus:?}");
     assert_eq!(recent, ["next.pdf", "newer.pdf", "older.pdf"]);
+}
+
+#[test]
+fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let output = root.path().join("engine.pdf");
+    let name = root.path().join("Combined.pdf");
+    let bytes = crate::whiteboard::build_blank_pdf(3);
+    std::fs::write(&output, &bytes).unwrap();
+    let directory = PilotEdit::generated_in(&store, name.clone(), &output)
+        .unwrap()
+        .directory_id()
+        .unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert!(checkpoints.read_all().unwrap().is_empty());
+
+    let mut restored = claim(&checkpoints).unwrap();
+    assert_eq!(restored.claim.windows.len(), 1);
+    assert_eq!(restored.claim.windows[0].workspace.tabs.len(), 1);
+    assert_eq!(restored.claim.documents(), 1);
+    let tab = &restored.claim.windows[0].workspace.tabs[0];
+    assert!(tab.source_ref.is_none());
+    assert_eq!(tab.file_name.as_deref(), Some("Combined.pdf"));
+    let recovered = restored
+        .recovered
+        .remove(&directory)
+        .unwrap()
+        .expect("combined bytes must reopen");
+    assert_eq!(recovered.source.file_name(), name.file_name());
+    assert!(recovered.edits.needs_save_as());
+    assert!(!recovered.edits.projection().published_destination);
+    assert_eq!(
+        std::fs::read(&recovered.edits.working().unwrap().path).unwrap(),
+        bytes
+    );
+    assert!(!name.exists(), "recovery must not publish the document");
+}
+
+/// A generated file whose proposed filename exists on disk owns only its private revision.
+#[gpui::test]
+fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_destination(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::application::grant::Grant;
+    let root = tempfile::tempdir().unwrap();
+    let user_files = root.path().join("files");
+    std::fs::create_dir(&user_files).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let outside = user_files.join("Combined.pdf");
+    let other = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&outside, &other).unwrap();
+    let output = user_files.join("engine.pdf");
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    std::fs::write(&output, &bytes).unwrap();
+    let target = user_files.join("Saved.pdf");
+    let outside_grant = Grant::acquire(outside.clone()).unwrap();
+    let shared = cx.update(|cx| {
+        test_session(cx);
+        let edits = PilotEdit::generated_in(&store, outside.clone(), &output).unwrap();
+        let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
+        // Opening the unrelated file through the same pathname must not join the generated document.
+        assert!(!shared.read(cx).shows(&outside_grant));
+        assert!(shared.read(cx).published_path().is_none());
+        shared.update(cx, |doc, _| doc.adopt_grant(&outside_grant));
+        assert!(!shared.read(cx).shows(&outside_grant));
+        shared
+    });
+    let ticket = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            doc.begin_save(
+                document::FailedSave::SaveAs {
+                    path: target.clone(),
+                    fact: None,
+                },
+                "",
+                std::sync::Arc::from([]),
+                cx,
+            )
+            .unwrap()
+            .unwrap()
+        })
+    });
+    let done = ticket.run();
+    cx.update(|cx| {
+        shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
+        let doc = shared.read(cx);
+        assert_eq!(doc.published_path(), Some(target.as_path()));
+        assert!(!doc.requires_save_as);
+        assert!(doc.shows(&Grant::acquire(target.clone()).unwrap()));
+        assert!(!doc.shows(&outside_grant));
+    });
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    assert_eq!(std::fs::read(&outside).unwrap(), other);
+}
+
+/// A signed original needs Save As but still names the disk document.
+#[gpui::test]
+fn signed_published_document_keeps_its_disk_grant(cx: &mut gpui::TestAppContext) {
+    use crate::application::grant::Grant;
+    use crate::store::directory::{Init, Name};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let source = root.path().join("Signed.pdf");
+    std::fs::write(&source, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let mut dir = DocumentDirectory::create(
+        &store,
+        Name::File("Signed.pdf"),
+        None,
+        Init::Destination(&source),
+    )
+    .unwrap();
+    dir.protect_signed_original(&source).unwrap();
+    let (edits, notes) = PilotEdit::recover(source.clone(), &store, dir, "tab", |_| None).unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        let doc = document::recovered(source.clone(), edits, notes, cx);
+        let doc = doc.read(cx);
+        assert!(doc.requires_save_as);
+        assert_eq!(doc.published_path(), Some(source.as_path()));
+        assert!(doc.shows(&Grant::acquire(source).unwrap()));
+    });
+}
+
+/// A first Save As can commit before the previous generated-tab checkpoint is rewritten.
+#[test]
+fn generated_checkpoint_claims_the_published_destination_if_save_as_won_before_crash() {
+    use crate::store::directory::{Init, Name, SaveOptions, Source};
+    use crate::store::publication::Expected;
+    for legacy in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let bytes = crate::whiteboard::build_blank_pdf(2);
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("Combined.pdf"),
+            None,
+            Init::Source {
+                source: Source::Bytes(&bytes),
+                imported: false,
+                open_only: false,
+                destination: None,
+            },
+        )
+        .unwrap();
+        let mut planned = checkpoints.plan_claim().unwrap();
+        let stored = &mut planned.windows[0];
+        assert!(stored.workspace.tabs[0].source_ref.is_none());
+        let other = root.path().join("Combined.pdf");
+        let other_bytes = crate::whiteboard::build_blank_pdf(1);
+        std::fs::write(&other, &other_bytes).unwrap();
+        if legacy {
+            // Earlier Next builds persisted the suggested path as though it were a real source.
+            stored.workspace.tabs[0].source_ref = Some(other.to_string_lossy().into_owned());
+        }
+        checkpoints.write("w-source", stored).unwrap();
+        let directory = dir.id().to_owned();
+        let current = dir.state().current.unwrap().id;
+        let target = root.path().join("Published.pdf");
+        dir.save(SaveOptions {
+            expected: Some(current),
+            save_as: Some(&target),
+            save_as_expected: Expected::Missing,
+            ..SaveOptions::default()
+        })
+        .unwrap();
+        assert!(!dir.state().dirty);
+        drop(dir);
+        // A second crash before the new checkpoint reaches disk must not erase the receipt.
+        for _ in 0..2 {
+            let restored = claim(&checkpoints).unwrap();
+            assert_eq!(restored.claim.documents(), 1);
+            let tab = &restored.claim.windows[0].workspace.tabs[0];
+            assert_eq!(tab.source_ref.as_deref(), target.to_str());
+            assert_eq!(tab.file_name.as_deref(), Some("Published.pdf"));
+            assert_ne!(tab.requires_save_as_on_first_save, Some(true));
+            assert!(restored.recovered.is_empty());
+            assert!(DocumentDirectory::open(&store, &directory).is_ok());
+        }
+        // A durable corrected checkpoint supersedes the old name and no longer needs the receipt.
+        let restored = claim(&checkpoints).unwrap();
+        checkpoints
+            .write("w-source", &restored.claim.windows[0])
+            .unwrap();
+        checkpoints.remove_leftovers();
+        assert!(DocumentDirectory::open(&store, &directory).is_err());
+        assert_eq!(std::fs::read(target).unwrap(), bytes);
+        assert_eq!(std::fs::read(other).unwrap(), other_bytes);
+    }
+}
+
+/// The lost generated directory cannot be replaced by an unrelated filename.
+#[test]
+fn missing_generated_directory_is_reported_instead_of_trying_a_disk_name() {
+    use crate::store::directory::{Init, Name, Source};
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let dir = DocumentDirectory::create(
+        &store,
+        Name::File("Combined.pdf"),
+        None,
+        Init::Source {
+            source: Source::Bytes(&bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+    )
+    .unwrap();
+    let id = dir.id().to_owned();
+    let planned = checkpoints.plan_claim().unwrap();
+    checkpoints.write("w-source", &planned.windows[0]).unwrap();
+    let path = dir.path("");
+    drop(dir);
+    std::fs::remove_dir_all(path).unwrap();
+    let other = root.path().join("Combined.pdf");
+    let other_bytes = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&other, &other_bytes).unwrap();
+    let mut restored = claim(&checkpoints).unwrap();
+    assert!(restored.recovered.remove(&id).unwrap().is_err());
+    assert_eq!(std::fs::read(other).unwrap(), other_bytes);
+}
+
+/// An encrypted open also consults shared-document identity before asking for
+/// a password. The new generated document must never take that disk file's place.
+#[gpui::test]
+fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let outside = root.path().join("Combined.pdf");
+    std::fs::write(&outside, crate::whiteboard::build_blank_pdf(1)).unwrap();
+    let generated = root.path().join("generated.pdf");
+    std::fs::write(&generated, crate::whiteboard::build_blank_pdf(3)).unwrap();
+    cx.update(|cx| {
+        test_session(cx);
+        let edits = PilotEdit::generated_in(&store, outside.clone(), &generated).unwrap();
+        let shared = document::recovered(outside.clone(), edits, Default::default(), cx);
+        // This is the exact lookup called by Viewer::unlock before opening the PDF.
+        assert!(document::find_prepared(&outside, cx).is_none());
+        assert!(shared.read(cx).published_path().is_none());
+        // Positive: genuine on-disk file with an already named owner is still joinable.
+        let disk = document::recovered(
+            outside.clone(),
+            PilotEdit::new(outside.clone(), Some(store.clone())),
+            Default::default(),
+            cx,
+        );
+        assert_eq!(document::find_prepared(&outside, cx), Some(disk));
+    });
+}
+
+/// Two independently generated documents with the same proposed name are two
+/// owners, not two views of one owner. Checkpointing both does not reoffer either.
+#[test]
+fn two_same_name_generated_orphans_are_claimed_once_per_directory() {
+    use std::collections::BTreeSet;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let proposed = root.path().join("Combined.pdf");
+    let outside = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&proposed, &outside).unwrap();
+    let mut docs = Vec::new();
+    for count in [2, 3] {
+        let output = root.path().join(format!("generated-{count}.pdf"));
+        let bytes = crate::whiteboard::build_blank_pdf(count);
+        std::fs::write(&output, &bytes).unwrap();
+        let id = PilotEdit::generated_in(&store, proposed.clone(), &output)
+            .unwrap()
+            .directory_id()
+            .unwrap();
+        std::fs::remove_file(&output).unwrap();
+        docs.push((id, bytes));
+    }
+    let first = claim(&checkpoints).unwrap();
+    assert_eq!(first.claim.documents(), 2);
+    assert_eq!(
+        first.recovered.keys().collect::<BTreeSet<_>>(),
+        docs.iter().map(|(id, _)| id).collect()
+    );
+    assert_eq!(first.claim.windows[0].workspace.tabs.len(), 2);
+    for tab in &first.claim.windows[0].workspace.tabs {
+        assert_eq!(tab.file_name.as_deref(), Some("Combined.pdf"));
+        assert!(tab.source_ref.is_none());
+        assert_eq!(tab.requires_save_as_on_first_save, Some(true));
+    }
+    for (id, expected) in &docs {
+        let found = first.recovered[id].as_ref().unwrap();
+        assert!(found.edits.needs_save_as());
+        assert_eq!(
+            std::fs::read(&found.edits.working().unwrap().path).unwrap(),
+            *expected
+        );
+    }
+    // Persist the same list; the orphan enumeration must not add duplicates.
+    checkpoints
+        .write("w-generated", &first.claim.windows[0])
+        .unwrap();
+    drop(first);
+    let second = claim(&checkpoints).unwrap();
+    assert_eq!(second.claim.documents(), 2);
+    assert_eq!(
+        second.recovered.keys().collect::<BTreeSet<_>>(),
+        docs.iter().map(|(id, _)| id).collect()
+    );
+    assert_eq!(std::fs::read(proposed).unwrap(), outside);
+}
+
+/// An old source-less checkpoint can also be marked restoring if another tab
+/// was still opening. The previous-start crash-loop policy may leave this clean
+/// tab closed, but the notice should identify the file that was actually saved.
+#[test]
+fn stale_generated_checkpoint_after_save_as_names_the_real_file_even_when_restoring() {
+    use crate::store::directory::{Init, Name, SaveOptions, Source};
+    use crate::store::publication::Expected;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let bytes = crate::whiteboard::build_blank_pdf(2);
+    let mut dir = DocumentDirectory::create(
+        &store,
+        Name::File("Combined.pdf"),
+        None,
+        Init::Source {
+            source: Source::Bytes(&bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        },
+    )
+    .unwrap();
+    let mut stored = checkpoints.plan_claim().unwrap().windows.remove(0);
+    stored.workspace.restoring = true;
+    let claimed_tab = stored.workspace.tabs[0].tab_id.clone();
+    let pane = stored
+        .workspace
+        .panes
+        .iter_mut()
+        .find(|p| p.tab_ids.contains(&claimed_tab))
+        .unwrap();
+    pane.active_tab_id = Some(claimed_tab);
+    checkpoints.write("w-source", &stored).unwrap();
+    let id = dir.state().current.unwrap().id;
+    let target = root.path().join("Published.pdf");
+    dir.save(SaveOptions {
+        expected: Some(id),
+        save_as: Some(&target),
+        save_as_expected: Expected::Missing,
+        ..SaveOptions::default()
+    })
+    .unwrap();
+    drop(dir);
+    let restored = claim(&checkpoints).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    // The existing crash-loop policy skips a previously shown clean document.
+    assert_eq!(restored.claim.documents(), 0);
+    let notice = &restored.claim.windows[0]
+        .workspace
+        .not_reopened
+        .as_ref()
+        .unwrap()[0];
+    assert_eq!(notice.file_name.as_deref(), Some("Published.pdf"));
+    assert_eq!(notice.source_ref.as_deref(), target.to_str());
+}
+
+/// If a source disappears before the first draft write, that write makes a destinationless copy.
+/// Its authority must settle before the old name can be reused by another PDF.
+#[cfg(unix)]
+#[gpui::test]
+fn moved_file_draft_settlement_releases_the_old_disk_name(cx: &mut gpui::TestAppContext) {
+    use crate::application::grant::Grant;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Book.pdf");
+    let original = crate::whiteboard::build_blank_pdf(2);
+    std::fs::write(&path, &original).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let checkpoints = Checkpoints::new(store.clone());
+    let revision = crate::engine::file_revision(&path).unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 595., 842.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let shared = cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer::start(checkpoints));
+        let mut edits = PilotEdit::new(path.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let doc = cx.new(|cx| SharedDocument::new(path.clone(), revision.clone(), Some(edits), cx));
+        register(&doc, cx);
+        doc.update(cx, |doc, _| {
+            doc.adopt_grant(&Grant::acquire(path.clone()).unwrap())
+        });
+        doc
+    });
+    assert!(cx.read(|cx| shared.read(cx).published_path().is_some()));
+    std::fs::rename(&path, root.path().join("Moved.pdf")).unwrap();
+    let receipt = cx.update(|cx| {
+        shared.update(cx, |doc, cx| {
+            let mut edits = doc.edits.clone().unwrap();
+            let mut note =
+                crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+            note.text = "Keep this note".into();
+            edits.accept_sticky(note).unwrap();
+            doc.set_edits("tab", edits, cx);
+            doc.flush_drafts(cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(futures::executor::block_on(receipt).unwrap());
+    let replacement = crate::whiteboard::build_blank_pdf(1);
+    std::fs::write(&path, &replacement).unwrap();
+    let grant = Grant::acquire(path.clone()).unwrap();
+    cx.read(|cx| {
+        let doc = shared.read(cx);
+        assert!(doc.requires_save_as);
+        assert!(doc.published_path().is_none());
+        assert!(!doc.shows(&grant));
+        assert!(document::find_prepared(&path, cx).is_none());
+        assert_eq!(std::fs::read(doc.view_path()).unwrap(), original);
+    });
+    assert_eq!(std::fs::read(path).unwrap(), replacement);
 }

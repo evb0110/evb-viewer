@@ -179,6 +179,47 @@ struct Slot {
 }
 
 impl Slot {
+    fn projection(&self, source: &Path) -> DocumentProjection {
+        let slot = self.directory.lock().unwrap();
+        self.projection_locked(source, &slot)
+    }
+
+    fn projection_locked(
+        &self,
+        source: &Path,
+        slot: &Option<DocumentDirectory>,
+    ) -> DocumentProjection {
+        let Some(document) = slot.as_ref() else {
+            return DocumentProjection {
+                destination: source.to_owned(),
+                published_destination: true,
+                directory: None,
+                requires_save_as: false,
+                working: None,
+            };
+        };
+        let state = document.state();
+        let published_destination = state.destination.is_some();
+        let working = self.working_lease(document);
+        DocumentProjection {
+            destination: state
+                .destination
+                .map_or_else(|| source.to_owned(), PathBuf::from),
+            published_destination,
+            directory: Some(state.id),
+            requires_save_as: !published_destination || state.protected_original.is_some(),
+            working,
+        }
+    }
+
+    fn working_lease(&self, document: &DocumentDirectory) -> Option<store::lease::ReadLease> {
+        (document.snapshot().destination.is_none()
+            || document.snapshot().needs_publication()
+            || self.replaced.load(Ordering::Relaxed))
+        .then(|| document.lease_current())
+        .flatten()
+    }
+
     /// The bytes that were opened, through the handle that has been open since. Each copy needs
     /// exclusive access to the file cursor.
     fn opened_bytes(&self) -> Result<std::sync::MutexGuard<'_, File>, Error> {
@@ -490,6 +531,15 @@ impl Shaped {
     }
 }
 
+/// The store's one authority snapshot. The UI can retain these values without taking its lock.
+pub(crate) struct DocumentProjection {
+    pub destination: PathBuf,
+    pub published_destination: bool,
+    pub directory: Option<String>,
+    pub requires_save_as: bool,
+    pub working: Option<store::lease::ReadLease>,
+}
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -534,10 +584,6 @@ pub struct PreparedNote {
     style: serde_json::Map<String, Value>,
     /// The box the field opened on, if a grip or the shaper changed it.
     rect_before: Option<geometry::Rect>,
-    /// The page on which this note was shaped, for border rounding on `rect_before` and recovered styles.
-    page: PageBox,
-    /// Style keys populated by crash recovery that have not been reconciled against the file yet.
-    recovered_style_keys: BTreeSet<String>,
     appearance: Arc<Appearance>,
     #[cfg_attr(
         not(test),
@@ -614,8 +660,10 @@ pub struct NoteDraft {
     grows: Option<geometry::Rect>,
     /// True for a draft decoded from crash recovery until reconciled with the file read (Border 2).
     recovered: bool,
-    /// Style keys populated by crash recovery (cleared on reconciliation or in-memory restyle).
+    /// Style keys populated from legacy fallback without `DRAFT_STYLE` (cleared on reconciliation or edit).
     recovered_style_keys: BTreeSet<String>,
+    /// Entity fields named in `changedFields` by the recovery envelope (preserved during Border 2 reconciliation).
+    recovered_changed_fields: BTreeSet<String>,
     pub text: String,
 }
 
@@ -665,6 +713,7 @@ impl NoteDraft {
             style: Default::default(),
             recovered: false,
             recovered_style_keys: BTreeSet::new(),
+            recovered_changed_fields: BTreeSet::new(),
             text: String::new(),
         }
     }
@@ -732,7 +781,12 @@ impl NoteDraft {
             return;
         }
         let rounding = Some(crate::history::semantic::PageRounding::for_page(page));
-        let adopted = crate::history::semantic::adopt_file_fields(&self.base, file, rounding);
+        let adopted = crate::history::semantic::adopt_file_fields_matching(
+            &self.base,
+            file,
+            rounding,
+            |key| !self.recovered_changed_fields.contains(key),
+        );
         self.base = Arc::new(adopted);
         let kind = file.kind;
         self.style.retain(|key, value| {
@@ -747,6 +801,7 @@ impl NoteDraft {
         });
         self.recovered = false;
         self.recovered_style_keys.clear();
+        self.recovered_changed_fields.clear();
     }
 
     pub(crate) fn style_snapshot(&self) -> serde_json::Map<String, Value> {
@@ -847,6 +902,7 @@ impl NoteDraft {
             style: Default::default(),
             recovered: false,
             recovered_style_keys: BTreeSet::new(),
+            recovered_changed_fields: BTreeSet::new(),
             text: String::new(),
         })
     }
@@ -866,6 +922,7 @@ impl NoteDraft {
             grows: None,
             recovered: false,
             recovered_style_keys: BTreeSet::new(),
+            recovered_changed_fields: BTreeSet::new(),
         })
     }
 
@@ -964,6 +1021,10 @@ fn ensure_directory<'a>(
 impl PilotEdit {
     pub fn new(source: PathBuf, store: Option<Store>) -> Self {
         let opened = File::open(&source).ok();
+        Self::with_opened(source, store, opened)
+    }
+
+    fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
         Self {
             source,
             document: Arc::new(Slot {
@@ -1160,7 +1221,12 @@ impl PilotEdit {
         tab: &str,
         page: impl Fn(u32) -> Option<PageBox>,
     ) -> Result<(Self, NoteDrafts), Unrecovered> {
-        let mut edits = Self::new(source, Some(store.clone()));
+        let mut edits = if directory.snapshot().destination.is_some() {
+            Self::new(source, Some(store.clone()))
+        } else {
+            // A generated document's proposed filename does not name its opened bytes.
+            Self::with_opened(source, Some(store.clone()), None)
+        };
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
@@ -1217,7 +1283,7 @@ impl PilotEdit {
                 )?
             };
             edits.generation = recovered.generation;
-            Arc::make_mut(&mut edits.history).recover(recovered.entities);
+            Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
         }
@@ -1266,6 +1332,7 @@ impl PilotEdit {
     }
 
     /// Where the document's bytes are published: the store's destination once it has one.
+    #[cfg(test)]
     pub fn source(&self) -> PathBuf {
         self.document
             .directory
@@ -1277,6 +1344,7 @@ impl PilotEdit {
     }
 
     /// The document's store directory, once it has one.
+    #[cfg(test)]
     pub fn directory_id(&self) -> Option<String> {
         self.document
             .directory
@@ -1286,7 +1354,16 @@ impl PilotEdit {
             .map(|document| document.id().to_owned())
     }
 
+    pub(crate) fn projection(&self) -> DocumentProjection {
+        self.document.projection(&self.source)
+    }
+
+    pub(crate) fn shares_store(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.document, &other.document)
+    }
+
     /// Whether a plain Save must ask for a new name: a protected signed original, or no destination.
+    #[cfg(test)]
     pub fn needs_save_as(&self) -> bool {
         self.document
             .directory
@@ -1320,9 +1397,7 @@ impl PilotEdit {
     pub fn working(&self) -> Option<store::lease::ReadLease> {
         let document = self.document.directory.lock().unwrap();
         let document = document.as_ref()?;
-        (document.snapshot().needs_publication() || self.document.replaced.load(Ordering::Relaxed))
-            .then(|| document.lease_current())
-            .flatten()
+        self.document.working_lease(document)
     }
 
     /// Zero-based page. Quads are in PDF user space, TL TR BL BR.
@@ -1713,7 +1788,6 @@ impl PilotEdit {
             note.fields.extend(draft.style.clone());
             let mut prepared = preview(&document, byte_revision, note, page, changed)?;
             prepared.style = draft.style;
-            prepared.recovered_style_keys = draft.recovered_style_keys;
             if prepared.style.remove("rect").is_some() {
                 prepared.rect_before = before;
             }
@@ -1734,22 +1808,9 @@ impl PilotEdit {
         let id = note.entity.identity.id.clone();
         let (next_key, same_paint) = if let Some(current) = self.get(&id) {
             let mut patch = note.style;
-            if !note.recovered_style_keys.is_empty() {
-                let rounding = Some(crate::history::semantic::PageRounding::for_page(note.page));
-                patch.retain(|key, value| {
-                    !(note.recovered_style_keys.contains(key)
-                        && crate::history::semantic::same_field_within(
-                            current.kind,
-                            key,
-                            current.fields.get(key),
-                            Some(value),
-                            rounding,
-                        ))
-                });
-            }
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.rect_before {
-                if !kinds::bounds(current).is_some_and(|now| now.same_place_on(before, note.page)) {
+                if kinds::bounds(current) != Some(before) {
                     return Err(Error::new(
                         "changed",
                         "The text box moved. Your draft was kept.",
@@ -2189,25 +2250,51 @@ impl PilotEdit {
         })
     }
 
-    /// Bind the snapshot to the directory and its byte revision under the Save
-    /// lock, including the very first edit, when the directory does not exist yet.
-    /// Returns the directory's id.
-    ///
-    /// Takes its own handle: the next edit need not copy the history once this one is encoded.
+    /// The direct test caller observes the same transaction and receipt as the UI.
+    #[cfg(test)]
     pub fn store_drafts(
         self,
         revision: &str,
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> Result<Option<String>, Error> {
-        let mut slot = self.document.directory.lock().unwrap();
+        self.store_drafts_with_projection(revision, notes, permit).0
+    }
+
+    /// Bind the snapshot to the directory and its byte revision under the Save lock.
+    /// Drafts only change their own manifest pointer. Project the source authority
+    /// only when this very transaction created a directory from the opened bytes.
+    pub(crate) fn store_drafts_with_projection(
+        self,
+        revision: &str,
+        notes: &NoteDrafts,
+        permit: &std::sync::Weak<()>,
+    ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
+        let document = self.document.clone();
+        let source = self.source.clone();
+        let mut slot = document.directory.lock().unwrap();
+        let created_here = slot.is_none();
+        let result = self.store_drafts_locked(&mut slot, revision, notes, permit);
+        let projection =
+            (created_here && slot.is_some()).then(|| document.projection_locked(&source, &slot));
+        (result, projection)
+    }
+
+    /// Takes its own history handle so later edits need not copy it after encoding.
+    fn store_drafts_locked(
+        self,
+        slot: &mut Option<DocumentDirectory>,
+        revision: &str,
+        notes: &NoteDrafts,
+        permit: &std::sync::Weak<()>,
+    ) -> Result<Option<String>, Error> {
         // Check under the same lock as Save and retire. A delayed snapshot
         // cannot put consumed edits back or recreate a discarded directory.
         // Before the bytes' read, a recovered change has no working baseline to
         // name its fields against: the drafts on disk stay until then.
         let named = |slot: &Option<DocumentDirectory>| slot.as_ref().map(|it| it.id().to_owned());
         if permit.strong_count() == 0 || self.recovering_drafts() {
-            return Ok(named(&slot));
+            return Ok(named(slot));
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
@@ -2215,9 +2302,9 @@ impl PilotEdit {
         if slot.is_none() && !pending {
             return Ok(None);
         }
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
+        let document = ensure_directory(slot, &self.document, &self.source, revision)?;
         if document.snapshot().drafts.is_none() && !pending {
-            return Ok(named(&slot));
+            return Ok(named(slot));
         }
         let expected = document
             .snapshot()
@@ -2232,7 +2319,7 @@ impl PilotEdit {
             .set_drafts(expected, drafts, DraftGuard::default())
             .map_err(store_error)?
         {
-            DraftResult::Stored(_) => Ok(named(&slot)),
+            DraftResult::Stored(_) => Ok(named(slot)),
             DraftResult::Stale { .. } => Err(Error::new("drafts", "the document changed")),
         }
     }
@@ -2486,8 +2573,6 @@ fn preview(
         entity: note,
         style: Default::default(),
         rect_before: grew_from,
-        page,
-        recovered_style_keys: BTreeSet::new(),
         appearance: Arc::new(Appearance {
             digest,
             document: encoded,

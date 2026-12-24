@@ -1571,8 +1571,9 @@ struct Restore {
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
     let store = &checkpoints.store;
     let root = store.root();
-    checkpoints.remove_leftovers();
     let mut claim = checkpoints.plan_claim()?;
+    // The claim reads the last published destination before a clean private copy is retired.
+    checkpoints.remove_leftovers();
     let mut recovered = BTreeMap::new();
     let mut kept_originals = std::mem::take(&mut claim.kept_originals);
     for stored in &claim.windows {
@@ -1580,7 +1581,9 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
             let Some(directory) = stored.directories.get(&tab.tab_id) else {
                 continue;
             };
-            if recovered.contains_key(directory) || !checkpoint::holds_unsaved_work(root, directory)
+            if recovered.contains_key(directory)
+                || (!checkpoint::holds_unsaved_work(root, directory)
+                    && !(tab.has_document() && tab.source_ref.is_none()))
             {
                 continue;
             }
@@ -1592,13 +1595,14 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                     if state.damaged {
                         return Err("the working copy is missing or cut short".into());
                     }
-                    let source = state
-                        .destination
-                        .clone()
-                        .map(PathBuf::from)
-                        .or_else(|| tab.source_ref.clone().map(PathBuf::from))
-                        .ok_or("no destination")?;
                     let lease = document.lease_current();
+                    let source = match state.destination {
+                        Some(destination) => PathBuf::from(destination),
+                        None if lease.is_some() => {
+                            PathBuf::from(checkpoint::recovered_name(document.snapshot()))
+                        }
+                        None => return Err("the generated document has no working copy".into()),
+                    };
                     let view = lease.as_ref().map_or(source.as_path(), |l| &l.path);
                     let page = recovery::pages(view);
                     let (mut edits, mut notes) =

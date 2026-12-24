@@ -221,8 +221,10 @@ impl TestPaths {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("evb-pdf-page-ops-provenance-{label}-{nonce}"));
+        let root = std::env::temp_dir().join(format!(
+            "evb-pdf-page-ops-provenance-{label}-{}-{nonce}",
+            std::process::id()
+        ));
         fs::create_dir_all(&root).unwrap();
         Self {
             input: root.join("input.pdf"),

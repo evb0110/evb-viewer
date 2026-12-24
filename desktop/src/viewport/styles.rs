@@ -416,10 +416,7 @@ impl Viewer {
 
     /// A stepper's press: the selected annotation's field, else the tool's default, one step on.
     pub(super) fn step_style(&mut self, control: &'static str, cx: &mut Context<Self>) {
-        if self.editor.image.is_none()
-            && self.editor.blocked()
-            && self.editor.label_draft().is_none()
-        {
+        if self.editor.busy() && self.editor.label_draft().is_none() {
             return;
         }
         let Some(controls) = self.style_controls(cx) else {
@@ -460,7 +457,7 @@ impl Viewer {
 
     /// A fill swatch, or none: the selected figure's fill, else the shape tools' default.
     pub(super) fn pick_fill(&mut self, fill: Option<&str>, cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         match self.style_controls(cx).map(|controls| controls.target) {

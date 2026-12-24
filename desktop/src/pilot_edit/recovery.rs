@@ -11,7 +11,7 @@ use crate::{history::plan::normalize_object_ref, store::manifest::Manifest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -363,6 +363,7 @@ struct Editor {
 pub(crate) struct Recovered {
     pub(super) generation: u64,
     pub(super) entities: Vec<Entity>,
+    pub(super) changed_fields: HashMap<String, BTreeSet<String>>,
     pub(super) notes: NoteDrafts,
     /// Bookmarks, labels and the opening page the crash left unsaved (M18).
     pub(super) metadata: crate::history::metadata::Recovered,
@@ -820,8 +821,9 @@ pub(crate) fn decode(
         let editor = editors.remove(id);
         // Consuming each entry also rejects duplicate and dangling ids. An entity without one is a
         // saved annotation an open editor names, unchanged.
-        let valid_changes = match payload.changed_fields.remove(id) {
-            Some(fields) => entity.is_dirty() && changes_valid(&entity, &fields),
+        let changed = payload.changed_fields.remove(id);
+        let valid_changes = match &changed {
+            Some(fields) => entity.is_dirty() && changes_valid(&entity, fields),
             None => {
                 editor.is_some()
                     && !entity.is_dirty()
@@ -865,6 +867,7 @@ pub(crate) fn decode(
                 .get(key)
         };
         let mut style = Map::new();
+        let mut fallback_style_keys = BTreeSet::new();
         let pending = has_pending_text(&entity);
         if editor.is_some() && !pending && entity.kind == Kind::TextBox {
             // The working bytes supply a reopened label's committed style.
@@ -887,12 +890,21 @@ pub(crate) fn decode(
                     && explicit.map_or(native, |patch| patch.contains_key(key))
                 {
                     style.insert(key.into(), entity.fields[key].clone());
+                    if explicit.is_none() {
+                        fallback_style_keys.insert(key.to_owned());
+                    }
                 }
             }
         }
         validate(&entity, page)?;
         entity.detach_image_data();
+        let changed_set: BTreeSet<String> = changed.into_iter().flatten().collect();
         let Some(fields) = editor else {
+            if !changed_set.is_empty() {
+                recovered
+                    .changed_fields
+                    .insert(entity.identity.id.clone(), changed_set);
+            }
             recovered.entities.push(entity);
             continue;
         };
@@ -911,6 +923,11 @@ pub(crate) fn decode(
         // while its editor is open) or a reopened Next draft also replays onto
         // the history; fresh Electron drafts with pending text were rejected above.
         if entity.kind == Kind::TextMarkup || pending {
+            if !changed_set.is_empty() {
+                recovered
+                    .changed_fields
+                    .insert(entity.identity.id.clone(), changed_set.clone());
+            }
             recovered.entities.push(entity.clone());
         }
         let Some(editor) = editor else {
@@ -923,9 +940,7 @@ pub(crate) fn decode(
             if fresh && !pending {
                 // A new, uncommitted field has no earlier box to restore.
                 entity.fields.insert("rect".into(), json!(marker));
-            } else if !super::kinds::bounds(&entity)
-                .is_some_and(|box_rect| box_rect.same_place_on(marker, page))
-            {
+            } else if super::kinds::bounds(&entity) != Some(marker) {
                 style.insert("rect".into(), json!(marker));
             }
         }
@@ -947,7 +962,6 @@ pub(crate) fn decode(
                 style.insert("fontSize".into(), patch["fontSize"].clone());
             }
         }
-        let recovered_style_keys: BTreeSet<String> = style.keys().cloned().collect();
         recovered.notes.insert(
             editor.owner_tab_id.unwrap_or_else(|| tab.to_owned()),
             NoteDraft {
@@ -957,7 +971,8 @@ pub(crate) fn decode(
                 generation: editor.generation,
                 grows,
                 recovered: true,
-                recovered_style_keys,
+                recovered_style_keys: fallback_style_keys,
+                recovered_changed_fields: changed_set,
             },
         );
     }
@@ -1038,6 +1053,7 @@ pub(super) fn legacy(
             .as_u64()
             .unwrap_or_default(),
         entities: old.entities,
+        changed_fields: Default::default(),
         notes,
         metadata: Default::default(),
     })

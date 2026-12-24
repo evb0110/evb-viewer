@@ -1,8 +1,7 @@
 //! One page of the document's text, as the review and DOCX read it (Electron `readDocumentTextWindow`
 //! with `streamPdfPageTexts`' `catalog` purpose). A pure EVB OCR page is its layer's decoded lines and
-//! their layout. Any other page is the text the search indexes. D28: Electron's catalog projection of
-//! born-digital pages (multi-column bands, tagged-table vetoes) is not ported; those pages read in
-//! M16's `visible-search` projection, as Next's search shows them, and carry no layout to correct.
+//! their layout. Other pages use the catalog's printable annotations and logical text replacements.
+//! Multi-column bands and tagged-table ordering are still read in the desktop's flat item order.
 use super::{layout, review::Page};
 use crate::{
     engine::{self, Error, Scratch},
@@ -126,7 +125,7 @@ pub fn read_pages(path: &Path, numbers: &[u32]) -> Result<Vec<(u32, Read)>, Erro
             let result = engine::run(
                 &[path],
                 &scratch,
-                json!({"kind": "search", "options": {"op": "text", "purpose": "visible-search", "pages": chunk_pages}}),
+                json!({"kind": "search", "options": {"op": "text", "purpose": "catalog", "pages": chunk_pages}}),
             )?;
             let page_count = result.report["value"]
                 .as_u64()
@@ -316,5 +315,77 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert!(pages.contains_key(&1));
         assert!(pages.contains_key(&2));
+    }
+
+    #[test]
+    fn logical_replacement_keeps_word_and_line_boundaries() {
+        let project = |x: i32, y: i32, dir: &str, suffix: &str, eol: bool| {
+            let item = |s: &str, actual, x, y, font: &str, eol| {
+                json!({
+                    "str":s, "actualText":actual, "dir":dir,
+                    "transform":[12,0,0,12,x,y], "width":40,"height":40,
+                    "fontName":font,"hasEOL":eol
+                })
+            };
+            let line = json!([{"pageNumber":1,"view":[0,0,200,200]},
+                {"content":{"items":[item("wide", true, 20, 80, "a", eol),
+                                      item(suffix, false, x, y, "b", false)]}},null]);
+            match search::pdf_line(&serde_json::to_vec(&line).unwrap())
+                .unwrap()
+                .1
+            {
+                PageText::Text { text, .. } => text,
+                _ => panic!("missing generated catalog text"),
+            }
+        };
+        assert_eq!(project(60, 80, "ltr", "spread", false), "widespread");
+        assert_eq!(project(66, 80, "ltr", "spread", false), "wide spread");
+        assert_eq!(project(60, 80, "ltr", "next", true), "wide\nnext");
+        assert_eq!(project(20, 40, "ttb", "spread", false), "widespread");
+    }
+
+    #[test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn printable_stamp_and_actual_text_reach_review_and_docx() {
+        use crate::ocr::docx::{self, DocxPage};
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr-catalog.pdf");
+        let numbered = read_pages(&fixture, &[1, 2, 3, 4, 5, 6]).unwrap();
+        let mut text = Vec::new();
+        let mut export = Vec::new();
+        for (number, read) in numbered {
+            match read {
+                Read::Page(page) => {
+                    text.push(page.text.clone());
+                    export.push(Ok(DocxPage {
+                        text: page.text,
+                        layout: page.layout,
+                        number: Some(number),
+                        ..Default::default()
+                    }));
+                }
+                Read::Empty => text.push(String::new()),
+                Read::Unavailable => panic!("unavailable page {number}"),
+            }
+        }
+        assert_eq!(
+            text,
+            [
+                "Seal approved",
+                "",
+                "Seal approved",
+                "office",
+                "office",
+                "The office is open."
+            ]
+        );
+        let mut bytes = Vec::new();
+        docx::write(&mut bytes, export, false, &|| false).unwrap();
+        let (_, xml) = docx::tests::unzip(&bytes)
+            .into_iter()
+            .find(|(name, _)| name == "word/document.xml")
+            .unwrap();
+        assert_eq!(xml.matches(">Seal approved<").count(), 2);
+        assert_eq!(xml.matches(">office<").count(), 2);
+        assert_eq!(xml.matches(">The office is open.<").count(), 1);
     }
 }

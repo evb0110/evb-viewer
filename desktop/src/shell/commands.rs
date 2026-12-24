@@ -661,6 +661,34 @@ impl Action {
         )
     }
 
+    /// Commands that first apply a picture being placed: those that need the page or the document.
+    /// Looking around leaves it open. Save, Save As and Repair apply it through `keep_note_open_then`.
+    pub fn applies_picture(self) -> bool {
+        use Action::*;
+        use Command::*;
+        let looks_around = matches!(
+            self,
+            Reader(
+                PageNavigation
+                    | DragMode
+                    | TextSelect
+                    | ContinuousScroll
+                    | ViewMode
+                    | NavigateBack
+                    | NavigateForward
+            ) | PreviousPage
+                | NextPage
+                | ViewModeSingle
+                | ViewModeFacing
+                | ViewModeFacingFirstSingle
+                | RotateLeft
+                | RotateRight
+                | Find
+                | ZoomToArea
+        );
+        matches!(self, Reader(Undo | Redo)) || (self.finishes_note() && !looks_around)
+    }
+
     /// Commands handled by the focused text field while a note or label is open.
     fn note_field_local(self) -> bool {
         use Action::*;

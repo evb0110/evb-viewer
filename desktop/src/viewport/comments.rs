@@ -520,7 +520,7 @@ impl Viewer {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editor.composing() {
+        if self.editor.editing() {
             let same = self
                 .editor
                 .sticky_draft()

@@ -286,7 +286,7 @@ impl Editor {
     }
 
     pub(super) fn disarm(&mut self) {
-        if !self.blocked() {
+        if !self.busy() {
             self.tool = None;
             self.annotation_select = false;
             self.message.clear();
@@ -356,12 +356,13 @@ impl Editor {
         self.stroke.is_some() || self.sketch.is_some() || self.placing.is_some()
     }
 
-    /// A job (Save, FreeText worker, file picker) or unapplied picture placement is running.
-    /// An open note or label never blocks other commands.
-    pub(super) fn blocked(&self) -> bool {
-        self.busy.is_some() || self.image.is_some()
+    /// An open note, label or picture that a command or leaving finishes first (`finish_note`).
+    pub(super) fn editing(&self) -> bool {
+        self.draft.is_some() || self.image.is_some()
     }
 
+    /// A job (Save, FreeText worker, file picker) is running.
+    /// An open note, label or picture never blocks other commands.
     pub(super) fn busy(&self) -> bool {
         self.busy.is_some()
     }
@@ -511,7 +512,7 @@ impl Viewer {
             self.restyle_label("color", json!(color), cx);
             return;
         }
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         if self.editor.tool.is_none() && self.editor.selected().is_some() {
@@ -619,7 +620,7 @@ impl Viewer {
         action: Action,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return None;
         }
         let subtype = match action {
@@ -665,7 +666,7 @@ impl Viewer {
     }
 
     pub(super) fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             return;
         }
         let Some((_, mut edits)) = self.edit_snapshot() else {
@@ -727,7 +728,7 @@ impl Viewer {
 
     /// Arms `tool` for the next press on a page, or disarms it when it is armed.
     pub(super) fn arm(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        if self.editor.blocked() || !self.can_annotate() {
+        if self.editor.busy() || !self.can_annotate() {
             return;
         }
         self.hand = false;
@@ -1195,15 +1196,15 @@ impl Viewer {
         });
     }
 
-    /// Flushes any open note or label into the document history without closing
-    /// the window, then runs `run` (Save, Save As, or Repair and Save).
+    /// Applies a picture being placed and flushes any open note or label into the
+    /// document history without closing its window, then runs `run` (Save, Save As, or Repair and Save).
     pub(super) fn keep_note_open_then(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.editor.composing() {
+        if self.editor.editing() {
             self.finish_note(FinishNote::KeepOpenThen(Box::new(run)), window, cx);
         } else {
             run(self, window, cx);
@@ -1219,7 +1220,7 @@ impl Viewer {
         if shared
             && !self.editor.busy()
             && self.controls.deciding_close().is_none()
-            && self.has_unsaved_note(cx)
+            && (self.editor.image.is_some() || self.has_unsaved_note(cx))
             && !self.note_waits_for_pages(cx)
         {
             self.finish_note(FinishNote::Share, window, cx);
@@ -1270,6 +1271,10 @@ impl Viewer {
             if matches!(intent, FinishNote::Then(_)) {
                 self.settle_close(false, cx);
             }
+            return;
+        }
+        if !self.finish_image(true, cx) {
+            self.settle_close(false, cx);
             return;
         }
         // Discarded in a close that is still asking about other tabs: it waits here for the end of
@@ -1342,6 +1347,9 @@ impl Viewer {
             cx.notify();
             return;
         };
+        if edits.ready() {
+            edits.reconcile_recovered_note(&mut note, page);
+        }
         let mut committed_style = note.style_snapshot();
         // A box in the history keeps its width and place. The writer adds the lines it needs.
         let written = edits.get(note.id()).is_some();
@@ -1597,7 +1605,7 @@ impl Viewer {
 
     /// The `save-as` command: a destination from the picker, which proposes the current name.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             self.settle_close(false, cx);
             return;
         }
@@ -1656,7 +1664,7 @@ impl Viewer {
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
     fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
-        if self.editor.blocked() {
+        if self.editor.busy() {
             self.settle_close(false, cx);
             return;
         }

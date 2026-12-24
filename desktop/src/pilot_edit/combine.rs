@@ -254,7 +254,7 @@ impl PilotEdit {
             },
         )
         .map_err(store_error)?;
-        let mut edits = PilotEdit::new(name, Some(store.clone()));
+        let mut edits = PilotEdit::with_opened(name, Some(store.clone()), None);
         edits.unpublished = directory.snapshot().needs_publication();
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)

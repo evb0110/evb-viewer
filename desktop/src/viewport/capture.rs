@@ -505,7 +505,7 @@ impl Viewer {
         cx.notify();
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     fn write_capture(&mut self, capture: Captured, area: Rect, cx: &mut Context<Self>) {
         self.capture = Capture::Copying;
         let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, capture.png);
@@ -513,10 +513,11 @@ impl Viewer {
         self.capture_result(Ok(()), area, cx);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn write_capture(&mut self, capture: Captured, area: Rect, cx: &mut Context<Self>) {
-        // GPUI 0.3 only offers text on Linux. The application owns the selection
-        // after this tab closes. A background thread serves other applications.
+        // GPUI 0.3 only offers text on Linux and hides a failed write on Windows.
+        // On Linux the application owns the selection after this tab closes, and a
+        // background thread serves other applications.
         #[derive(Default)]
         struct Clipboard(std::sync::Arc<std::sync::Mutex<Option<arboard::Clipboard>>>);
         impl gpui::Global for Clipboard {}
