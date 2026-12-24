@@ -324,6 +324,7 @@ pub fn matched_size_signature(options: &Options) -> String {
         .collect();
     json!({
         "detection": options.detection_signature(),
+        "marginsMm": options.margins_mm,
         "matchPageSize": options.match_page_size,
         "outputMode": options.output_mode,
         "skipBlankPages": options.skip_blank_pages,
