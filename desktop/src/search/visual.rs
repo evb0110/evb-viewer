@@ -1,7 +1,7 @@
 //! One result window projected onto the text the reader actually placed.
 //! OCR decoding can give the index different separators or extra text.
 //! A connected search rematches drifted pages on its existing engine worker.
-use super::{Event, Hit, PageText, Query, Search, Window, Work};
+use super::{Event, Hit, PageText, Query, Search, Window, Work, text::space as is_space};
 use futures::channel::mpsc::UnboundedSender;
 use regex::{Regex, RegexBuilder};
 use std::sync::{
@@ -82,19 +82,11 @@ impl Visuals {
                 && (self.worker.is_none() || {
                     // An inserted copy can have the same spelling at the old
                     // offset. Let the engine compare uncertain excerpts.
-                    let before = &units[..hit.start_offset];
-                    let after = &units[hit.end_offset..];
                     let left = excerpt.before.encode_utf16().collect::<Vec<_>>();
-                    let right = excerpt.after.encode_utf16().collect::<Vec<_>>();
-                    (if left.is_empty() {
-                        before.is_empty()
-                    } else {
-                        before.ends_with(&left)
-                    }) && (if right.is_empty() {
-                        after.is_empty()
-                    } else {
-                        after.starts_with(&right)
-                    })
+                    reads(
+                        units[..hit.start_offset].iter().rev(),
+                        left.into_iter().rev(),
+                    ) && reads(units[hit.end_offset..].iter(), excerpt.after.encode_utf16())
                 })
         }) {
             hits.iter()
@@ -200,6 +192,21 @@ impl Placement {
         if placed.truncated {
             return ranges;
         }
+        // All of the page's hits, and the placed text has as many: they are
+        // the same occurrences in reading order, repeated lines included.
+        if self
+            .hits
+            .first()
+            .is_some_and(|hit| hit.page_match_index == 0)
+            && self.hits.len() == placed.results.len()
+        {
+            return self
+                .hits
+                .iter()
+                .zip(&placed.results)
+                .map(|(old, new)| (old.page_match_index, (new.start_offset, new.end_offset)))
+                .collect();
+        }
         let mut claimed = HashMap::new();
         for old in &self.hits {
             // A new occurrence in the placed text can shift every ordinal.
@@ -232,6 +239,26 @@ impl Placement {
         }
         ranges.retain(|_, span| claimed.get(span) == Some(&1));
         ranges
+    }
+}
+
+/// Whether the page's units, walked away from a match, spell this side of an
+/// excerpt. The engine writes a whitespace run as one space and trims the
+/// outer end, so a side with no text means only whitespace is left.
+fn reads<'a>(units: impl Iterator<Item = &'a u16>, mut side: impl Iterator<Item = u16>) -> bool {
+    let space = |unit: u16| char::from_u32(unit.into()).is_some_and(is_space);
+    let mut after_space = false;
+    let mut units = units
+        .filter_map(|&unit| {
+            let run = space(unit);
+            let repeated = run && after_space;
+            after_space = run;
+            (!repeated).then_some(if run { u16::from(b' ') } else { unit })
+        })
+        .peekable();
+    match side.next() {
+        None => units.all(space),
+        Some(first) => units.next() == Some(first) && side.all(|unit| units.next() == Some(unit)),
     }
 }
 
@@ -395,6 +422,74 @@ mod tests {
             };
             visuals.receive(placed.window, 1, worker.place(placed).unwrap());
             assert_eq!(range(), Some((2, 2 + n)), "{displayed}");
+        }
+    }
+
+    /// Three equal lines: excerpts hold a space where the page text holds a
+    /// line break, and the last hit's context repeats an earlier one's.
+    fn repeated_lines() -> (String, Vec<Hit>) {
+        let text = ["a needle b needle"; 3].join("\n");
+        let flat = text.replace('\n', " ");
+        let hits = flat
+            .match_indices("needle")
+            .enumerate()
+            .map(|(ordinal, (start, matched))| {
+                let mut found = hit(start, start + 6, matched);
+                found.page_match_index = ordinal;
+                // A short context, so that lines repeat it exactly.
+                found.excerpt.before = flat[start.saturating_sub(11)..start].trim_start().into();
+                let end = (start + 6 + 11).min(flat.len());
+                found.excerpt.after = flat[start + 6..end].trim_end().into();
+                found
+            })
+            .collect();
+        (text, hits)
+    }
+
+    #[test]
+    fn every_hit_of_unchanged_text_across_line_breaks_is_placed_at_once() {
+        let (text, hits) = repeated_lines();
+        let query = Query {
+            text: "needle".into(),
+            ..Query::default()
+        };
+        let (out, inbox) = mpsc::channel();
+        let (search, _) = Search::attach(out);
+        let visuals = Visuals::connected(&search);
+        for found in &hits {
+            assert_eq!(
+                visuals.range(&text, &query, &hits, found),
+                Some((found.start_offset, found.end_offset))
+            );
+        }
+        assert!(inbox.try_recv().is_err());
+    }
+
+    #[test]
+    fn every_hit_of_a_drifted_page_of_repeated_lines_is_placed() {
+        let (_, hits) = repeated_lines();
+        let mut placed = Window {
+            results: hits.clone(),
+            truncated: false,
+            page_count: 1,
+            coverage: None,
+        };
+        for new in &mut placed.results {
+            new.start_offset += 2;
+            new.end_offset += 2;
+        }
+        let request = Placement {
+            window: 1,
+            text: PageText::Unavailable,
+            hits: hits.clone(),
+            query: Query::default(),
+        };
+        let ranges = request.ranges(&placed);
+        for old in &hits {
+            assert_eq!(
+                ranges.get(&old.page_match_index),
+                Some(&(old.start_offset + 2, old.end_offset + 2))
+            );
         }
     }
 
