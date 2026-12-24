@@ -1894,6 +1894,7 @@ fn late_label_text_does_not_republish_paint_in_the_old_color() {
     let mut proposal = original;
     proposal.fields["text"] = "After".into();
     let held = PreparedNote {
+        existing: true,
         document: edits.document.clone(),
         byte_revision: edits.bytes,
         entity: proposal,
@@ -1985,6 +1986,7 @@ fn late_text_box_commit_keeps_deletion_until_undo_restores_host() {
         let mut proposal = original.clone();
         proposal.fields["text"] = "Typed in pane A".into();
         PreparedNote {
+            existing: true,
             document: document.clone(),
             byte_revision,
             entity: proposal,

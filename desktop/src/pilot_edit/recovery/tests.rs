@@ -52,6 +52,7 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
         .unwrap();
     let host = edits.live().next().unwrap().clone();
     let draft = NoteDraft {
+        existing: true,
         grows: None,
         base: Arc::new(host.clone()),
         style: Default::default(),
