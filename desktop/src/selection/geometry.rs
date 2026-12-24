@@ -52,6 +52,8 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
         words: usize,
         up: [f64; 2],
         origin: [f64; 2],
+        /// Where the latest word starts. The space after it still has its height.
+        last: [f64; 2],
         cap: f64,
         left: f64,
         right: f64,
@@ -83,16 +85,21 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
         let word = usize::from(!item.str.trim().is_empty());
         let start = along(up, [x, y]);
         let end = start + item.width.copysign(along(up, [a, b]));
-        // Rounding only: words fitted one by one differ by far more.
+        // Rounding only: a line has one letter height, words fitted one by one do not.
+        // Tesseract writes a small lean as upright words that step along the baseline.
         let same = |a: f64, b: f64| (a - b).abs() <= cap * 1e-3;
         if !ended
             && let Some(last) = rows.last_mut()
             && same(last.cap, cap)
             && same(last.up[0] * cap, up[0] * cap)
             && same(last.up[1] * cap, up[1] * cap)
-            && same(across(up, last.origin), across(up, [x, y]))
+            && (across(up, last.last) - across(up, [x, y])).abs()
+                <= cap * 1e-3 + 0.03 * (along(up, last.last) - start).abs()
         {
             last.members.push(i);
+            if word > 0 {
+                last.last = [x, y];
+            }
             last.words += word;
             last.left = last.left.min(start.min(end));
             last.right = last.right.max(start.max(end));
@@ -102,6 +109,7 @@ pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec
                 words: word,
                 up,
                 origin: [x, y],
+                last: [x, y],
                 cap,
                 left: start.min(end),
                 right: start.max(end),

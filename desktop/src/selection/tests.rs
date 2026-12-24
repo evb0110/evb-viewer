@@ -2040,6 +2040,12 @@ fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
     let askew = Inventory::from_data(reply("monospace", widths.clone(), askew)).unwrap();
     assert_eq!(askew.hit([11., 94.]), Some(0));
     assert_eq!(askew.hit([24., 94.]), Some(1));
+    // Tesseract also writes it as upright words that step along the baseline.
+    let mut stepped = pairs();
+    stepped[1]["transform"] = json!([24., 0., 0., 24., 22., 99.8]);
+    stepped.insert(1, item(" ", 21., 100.));
+    let stepped = Inventory::from_data(reply("monospace", widths.clone(), stepped)).unwrap();
+    assert_eq!(stepped.hit([11., 94.]), Some(0));
     // Words fitted one by one keep their own boxes.
     let mut fitted = pairs();
     fitted[1]["transform"] = json!([24., 0., 0., 24., 22., 98.]);
