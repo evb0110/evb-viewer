@@ -587,7 +587,7 @@ fn match_stable_font_smoothing() {
 
 pub fn run(
     mut options: Options,
-    window_size: (f32, f32),
+    window_size: Option<(f32, f32)>,
     mut paths: Vec<PathBuf>,
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {

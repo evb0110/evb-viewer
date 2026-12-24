@@ -745,6 +745,44 @@ fn a_failed_checkpoint_stays_unwritten_until_it_is_written_again(cx: &mut gpui::
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn placement_ignores_hidden_resizes_and_survives_closing_the_last_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    let profile = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let normal = gpui::size(gpui::px(813.), gpui::px(527.));
+    cx.simulate_window_resize(handle.window(), normal);
+    cx.simulate_window_visibility_change(handle.window(), gpui::WindowVisibility::Hidden);
+    cx.run_until_parked();
+    cx.simulate_window_resize(handle.window(), gpui::size(gpui::px(1.), gpui::px(1.)));
+    cx.update(|cx| {
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(workspaces(cx).is_empty());
+        cx.global_mut::<Session>().size = None;
+        reopen(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        workspaces(cx)[0]
+            .update(cx, |_, window, _| {
+                assert_eq!(window.window_bounds().get_bounds().size, normal);
+            })
+            .unwrap();
+    });
+}
+
 /// W42: a shutdown does not wait for the 400 ms checkpoint delay. Preservation writes the window's
 /// pending checkpoint and the open note's latest drafts now, and the next start finds the note.
 #[gpui::test]
@@ -762,6 +800,7 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
     cx.update(|cx| {
         let options = test_session(cx);
+        cx.set_global(Settings::load(Some(&root)));
         cx.global_mut::<Session>().writer = Some(Writer {
             sender,
             closed: Default::default(),
@@ -784,6 +823,15 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     cx.run_until_parked();
     let handle = cx.read(|cx| workspaces(cx)[0]);
     cx.simulate_keystrokes(handle.window(), "n");
+    cx.simulate_window_resize(handle.window(), gpui::size(gpui::px(840.), gpui::px(600.)));
+    // The final size is already native, but its notification has not arrived.
+    cx.update(|cx| {
+        handle
+            .update(cx, |_, window, _| {
+                window.resize(gpui::size(gpui::px(875.), gpui::px(619.)));
+            })
+            .unwrap()
+    });
     write_queued(&writes, &checkpoints);
     // The window's checkpoint waits for its delay; the test clock does not advance.
     assert!(checkpoints.read_all().unwrap().is_empty());
@@ -807,6 +855,15 @@ fn preservation_writes_the_pending_checkpoint_and_note_at_once(cx: &mut gpui::Te
     let found = checkpoints.read_all().unwrap();
     assert_eq!(found.len(), 1, "one window checkpoint");
     let stored = found[0].1.clone().unwrap().unwrap();
+    let placement = stored.workspace.native_placement.as_ref().unwrap();
+    assert_eq!(
+        serde_json::json!(placement)["bounds"]["size"],
+        serde_json::json!({"width":875.0,"height":619.0})
+    );
+    assert_eq!(
+        Settings::load(Some(&root)).placement().as_ref(),
+        Some(placement)
+    );
     let tab = &stored.workspace.tabs[0];
     let directory = stored
         .directories
@@ -1618,6 +1675,7 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
         let stored = Stored {
             directories: BTreeMap::new(),
             workspace: checkpoint::Workspace {
+                native_placement: None,
                 version: 1,
                 captured_at: 0,
                 active_pane_id: Some("pane".into()),

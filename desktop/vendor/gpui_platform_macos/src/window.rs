@@ -12,9 +12,8 @@ use gpui::{
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
     KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformFrameSignal,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
-    RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
+    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
+    PromptLevel, RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
     WindowVisibility, point, px, size,
 };
@@ -967,26 +966,10 @@ impl MacWindowState {
     }
 
     fn bounds(&self) -> Bounds<Pixels> {
-        let mut window_frame = self.native_window().frame();
         let Some(screen) = self.native_window().screen() else {
             return Bounds::new(point(px(0.), px(0.)), gpui::DEFAULT_WINDOW_SIZE);
         };
-        let screen_frame = screen.frame();
-
-        // Flip the y coordinate to be top-left origin
-        window_frame.origin.y =
-            screen_frame.size.height - window_frame.origin.y - window_frame.size.height;
-
-        Bounds::new(
-            point(
-                px((window_frame.origin.x - screen_frame.origin.x) as f32),
-                px((window_frame.origin.y + screen_frame.origin.y) as f32),
-            ),
-            size(
-                px(window_frame.size.width as f32),
-                px(window_frame.size.height as f32),
-            ),
-        )
+        display_bounds(self.native_window().frame(), screen.frame())
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -1010,6 +993,30 @@ impl MacWindowState {
             WindowBounds::Windowed(self.bounds())
         }
     }
+}
+
+// GPUI uses a top-left origin on the selected screen. AppKit frames have a
+// bottom-left origin in the global desktop, including the screen's vertical offset.
+fn native_frame(bounds: Bounds<Pixels>, screen: NSRect) -> NSRect {
+    NSRect::new(
+        NSPoint::new(
+            screen.origin.x + f64::from(bounds.origin.x),
+            screen.origin.y + screen.size.height
+                - f64::from(bounds.origin.y)
+                - f64::from(bounds.size.height),
+        ),
+        NSSize::new(f64::from(bounds.size.width), f64::from(bounds.size.height)),
+    )
+}
+
+fn display_bounds(frame: NSRect, screen: NSRect) -> Bounds<Pixels> {
+    Bounds::new(
+        point(
+            px((frame.origin.x - screen.origin.x) as f32),
+            px((screen.origin.y + screen.size.height - frame.origin.y - frame.size.height) as f32),
+        ),
+        size(px(frame.size.width as f32), px(frame.size.height as f32)),
+    )
 }
 
 pub(crate) struct MacWindow(
@@ -1106,17 +1113,7 @@ impl MacWindow {
                 .as_ref()
                 .map_or_default(|screen| screen.frame());
 
-            let window_rect = NSRect::new(
-                NSPoint::new(
-                    screen_frame.origin.x + bounds.origin.x.as_f32() as f64,
-                    screen_frame.origin.y
-                        + (display.bounds().size.height - bounds.origin.y).as_f32() as f64,
-                ),
-                NSSize::new(
-                    bounds.size.width.as_f32() as f64,
-                    bounds.size.height.as_f32() as f64,
-                ),
-            );
+            let window_rect = native_frame(bounds, screen_frame);
 
             let native_window: *mut AnyObject = msg_send![
                 native_window,
@@ -1381,6 +1378,9 @@ impl MacWindow {
                 }
             }
 
+            // initWithContentRect sizes the content, but bounds() records the outer
+            // frame. Apply that exact frame before showing even with a system title bar.
+            let _: () = msg_send![native_window, setFrame: window_rect, display: Bool::NO];
             if focus && show {
                 let _: () =
                     msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
@@ -1388,11 +1388,6 @@ impl MacWindow {
                 let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
             }
 
-            // Set the initial position of the window to the specified origin.
-            // Although we already specified the position using `initWithContentRect_styleMask_backing_defer_screen_`,
-            // the window position might be incorrect if the main screen (the screen that contains the window that has focus)
-            //  is different from the primary screen.
-            let _: () = msg_send![native_window, setFrameTopLeftPoint: window_rect.origin];
             {
                 let mut window_state = window.0.lock();
                 window_state.move_traffic_light();
@@ -4542,6 +4537,17 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_round_trips_on_offset_screens() {
+        let bounds = Bounds::new(point(px(53.), px(81.)), size(px(900.), px(680.)));
+        for (x, y) in [(-1600., 212.), (1440., -430.)] {
+            let screen = NSRect::new(NSPoint::new(x, y), NSSize::new(1600., 1000.));
+            let frame = native_frame(bounds, screen);
+            assert_eq!(frame.origin, NSPoint::new(x + 53., y + 239.));
+            assert_eq!(display_bounds(frame, screen), bounds);
+        }
+    }
 
     #[test]
     fn display_id_for_screen_handles_missing_metadata() {

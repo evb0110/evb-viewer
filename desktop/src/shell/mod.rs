@@ -4,6 +4,7 @@ pub mod icons;
 pub mod menu_icons;
 pub(crate) mod menus;
 pub(crate) mod picker;
+pub mod placement;
 pub mod reveal;
 pub mod settings;
 pub mod status;
