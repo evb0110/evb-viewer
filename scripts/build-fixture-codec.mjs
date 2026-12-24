@@ -149,7 +149,7 @@ export function storeCachedFixtureCodec({ binaryPath, cacheDir, cacheKey, platfo
     const digest = sha256Hex(bytes);
     if (writeLocalCacheFileAtomic(shaPath, `${digest}\n`) && writeLocalCacheFileAtomic(binPath, bytes)) {
         pruneLocalCacheDirectory(codecCacheDir, {
-            keepCount: 3,
+            keepCount: 32,
             relatedExtensions: ['.sha256'],
             suffix: '.bin',
         });
