@@ -984,6 +984,29 @@ impl ViewMode {
         (previous, next)
     }
 
+    /// The number of the row holding `page`, from 0.
+    pub fn row_index(self, page: usize, total: usize) -> usize {
+        let first = self.row_bounds(page, total).0;
+        match self {
+            Self::Single => first - 1,
+            Self::Facing => (first - 1) / 2,
+            Self::FacingFirstSingle => first / 2,
+        }
+    }
+
+    /// The first page of row `index`.
+    pub fn row_start(self, index: usize) -> usize {
+        match self {
+            Self::Single => index + 1,
+            Self::Facing => 2 * index + 1,
+            Self::FacingFirstSingle => (2 * index).max(1),
+        }
+    }
+
+    pub fn row_count(self, total: usize) -> usize {
+        self.row_index(total, total) + 1
+    }
+
     /// Every row of a `total`-page document, in order.
     pub fn rows(self, total: usize) -> Vec<(usize, usize)> {
         let mut rows = Vec::new();
