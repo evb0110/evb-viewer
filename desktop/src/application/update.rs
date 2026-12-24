@@ -807,14 +807,19 @@ fn project_status(
     match state {
         StateSummary::Disabled => None,
         StateSummary::Idle | StateSummary::Suppressed => Some(idle()),
+        // A background check stays quiet, as in Stable, but offers no Check that would be refused.
+        StateSummary::Checking if check_origin == Origin::Auto => Some(StatusPresentation {
+            kind: StatusKind::Checking,
+            tooltip: strings.text("updates.checkingStatus").to_owned(),
+            action: None,
+            ..idle()
+        }),
         StateSummary::Checking => {
             let label = strings.text("updates.checkingStatus").to_owned();
             Some(StatusPresentation {
                 kind: StatusKind::Checking,
                 tooltip: label.clone(),
-                // Background checks stay quiet, but never offer a Check
-                // action that the owner would reject while checking.
-                announcement: (check_origin == Origin::Manual).then(|| label.clone()),
+                announcement: Some(label.clone()),
                 label,
                 percent_label: None,
                 icon: "ph:circle-notch",
@@ -2387,7 +2392,6 @@ mod tests {
         .unwrap();
         assert!(!Command::Check.admitted_summary(&StateSummary::Checking));
         assert_eq!(automatic.kind, StatusKind::Checking);
-        assert_eq!(automatic.label, strings.text("updates.checkingStatus"));
         assert_eq!(automatic.action, None);
         let idle =
             project_status(&StateSummary::Idle, Origin::Auto, false, false, &strings).unwrap();
@@ -2465,7 +2469,7 @@ mod tests {
             assert_eq!(item.announcement, None);
         }
 
-        // Both checks show the non-clickable status; only an explicit check announces it.
+        // Both checks take no click; only an explicit one replaces the version and is announced.
         let auto_checking = project_status(
             &StateSummary::Checking,
             Origin::Auto,
@@ -2475,8 +2479,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(auto_checking.kind, StatusKind::Checking);
-        assert_eq!(auto_checking.label, strings.text("updates.checkingStatus"));
-        assert_eq!(auto_checking.icon, "ph:circle-notch");
+        assert_eq!(auto_checking.label, ver);
         assert_eq!(auto_checking.action, None);
         assert_eq!(auto_checking.announcement, None);
 
