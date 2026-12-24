@@ -286,9 +286,9 @@ impl Proxy {
             .collect()
     }
 
-    fn dispatch_one(&self, body: Vec<u8>, ids: Vec<serde_json::Value>) -> Option<Vec<u8>> {
+    fn dispatch_one(&self, body: &[u8], ids: Vec<serde_json::Value>) -> Option<Vec<u8>> {
         let flight = self.track(&ids);
-        let outcome = self.forward(&body, &flight);
+        let outcome = self.forward(body, &flight);
         let cancelled = flight.lock().unwrap().cancelled;
         self.release(&flight);
         match outcome {
@@ -305,8 +305,65 @@ impl Proxy {
         }
     }
 
-    fn dispatch(self: &Arc<Self>, message: Vec<u8>) {
-        let parsed: Option<serde_json::Value> = serde_json::from_slice(&message).ok();
+    // The frame has not been dispatched. Do only the local cancellation and
+    // answer requests, not notifications; do not run a tool on the input loop.
+    fn refused(&self, message: &[u8], error: &io::Error) {
+        use serde_json::{Value, json};
+        let response = |id, code, message: &str| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
+        let Ok(parsed) = serde_json::from_slice::<Value>(message) else {
+            self.write(
+                response(Value::Null, -32700, "Invalid JSON-RPC request body.")
+                    .to_string()
+                    .as_bytes(),
+            );
+            return;
+        };
+        self.cancel_listed(&parsed);
+        let detail = format!("Could not start a request thread: {error}");
+        let reply = |item: &Value| {
+            let Some(object) = item.as_object() else {
+                return Some(response(Value::Null, -32600, "Invalid JSON-RPC request."));
+            };
+            let id = match object.get("id") {
+                Some(id @ (Value::String(_) | Value::Number(_) | Value::Null)) => id.clone(),
+                _ => Value::Null,
+            };
+            let method = object
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if method.is_empty() {
+                return Some(response(id, -32600, "JSON-RPC method is required."));
+            }
+            if method == "notifications/initialized" || !object.contains_key("id") {
+                return None;
+            }
+            Some(response(id, -32603, &detail))
+        };
+        match &parsed {
+            Value::Array(items) if items.len() > MAX_BATCH => {
+                self.write(
+                    response(Value::Null, -32600, "JSON-RPC batch is too large.")
+                        .to_string()
+                        .as_bytes(),
+                );
+            }
+            Value::Array(items) => {
+                let replies: Vec<_> = items.iter().filter_map(reply).collect();
+                if !replies.is_empty() {
+                    self.write(Value::Array(replies).to_string().as_bytes());
+                }
+            }
+            single => {
+                if let Some(reply) = reply(single) {
+                    self.write(reply.to_string().as_bytes());
+                }
+            }
+        }
+    }
+
+    fn dispatch(self: &Arc<Self>, message: &[u8]) {
+        let parsed: Option<serde_json::Value> = serde_json::from_slice(message).ok();
         if let Some(parsed) = &parsed {
             self.cancel_listed(parsed);
         }
@@ -433,13 +490,17 @@ pub fn serve(
         match next_frame(&mut input) {
             Ok(Some(Frame::Message(message))) if message.is_empty() => {}
             Ok(Some(Frame::Message(message))) => {
-                let proxy = proxy.clone();
+                let message = Arc::new(message);
+                let input = message.clone();
+                let worker = proxy.clone();
                 let done = done.clone();
-                workers += 1;
-                thread::spawn(move || {
-                    proxy.dispatch(message);
+                match thread::Builder::new().spawn(move || {
+                    worker.dispatch(&input);
                     let _ = done.send(());
-                });
+                }) {
+                    Ok(_) => workers += 1,
+                    Err(error) => proxy.refused(&message, &error),
+                }
             }
             Ok(Some(Frame::Bad(message))) => proxy.write(
                 serde_json::json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": message}})
@@ -571,7 +632,7 @@ mod tests {
             flights: Arc::default(),
             out: Arc::new(Mutex::new(Box::new(Vec::<u8>::new()))),
         };
-        let reply = proxy.dispatch_one(body.to_vec(), vec![1.into()]).unwrap();
+        let reply = proxy.dispatch_one(body, vec![1.into()]).unwrap();
         let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
         assert_eq!(edits.load(std::sync::atomic::Ordering::SeqCst), 0);
         finish.send(()).unwrap();
@@ -584,6 +645,29 @@ mod tests {
                 .contains("Result unknown"),
             "{reply}"
         );
+    }
+
+    #[test]
+    fn refusing_an_outer_worker_still_cancels_a_listed_flight() {
+        let proxy = Proxy {
+            address: Err("invalid".into()),
+            token: String::new(),
+            url: String::new(),
+            flights: Arc::default(),
+            out: Arc::new(Mutex::new(Box::new(Vec::<u8>::new()))),
+        };
+        let cancelled = proxy.track(&[1.into()]);
+        let untouched = proxy.track(&[2.into()]);
+        proxy.refused(
+            br#"[{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}},{"jsonrpc":"2.0","id":3,"method":"ping"}]"#,
+            &io::Error::from(io::ErrorKind::WouldBlock),
+        );
+        assert!(cancelled.lock().unwrap().cancelled);
+        assert!(!untouched.lock().unwrap().cancelled);
+        let flights = proxy.flights.lock().unwrap();
+        assert!(!flights.contains_key("1"));
+        assert!(flights.contains_key("2"));
+        assert!(!flights.contains_key("3"));
     }
 
     #[test]
