@@ -316,24 +316,6 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
 }
 
-fn is_amount(text: &str) -> bool {
-    let currency = |c: char| c.general_category() == G::CurrencySymbol;
-    let unsigned = text.strip_prefix(['+', '-', '−']).unwrap_or(text);
-    let number = if let Some(rest) = unsigned.strip_prefix(currency) {
-        rest
-    } else {
-        unsigned.strip_suffix(currency).unwrap_or(unsigned)
-    };
-    number
-        .split(['.', ',', '٬', '٫', '’', '\'', ' ', '\u{a0}', '\u{202f}'])
-        .all(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.general_category() == G::DecimalNumber)
-        })
-}
-
 fn neutral(s: &Span, anchor: usize, syr: bool, isolated: bool, has_run: bool) -> Option<usize> {
     if let [p] = s.pieces.as_slice() {
         if syr
@@ -376,24 +358,11 @@ pub(super) fn resolve(
     syr: Option<usize>,
     dominant: Option<usize>,
     passes: &[Reading],
-    horizontal_ltr: bool,
 ) {
     lookalike::resolve(spans, dominant, passes);
     if let Some(id) = syr {
         body(spans, id, passes)
     }
-    // A new pass splits the source run used to recover the recognizer's order.
-    // Only do that when the retained source words are already in geometric order.
-    let monotone = horizontal_ltr
-        && passes[anchor].direction() == Direction::Ltr
-        && spans.iter().all(|s| s.winner.is_none_or(|id| id == anchor))
-        && spans
-            .iter()
-            .flat_map(|s| s.pieces.iter().filter(|p| p.pass == anchor))
-            .try_fold(0, |last, p| {
-                (p.word.direction == Direction::Ltr && p.order > last).then_some(p.order)
-            })
-            .is_some();
     let mut next = vec![None; spans.len()];
     let mut after = None;
     for (i, s) in spans.iter().enumerate().rev() {
@@ -423,28 +392,16 @@ pub(super) fn resolve(
             .into_iter()
             .flatten()
             .find(|&j| s.pieces.iter().any(|p| Some(p.pass) == spans[j].winner));
-        let winner = match (chosen, s.pieces.as_slice(), before, next[i]) {
-            (Some(j), _, _, _) => spans[j].winner,
-            (None, [p], Some(a), Some(b))
-                if monotone
-                    && spans[a].winner == Some(anchor)
-                    && spans[b].winner == Some(anchor)
-                    && passes[p.pass].direction() == Direction::Ltr
-                    && p.word.direction == Direction::Ltr
-                    && spans[a].end <= s.start
-                    && s.end <= spans[b].start
-                    && p.word.confidence >= 85.
-                    && is_amount(&p.word.text) =>
-            {
-                Some(p.pass)
-            }
-            _ => neutral(
+        let winner = if let Some(j) = chosen {
+            spans[j].winner
+        } else {
+            neutral(
                 s,
                 anchor,
                 syr.is_some(),
                 spans.len() == 1,
                 neighbors.iter().any(Option::is_some),
-            ),
+            )
         };
         spans[i].run = chosen;
         spans[i].winner = winner;
