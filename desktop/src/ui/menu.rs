@@ -1166,6 +1166,22 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
         });
     }
 
+    /// Closes the open submenu. The focus never stays on a popup that is gone:
+    /// it returns to the search box or the panel.
+    fn close_submenu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sub) = self.submenu.take() else {
+            return;
+        };
+        if sub.popup.focus_handle(cx).contains_focused(window, cx) {
+            let focus = match &self.search {
+                Some(search) => search.field.read(cx).field().focus_handle(cx),
+                None => self.focus.clone(),
+            };
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
     fn open_submenu(
         &mut self,
         ix: usize,
@@ -1208,25 +1224,16 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                 cx,
             )
         });
-        let panel_focus = self.focus.clone();
         let dismiss = cx.subscribe_in(
             &popup,
             window,
-            move |this, popup, _: &DismissEvent, window, cx| {
+            |this, popup, _: &DismissEvent, window, cx| {
                 if this.submenu.as_ref().is_some_and(|s| s.popup == *popup) {
-                    let was_focused = popup.focus_handle(cx).contains_focused(window, cx);
-                    this.submenu = None;
-                    if was_focused && !this.search_focused(window, cx) {
-                        if let Some(search) = &this.search {
-                            window.focus(&search.field.read(cx).field().focus_handle(cx), cx);
-                        } else {
-                            window.focus(&panel_focus, cx);
-                        }
-                    }
-                    cx.notify();
+                    this.close_submenu(window, cx);
                 }
             },
         );
+        self.close_submenu(window, cx);
         if focus_submenu {
             popup.focus_handle(cx).focus(window, cx);
         }
@@ -1743,11 +1750,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             let hover_bg = colors.hover;
                             el.hover(move |st| st.bg(hover_bg))
                         })
-                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                        .on_hover(cx.listener(move |this, entered: &bool, window, cx| {
                             if *entered && !disabled {
-                                if this.submenu.is_some() {
-                                    this.submenu = None;
-                                }
+                                this.close_submenu(window, cx);
                                 if this.highlighted != Some(RichFocus::Row(ix)) {
                                     this.highlighted = Some(RichFocus::Row(ix));
                                     cx.notify();
@@ -2484,25 +2489,20 @@ impl<T: Clone + 'static> Menu<T> {
             return;
         };
         self.values.clear();
-        let was_focused =
-            match &open.content {
-                OpenContent::Popup {
-                    focus, submenus, ..
-                } => {
-                    focus.contains_focused(window, cx)
-                        || submenus
-                            .iter()
-                            .any(|focus| focus.contains_focused(window, cx))
-                }
-                OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
-                OpenContent::Rich { panel, focus } => {
-                    focus.contains_focused(window, cx)
-                        || panel.read(cx).search_focused(window, cx)
-                        || panel.read(cx).submenu.as_ref().is_some_and(|sub| {
-                            sub.popup.focus_handle(cx).contains_focused(window, cx)
-                        })
-                }
-            };
+        let was_focused = match &open.content {
+            OpenContent::Popup {
+                focus, submenus, ..
+            } => {
+                focus.contains_focused(window, cx)
+                    || submenus
+                        .iter()
+                        .any(|focus| focus.contains_focused(window, cx))
+            }
+            OpenContent::Panel { focus, .. } => focus.contains_focused(window, cx),
+            // The search box and the submenus are inside the panel. Do not read
+            // the panel: a press beside it closes the menu from its own update.
+            OpenContent::Rich { focus, .. } => focus.contains_focused(window, cx),
+        };
         if was_focused && let Some(previous) = &open.previous {
             window.focus(previous, cx);
         }
@@ -3182,6 +3182,68 @@ mod tests {
             assert_eq!(menu_icon_color(dark, true, true), colors.dimmed);
             assert_ne!(menu_icon_color(dark, false, false), colors.text);
         }
+    }
+
+    /// Hovering from an open submenu to the next one drops the popup that had
+    /// the focus. The keys stay in the menu, and a press outside closes it.
+    #[gpui::test]
+    fn moving_between_submenus_keeps_the_focus_in_the_menu(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        let submenu = |label: &'static str, value| MenuEntry::Submenu {
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            entries: vec![MenuItem::new(value, value).into()],
+        };
+        let open = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let (menu, focus) = {
+                    let host = host.read(cx);
+                    (host.menu.clone(), host.focus.clone())
+                };
+                window.focus(&focus, cx);
+                menu.update(cx, |menu, cx| {
+                    let anchor = MenuAnchor::Below(Bounds::new(
+                        point(px(10.), px(10.)),
+                        gpui::size(px(30.), px(30.)),
+                    ));
+                    let entries = vec![submenu("File", "save"), submenu("Pages", "rotate")];
+                    menu.open(
+                        "More",
+                        entries,
+                        anchor,
+                        MenuLayout::Toolbar(240.),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+            // Click the first submenu, which takes the focus, then hover the second.
+            for (row, click) in [("menu-rich-row-0", true), ("menu-rich-row-1", false)] {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let at = cx.debug_bounds(row).unwrap().center();
+                cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+                if click {
+                    cx.simulate_click(at, gpui::Modifiers::default());
+                }
+                cx.run_until_parked();
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let menu = cx.read(|cx| host.read(cx).menu.clone());
+        let before = cx.read(|cx| host.read(cx).focus.clone());
+
+        open(cx);
+        cx.simulate_click(point(px(900.), px(700.)), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| menu.read(cx).is_open()));
+        cx.update(|window, _| assert!(before.is_focused(window)));
+
+        open(cx);
+        press(cx, "right down enter");
+        assert_eq!(*seen.borrow(), ["closed", "chosen rotate", "closed"]);
+        cx.update(|window, _| assert!(before.is_focused(window)));
     }
 
     #[gpui::test]
