@@ -59,10 +59,16 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
 /// asking again cannot make it smaller.
 fn refusal_notice(strings: &Strings, error: Option<&Error>) -> (String, Option<String>) {
     match error {
-        Some(error) if error.code == "too-large" => (
-            strings.size_refusal(&error.message, "errors.file.pageTooLarge"),
-            None,
-        ),
+        Some(error) if error.code == "too-large" => {
+            // The renderer files damaged picture data under the same code. Only a refusal that
+            // speaks of a limit is about size.
+            let otherwise = if error.message.contains("exceed") {
+                "errors.file.pageTooLarge"
+            } else {
+                "common.pageRenderFailed"
+            };
+            (strings.size_refusal(&error.message, otherwise), None)
+        }
         _ => (
             strings.text("common.pageRenderFailed").to_owned(),
             Some(strings.text("common.retry").to_owned()),
@@ -524,6 +530,10 @@ mod tests {
             (
                 "Direct scan exceeds its expanded pixel budget",
                 "This page is too large to display.",
+            ),
+            (
+                "Short Flate image row",
+                strings.text("common.pageRenderFailed"),
             ),
         ] {
             let error = Error::new("too-large", message);

@@ -20,7 +20,7 @@ use evb_native_support::{NativeError, NativeErrorCode};
 use evb_raster_io::{
     decode_png, decode_png_composited_rgb, decode_png_gray, read_png_metadata,
     read_png_passthrough_or_metadata, CompressedPng, DecodeLimits, PassthroughLimits, PngColorType,
-    PngDensity, PngMetadata, PngPassthroughOrMetadata,
+    PngDensity, PngMetadata, PngPassthroughOrMetadata, RasterError,
 };
 
 use crate::{
@@ -974,6 +974,14 @@ pub(crate) fn read_file(file: File) -> Result<Vec<u8>> {
     read_open_file_bounded(file, max_image_input_bytes(), "image input").map_err(Into::into)
 }
 
+/// A size refusal keeps its code, so the reader learns the size and the limit.
+fn png_error(error: RasterError) -> Box<dyn std::error::Error> {
+    match error {
+        RasterError::TooLarge(message) => too_large_error(message),
+        error => error.into(),
+    }
+}
+
 fn read_png_page_from_reader<R: std::io::Read>(
     reader: R,
     max_pixels: u64,
@@ -1003,7 +1011,9 @@ pub(crate) fn read_oriented_png_page(
             max_dimension: u32::MAX,
             max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
         },
-    )? {
+    )
+    .map_err(png_error)?
+    {
         PngPassthroughOrMetadata::Passthrough(png) => {
             let rotation = png_exif_rotation(png.exif_metadata.as_deref());
             Ok((png_flate_page(png, default_dpi), rotation))
@@ -1435,7 +1445,8 @@ fn read_png_jpeg_page(
             max_dimension: u32::MAX,
             max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
         },
-    )?;
+    )
+    .map_err(png_error)?;
     let (channels, pixels) = match png.color_type {
         PngColorType::Gray8 if png.transparency.is_none() => {
             let decoded = decode_png_gray(
@@ -2155,6 +2166,22 @@ mod tests {
         let error = assert_pixel_limit(11, 10, 100).unwrap_err();
         let native_error = error.downcast_ref::<NativeError>().unwrap();
         assert_eq!(native_error.code, NativeErrorCode::TooLarge);
+
+        let png = encode_png(PixelBuffer::Gray {
+            width: 11,
+            height: 10,
+            stride: 11,
+            data: &[0; 110],
+        })
+        .unwrap();
+        let Err(error) = read_png_page_from_bytes(&png, 100, None) else {
+            panic!("a PNG over the ceiling was read");
+        };
+        let native_error = error.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(native_error.code, NativeErrorCode::TooLarge);
+        assert!(native_error
+            .message
+            .contains("11x10 exceeds the 100 px limit"));
     }
 
     #[test]

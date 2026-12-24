@@ -2153,7 +2153,7 @@ fn parse_header(data: &[u8; 13], mode: WalkMode) -> Result<PngHeader, RasterErro
     }
     if u64::from(width) * u64::from(height) > max_pixels {
         return Err(RasterError::too_large(format!(
-            "PNG dimensions exceed pixel guardrails: {width}x{height}"
+            "PNG dimensions are too large: {width}x{height} exceeds the {max_pixels} px limit"
         )));
     }
     if width > max_dimension || height > max_dimension {

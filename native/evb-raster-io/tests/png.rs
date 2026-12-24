@@ -520,7 +520,7 @@ fn ordinary_decode_enforces_pixel_limits_without_a_compression_ratio_ceiling() {
     assert!(matches!(
         decode_png(compressed_png.as_slice(), too_few_pixels),
         Err(RasterError::TooLarge(message))
-            if message.contains("dimensions exceed pixel guardrails")
+            if message.contains("1000x1000 exceeds the 999999 px limit")
     ));
 }
 

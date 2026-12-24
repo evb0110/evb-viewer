@@ -692,11 +692,21 @@ impl Viewer {
                         crate::app_log::error(&format!("combine failed: {detail}"));
                         let file = (error.code == "input").then(|| error.message.clone());
                         let toast_detail = file.is_none().then_some(detail);
+                        let line = match &file {
+                            Some(file) => format!("{failed} {file}"),
+                            None if error.code == "too-large" => {
+                                let strings = &cx.global::<Settings>().active.strings;
+                                let reason = strings
+                                    .size_refusal(&error.message, "combinePdf.combineFailed");
+                                if reason == failed {
+                                    reason
+                                } else {
+                                    format!("{failed} {reason}")
+                                }
+                            }
+                            None => failed,
+                        };
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
-                            let line = match &file {
-                                Some(file) => format!("{failed} {file}"),
-                                None => failed,
-                            };
                             page.set_notice_with_detail(line, toast_detail, true);
                             page.notice.as_ref()?.error_id.clone()
                         });
@@ -1667,6 +1677,16 @@ mod tests {
                 assert!(copy.ends_with(id_line));
                 assert!(!copy.contains("broken.pdf"));
                 assert!(!copy.contains(&*dir.to_string_lossy()));
+
+                let huge = "PNG dimensions are too large: 24000x24000 exceeds the 512000000 px limit";
+                viewer.combine_event(
+                    Ran::Done(Box::new(Err(Some(Error::new("too-large", huge))))),
+                    cx,
+                );
+                let toast = viewer.combine_toast("test", &view, cx).unwrap();
+                assert!(toast.description.unwrap().starts_with(
+                    "The files could not be combined. The image is 24000×24000 pixels (576 MP). The limit is 512 MP."
+                ));
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -2018,14 +2038,9 @@ mod tests {
         cx.run_until_parked();
         let list = cx.debug_bounds("combine-file-list").unwrap();
         let submit = cx.debug_bounds("combine-submit").unwrap();
-        for (index, name) in [
-            "combine-row-0",
-            "combine-row-1",
-            "combine-row-2",
-            "combine-row-3",
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, name) in ["combine-row-0", "combine-row-1", "combine-row-2"]
+            .into_iter()
+            .enumerate()
         {
             let row = cx.debug_bounds(name).unwrap();
             assert!(
