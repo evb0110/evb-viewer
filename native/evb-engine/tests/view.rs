@@ -1053,9 +1053,10 @@ fn combine_bilevel_tiff_at_desktop_reader_limit() {
     check_combine_limit(
         "scan.tif",
         12800,
-        12500,
+        40000,
         |height| {
             // Classic TIFF with one PackBits strip, grouped in runs of 64 bytes.
+            // Every fourth column is white, so no part of the page is solid.
             let strip_bytes = 50 * u32::from(height);
             let tags = [
                 (256, 12800),
@@ -1074,7 +1075,7 @@ fn combine_bilevel_tiff_at_desktop_reader_limit() {
             }
             tiff.extend_from_slice(&[0; 4]);
             for _ in 0..strip_bytes / 2 {
-                tiff.extend_from_slice(&[193, 255]);
+                tiff.extend_from_slice(&[193, 0xee]);
             }
             tiff
         },
