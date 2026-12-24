@@ -1,0 +1,19 @@
+tests/unit/scripts/ciHealth.test.ts
+  s_c19faad0d7691b::t_3413841467c05c 70
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e48ae9f7e940178fc72dcfc08cb6dec8aa14297e",
+  "prompts": {},
+  "sessions": {
+    "s_c19faad0d7691b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "62159e23-e902-4760-825a-d682965b6289",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
