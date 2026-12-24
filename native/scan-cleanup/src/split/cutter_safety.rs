@@ -60,6 +60,12 @@ pub(super) enum GutterProbe {
 }
 
 impl GutterProfile {
+    /// The profile of a sheet its cohort expects to be a spread, whose
+    /// [`sheet_edge_frame`] says nothing about the gutter.
+    pub(super) fn measure_without_frame(binary: &BinaryImage, dpi: f64) -> Self {
+        Self::measure(&binary.subtract(&sheet_edge_frame(binary)), dpi)
+    }
+
     pub(super) fn measure(binary: &BinaryImage, dpi: f64) -> Self {
         let width = binary.width() as f64;
         let height = binary.height() as f64;
@@ -275,9 +281,35 @@ pub(crate) fn own_tonal_fold(
     }
 }
 
+/// The scanner's own edge on a scan placed on a slightly larger page: one
+/// connected part that runs at least half the sheet and lies mostly in its
+/// outer fortieth, wherever in that strip it starts. Only its pixels in the
+/// strip belong to it, so whatever it touches further in stays protected.
+fn sheet_edge_frame(binary: &BinaryImage) -> BinaryImage {
+    let (width, height) = (binary.width(), binary.height());
+    let (zone_x, zone_y) = (width.div_ceil(40), height.div_ceil(40));
+    let in_strip = |image: &BinaryImage| image.clip_to_border_bands(zone_x, zone_x, zone_y, zone_y);
+    let map = ComponentMap::from_binary(binary);
+    let strip_pixels = map.mask_counts_by_component(&in_strip(binary));
+    in_strip(&map.retain(|component| {
+        ((component.right + 1 - component.left) * 2 >= width
+            || (component.bottom + 1 - component.top) * 2 >= height)
+            && strip_pixels[component.label as usize] * 2 > component.area
+    }))
+}
+
 /// Evidence for the cutter when the first pass is blocked by a scanner frame.
-pub(crate) fn scanner_frame_support(raw: &GrayImage, binary: &BinaryImage) -> BinaryImage {
-    let frame = border_artifact_mask_from_binary(raw, binary);
+/// On a sheet a strong cohort expects to be a spread, the frame includes its
+/// [`sheet_edge_frame`].
+pub(crate) fn scanner_frame_support(
+    raw: &GrayImage,
+    binary: &BinaryImage,
+    expected_spread: bool,
+) -> BinaryImage {
+    let mut frame = border_artifact_mask_from_binary(raw, binary);
+    if expected_spread {
+        frame = frame.or(&sheet_edge_frame(binary));
+    }
     if frame.count_black() == 0 {
         return frame;
     }

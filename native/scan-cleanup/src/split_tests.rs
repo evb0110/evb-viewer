@@ -1654,7 +1654,7 @@ const CPA_CORRIDOR: CutterCorridor = CutterCorridor {
 
 fn resolve_with_prior(gray: &GrayImage, prior: DocumentPrior) -> SplitResult {
     let analysis = prepare_analysis(gray, 150.0, true, None);
-    let gutter = analysis.source_gutter();
+    let gutter = analysis.source_gutter(Some(prior));
     resolve_against_spread_prior(
         gray,
         &analysis,
