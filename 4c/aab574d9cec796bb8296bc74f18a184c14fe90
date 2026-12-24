@@ -1,0 +1,21 @@
+pnpm-lock.yaml
+  ai_agent 29-30,3434-3436,3441-3444,3449-3455,3641-3644,4138-4139,9381,9689,9691-9693,9697-9698,9703,9705-9711,9850-9851,10475,10478
+package.json
+  s_63663e2204fa6c::t_3eac8621f8d210 215-216
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "4caab574d9cec796bb8296bc74f18a184c14fe90",
+  "prompts": {},
+  "sessions": {
+    "s_63663e2204fa6c": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f964a0de-5225-45dc-bedf-f8c0ec59c453",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
