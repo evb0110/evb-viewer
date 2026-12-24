@@ -2857,6 +2857,8 @@ impl Viewer {
             // A restored, moved or linked view starts at its semantic anchor.
             if let Some(anchor) = self.tab.anchor.take() {
                 self.land(&anchor);
+                // This size may not show all of it: the next one starts from it again.
+                self.resize_anchor = Some(anchor);
                 if let Some(scroll) = self.tab.reopen_at.take().filter(|_| same_area) {
                     self.scroll = scroll;
                 }
@@ -5250,7 +5252,7 @@ impl Viewer {
     /// Zoom, the share of the top page above the view, the space above it, the gap the layout has
     /// there, the view's height, and that page.
     #[cfg(test)]
-    pub(crate) fn place_for_test(&self) -> ([f64; 5], usize) {
+    pub(crate) fn place_for_test(&self) -> ([f64; 6], usize) {
         let geometry = self.geometry.as_ref().unwrap();
         let top = self.scroll.top;
         let index = geometry
@@ -5267,8 +5269,9 @@ impl Viewer {
         } else {
             geometry.row_gap.unwrap()
         };
+        let below = geometry.vertical_range().max - top;
         (
-            [zoom, down, above, gap, self.viewport.1],
+            [zoom, down, above, gap, self.viewport.1, below],
             self.page_of(index),
         )
     }

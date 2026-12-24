@@ -10,7 +10,8 @@ const PAGE: PageBox = PageBox {
 };
 
 /// What a view shows: its zoom, the page at its top edge, the share of that page above the edge
-/// (zero in a gap), the space above the page in a gap, that gap, and the height of the page area.
+/// (zero in a gap), the space above the page in a gap, that gap, the height of the page area,
+/// and how far the view can still scroll down.
 #[derive(Clone, Copy, Debug)]
 struct Seen {
     zoom: f64,
@@ -19,6 +20,7 @@ struct Seen {
     above: f64,
     gap: f64,
     height: f64,
+    below: f64,
 }
 
 impl Seen {
@@ -107,7 +109,7 @@ impl Rig {
 
     fn seen(&mut self, pane: &str) -> Seen {
         let viewer = self.viewer(pane);
-        let ([zoom, down, above, gap, height], page) =
+        let ([zoom, down, above, gap, height, below], page) =
             self.view.read(|cx| viewer.read(cx).place_for_test());
         Seen {
             zoom,
@@ -116,6 +118,7 @@ impl Rig {
             above,
             gap,
             height,
+            below,
         }
     }
 }
@@ -197,16 +200,29 @@ fn closing_a_pane_and_moving_a_divider_keep_the_place(cx: &mut TestAppContext) {
         let start = rig.seen(first);
         for direction in [Down, Right] {
             let new = rig.split(first, direction);
-            let id = rig.with(|w, _, _| w.split_ids_for_test()[0].clone());
+            // The bounds of joined splits stay known: take the split that is in the layout.
+            let id = rig.with(|w, _, _| {
+                let mut ids = w.split_ids_for_test();
+                ids.retain(|id| w.split_ratio_for_test(id).is_some());
+                assert_eq!(ids.len(), 1);
+                ids.remove(0)
+            });
             for ratio in [0.7, 0.4, 0.5] {
                 rig.with(|w, _, cx| {
                     w.set_split_ratio_for_test(&id, ratio);
                     cx.notify();
                 });
                 rig.draw();
-                for pane in [first, &new] {
-                    let what = format!("{what}, {direction:?} at {ratio}");
-                    rig.seen(pane).same_place(&start, &what);
+                let seen = [first, &new].map(|pane| rig.seen(pane));
+                if direction == Down {
+                    let even = (seen[0].height - seen[1].height).abs() <= 1.0;
+                    assert_eq!(even, ratio == 0.5, "the divider moved");
+                }
+                for now in seen {
+                    // The end of the pages may not reach the top edge of a taller view.
+                    if now.below > 0.5 || now.down > start.down {
+                        now.same_place(&start, &format!("{what}, {direction:?} at {ratio}"));
+                    }
                 }
             }
             rig.with(|w, window, cx| {
