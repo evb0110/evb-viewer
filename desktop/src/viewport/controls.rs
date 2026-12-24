@@ -496,6 +496,24 @@ impl Viewer {
         self.restart_state(cx) == RestartState::Ready
     }
 
+    /// The reader works elsewhere while this view asks about closing the window or the app, or saves
+    /// for it. The close ends as if they had chosen Cancel. A Save already running finishes.
+    pub(crate) fn call_off_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.controls.deciding_close(), None | Some(Scope::Tab)) {
+            return;
+        }
+        if let Some((scope, _)) = self.controls.closing.take() {
+            cx.emit(super::TabEvent::Cancelled(scope));
+            return;
+        }
+        let focused = window.focused(cx);
+        self.dismiss(window, cx);
+        // The keyboard stays where the reader put it.
+        if let Some(focused) = focused {
+            window.focus(&focused, cx);
+        }
+    }
+
     /// Dismisses an update-restart confirmation dialog when the restart is
     /// cancelled externally (for example, by a new file activation or Cancel).
     pub(crate) fn dismiss_update_restart_prompt(
@@ -1427,6 +1445,10 @@ impl Viewer {
         // A dialog takes over from an open menu or inline editor after committing it.
         self.commit_inline_editors(window, cx);
         self.close_menu(window, cx);
+        // Another dialog in place of the question whether to close leaves that close unanswered.
+        if self.controls.deciding_close().is_some() && self.controls.closing.is_none() {
+            self.dismiss(window, cx);
+        }
         if matches!(panel, Panel::Updates { .. }) {
             update::clear_offer_toast(cx);
         }

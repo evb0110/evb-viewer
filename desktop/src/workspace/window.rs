@@ -953,6 +953,7 @@ impl WorkspaceWindow {
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
         {
+            session::call_off_close(cx);
             prev.update(cx, |viewer, cx| {
                 viewer.leave_toolbar_transients(window, cx);
             });
@@ -3236,6 +3237,12 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn call_off_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for viewer in self.tabs.values() {
+            viewer.update(cx, |viewer, cx| viewer.call_off_close(window, cx));
+        }
+    }
+
     pub(super) fn dismiss_update_restart_prompt(
         &mut self,
         window: &mut Window,
@@ -3420,6 +3427,7 @@ impl WorkspaceWindow {
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
             return;
         }
+        session::call_off_close(cx);
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);

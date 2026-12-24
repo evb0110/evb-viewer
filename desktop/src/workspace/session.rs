@@ -621,6 +621,18 @@ pub(crate) fn discards_note(tab: &str, note: &crate::pilot_edit::NoteDraft, cx: 
         .any(|answers| answers.covers_note(tab, note))
 }
 
+/// The reader goes to work elsewhere while a window, a quit or an update restart asks what to keep.
+/// Its answers were about documents they now use again, so the close is called off.
+pub(crate) fn call_off_close(cx: &mut App) {
+    cx.defer(|cx| {
+        for handle in workspaces(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                workspace.call_off_close(window, cx);
+            });
+        }
+    });
+}
+
 pub fn is_quitting(cx: &App) -> bool {
     cx.global::<Session>().quitting.is_some()
 }

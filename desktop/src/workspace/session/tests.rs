@@ -348,28 +348,105 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
 
 #[gpui::test]
 fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
-    discarded_note_stays_private(false, false, cx);
+    discarded_note_stays_private(false, false, true, cx);
 }
 
 #[gpui::test]
 fn closing_a_window_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
-    discarded_note_stays_private(false, true, cx);
+    discarded_note_stays_private(false, true, true, cx);
 }
 
 #[gpui::test]
 fn quitting_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
-    discarded_note_stays_private(true, false, cx);
+    discarded_note_stays_private(true, false, true, cx);
 }
 
 #[gpui::test]
 fn quitting_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
-    discarded_note_stays_private(true, true, cx);
+    discarded_note_stays_private(true, true, true, cx);
 }
 
-/// Closing asks about one tab after the other. Neither the next question nor a look at the tabs
-/// meanwhile may hand a note the reader just discarded to another view of its document.
-fn discarded_note_stays_private(quitting: bool, label: bool, cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch(&format!("close-discarded-{quitting}-{label}"));
+#[gpui::test]
+fn a_second_close_request_keeps_the_answers(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, false, false, cx);
+}
+
+/// A quit asks window after window. A press on a page in another window goes back to work there.
+#[gpui::test]
+fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-called-off");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        for name in ["first", "second"] {
+            let (tab, _) = noted_tab(&root.join(name).with_extension("pdf"), name, false, cx);
+            window::open(options.clone(), vec![tab], None, cx);
+        }
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    let asking = |cx: &gpui::TestAppContext| -> Vec<bool> {
+        cx.read(|cx| {
+            let asks = |handle: &WorkspaceHandle| {
+                let tabs = handle.read(cx).unwrap().agent_tabs().1;
+                tabs[0].3.read(cx).dialog_kind() == Some("confirm-close")
+            };
+            handles.iter().map(asks).collect()
+        })
+    };
+    cx.update(quit);
+    cx.run_until_parked();
+    let first = asking(cx).iter().position(|asks| *asks).unwrap();
+    let mut view = gpui::VisualTestContext::from_window(handles[first].window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let discard = view.debug_bounds("dialog-button-2").unwrap();
+    view.simulate_click(discard.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    assert!(asking(&view)[1 - first], "the other window is asked next");
+    view.simulate_click(
+        gpui::point(gpui::px(500.), gpui::px(500.)),
+        Default::default(),
+    );
+    view.run_until_parked();
+    assert_eq!(asking(&view), [false, false]);
+    assert!(!view.read(|cx| is_quitting(cx)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The toast of a running OCR opens its dialog over the question. The quit may not wait for good.
+#[gpui::test]
+fn a_dialog_over_the_close_question_calls_the_quit_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-covered");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let (tab, _) = noted_tab(&root.join("only.pdf"), "Unsaved", false, cx);
+        window::open(options, vec![tab], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close")));
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx)));
+    view.run_until_parked();
+    view.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("ocr"));
+        assert!(!is_quitting(cx));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Closing asks about one tab after the other. Meanwhile nothing hands a note the reader just
+/// discarded to another view of its document. With `stay` they go back to work, else they close.
+fn discarded_note_stays_private(
+    quitting: bool,
+    label: bool,
+    stay: bool,
+    cx: &mut gpui::TestAppContext,
+) {
+    let root =
+        crate::store::testing::scratch(&format!("close-discarded-{quitting}-{label}-{stay}"));
     let shared = cx.update(|cx| {
         let options = test_session(cx);
         let (first, shared) = noted_tab(&root.join("first.pdf"), "Throw me away", label, cx);
@@ -439,18 +516,27 @@ fn discarded_note_stays_private(quitting: bool, label: bool, cx: &mut gpui::Test
         0,
         "the discarded note reached the other view"
     );
-    look_at_both(&mut view);
-    assert_eq!(written(&view), 0, "shared by a look at the discarded tab");
     close(&mut view);
     assert!(asked(&view, 1), "the open question stays");
-    look_at_both(&mut view);
-    assert_eq!(written(&view), 0, "a second request forgot the answer");
-    // Cancel ends the attempt and its answers. The note is an ordinary open note again.
-    view.update(|window, cx| window.draw(cx).clear(cx));
-    let cancel = view.debug_bounds("dialog-button-0").unwrap();
-    view.simulate_click(cancel.center(), gpui::Modifiers::default());
+    // The window loses the focus again.
+    view.update(|window, cx| {
+        viewers[0].update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
     view.run_until_parked();
+    assert_eq!(written(&view), 0, "a second request forgot the answer");
+    if !stay {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let discard = view.debug_bounds("dialog-button-2").unwrap();
+        view.simulate_click(discard.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+        assert!(view.read(|cx| workspaces(cx).is_empty()), "asked again");
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
+    // Work in another tab calls the close off. The note is an ordinary open note again.
     look_at_both(&mut view);
+    assert!(!asked(&view, 0) && !asked(&view, 1));
+    assert!(!view.read(|cx| is_quitting(cx)));
     assert_eq!(written(&view), 1, "the kept note was not shared");
     std::fs::remove_dir_all(root).unwrap();
 }
