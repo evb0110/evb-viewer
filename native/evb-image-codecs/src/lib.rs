@@ -30,6 +30,7 @@ pub struct DecodedRaster {
     /// Interleaved RGB8 bytes (`width * height * 3`).
     pub rgb: Vec<u8>,
     pub dpi: Option<(u32, u32)>,
+    pub orientation: u16,
     pub icc_profile: Option<Vec<u8>>,
 }
 
