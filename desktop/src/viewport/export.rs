@@ -1136,6 +1136,9 @@ impl Viewer {
                             ));
                         }
                         let warn = omitted || dpi_clamped.is_some() || split;
+                        if warn {
+                            crate::app_log::warn(&format!("export finished: {summary}"));
+                        }
                         ("saved", Some((summary, warn, None)), first)
                     }
                     output::Outcome::Warning(message) => {

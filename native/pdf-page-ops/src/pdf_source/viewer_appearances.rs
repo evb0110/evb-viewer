@@ -94,6 +94,7 @@ pub fn page_slice<S: ByteSource>(
         options: &options,
         source: &session.source,
         file_scan: None,
+        large_packed_scans: !cfg!(target_arch = "wasm32"),
     };
     slice::read_selected_page_slice(
         &session.source,
@@ -169,6 +170,7 @@ pub(crate) fn read_selected_slice<S: ByteSource>(
         options: &options,
         source,
         file_scan,
+        large_packed_scans: file_scan.is_some(),
     };
     slice::read_selected_page_slice(
         source,
@@ -185,11 +187,16 @@ pub(super) struct EvbSliceHooks<'a, B: ByteSource + ?Sized> {
     pub(super) options: &'a EvbSliceOptions,
     pub(super) source: &'a B,
     pub(super) file_scan: Option<&'a Cell<Option<slice::FileScan>>>,
+    pub(super) large_packed_scans: bool,
 }
 
 impl<B: ByteSource + ?Sized> SliceHooks for EvbSliceHooks<'_, B> {
     fn file_scan(&self) -> Option<&Cell<Option<slice::FileScan>>> {
         self.file_scan
+    }
+
+    fn large_packed_scans(&self) -> bool {
+        self.large_packed_scans
     }
 
     fn print(&self) -> bool {

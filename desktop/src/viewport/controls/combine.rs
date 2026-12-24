@@ -127,11 +127,16 @@ fn is_image_path(path: &Path) -> bool {
 }
 
 impl CombinePage {
+    #[cfg(test)]
+    pub(super) fn list_overflow(&self) -> gpui::Pixels {
+        self.scroll.max_offset().y
+    }
+
     pub(in crate::viewport) fn new() -> Self {
         Self {
             files: Vec::new(),
             next_id: 1,
-            match_widths: false,
+            match_widths: true,
             running: None,
             pending: None,
             saving_pending: false,
@@ -1102,10 +1107,10 @@ impl Viewer {
             let row_inset = px(15.0 * scale);
             let bleed = ui::focus_ring_bleed(scale);
             let measured_rows = file_count.min(2);
-            // Rows are about this high; the first layout replaces the guess.
+            // A row's minimum height; the first layout replaces the guess.
             let floor = page
                 .list_floor
-                .unwrap_or(bleed * 2.0 + px(50.0 * scale) * measured_rows as f32);
+                .unwrap_or(bleed * 2.0 + px(55.0 * scale) * measured_rows as f32);
             let list_entity = cx.entity();
             let mut list = div()
                 .id("combine-file-list")
@@ -1113,9 +1118,8 @@ impl Viewer {
                 .role(Role::List)
                 .flex()
                 .flex_col()
-                .flex_auto()
-                .h(floor)
-                .min_h(floor)
+                .flex_1()
+                .min_h_0()
                 .py(bleed)
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
@@ -1572,7 +1576,9 @@ impl Viewer {
                         };
                         if page.list_floor != Some(height) {
                             page.list_floor = Some(height);
-                            cx.notify();
+                            // GPUI ignores a notify during layout.
+                            let viewer = cx.entity();
+                            cx.defer(move |cx| viewer.update(cx, |_, cx| cx.notify()));
                         }
                     });
                 })
@@ -1617,7 +1623,17 @@ impl Viewer {
                 .child(ui::nested_vertical_wheel(
                     "combine-list-wheel",
                     &page.scroll,
-                    list.vertical_scrollbar(&page.scroll),
+                    // The bar sits beside the list: as its child it would add the
+                    // list's padding to the content and always show.
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_auto()
+                        .h(floor)
+                        .min_h(floor)
+                        .child(list)
+                        .vertical_scrollbar(&page.scroll),
                 ))
                 .children(progress_el)
                 .child(options_el)

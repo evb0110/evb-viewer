@@ -31,6 +31,7 @@ fn read_selected_page_slice<S: ByteSource>(
         options,
         source: &session.source,
         file_scan: None,
+        large_packed_scans: false,
     };
     super::read_selected_page_slice(
         &session.source,
