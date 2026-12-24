@@ -193,7 +193,10 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await openDocumentSidebarTab(page, 'Bookmarks');
         await activateBookmark(page, 'Imported');
         await waitForToolbarCurrentPage(page, 3);
-        expect(await page.$eval('.page_container[data-page="3"]', (node) => node.textContent)).toContain('Metadata matrix page 3');
+        // The toolbar shows the page before its text layer is drawn.
+        await expect
+            .poll(() => page.$eval('.page_container[data-page="3"]', (node) => node.textContent ?? ''), { timeout: 15_000 })
+            .toContain('Metadata matrix page 3');
         await page.screenshot({ path: join(evidence, 'reopened.png') });
     });
 
@@ -357,7 +360,10 @@ describe('Electron E2E - bookmark destination round trip', () => {
 
         await activateBookmark(page, 'Middle');
         await waitForToolbarCurrentPage(page, 3);
-        expect(await page.$eval('.page_container[data-page="3"]', (node) => node.textContent)).toContain('Metadata matrix page 3');
+        // The toolbar shows the page before its text layer is drawn.
+        await expect
+            .poll(() => page.$eval('.page_container[data-page="3"]', (node) => node.textContent ?? ''), { timeout: 15_000 })
+            .toContain('Metadata matrix page 3');
 
         const editToggle = await page.$('.document-bookmarks-toolbar__actions button');
         expect(editToggle, 'bookmark editing control is visible').not.toBeNull();
