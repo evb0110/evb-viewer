@@ -685,14 +685,23 @@ impl Viewer {
             };
         let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
         let max_vertical_padding = START_PANE_PADDING.0 + tokens::SPACE_12XL;
-        let vertical_padding =
-            if active == StartRailSection::Combine && !layout.side_rail && !page_scrolls {
-                let height = window.inner_window_bounds().get_bounds().size.height;
-                ((f32::from(height) / scale - 512.0) / 2.0 + tokens::SPACE_SM)
-                    .clamp(tokens::SPACE_SM, max_vertical_padding)
-            } else {
-                max_vertical_padding
-            };
+        let queued = active == StartRailSection::Combine
+            && self
+                .controls
+                .combine_page
+                .as_ref()
+                .is_some_and(|page| page.has_files());
+        let vertical_padding = if active == StartRailSection::Combine
+            && !page_scrolls
+            && (queued || !layout.side_rail)
+        {
+            let height = window.inner_window_bounds().get_bounds().size.height;
+            let content_height = if queued { 600.0 } else { 512.0 };
+            ((f32::from(height) / scale - content_height) / 2.0 + tokens::SPACE_SM)
+                .clamp(tokens::SPACE_SM, max_vertical_padding)
+        } else {
+            max_vertical_padding
+        };
         let pane_vertical_padding = (vertical_padding - tokens::SPACE_12XL).max(0.0);
         let shell_padding_limit = vertical_padding - pane_vertical_padding;
         let pane_py = if page_scrolls {

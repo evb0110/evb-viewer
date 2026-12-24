@@ -142,6 +142,10 @@ impl CombinePage {
         }
     }
 
+    pub(super) fn has_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+
     pub(in crate::viewport) fn is_running(&self) -> bool {
         self.running.is_some()
     }
