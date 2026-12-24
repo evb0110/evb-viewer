@@ -97,7 +97,26 @@ impl Fixture {
     }
 }
 
+struct Attempt {
+    exit: InstallerExit,
+    app: Option<&'static [u8]>,
+    tamper: bool,
+    starts_app: bool,
+}
+
+impl Attempt {
+    fn new(exit: InstallerExit, app: Option<&'static [u8]>) -> Self {
+        Self {
+            exit,
+            app,
+            tamper: false,
+            starts_app: false,
+        }
+    }
+}
+
 struct FakePlatform {
+    attempts: RefCell<Vec<Attempt>>,
     app: AppExit,
     /// Processes reported inside the installation, one list per poll.
     residual: RefCell<Vec<Vec<PathBuf>>>,
@@ -117,6 +136,7 @@ struct FakePlatform {
 impl FakePlatform {
     fn new() -> Self {
         Self {
+            attempts: RefCell::new(Vec::new()),
             app: AppExit::Exited,
             residual: RefCell::new(Vec::new()),
             locked: Cell::new(None),
@@ -201,6 +221,23 @@ impl Platform for FakePlatform {
         }
         self.event("run-installer");
         self.installer_args.borrow_mut().push(args.clone());
+        if !self.attempts.borrow().is_empty() {
+            let attempt = self.attempts.borrow_mut().remove(0);
+            let dir = Path::new(args[2].strip_prefix("/D=").unwrap());
+            let app = dir.join(APP_EXECUTABLE);
+            if let Some(bytes) = attempt.app {
+                fs::write(&app, bytes).unwrap();
+            } else if app.exists() {
+                fs::remove_file(&app).unwrap();
+            }
+            if attempt.tamper {
+                fs::write(installer, b"different installer bytes").unwrap();
+            }
+            if attempt.starts_app {
+                self.residual.borrow_mut().push(vec![app]);
+            }
+            return Ok(attempt.exit);
+        }
         if self
             .replace_app
             .unwrap_or(self.installer_exit == InstallerExit::Code(0))
@@ -1180,4 +1217,129 @@ fn real_selector_rechecks_the_build_version_and_independent_rest_digest() {
         }
         assert!(!platform.ran_installer());
     }
+}
+
+#[test]
+fn failed_install_with_missing_app_rechecks_and_retries_once() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    *platform.attempts.borrow_mut() = vec![
+        Attempt::new(InstallerExit::Code(2), None),
+        Attempt::new(InstallerExit::Code(0), Some(b"new app")),
+    ];
+    let selector = FakeSelector::new(ENROLLED);
+    assert_eq!(
+        fixture.run(&platform, &selector),
+        Outcome::Installed {
+            version: VERSION.to_owned()
+        }
+    );
+    assert_eq!(platform.installer_args.borrow().len(), 2);
+    assert_eq!(selector.requests.borrow().len(), 2);
+    assert_eq!(
+        platform
+            .verified
+            .borrow()
+            .iter()
+            .filter(|p| p.ends_with(installer_name()))
+            .count(),
+        2
+    );
+    assert_eq!(platform.launches.borrow().len(), 1);
+}
+
+#[test]
+fn second_failed_install_keeps_stage_and_stops() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    *platform.attempts.borrow_mut() = vec![
+        Attempt::new(InstallerExit::Code(2), None),
+        Attempt::new(InstallerExit::Code(3), None),
+        Attempt::new(InstallerExit::Code(0), Some(b"new app")),
+    ];
+    let selector = FakeSelector::new(UNENROLLED);
+    fixture.run(&platform, &selector);
+    assert_eq!(platform.installer_args.borrow().len(), 2);
+    assert_eq!(selector.requests.borrow().len(), 2);
+    assert!(platform.launches.borrow().is_empty());
+    assert!(fixture.staging.join(installer_name()).is_file());
+    assert_eq!(fixture.result()["outcome"], "recovery-required");
+    assert_eq!(fixture.result()["attempts"], 2);
+    assert_eq!(fixture.result()["code"], 3);
+    assert!(
+        fixture.result()["installer"]
+            .as_str()
+            .unwrap()
+            .ends_with(&installer_name())
+    );
+}
+
+#[test]
+fn changed_staged_bytes_are_never_retried_or_offered() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    let mut attempt = Attempt::new(InstallerExit::Code(2), None);
+    attempt.tamper = true;
+    platform.attempts.borrow_mut().push(attempt);
+    let selector = FakeSelector::new(UNENROLLED);
+    fixture.run(&platform, &selector);
+    assert_eq!(platform.installer_args.borrow().len(), 1);
+    assert_eq!(selector.requests.borrow().len(), 2);
+    assert_eq!(fixture.result()["outcome"], "recovery-required");
+    assert!(fixture.result()["installer"].is_null());
+}
+
+#[test]
+fn newly_started_process_blocks_retry_even_if_app_is_missing() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    let mut attempt = Attempt::new(InstallerExit::Code(2), None);
+    attempt.starts_app = true;
+    platform.attempts.borrow_mut().push(attempt);
+    fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(platform.installer_args.borrow().len(), 1);
+    assert!(platform.launches.borrow().is_empty());
+    assert_eq!(fixture.result()["outcome"], "recovery-required");
+}
+
+#[test]
+fn retry_timeout_is_left_running_and_not_repeated() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    *platform.attempts.borrow_mut() = vec![
+        Attempt::new(InstallerExit::Code(2), None),
+        Attempt::new(InstallerExit::TimedOut, None),
+    ];
+    fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(fixture.result()["outcome"], "recovery-required");
+    assert_eq!(fixture.result()["attempts"], 2);
+    assert!(
+        fixture.result()["installer"]
+            .as_str()
+            .unwrap()
+            .ends_with(&installer_name())
+    );
+    assert_eq!(platform.installer_args.borrow().len(), 2);
+    assert!(platform.launches.borrow().is_empty());
+}
+
+#[test]
+fn first_timeout_with_missing_app_keeps_setup_and_notifies_without_retry() {
+    let fixture = Fixture::new();
+    let platform = FakePlatform::new();
+    platform
+        .attempts
+        .borrow_mut()
+        .push(Attempt::new(InstallerExit::TimedOut, None));
+    fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+    assert_eq!(platform.installer_args.borrow().len(), 1);
+    assert!(platform.launches.borrow().is_empty());
+    assert_eq!(fixture.result()["outcome"], "recovery-required");
+    assert_eq!(fixture.result()["attempts"], 1);
+    assert!(
+        fixture.result()["installer"]
+            .as_str()
+            .unwrap()
+            .ends_with(&installer_name())
+    );
 }
