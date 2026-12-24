@@ -15,8 +15,9 @@
 //!
 //! `handoff.json` only says where the app lives, which process to wait for and
 //! the user's channel. It cannot carry a pin, digest or path to run: unknown
-//! fields are rejected. The launcher never terminates a process. If the app or
-//! another process from the installation is still running, or the executable
+//! fields are rejected. The launcher never stops a running installer or app;
+//! only its own never-resumed child may be cleaned up after a spawn failure.
+//! If another process from the installation is still running, or the executable
 //! is still locked, installation is deferred and the working version stays.
 //!
 //! The failed-attempt count belongs to [`crate::health`]: the app commits the
@@ -100,6 +101,7 @@ pub struct Handoff {
 pub trait StagedInstaller {
     fn version(&self) -> &str;
     fn installer(&self) -> &Path;
+    fn sha256_hex(&self) -> String;
 }
 
 impl StagedInstaller for crate::VerifiedStage {
@@ -109,6 +111,10 @@ impl StagedInstaller for crate::VerifiedStage {
 
     fn installer(&self) -> &Path {
         self.artifact_path()
+    }
+
+    fn sha256_hex(&self) -> String {
+        crate::VerifiedStage::sha256_hex(self)
     }
 }
 
@@ -162,6 +168,10 @@ pub enum AppExit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallerExit {
     Code(i64),
+    /// Installer exit without a confirmed process tree.
+    UntrackedCode(i64),
+    /// The installer exited, but its job could not be confirmed empty.
+    TreeUnconfirmed(i64),
     /// Still running at the deadline. The launcher does not terminate it.
     TimedOut,
 }
@@ -181,7 +191,8 @@ pub trait Platform {
         &self,
         installer: &Path,
         args: &[String; 3],
-        timeout: Duration,
+        install_dir: &Path,
+        timeouts: Timeouts,
     ) -> io::Result<InstallerExit>;
     fn launch_app(&self, app_exe: &Path) -> io::Result<()>;
     fn sleep(&self, duration: Duration);
@@ -239,6 +250,13 @@ pub enum Outcome {
     },
     /// The installer ran and failed.
     InstallerFailed { code: i64, relaunched: bool },
+    /// The old installation cannot be started; the user may repair it manually.
+    RecoveryRequired {
+        code: Option<i64>,
+        attempts: u8,
+        reason: String,
+        installer: Option<String>,
+    },
     /// The installer did not exit in time and was left running.
     InstallerStillRunning,
     /// The new version installed but its executable failed verification or
@@ -255,7 +273,7 @@ impl Outcome {
             Self::Installed { .. } => 0,
             Self::Deferred { .. } => 10,
             Self::Rejected { .. } => 11,
-            Self::InstallerFailed { .. } => 12,
+            Self::InstallerFailed { .. } | Self::RecoveryRequired { .. } => 12,
             Self::RebootRequired { .. } => 13,
             Self::Busy => 15,
             Self::InstallerStillRunning => 16,
@@ -433,6 +451,10 @@ fn fingerprint(mut file: &File) -> io::Result<[u8; 32]> {
         }
         hash.update(&bytes[..count]);
     }
+}
+
+fn image_missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 struct Launcher<'a> {
@@ -670,30 +692,149 @@ impl Launcher<'_> {
                 relaunched: false,
             };
         }
-        let exit = self.platform.run_installer(
-            installer,
-            &nsis_arguments(nsis_dir),
-            self.timeouts.installer,
-        );
+        let installer = installer.to_owned();
         let version = stage.version().to_owned();
-        // The installer process has exited or owns the file by now.
-        drop(stage);
-        match exit {
-            Ok(InstallerExit::Code(0)) => Outcome::Installed { version },
-            // ERROR_SUCCESS_REBOOT_REQUIRED and ERROR_SUCCESS_REBOOT_INITIATED.
-            Ok(InstallerExit::Code(code @ (3010 | 1641))) => {
-                Outcome::RebootRequired { version, code }
+        let digest = stage.sha256_hex();
+        let args = nsis_arguments(nsis_dir);
+        let exit = self
+            .platform
+            .run_installer(&installer, &args, install_dir, self.timeouts);
+        let recovery = |code, attempts, reason: String, trusted: bool| Outcome::RecoveryRequired {
+            code,
+            attempts,
+            reason,
+            installer: trusted.then(|| {
+                installer_directory(&installer).unwrap_or_else(|_| installer.display().to_string())
+            }),
+        };
+        let app = install_dir.join(APP_EXECUTABLE);
+        let code = match exit {
+            Ok(InstallerExit::Code(0) | InstallerExit::UntrackedCode(0)) => {
+                return if image_missing(&app) {
+                    recovery(
+                        Some(0),
+                        1,
+                        "setup succeeded but the app executable is missing".into(),
+                        true,
+                    )
+                } else {
+                    Outcome::Installed { version }
+                };
             }
-            Ok(InstallerExit::Code(code)) => Outcome::InstallerFailed {
+            Ok(
+                InstallerExit::Code(code @ (3010 | 1641))
+                | InstallerExit::UntrackedCode(code @ (3010 | 1641)),
+            ) => {
+                return Outcome::RebootRequired { version, code };
+            }
+            Ok(
+                InstallerExit::Code(code)
+                | InstallerExit::UntrackedCode(code)
+                | InstallerExit::TreeUnconfirmed(code),
+            ) => code,
+            Ok(InstallerExit::TimedOut) => {
+                return if fs::symlink_metadata(&app).is_ok() {
+                    Outcome::InstallerStillRunning
+                } else {
+                    recovery(None, 1, "setup exit could not be confirmed".into(), true)
+                };
+            }
+            Err(error) => {
+                return Outcome::Deferred {
+                    reason: format!("starting the installer: {error}"),
+                    relaunched: true,
+                };
+            }
+        };
+        // Keep the existing failed-install behaviour if an executable remains.
+        if fs::symlink_metadata(&app).is_ok() {
+            return Outcome::InstallerFailed {
                 code,
                 relaunched: true,
-            },
-            Ok(InstallerExit::TimedOut) => Outcome::InstallerStillRunning,
-            Err(error) => Outcome::Deferred {
-                reason: format!("starting the installer: {error}"),
-                relaunched: true,
-            },
+            };
         }
+        if !matches!(exit, Ok(InstallerExit::Code(_))) || !self.retry_ready(install_dir) {
+            return recovery(
+                Some(code),
+                1,
+                "installation or installer tree could not be confirmed safe to retry".into(),
+                true,
+            );
+        }
+        // The first verification held a read lock on the staged bytes. Release
+        // it only to acquire the selector's complete verification again.
+        drop(stage);
+        let stage = match self.selector.recheck(&self.staging, handoff, &verifier) {
+            Ok(stage) => stage,
+            Err(refusal) => {
+                return recovery(Some(code), 1, format!("setup recheck: {refusal}"), false);
+            }
+        };
+        if stage.installer() != installer
+            || stage.version() != version
+            || stage.sha256_hex() != digest
+        {
+            return recovery(Some(code), 1, "staged setup changed".into(), false);
+        }
+        if !self.retry_ready(install_dir) {
+            return recovery(
+                Some(code),
+                1,
+                "installation changed before retry".into(),
+                true,
+            );
+        }
+        // Exactly one retry; the freshly verified stage stays locked through it.
+        match self
+            .platform
+            .run_installer(&installer, &args, install_dir, self.timeouts)
+        {
+            Ok(InstallerExit::Code(0) | InstallerExit::UntrackedCode(0)) => {
+                if image_missing(&app) {
+                    recovery(
+                        Some(0),
+                        2,
+                        "setup retry succeeded but the app executable is missing".into(),
+                        true,
+                    )
+                } else {
+                    Outcome::Installed { version }
+                }
+            }
+            Ok(
+                InstallerExit::Code(code @ (3010 | 1641))
+                | InstallerExit::UntrackedCode(code @ (3010 | 1641)),
+            ) => Outcome::RebootRequired { version, code },
+            Ok(
+                InstallerExit::Code(code)
+                | InstallerExit::UntrackedCode(code)
+                | InstallerExit::TreeUnconfirmed(code),
+            ) => recovery(Some(code), 2, "setup retry failed".into(), true),
+            Ok(InstallerExit::TimedOut) => recovery(
+                None,
+                2,
+                "setup retry exit could not be confirmed".into(),
+                true,
+            ),
+            Err(error) => recovery(
+                Some(code),
+                2,
+                format!("starting setup retry: {error}"),
+                true,
+            ),
+        }
+    }
+
+    fn retry_ready(&self, dir: &Path) -> bool {
+        let app = dir.join(APP_EXECUTABLE);
+        image_missing(&app)
+            && fs::canonicalize(dir).is_ok_and(|canonical| canonical == dir)
+            && self
+                .platform
+                .processes_inside(dir)
+                .is_ok_and(|running| running.is_empty())
+            && self.locked_file(dir).is_ok_and(|locked| locked.is_none())
+            && image_missing(&app)
     }
 
     fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), String> {
