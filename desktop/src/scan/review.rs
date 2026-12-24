@@ -1007,6 +1007,109 @@ mod tests {
     }
 
     #[test]
+    fn margin_edit_keeps_detection_but_replaces_the_matched_size_review() {
+        use crate::scan::{
+            job::{Layout, MatchedSizeEntry, PageRecord, SizeReviewAxes, SizeReviewRole},
+            settings::{Half, Margins},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut review = Review::default();
+        assert!(review.edit(|o| o.set_document_margins(Margins::all(9.0))));
+        let old_options = review.options.clone();
+        let serial = review.begin(basis(1), 1).serial;
+        let stop = review.detecting.as_ref().unwrap().stop.clone();
+        assert!(review.edit(|o| o.set_document_margins(Margins::all(4.0))));
+        assert!(!review.wants_detection(1));
+        assert!(!stop.stopped());
+        assert_eq!(review.detecting.as_ref().unwrap().serial, serial);
+        assert!(review.progress(serial, 1, 1));
+        let record = PageRecord {
+            page: 1,
+            layout: Layout::Spread,
+            confidence: 0.95,
+            recommended: None,
+            reason: None,
+            rotation: 0,
+            content: Default::default(),
+            cut: Some(0.43),
+            conflict: false,
+            cohort_conflict: None,
+            decision_basis: None,
+            text_axis_sideways: false,
+            suggested_keep_half: None,
+        };
+        let size_review = |target: f64| MatchedSizeReview {
+            settled: true,
+            total_count: 1,
+            target_width_points: Some(target),
+            target_height_points: Some(target),
+            entries: vec![MatchedSizeEntry {
+                page: 1,
+                half: Half::Left,
+                axes: SizeReviewAxes::Width,
+                role: SizeReviewRole::FittedToCanvas,
+                width_points: target + 20.0,
+                height_points: target,
+            }],
+            ..Default::default()
+        };
+        let old_sig = matched_size_signature(&old_options);
+        let records = Records::for_test(
+            dir.path(),
+            basis(1),
+            old_options.detection_signature(),
+            vec![record],
+        )
+        .with_matched_size_review(&old_options, size_review(120.0));
+        assert!(review.settle(serial, Ok(records)));
+        let measured = review.current(1).unwrap().clone();
+        assert_eq!(measured.pages[0].cut, Some(0.43));
+        assert!(!review.wants_detection(1));
+        assert!(
+            review.size_warnings(1).by_page.is_empty(),
+            "old frame warning is stale"
+        );
+        let new_sig = matched_size_signature(&review.options);
+        assert_ne!(old_sig, new_sig);
+
+        // Undo finds the old settled review, not another detection.
+        assert!(review.undo());
+        assert!(Arc::ptr_eq(review.current(1).unwrap(), &measured));
+        assert_eq!(matched_size_signature(&review.options), old_sig);
+        assert!(review.size_warnings(1).entry_for(1).is_some());
+        assert_eq!(
+            review
+                .size_warnings(1)
+                .review
+                .as_ref()
+                .unwrap()
+                .target_width_points,
+            Some(120.0)
+        );
+        assert!(review.redo());
+        assert!(Arc::ptr_eq(review.current(1).unwrap(), &measured));
+        assert!(review.size_warnings(1).by_page.is_empty());
+
+        // A fresh preview's new-size result is adopted under the new signature.
+        assert!(review.record_matched_size_review(1, new_sig, size_review(90.0)));
+        assert_eq!(
+            review
+                .size_warnings(1)
+                .review
+                .as_ref()
+                .unwrap()
+                .target_width_points,
+            Some(90.0)
+        );
+        assert!(review.size_warnings(1).entry_for(1).is_some());
+        assert!(review.edit(|o| o.set_document_margins(Margins::all(15.0))));
+        assert!(Arc::ptr_eq(review.current(1).unwrap(), &measured));
+        assert!(!review.wants_detection(1));
+        assert!(review.size_warnings(1).by_page.is_empty());
+    }
+
+    #[test]
     fn size_warnings_are_cached_unified_keyed_by_measurement_and_survive_manual_crop() {
         use crate::scan::{
             findings,

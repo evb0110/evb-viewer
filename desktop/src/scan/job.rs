@@ -1279,4 +1279,98 @@ mod tests {
             matched_size_signature(&options)
         );
     }
+
+    #[test]
+    fn document_margins_reuse_detection_and_calibration_but_resize_review() {
+        use crate::scan::settings::Margins;
+
+        let start = Options {
+            margins_mm: Margins::all(9.0),
+            ..Default::default()
+        };
+        let detection = start.detection_signature();
+        let calibration = start.calibration_signature();
+        let matched = matched_size_signature(&start);
+        for margins in [
+            Margins::all(0.0),
+            Margins::all(4.0),
+            Margins::all(15.0),
+            Margins {
+                left_mm: 0.0,
+                top_mm: 4.0,
+                right_mm: 9.0,
+                bottom_mm: 15.0,
+            },
+        ] {
+            let mut options = start.clone();
+            options.set_document_margins(margins);
+            assert_eq!(options.detection_signature(), detection);
+            assert_eq!(options.calibration_signature(), calibration);
+            assert_ne!(matched_size_signature(&options), matched);
+            assert_eq!(options.margins_mm, margins);
+        }
+    }
+
+    #[test]
+    fn detection_still_invalidates_geometry_and_matching_still_invalidates_margin_overrides() {
+        use crate::scan::settings::{LayoutMode, Margins};
+
+        let start = Options::default();
+        for options in [
+            Options {
+                crop: false,
+                ..start.clone()
+            },
+            Options {
+                layout_mode: LayoutMode::ForceTwoPage,
+                ..start.clone()
+            },
+            Options {
+                normalize_illumination: false,
+                ..start.clone()
+            },
+            Options {
+                auto_dewarp: true,
+                ..start.clone()
+            },
+        ] {
+            assert_ne!(options.detection_signature(), start.detection_signature());
+        }
+        let mut turned = start.clone();
+        turned.edit_page(1, |page| page.rotate_to(90));
+        assert_ne!(turned.detection_signature(), start.detection_signature());
+        let mut cut = start.clone();
+        cut.edit_page(1, |page| {
+            page.manual_split = Some(crate::scan::settings::Split {
+                x_normalized: 0.4,
+                rotation_degrees: 0,
+            });
+        });
+        assert_ne!(cut.detection_signature(), start.detection_signature());
+        let mut skew = start.clone();
+        skew.edit_page(1, |page| page.manual_skew_degrees = Some(2.5));
+        assert_ne!(skew.detection_signature(), start.detection_signature());
+
+        let mut margins = start.clone();
+        margins.edit_page(2, |page| page.margins_mm = Some(Margins::all(9.0)));
+        assert_eq!(margins.detection_signature(), start.detection_signature());
+        assert_eq!(
+            margins.calibration_signature(),
+            start.calibration_signature()
+        );
+        assert_ne!(
+            matched_size_signature(&margins),
+            matched_size_signature(&start)
+        );
+        margins.copy_page_to_scope(2, 4, &[2], crate::scan::settings::CopyScope::All);
+        assert_eq!(margins.detection_signature(), start.detection_signature());
+        assert_eq!(
+            margins.calibration_signature(),
+            start.calibration_signature()
+        );
+        assert_ne!(
+            matched_size_signature(&margins),
+            matched_size_signature(&start)
+        );
+    }
 }
