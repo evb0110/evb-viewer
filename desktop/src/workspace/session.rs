@@ -11,8 +11,8 @@ mod history;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
-    clear_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view, recent_entries,
-    recent_files, recent_load_failed, remember_view, remove_recent, retry_recent,
+    clear_recent, open_recent, open_recent_in_new_tab, opened_file, reading_view, reading_views,
+    recent_entries, recent_files, recent_load_failed, remember_view, remove_recent, retry_recent,
 };
 
 use super::{

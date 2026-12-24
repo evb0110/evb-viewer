@@ -206,6 +206,16 @@ impl SharedDocument {
         self.inventory.as_ref()
     }
 
+    /// A job of the user's works on this document, so the machine has no time for guesses.
+    pub fn runs_a_job(&self) -> bool {
+        self.saving
+            || self.paging
+            || self.correcting
+            || self.ocr.active()
+            || self.scan.detecting.is_some()
+            || self.scan.run.is_some()
+    }
+
     pub fn importing_annotations(&self) -> bool {
         self.importing.is_some()
     }

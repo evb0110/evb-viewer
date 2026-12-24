@@ -1170,8 +1170,7 @@ impl Viewer {
                     .and_then(|shared| shared.read(cx).saved_path())
             {
                 if let Some(view) = session::reading_view(path, cx)
-                    && view.page_count == self.pages().len()
-                    && (1..=view.page_count).contains(&view.current_page)
+                    && view.fits(self.pages().len())
                 {
                     self.tab.pending_view = Some(ViewState::from_reading(view));
                 }

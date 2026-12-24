@@ -715,6 +715,12 @@ pub enum Request {
         view: Option<[i32; 4]>,
         slice: Value,
     },
+    /// Reads a page for the tiles to come. Answered by `Data` without data.
+    Prepare {
+        generation: u64,
+        page: u32,
+        slice: Value,
+    },
     Read {
         generation: u64,
         operation: &'static str,

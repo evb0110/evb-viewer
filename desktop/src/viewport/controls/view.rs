@@ -3088,6 +3088,35 @@ impl Viewer {
                     );
                 }
 
+                if !entry.unavailable {
+                    let (hover, press, key) =
+                        (open_path.clone(), open_path.clone(), open_path.clone());
+                    row = row
+                        .on_hover(cx.listener(move |viewer, entered: &bool, _, cx| {
+                            if !entered {
+                                application::ahead::left(&hover, cx);
+                            } else if !viewer.opening_in_progress(cx) {
+                                application::ahead::pointed_at(&hover, cx);
+                            }
+                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |viewer, _, _, cx| {
+                                if !viewer.opening_in_progress(cx) {
+                                    application::ahead::pressed(&press, cx);
+                                }
+                            }),
+                        )
+                        .on_key_down(cx.listener(
+                            move |viewer, event: &gpui::KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    && !viewer.opening_in_progress(cx)
+                                {
+                                    application::ahead::pressed(&key, cx);
+                                }
+                            },
+                        ));
+                }
                 row =
                     row.child(remove_btn)
                         .on_click(cx.listener({
@@ -3106,6 +3135,7 @@ impl Viewer {
                                 }
                                 viewer.controls.recent_click =
                                     Some((path.clone(), std::time::Instant::now()));
+                                application::ahead::chosen(&path, cx);
                                 if event.modifiers().secondary(cx) {
                                     cx.emit(super::super::TabEvent::OpenInNewTab(path.clone()));
                                 } else {

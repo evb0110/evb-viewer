@@ -37,6 +37,13 @@ pub struct ReadingView {
     pub anchor: Option<Anchor>,
 }
 
+impl ReadingView {
+    /// Whether a document of `pages` pages still has this position.
+    pub fn fits(&self, pages: usize) -> bool {
+        self.page_count == pages && (1..=pages).contains(&self.current_page)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredView {

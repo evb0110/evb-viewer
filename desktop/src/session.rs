@@ -190,6 +190,20 @@ impl Session {
         self.send_pipelined(&request)
     }
 
+    /// Gets a page ready for its tiles, which must ask for the same `slice`.
+    pub fn prepare_pipelined(
+        &mut self,
+        generation: u64,
+        page: u32,
+        slice: Value,
+    ) -> Result<(), Error> {
+        self.send_pipelined(&Request::Prepare {
+            generation,
+            page,
+            slice,
+        })
+    }
+
     pub fn render_djvu_pipelined(&mut self, tile: DjvuTileRequest) -> Result<(), Error> {
         let [_, _, width, height] = tile.rect;
         let request = Request::DjvuRender {
