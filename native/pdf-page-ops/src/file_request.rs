@@ -402,6 +402,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                     #[serde(default)]
                     preview: bool,
+                    /// Only gets the page ready for the tiles to come. Nothing is drawn.
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    #[serde(default)]
+                    prepare: bool,
                     /// The tiles about to be requested with this one, from its
                     /// corner. See [`SinglePageSlice::render_view_tile`].
                     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -508,6 +512,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     let kept = !new_preview || page.has_drawing();
                     (key.filter(|_| kept).map(|key| (key, new_preview)), page)
                 };
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                if tile.prepare {
+                    if let Some(key) = key {
+                        keep_prepared_page(key, page, limit);
+                    }
+                    return Ok(written_response(1));
+                }
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 if self.host.holds_tile_picture() && key.is_some() {
                     page.hold_oversized_picture(true);
