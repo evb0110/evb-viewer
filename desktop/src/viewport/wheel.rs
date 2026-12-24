@@ -10,14 +10,53 @@ const ZOOM_TAIL: Duration = Duration::from_millis(1400);
 /// a calm swipe is one page. A flick coasts at 3 and more.
 const FAST_MOMENTUM: f64 = 1.5;
 
+/// Lines GPUI reports for one wheel notch on X11 and Wayland, and the default
+/// of the Windows setting.
+const LINES_PER_NOTCH: f32 = 3.;
+
+/// The lines of one notch here. None on macOS, whose wheel lines carry
+/// acceleration instead: there one event is one notch, and finer wheels
+/// report pixels.
+fn lines_per_notch() -> Option<f64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+        };
+        let mut lines = 0u32;
+        // SAFETY: the call writes one u32 through the pointer.
+        let read = unsafe {
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0)
+        };
+        // u32::MAX means a screen per notch, which arrives as pixels.
+        if read != 0 && lines != 0 && lines != u32::MAX {
+            return Some(f64::from(lines));
+        }
+    }
+    (!cfg!(target_os = "macos")).then_some(f64::from(LINES_PER_NOTCH))
+}
+
+/// The wheel notches in a line delta's vertical part; a high-resolution wheel
+/// sends fractions of one.
+pub(super) fn notches(delta: ScrollDelta) -> Option<f64> {
+    match delta {
+        ScrollDelta::Lines(lines) => Some(of_lines(f64::from(lines.y), lines_per_notch())),
+        ScrollDelta::Pixels(_) => None,
+    }
+}
+
+fn of_lines(lines: f64, per_notch: Option<f64>) -> f64 {
+    per_notch.map_or(1., |per_notch| lines.abs() / per_notch)
+}
+
 /// Chromium sends 120 logical pixels per notch on X11 and Wayland, and
 /// 100 on Windows at the default three lines. Keep the OS line count and
 /// pass GPUI's precise pixel deltas through unchanged.
 pub(super) fn pixel_delta(delta: ScrollDelta) -> Point<Pixels> {
     let line = if cfg!(target_os = "linux") {
-        120. / 3.
+        120. / LINES_PER_NOTCH
     } else if cfg!(windows) {
-        100. / 3.
+        100. / LINES_PER_NOTCH
     } else {
         super::LINE
     };
@@ -49,6 +88,9 @@ pub(super) struct Stream {
     /// Whether the gesture under way has turned a page, and the travel since.
     turned: bool,
     travel: f64,
+    /// Wheel notches at a page edge not yet spent on a row. A turn spends a
+    /// whole one, so after part of a notch this is negative.
+    notch: f64,
     sample: Option<Instant>,
     speed: Option<f64>,
     /// This gesture's momentum has slowed: it turns nothing more.
@@ -58,6 +100,7 @@ pub(super) struct Stream {
 impl Stream {
     pub(super) fn fence(&mut self) {
         self.fenced = true;
+        self.notch = 0.;
     }
 
     fn motion(&self, now: Instant) -> Motion {
@@ -118,6 +161,9 @@ impl Stream {
         let quiet = self.last.is_none_or(|t| now.duration_since(t) >= QUIET);
         let fresh = !momentum
             && (started || self.coasting || reversed || (self.contact.is_none() && quiet));
+        if reversed {
+            self.notch = 0.;
+        }
         if fresh {
             self.fenced = false;
             self.turned = false;
@@ -163,14 +209,31 @@ impl Stream {
         }
     }
 
+    /// Wheel notches of the packet just accepted, at a page edge.
+    pub(super) fn notch(&mut self, notches: f64) {
+        self.notch += notches;
+    }
+
+    /// The page scrolled within itself: its edge is met afresh.
+    pub(super) fn interior(&mut self) {
+        self.notch = 0.;
+    }
+
     /// Whether to turn now, at a row `height` tall. The first turn of a gesture
     /// is immediate; each further one costs that much travel, as scrolling past
-    /// the row would. A wheel notch is always one turn.
-    pub(super) fn turn(&mut self, height: f64, discrete: bool) -> bool {
+    /// the row would. On a wheel a row costs one notch, turning as it begins.
+    pub(super) fn turn(&mut self, height: f64, wheel: bool) -> bool {
         if self.coasting && self.slowed {
             return false;
         }
-        if !self.turned || discrete {
+        if wheel {
+            // Thirds of a notch do not add up to exactly one.
+            if self.notch <= 1e-3 {
+                return false;
+            }
+            self.notch -= 1.;
+            self.turned = true;
+        } else if !self.turned {
             self.turned = true;
             self.travel = 0.;
         } else if self.travel >= height {
@@ -495,8 +558,12 @@ mod tests {
                 let dy = sample[1] as f64;
                 let momentum = sample.get(2) == Some(&1);
                 if stream.observe(TouchPhase::Moved, momentum, (0., dy), false, now) {
+                    let wheel = sample.get(3) == Some(&1);
                     stream.travel(dy);
-                    if stream.turn(800., sample.get(3) == Some(&1)) {
+                    if wheel {
+                        stream.notch(1.);
+                    }
+                    if stream.turn(800., wheel) {
                         turns.push(sample[0]);
                     }
                 }
@@ -624,7 +691,7 @@ mod tests {
         dy: f64,
     ) {
         if viewer.wheel.observe(phase, momentum, (0., dy), false, at) {
-            viewer.scroll_delta(0., dy, Some((at, false)));
+            viewer.scroll_delta(0., dy, Some((at, None)));
         }
     }
 
@@ -735,7 +802,7 @@ mod tests {
             let notch = |viewer: &mut super::super::Viewer, ms, dy| {
                 let at = start + Duration::from_millis(ms);
                 assert!(viewer.wheel.observe(Moved, false, (0., dy), false, at));
-                viewer.scroll_delta(0., dy, Some((at, true)));
+                viewer.scroll_delta(0., dy, Some((at, Some(1.))));
             };
             notch(viewer, 0, 120.);
             assert_eq!(viewer.page, 2);
@@ -751,6 +818,57 @@ mod tests {
             notch(viewer, 2000, 120.);
             notch(viewer, 2030, 120.);
             assert_eq!(viewer.page, 5);
+        });
+    }
+
+    #[test]
+    fn a_notch_is_the_platforms_lines_and_a_mac_event() {
+        assert_eq!(of_lines(-0.75, Some(3.)), 0.25);
+        assert_eq!(of_lines(1., Some(1.)), 1.);
+        assert_eq!(of_lines(12., Some(6.)), 2.);
+        assert_eq!(of_lines(-0.1, None), 1.);
+    }
+
+    #[gpui::test]
+    fn parts_of_a_notch_add_up_to_one_row(cx: &mut gpui::TestAppContext) {
+        use TouchPhase::Moved;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            paged(viewer, 120, super::super::Zoom::FitHeight, cx);
+            let start = Instant::now();
+            let mut ms = 0;
+            // Slower than the quiet gap too: the parts still belong together.
+            let mut turn = |viewer: &mut super::super::Viewer, notches: f64, gap| {
+                ms += gap;
+                let at = start + Duration::from_millis(ms);
+                let dy = notches * 120.;
+                assert!(viewer.wheel.observe(Moved, false, (0., dy), false, at));
+                viewer.scroll_delta(0., dy, Some((at, Some(notches.abs()))));
+                viewer.page
+            };
+            for gap in [8, 500] {
+                let first = turn(viewer, 0.25, 1000);
+                for _ in 0..3 {
+                    assert_eq!(turn(viewer, 0.25, gap), first);
+                }
+                assert_eq!(turn(viewer, 0.25, gap), first + 1);
+                for _ in 0..3 {
+                    turn(viewer, 0.25, gap);
+                }
+            }
+            viewer.jump(1);
+            turn(viewer, 1. / 3., 500);
+            for _ in 0..29 {
+                turn(viewer, 1. / 3., 8);
+            }
+            assert_eq!(viewer.page, 11);
+            // Turning back inside a notch turns at once, and leaves nothing owed.
+            turn(viewer, 0.5, 8);
+            assert_eq!(viewer.page, 12);
+            assert_eq!(turn(viewer, -0.25, 8), 11);
+            assert_eq!(turn(viewer, -0.75, 8), 11);
+            assert_eq!(turn(viewer, -0.25, 8), 10);
+            // A fast wheel may put several notches into one event.
+            assert_eq!(turn(viewer, 3., 8), 13);
         });
     }
 }

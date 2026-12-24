@@ -2417,7 +2417,7 @@ impl Viewer {
         self.scroll_delta(dx, dy, None);
     }
 
-    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, bool)>) {
+    fn scroll_delta(&mut self, dx: f64, dy: f64, wheel: Option<(Instant, Option<f64>)>) {
         let Some(geometry) = &self.geometry else {
             return;
         };
@@ -2440,23 +2440,29 @@ impl Viewer {
                 self.wheel.travel(dy);
             }
             if !sideways && (forward || backward) {
+                if let Some((_, Some(notches))) = wheel {
+                    self.wheel.notch(notches);
+                }
                 // More travel than one row steps several at once.
                 loop {
-                    let Some((_, discrete)) = wheel else {
+                    let Some((_, notches)) = wheel else {
                         self.step_to_edge(forward);
                         break;
                     };
                     let height = self.row_height();
-                    if !self.wheel.turn(height, discrete) {
+                    if !self.wheel.turn(height, notches.is_some()) {
                         break;
                     }
                     let page = self.page;
                     self.step_to_edge(forward);
-                    if discrete || self.page == page {
+                    if self.page == page {
                         break;
                     }
                 }
                 return;
+            }
+            if !sideways && dy != 0.0 {
+                self.wheel.interior();
             }
         }
         let before = self.scroll;
@@ -2504,7 +2510,8 @@ impl Viewer {
                 } else {
                     (-dx, -dy)
                 };
-                self.scroll_delta(dx, dy, Some((now, !event.delta.precise())));
+                let notches = wheel::notches(event.delta);
+                self.scroll_delta(dx, dy, Some((now, notches)));
             }
         }
         cx.notify();
