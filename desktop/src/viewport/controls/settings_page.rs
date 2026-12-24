@@ -2586,6 +2586,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn one_combined_file_never_scrolls_in_a_small_window(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-small", cx);
+        let file = dir.join("one.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        cx.simulate_resize(gpui::size(px(760.), px(460.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![file], cx);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |viewer, _| {
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.list_overflow(), px(0.));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn recent_and_settings_share_the_stacked_rail(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("start-rail", cx);
         cx.simulate_resize(gpui::size(px(420.), px(760.)));

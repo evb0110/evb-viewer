@@ -1086,6 +1086,16 @@ fn combine_bilevel_tiff_at_desktop_reader_limit() {
             ]);
             assert_eq!(replies[1].header["type"], "tile", "{:?}", replies[1].header);
             assert!(replies[1].payload[4 * (32 * 64 + 32)] < 128);
+            let request = json!({
+                "inputs": [output], "scratch": output.parent().unwrap(), "memoryMb": 1024,
+                "job": {"kind": "image-export", "options": {
+                    "source": "pdf", "format": "png", "desktop": true, "pageNumbers": [1]
+                }}
+            });
+            let request = serde_json::to_vec(&request).unwrap();
+            let event =
+                serde_json::to_value(run(&request, &Control::default(), &|_, _| {})).unwrap();
+            assert_eq!(event["type"], "result", "{event}");
         },
     );
 }

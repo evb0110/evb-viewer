@@ -1107,10 +1107,10 @@ impl Viewer {
             let row_inset = px(15.0 * scale);
             let bleed = ui::focus_ring_bleed(scale);
             let measured_rows = file_count.min(2);
-            // Rows are about this high; the first layout replaces the guess.
+            // A row's minimum height; the first layout replaces the guess.
             let floor = page
                 .list_floor
-                .unwrap_or(bleed * 2.0 + px(50.0 * scale) * measured_rows as f32);
+                .unwrap_or(bleed * 2.0 + px(55.0 * scale) * measured_rows as f32);
             let list_entity = cx.entity();
             let mut list = div()
                 .id("combine-file-list")
@@ -1576,7 +1576,9 @@ impl Viewer {
                         };
                         if page.list_floor != Some(height) {
                             page.list_floor = Some(height);
-                            cx.notify();
+                            // GPUI ignores a notify during layout.
+                            let viewer = cx.entity();
+                            cx.defer(move |cx| viewer.update(cx, |_, cx| cx.notify()));
                         }
                     });
                 })
