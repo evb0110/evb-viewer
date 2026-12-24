@@ -1137,6 +1137,7 @@ impl Viewer {
                     shared
                 });
             let page_count = document.pages.len();
+            let pages: std::sync::Arc<[crate::layout::PageBox]> = document.pages.clone().into();
             let catalog_metadata = document
                 .reader
                 .catalog
@@ -1145,7 +1146,7 @@ impl Viewer {
             let open_revision = document.revision.to_string();
             shared.update(cx, |shared, cx| {
                 shared.adopt_grant(&grant);
-                shared.set_total_pages(page_count);
+                shared.set_pages(pages);
                 if let Some(metadata) = catalog_metadata {
                     shared.seed_catalog(&open_revision, metadata);
                 }

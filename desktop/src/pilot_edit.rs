@@ -471,6 +471,25 @@ enum PageChange {
     Moved(Arc<crate::history::pages::PageMap>, Option<u64>),
 }
 
+/// The exact in-memory label state a preview was shaped (or refused) for. Unlike PDF round-trip
+/// dirty checks, previews live strictly in memory, so any edit invalidates a stale preview and an
+/// undo back to the exact state reuses it.
+#[derive(Clone)]
+enum Shaped {
+    Ready(crate::history::semantic::Snapshot),
+    Refused(crate::history::semantic::Snapshot),
+}
+
+impl Shaped {
+    fn ready_for(&self, entity: &Entity) -> bool {
+        matches!(self, Self::Ready(snapshot) if snapshot.matches_entity(entity))
+    }
+
+    fn refused_for(&self, entity: &Entity) -> bool {
+        matches!(self, Self::Refused(snapshot) if snapshot.matches_entity(entity))
+    }
+}
+
 #[derive(Clone)]
 pub struct PilotEdit {
     /// The file as opened, until the document has a store directory with a destination.
@@ -484,9 +503,9 @@ pub struct PilotEdit {
     unpublished: bool,
     /// Display previews of FreeText notes by annotation id; the saved note is generated from its text.
     appearances: HashMap<String, Arc<Appearance>>,
-    /// The fingerprint each preview was shaped for: a label changed since shows no stale preview, and an
-    /// undo back to that state shows it again.
-    shaped: HashMap<String, String>,
+    /// The exact label state each preview was shaped (or refused) for: a label changed since shows
+    /// no stale preview, and an undo back to that state shows it again.
+    shaped: HashMap<String, Shaped>,
     /// Bumped by every change to the history: the drafts a crash checkpoint holds name it.
     generation: u64,
     /// The steps of `generation` that left the content alone: a read of what the file holds, a Save.
@@ -515,6 +534,10 @@ pub struct PreparedNote {
     style: serde_json::Map<String, Value>,
     /// The box the field opened on, if a grip or the shaper changed it.
     rect_before: Option<geometry::Rect>,
+    /// The page on which this note was shaped, for border rounding on `rect_before` and recovered styles.
+    page: PageBox,
+    /// Style keys populated by crash recovery that have not been reconciled against the file yet.
+    recovered_style_keys: BTreeSet<String>,
     appearance: Arc<Appearance>,
     #[cfg_attr(
         not(test),
@@ -578,7 +601,7 @@ pub struct SaveDone {
 }
 
 /// A note being written that has not been added yet, kept with the drafts for a crash (P11).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct NoteDraft {
     // The entity is only a proposal until the user accepts the field.
     // Its identity and appearance survive typing, transfer and recovery.
@@ -589,7 +612,21 @@ pub struct NoteDraft {
     // Where a click placed a text box. It widens from there with its text until the user chooses
     // a size. Saving writes the grown box into `base` meanwhile.
     grows: Option<geometry::Rect>,
+    /// True for a draft decoded from crash recovery until reconciled with the file read (Border 2).
+    recovered: bool,
+    /// Style keys populated by crash recovery (cleared on reconciliation or in-memory restyle).
+    recovered_style_keys: BTreeSet<String>,
     pub text: String,
+}
+
+impl PartialEq for NoteDraft {
+    fn eq(&self, other: &Self) -> bool {
+        self.base == other.base
+            && self.style == other.style
+            && self.generation == other.generation
+            && self.grows == other.grows
+            && self.text == other.text
+    }
 }
 
 impl NoteDraft {
@@ -626,6 +663,8 @@ impl NoteDraft {
             generation: 0,
             grows: None,
             style: Default::default(),
+            recovered: false,
+            recovered_style_keys: BTreeSet::new(),
             text: String::new(),
         }
     }
@@ -665,11 +704,49 @@ impl NoteDraft {
     }
 
     pub(crate) fn restyle_label(&mut self, key: &str, value: Value) {
-        if field_differs(self.base.fields.get(key), Some(&value), key) {
+        self.recovered_style_keys.remove(key);
+        if !crate::history::semantic::same_field(
+            self.base.kind,
+            key,
+            self.base.fields.get(key),
+            Some(&value),
+        ) {
             self.style.insert(key.into(), value);
         } else {
             self.style.remove(key);
         }
+    }
+
+    pub(crate) fn is_recovered(&self) -> bool {
+        self.recovered
+    }
+
+    /// Border 2: reconciles a crash-recovered draft against the file's entity on `page`.
+    /// Numeric fields on `base` matching the file within `page`'s rounding adopt the file's
+    /// values, and recovered `style` entries matching the file within rounding are dropped.
+    pub(crate) fn reconcile_with_file(&mut self, file: &Entity, page: PageBox) {
+        if self.base.identity.id != file.identity.id
+            || self.base.kind != file.kind
+            || self.base.page_index != file.page_index
+        {
+            return;
+        }
+        let rounding = Some(crate::history::semantic::PageRounding::for_page(page));
+        let adopted = crate::history::semantic::adopt_file_fields(&self.base, file, rounding);
+        self.base = Arc::new(adopted);
+        let kind = file.kind;
+        self.style.retain(|key, value| {
+            !(self.recovered_style_keys.contains(key)
+                && crate::history::semantic::same_field_within(
+                    kind,
+                    key,
+                    file.fields.get(key),
+                    Some(value),
+                    rounding,
+                ))
+        });
+        self.recovered = false;
+        self.recovered_style_keys.clear();
     }
 
     pub(crate) fn style_snapshot(&self) -> serde_json::Map<String, Value> {
@@ -684,8 +761,16 @@ impl NoteDraft {
         committed_style: &serde_json::Map<String, Value>,
     ) {
         self.base = Arc::new(committed.clone());
-        self.style
-            .retain(|key, value| committed_style.get(key) != Some(value));
+        self.style.retain(|key, value| {
+            !committed_style.get(key).is_some_and(|committed_value| {
+                crate::history::semantic::same_field(
+                    self.base.kind,
+                    key,
+                    Some(committed_value),
+                    Some(value),
+                )
+            })
+        });
     }
 
     /// Replaces the draft's baseline with `entity` when an unchanged card follows
@@ -702,9 +787,14 @@ impl NoteDraft {
 
     #[cfg(test)]
     pub(crate) fn style_changed(&self, saved: &Entity) -> bool {
-        self.style
-            .iter()
-            .any(|(key, value)| field_differs(saved.fields.get(key), Some(value), key))
+        self.style.iter().any(|(key, value)| {
+            !crate::history::semantic::same_field(
+                saved.kind,
+                key,
+                saved.fields.get(key),
+                Some(value),
+            )
+        })
     }
 
     /// Whether anything here was changed by hand, also an emptied label that would not be saved.
@@ -755,6 +845,8 @@ impl NoteDraft {
             generation: 0,
             grows: None,
             style: Default::default(),
+            recovered: false,
+            recovered_style_keys: BTreeSet::new(),
             text: String::new(),
         })
     }
@@ -772,6 +864,8 @@ impl NoteDraft {
             style: Default::default(),
             generation: 0,
             grows: None,
+            recovered: false,
+            recovered_style_keys: BTreeSet::new(),
         })
     }
 
@@ -807,20 +901,6 @@ impl NoteDraft {
 
 /// Compositions belong to the stable tab, including through a transfer.
 pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
-
-fn field_differs(saved: Option<&Value>, draft: Option<&Value>, key: &str) -> bool {
-    match key {
-        "fontSize" => saved.and_then(Value::as_f64) != draft.and_then(Value::as_f64),
-        "rect" | "position" => match (
-            saved.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
-            draft.and_then(|v| serde_json::from_value::<geometry::Rect>(v.clone()).ok()),
-        ) {
-            (Some(a), Some(b)) => a != b,
-            _ => saved != draft,
-        },
-        _ => saved != draft,
-    }
-}
 
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,
@@ -1024,14 +1104,51 @@ impl PilotEdit {
     /// Takes the read of the bytes at byte revision `revision`: their annotations become the saved baseline
     /// (only the working one while the working bytes hold unpublished edits). Recovered edits keep their
     /// fields and bind to the object the read reports for their identity.
+    #[cfg(test)]
     pub fn import(&mut self, entities: Vec<Entity>, revision: &str) -> Result<(), Error> {
+        self.import_with_pages(entities, revision, &[])
+    }
+
+    /// As `import`, using `pages` for PDF-rounding reconciliation at the file border (Borders 1 & 2).
+    pub fn import_with_pages(
+        &mut self,
+        entities: Vec<Entity>,
+        revision: &str,
+        pages: &[PageBox],
+    ) -> Result<(), Error> {
+        let recovering = self.recovering_drafts();
         self.remember_labels(&entities);
         Arc::make_mut(&mut self.history)
-            .read(entities, self.unpublished, Some(revision.to_owned()))
+            .read(
+                entities,
+                self.unpublished,
+                Some(revision.to_owned()),
+                pages,
+                recovering,
+            )
             .map_err(|error| Error::new("history", error))?;
         self.baseline = Baseline::Ready;
         self.content_kept();
         Ok(())
+    }
+
+    /// Border 2: reconciles one crash-recovered note draft against the live file read on `page`.
+    pub(crate) fn reconcile_recovered_note(&self, draft: &mut NoteDraft, page: PageBox) {
+        if !draft.is_recovered() {
+            return;
+        }
+        if let Some(current) = self.get(draft.id()) {
+            draft.reconcile_with_file(current, page);
+        }
+    }
+
+    /// Border 2: reconciles every crash-recovered note draft against the live file read.
+    pub(crate) fn reconcile_recovered_notes(&self, notes: &mut NoteDrafts, pages: &[PageBox]) {
+        for draft in notes.values_mut() {
+            if let Some(&page) = pages.get(draft.annotation().page_index as usize) {
+                self.reconcile_recovered_note(draft, page);
+            }
+        }
     }
 
     /// A document reopened from its store directory after a crash: recovery has run, and its drafts come
@@ -1120,8 +1237,10 @@ impl PilotEdit {
             .filter(|entity| entity.kind == Kind::TextBox)
             .filter(|entity| self.preview(entity).is_none())
             .filter(|entity| {
-                self.shaped.get(&entity.identity.id)
-                    != Some(&format!("refused:{}", entity.fingerprint()))
+                !self
+                    .shaped
+                    .get(&entity.identity.id)
+                    .is_some_and(|shaped| shaped.refused_for(entity))
             })
             .cloned()
             .collect();
@@ -1130,16 +1249,16 @@ impl PilotEdit {
                 continue;
             };
             let id = note.identity.id.clone();
-            let fingerprint = note.fingerprint();
+            let asked = crate::history::semantic::Snapshot::from_entity(&note);
             match preview(&self.document, self.bytes, note, page, false) {
                 Ok(prepared) => {
-                    self.shaped.insert(id.clone(), fingerprint);
+                    self.shaped.insert(id.clone(), Shaped::Ready(asked));
                     self.appearances.insert(id, prepared.appearance);
                 }
                 Err(error) if error.code == "too-large" => {
                     // Original paint can fit a save but exceed the display PDF limit.
                     self.appearances.remove(&id);
-                    self.shaped.insert(id, format!("refused:{fingerprint}"));
+                    self.shaped.insert(id, Shaped::Refused(asked));
                 }
                 Err(_) => {}
             }
@@ -1387,14 +1506,19 @@ impl PilotEdit {
     pub(crate) fn update_session(
         &mut self,
         id: &str,
-        patch: serde_json::Map<String, Value>,
+        mut patch: serde_json::Map<String, Value>,
         session_key: Option<u64>,
     ) -> Result<Option<u64>, Error> {
         let entity = self.editable_entity(id)?;
-        if patch
-            .keys()
-            .any(|key| entity.fields.get(key) != patch.get(key))
-        {
+        patch.retain(|key, value| {
+            !crate::history::semantic::same_field(
+                entity.kind,
+                key,
+                entity.fields.get(key),
+                Some(value),
+            )
+        });
+        if !patch.is_empty() {
             let key = Arc::make_mut(&mut self.history)
                 .update_coalesced(id, patch, now(), session_key)
                 .map_err(|error| Error::new("history", error))?;
@@ -1571,7 +1695,16 @@ impl PilotEdit {
                 return Err(Error::new("free-text", "Enter text for this FreeText note"));
             }
             let mut note = Arc::unwrap_or_clone(draft.base);
-            let changed = note.fields["text"] != draft.text || !draft.style.is_empty();
+            let same = crate::history::semantic::same_field;
+            let changed = !same(
+                note.kind,
+                "text",
+                note.fields.get("text"),
+                Some(&Value::String(draft.text.clone())),
+            ) || draft
+                .style
+                .iter()
+                .any(|(key, value)| !same(note.kind, key, note.fields.get(key), Some(value)));
             if changed {
                 note.fields.remove("recoveryData");
             }
@@ -1580,6 +1713,7 @@ impl PilotEdit {
             note.fields.extend(draft.style.clone());
             let mut prepared = preview(&document, byte_revision, note, page, changed)?;
             prepared.style = draft.style;
+            prepared.recovered_style_keys = draft.recovered_style_keys;
             if prepared.style.remove("rect").is_some() {
                 prepared.rect_before = before;
             }
@@ -1600,9 +1734,22 @@ impl PilotEdit {
         let id = note.entity.identity.id.clone();
         let (next_key, same_paint) = if let Some(current) = self.get(&id) {
             let mut patch = note.style;
+            if !note.recovered_style_keys.is_empty() {
+                let rounding = Some(crate::history::semantic::PageRounding::for_page(note.page));
+                patch.retain(|key, value| {
+                    !(note.recovered_style_keys.contains(key)
+                        && crate::history::semantic::same_field_within(
+                            current.kind,
+                            key,
+                            current.fields.get(key),
+                            Some(value),
+                            rounding,
+                        ))
+                });
+            }
             patch.insert("text".into(), note.entity.fields["text"].clone());
             if let Some(before) = note.rect_before {
-                if !kinds::bounds(current).is_some_and(|now| now.same_place(before)) {
+                if !kinds::bounds(current).is_some_and(|now| now.same_place_on(before, note.page)) {
                     return Err(Error::new(
                         "changed",
                         "The text box moved. Your draft was kept.",
@@ -1630,7 +1777,8 @@ impl PilotEdit {
             && self.bytes == note.byte_revision
             && let Some(entity) = self.get(&id)
         {
-            self.shaped.insert(id.clone(), entity.fingerprint());
+            let shaped = Shaped::Ready(crate::history::semantic::Snapshot::from_entity(entity));
+            self.shaped.insert(id.clone(), shaped);
             self.appearances.insert(id, note.appearance);
         }
         Ok(next_key)
@@ -1919,8 +2067,9 @@ impl PilotEdit {
 
     /// A label's preview, while it shows the label as it is.
     fn preview(&self, entity: &Entity) -> Option<&Arc<Appearance>> {
-        let shaped = self.shaped.get(&entity.identity.id)?;
-        (*shaped == entity.fingerprint())
+        self.shaped
+            .get(&entity.identity.id)?
+            .ready_for(entity)
             .then(|| self.appearances.get(&entity.identity.id))
             .flatten()
     }
@@ -1930,8 +2079,10 @@ impl PilotEdit {
         self.pending().any(|entity| {
             entity.kind == Kind::TextBox
                 && self.preview(entity).is_none()
-                && self.shaped.get(&entity.identity.id)
-                    != Some(&format!("refused:{}", entity.fingerprint()))
+                && !self
+                    .shaped
+                    .get(&entity.identity.id)
+                    .is_some_and(|shaped| shaped.refused_for(entity))
         })
     }
 
@@ -1947,13 +2098,10 @@ impl PilotEdit {
             if !same_label_paint(entity, worker) {
                 continue;
             }
-            let current = entity.fingerprint();
-            if print.strip_prefix("refused:") == Some(current.as_str())
-                && self.preview(entity).is_none()
-            {
+            if print.refused_for(entity) && self.preview(entity).is_none() {
                 self.appearances.remove(id);
                 self.shaped.insert(id.clone(), print.clone());
-            } else if *print == current
+            } else if print.ready_for(entity)
                 && let Some(pdf) = shaped.appearances.get(id)
             {
                 self.appearances.insert(id.clone(), pdf.clone());
@@ -1975,8 +2123,10 @@ impl PilotEdit {
             self.appearances.remove(id);
             // Not shaped again until the label changes: the engine refused this one.
             if let Some(entity) = self.history.annotations().get(id) {
-                self.shaped
-                    .insert(id.clone(), format!("refused:{}", entity.fingerprint()));
+                self.shaped.insert(
+                    id.clone(),
+                    Shaped::Refused(crate::history::semantic::Snapshot::from_entity(entity)),
+                );
             }
         }
         !ids.is_empty()
@@ -2250,7 +2400,11 @@ fn same_label_paint(current: &Entity, prepared: &Entity) -> bool {
 fn shape_label(slot: &Slot, note: &Entity, page: PageBox) -> Result<(Vec<u8>, Value), Error> {
     let scratch = Scratch::create()?;
     let mut editor = kinds::text_box(note, page)?;
-    let original = slot.restore_labels(std::iter::once((&mut editor, note)), &scratch)?;
+    let original = slot.restore_labels(
+        std::iter::once((&mut editor, note)),
+        |_| Some(page),
+        &scratch,
+    )?;
     let mut input = json!({"textBox": editor});
     if let Some(source) = note.fields.get("source")
         && input["textBox"].get("originalAppearance").is_none()
@@ -2312,13 +2466,13 @@ fn preview(
             .as_u64()
             .ok_or_else(|| Error::new("protocol", "Missing FreeText line count"))?;
         let (_, _, height) = crate::layout::page_transform(page.view_box, 1., 1., upright.rotation);
-        let fitted = rect
-            .fit_label_height(lines as usize, size / height)
-            .label_in(upright, page);
-        if fitted != before {
+        let grown = rect.fit_label_height(lines as usize, size / height);
+        if grown != rect {
             grew_from = Some(before);
+            note.fields["rect"] = json!(grown.label_in(upright, page));
+        } else {
+            note.fields["rect"] = json!(before);
         }
-        note.fields["rect"] = json!(fitted);
         bytes = shape_label(document, &note, page)?.0;
     }
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -2332,6 +2486,8 @@ fn preview(
         entity: note,
         style: Default::default(),
         rect_before: grew_from,
+        page,
+        recovered_style_keys: BTreeSet::new(),
         appearance: Arc::new(Appearance {
             digest,
             document: encoded,
@@ -2735,7 +2891,8 @@ fn write(
     if let Value::Object(map) = &mut payload {
         map.extend(first.metadata);
     }
-    let (mut scratch, mut output, mut bindings) = write_batch(input, first.written, payload, slot)?;
+    let (mut scratch, mut output, mut bindings) =
+        write_batch(input, first.written, payload, pages, slot)?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     for batch in batches {
@@ -2743,7 +2900,7 @@ fn write(
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) = write_batch(&output, batch.written, payload, slot)?;
+        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot)?;
         scratch = next;
         output = path;
         bindings.extend(created);
@@ -2755,6 +2912,7 @@ fn write_batch(
     input: &Path,
     written: &[Entity],
     mut payload: Value,
+    pages: &[PageBox],
     slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     let scratch = Scratch::create()?;
@@ -2766,6 +2924,7 @@ fn write_batch(
             boxes
                 .iter_mut()
                 .zip(written.iter().filter(|e| e.kind == Kind::TextBox)),
+            |index| pages.get(index as usize).copied(),
             &scratch,
         )?,
         _ => None,

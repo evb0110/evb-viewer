@@ -1108,8 +1108,14 @@ pub(crate) fn style_patch(entity: &Entity, key: &str, value: &Value) -> Option<M
         (Kind::Shape, "fill") => matches!(tool, Some("rectangle" | "circle")),
         _ => false,
     };
-    (takes && entity.fields.get(key) != Some(value))
-        .then(|| Map::from_iter([(key.into(), value.clone())]))
+    (takes
+        && !crate::history::semantic::same_field(
+            entity.kind,
+            key,
+            entity.fields.get(key),
+            Some(value),
+        ))
+    .then(|| Map::from_iter([(key.into(), value.clone())]))
 }
 
 /// An explicit selection carries every highlight line with the group.

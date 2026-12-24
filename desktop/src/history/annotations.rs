@@ -11,9 +11,10 @@
 //! The semantic comparison is `semantic.rs`. A page operation (M18) takes the read of its result as the
 //! live state, and its Undo swaps the state before back (`take_pages`, `exchange`).
 
+use crate::layout::PageBox;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -58,8 +59,6 @@ pub struct Entity {
     #[serde(flatten)]
     pub fields: Map<String, Value>,
 }
-
-const NOT_AUTHORED: [&str; 4] = ["kind", "pageIndex", "deleted", "author"];
 
 impl Entity {
     /// Moves an inline `fields.image.dataBase64` payload into the shared
@@ -128,63 +127,22 @@ impl Entity {
         serde_json::from_value(Value::Object(record)).expect("a record of an entity")
     }
 
-    fn canonical(&self) -> BTreeMap<String, Value> {
-        let mut canonical = super::semantic::fields(self.kind, &self.fields);
-        canonical.insert("kind".into(), serde_json::to_value(self.kind).unwrap());
-        canonical.insert("pageIndex".into(), self.page_index.into());
-        canonical.insert("deleted".into(), self.deleted.into());
-        canonical.insert(
-            "author".into(),
-            super::semantic::text(
-                self.author
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|author| !author.is_empty())
-                    .map(Value::from)
-                    .as_ref(),
-            ),
-        );
-        canonical
-    }
-
-    /// The semantic field names whose value differs from `fingerprint`, a working entry of the same
+    /// The semantic field names whose value differs from `baseline`, a working entry of the same
     /// annotation (`semanticChangesSince`); every field when the working bytes hold none of it.
-    pub fn changed_since(&self, fingerprint: Option<&str>) -> Vec<String> {
-        let base: Option<BTreeMap<String, Value>> =
-            fingerprint.and_then(|fingerprint| serde_json::from_str(fingerprint).ok());
-        let current = self.canonical();
-        super::semantic::names(self.kind)
-            .iter()
-            .filter(|key| {
-                base.as_ref()
-                    .is_none_or(|base| base.get(**key) != current.get(**key))
-            })
-            .map(|key| (*key).to_owned())
-            .collect()
-    }
-
-    pub fn fingerprint(&self) -> String {
-        serde_json::to_string(&self.canonical()).unwrap()
+    pub fn changed_since(&self, baseline: Option<&SavedEntry>) -> Vec<String> {
+        match baseline {
+            Some(base) => base.snapshot.changed_fields(self),
+            None => super::semantic::names(self.kind)
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect(),
+        }
     }
 
     fn entry(&self) -> SavedEntry {
         SavedEntry {
-            kind: self.kind,
-            deleted: self.deleted,
-            fingerprint: self.fingerprint(),
+            snapshot: Arc::new(super::semantic::Snapshot::from_entity(self)),
         }
-    }
-
-    /// The authored fields still at the value `fingerprint` holds.
-    fn unchanged_since(&self, fingerprint: &str) -> BTreeSet<String> {
-        let base: BTreeMap<String, Value> = serde_json::from_str(fingerprint).unwrap_or_default();
-        self.canonical()
-            .into_iter()
-            .filter(|(key, value)| {
-                !NOT_AUTHORED.contains(&key.as_str()) && base.get(key) == Some(value)
-            })
-            .map(|(key, _)| key)
-            .collect()
     }
 
     fn with_pdf_ref(mut self, pdf_ref: Option<String>) -> Self {
@@ -194,11 +152,27 @@ impl Entity {
 }
 
 /// What the saved file (or the working bytes) hold of one annotation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct SavedEntry {
-    kind: Kind,
-    deleted: bool,
-    fingerprint: String,
+    snapshot: Arc<super::semantic::Snapshot>,
+}
+
+impl SavedEntry {
+    fn kind(&self) -> Kind {
+        self.snapshot.kind()
+    }
+
+    fn deleted(&self) -> bool {
+        self.snapshot.deleted()
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.snapshot, &other.snapshot) || self.snapshot.matches(&other.snapshot)
+    }
+
+    fn matches_entity(&self, entity: &Entity) -> bool {
+        self.snapshot.matches_entity(entity)
+    }
 }
 
 /// One annotation's change: absent before a creation, absent after a removal.
@@ -426,11 +400,11 @@ fn replay_onto(live: Option<&Entity>, change: &Change, undo: bool) -> Option<Ent
 /// A re-read reads bytes that hold no unsaved edit: a field still at the working baseline takes the
 /// parse, a field changed since keeps the edit.
 fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) -> Entity {
-    let Some(base) = base.filter(|base| base.kind == current.kind && parsed.kind == current.kind)
+    let Some(base) = base.filter(|base| base.kind() == current.kind && parsed.kind == current.kind)
     else {
         return current.clone();
     };
-    let mut unchanged = current.unchanged_since(&base.fingerprint);
+    let mut unchanged = base.snapshot.unchanged_authored_fields(current);
     if current.kind == Kind::TextBox {
         if !unchanged.contains("rect") || !unchanged.contains("rotation") {
             unchanged.remove("rect");
@@ -468,7 +442,7 @@ fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) ->
         current.image_data.clone()
     };
     merged.detach_image_data();
-    if merged.kind == Kind::TextBox && merged.fingerprint() != parsed.fingerprint() {
+    if merged.kind == Kind::TextBox && !super::semantic::same_entity(&merged, parsed) {
         merged.fields.remove("recoveryData");
     }
     merged
@@ -476,12 +450,10 @@ fn merge_reread(current: &Entity, parsed: &Entity, base: Option<&SavedEntry>) ->
 
 fn differs(entity: Option<&Entity>, saved: Option<&SavedEntry>) -> bool {
     let current = entity.filter(|entity| !entity.deleted);
-    let held = saved.filter(|saved| !saved.deleted);
+    let held = saved.filter(|saved| !saved.deleted());
     match (current, held) {
         (None, None) => false,
-        (Some(entity), Some(saved)) => {
-            entity.kind != saved.kind || entity.fingerprint() != saved.fingerprint
-        }
+        (Some(entity), Some(saved)) => !saved.matches_entity(entity),
         _ => true,
     }
 }
@@ -507,19 +479,18 @@ impl AnnotationStore {
         self.list()
             .filter_map(|entity| {
                 let working = self.working.get(entity.id());
-                if !entity.is_dirty() && working.is_some() && working == self.saved.get(entity.id())
+                if !entity.is_dirty()
+                    && working
+                        .zip(self.saved.get(entity.id()))
+                        .is_some_and(|(working, saved)| working.matches(saved))
                 {
                     return None;
                 }
-                let holds_none = working.is_none_or(|working| working.deleted);
+                let holds_none = working.is_none_or(SavedEntry::deleted);
                 let changed = if entity.deleted && holds_none {
                     Vec::new()
                 } else {
-                    entity.changed_since(
-                        working
-                            .filter(|_| !holds_none)
-                            .map(|working| working.fingerprint.as_str()),
-                    )
+                    entity.changed_since(working.filter(|_| !holds_none))
                 };
                 (entity.is_dirty() || !changed.is_empty()).then_some((entity, changed))
             })
@@ -777,7 +748,7 @@ impl AnnotationStore {
                     && self
                         .saved
                         .get(&change.id)
-                        .is_some_and(|saved| saved.fingerprint == after.fingerprint());
+                        .is_some_and(|saved| saved.matches_entity(&after));
                 let mut next = Entity {
                     revision,
                     persisted_revision: if matches_saved {
@@ -836,7 +807,7 @@ impl AnnotationStore {
                         && (live.persisted_revision >= 0
                             || live.identity.pdf_ref.is_some()
                             || self.frontiers.values().any(|saved| {
-                                saved.get(live.id()).is_some_and(|entry| !entry.deleted)
+                                saved.get(live.id()).is_some_and(|entry| !entry.deleted())
                             }))
                 })
                 .map(|live| Entity {
@@ -985,7 +956,7 @@ impl AnnotationStore {
             let Some(entity) = self.entities.get(id) else {
                 continue;
             };
-            let pdf_ref = if saved.get(id).is_some_and(|entry| entry.deleted) {
+            let pdf_ref = if saved.get(id).is_some_and(SavedEntry::deleted) {
                 None
             } else {
                 bound
@@ -1031,6 +1002,7 @@ impl AnnotationStore {
         &mut self,
         parsed: Vec<Entity>,
         read_revision: Option<String>,
+        pages: &[PageBox],
     ) -> Result<PageState, Error> {
         let mut next = PageState {
             read_revision,
@@ -1039,6 +1011,13 @@ impl AnnotationStore {
         for mut entity in parsed {
             entity.detach_image_data();
             let id = entity.id().to_owned();
+            if let Some(live) = self.entities.get(&id).filter(|live| !live.deleted) {
+                let rounding = pages
+                    .get(entity.page_index as usize)
+                    .copied()
+                    .map(super::semantic::PageRounding::for_page);
+                entity = super::semantic::preserve_authored_fields(live, &entity, rounding);
+            }
             // Revisions only grow, so a Save frontier taken before can never claim the new state.
             let revision = self.entities.get(&id).map_or(0, |live| live.revision + 1);
             let entity = Entity {
@@ -1072,16 +1051,34 @@ impl AnnotationStore {
     /// (with `preserve_saved_baseline`, only the working bytes'). A dirty entity or tombstone takes the
     /// parsed object reference and merges field by field. Returns the ids the read removed, whose
     /// commands the caller forgets.
+    ///
+    /// At this file border, `pages` supplies each page's PDF rounding:
+    /// - Normal re-read (`!recovering`, Border 1): parsed numeric fields within the page's rounding
+    ///   keep memory's authored numbers in both the live entity and the baselines.
+    /// - Crash recovery (`recovering`, Border 2): the file is the truth, so envelope numeric fields
+    ///   within the page's rounding adopt the file's numbers.
+    ///
+    /// When a page box is absent, numeric comparisons stay exact ("different", never "same").
     pub fn replace_from_document(
         &mut self,
         parsed: Vec<Entity>,
         preserve_saved_baseline: bool,
         read_revision: Option<String>,
+        pages: &[PageBox],
+        recovering: bool,
     ) -> Result<BTreeSet<String>, Error> {
+        let rounding_for = |page_index: u32| {
+            pages
+                .get(page_index as usize)
+                .copied()
+                .map(super::semantic::PageRounding::for_page)
+        };
         let scoped: Vec<String> = self.order.clone();
         // Keep the parse order for insertion and use the index only for lookups.
         let mut indices = HashMap::with_capacity(parsed.len());
-        let mut fingerprint_buckets: Option<HashMap<String, BTreeSet<String>>> = None;
+        let mut reconcile_buckets: Option<
+            HashMap<super::semantic::ReconcileKey, BTreeSet<String>>,
+        > = None;
         let mut parsed_by_id: Vec<(String, Entity)> = Vec::with_capacity(parsed.len());
         for mut entity in parsed {
             entity.detach_image_data();
@@ -1101,8 +1098,9 @@ impl AnnotationStore {
                         .map(|current| current.id().to_owned())
                 });
                 let matched = by_reference.or_else(|| {
-                    let buckets = fingerprint_buckets.get_or_insert_with(|| {
-                        let mut buckets: HashMap<String, BTreeSet<String>> = HashMap::new();
+                    let buckets = reconcile_buckets.get_or_insert_with(|| {
+                        let mut buckets: HashMap<super::semantic::ReconcileKey, BTreeSet<String>> =
+                            HashMap::new();
                         for id in &scoped {
                             let current = &self.entities[id];
                             // A shape drawn while opening belongs to its own
@@ -1117,16 +1115,26 @@ impl AnnotationStore {
                                 continue;
                             }
                             buckets
-                                .entry(current.fingerprint())
+                                .entry(super::semantic::reconcile_key(current))
                                 .or_default()
                                 .insert(id.clone());
                         }
                         buckets
                     });
-                    buckets
-                        .get(&entity.fingerprint())
-                        .filter(|bucket| bucket.len() == 1)
-                        .and_then(|bucket| bucket.first().cloned())
+                    let rounding = rounding_for(entity.page_index);
+                    let mut matches = buckets
+                        .get(&super::semantic::reconcile_key(&entity))?
+                        .iter()
+                        .filter(|candidate| {
+                            !indices.contains_key(candidate.as_str())
+                                && super::semantic::same_entity_within(
+                                    &self.entities[*candidate],
+                                    &entity,
+                                    rounding,
+                                )
+                        });
+                    let first = matches.next()?;
+                    matches.next().is_none().then(|| first.clone())
                 });
                 if let Some(matched) = matched {
                     id = matched;
@@ -1136,15 +1144,10 @@ impl AnnotationStore {
             if indices.insert(id.clone(), parsed_by_id.len()).is_some() {
                 return Err(Error::DuplicateParse(id));
             }
-            if let Some(buckets) = &mut fingerprint_buckets {
-                for bucket in buckets.values_mut() {
-                    bucket.remove(&id);
-                }
-            }
             parsed_by_id.push((id, entity));
         }
         let parsed_of = |id: &str| indices.get(id).map(|&i| &parsed_by_id[i].1);
-        let working: HashMap<_, _> = parsed_by_id
+        let mut working: HashMap<_, _> = parsed_by_id
             .iter()
             .map(|(id, entity)| (id.clone(), entity.entry()))
             .collect();
@@ -1161,20 +1164,64 @@ impl AnnotationStore {
             let current = &self.entities[id];
             let parsed = parsed_of(id);
             let saved = self.saved.get(id).cloned();
-            if preserve_saved_baseline {
-                let reconciled = match parsed {
-                    None => current.clone(),
-                    Some(parsed) if !current.deleted && !current.is_dirty() => Entity {
-                        revision: current.revision,
-                        ..parsed.clone()
+            let rounding = parsed
+                .filter(|parsed| parsed.page_index == current.page_index)
+                .and_then(|parsed| rounding_for(parsed.page_index));
+
+            // Border 1 (!recovering): keep authored numbers where the file only rounded them.
+            let effective_parsed = parsed.map(|parsed| {
+                if recovering {
+                    parsed.clone()
+                } else if !current.is_dirty() {
+                    super::semantic::preserve_authored_fields(current, parsed, rounding)
+                } else if let Some(base) = self
+                    .working
+                    .get(id)
+                    .filter(|base| base.kind() == current.kind && parsed.kind == current.kind)
+                {
+                    let unchanged = base.snapshot.unchanged_authored_fields(current);
+                    super::semantic::preserve_authored_fields_matching(
+                        current,
+                        parsed,
+                        rounding,
+                        |key| unchanged.contains(key),
+                    )
+                } else {
+                    parsed.clone()
+                }
+            });
+            if !recovering && let Some(parsed) = parsed {
+                let working_entry = match self.working.get(id) {
+                    Some(prev) => SavedEntry {
+                        snapshot: Arc::new(prev.snapshot.preserve_within(parsed, rounding)),
                     },
-                    Some(parsed) => merge_reread(current, parsed, self.working.get(id)),
+                    None => effective_parsed.as_ref().unwrap().entry(),
                 };
-                let represented =
-                    parsed.is_some_and(|parsed| parsed.fingerprint() == reconciled.fingerprint());
+                working.insert(id.clone(), working_entry);
+            }
+
+            if preserve_saved_baseline {
+                let reconciled = match (&effective_parsed, parsed) {
+                    (None, _) => current.clone(),
+                    (Some(_), Some(parsed)) if recovering => {
+                        if current.deleted {
+                            current.clone()
+                        } else {
+                            super::semantic::adopt_file_fields(current, parsed, rounding)
+                        }
+                    }
+                    (Some(effective), _) if !current.deleted && !current.is_dirty() => Entity {
+                        revision: current.revision,
+                        ..effective.clone()
+                    },
+                    (Some(effective), _) => merge_reread(current, effective, self.working.get(id)),
+                };
+                let represented = effective_parsed
+                    .as_ref()
+                    .is_some_and(|effective| super::semantic::same_entity(effective, &reconciled));
                 let keeps_saved_delete = parsed.is_none()
                     && current.deleted
-                    && saved.as_ref().is_some_and(|saved| saved.deleted);
+                    && saved.as_ref().is_some_and(SavedEntry::deleted);
                 next.push(Entity {
                     identity: rebase_identity(
                         current.identity.clone(),
@@ -1214,22 +1261,51 @@ impl AnnotationStore {
                 }
                 continue;
             };
-            let parsed_entry = working[id].clone();
+            let effective = effective_parsed.unwrap();
+            let saved_entry = if recovering {
+                working[id].clone()
+            } else {
+                match &saved {
+                    Some(prev) => SavedEntry {
+                        snapshot: Arc::new(prev.snapshot.preserve_within(parsed, rounding)),
+                    },
+                    None => working[id].clone(),
+                }
+            };
             if current.is_dirty() {
-                let merged = merge_reread(current, parsed, self.working.get(id));
-                next.push(merged.with_pdf_ref(parsed.identity.pdf_ref.clone()));
+                if recovering {
+                    let reconciled = if current.deleted {
+                        current.clone()
+                    } else {
+                        super::semantic::adopt_file_fields(current, parsed, rounding)
+                    };
+                    let persisted_revision = if !reconciled.deleted
+                        && super::semantic::same_entity(parsed, &reconciled)
+                    {
+                        current.revision
+                    } else {
+                        reconciled.persisted_revision
+                    };
+                    next.push(Entity {
+                        persisted_revision,
+                        ..reconciled.with_pdf_ref(parsed.identity.pdf_ref.clone())
+                    });
+                } else {
+                    let merged = merge_reread(current, &effective, self.working.get(id));
+                    next.push(merged.with_pdf_ref(parsed.identity.pdf_ref.clone()));
+                }
             } else {
                 next.push(Entity {
                     identity: Identity {
                         id: id.clone(),
-                        ..parsed.identity.clone()
+                        ..effective.identity.clone()
                     },
                     revision: current.revision,
                     persisted_revision: current.revision,
-                    ..parsed.clone()
+                    ..effective
                 });
             }
-            next_saved.push((id.clone(), Some(parsed_entry)));
+            next_saved.push((id.clone(), Some(saved_entry)));
         }
         for (id, parsed) in parsed_by_id {
             if self.entities.contains_key(&id) {
@@ -1255,7 +1331,7 @@ impl AnnotationStore {
             let entry = &working[&id];
             next_saved.push((
                 id,
-                Some(if entry.deleted {
+                Some(if entry.deleted() {
                     inserted.entry()
                 } else {
                     entry.clone()

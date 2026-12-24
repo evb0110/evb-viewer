@@ -70,6 +70,8 @@ pub struct SharedDocument {
     importing: Option<Stop>,
     /// Page count already available when the reader opens the PDF.
     total_pages: usize,
+    /// Page boxes of the open PDF, for file-border rounding during annotation import.
+    pages: std::sync::Arc<[crate::layout::PageBox]>,
     /// Open-time catalog metadata for `revision`, reused once by `import` so
     /// `readCatalog` is not spawned twice on open.
     initial_catalog: Option<(String, crate::history::metadata::Metadata)>,
@@ -145,6 +147,7 @@ impl SharedDocument {
             persist: session::persists(cx),
             importing: None,
             total_pages: 0,
+            pages: std::sync::Arc::from([]),
             initial_catalog: None,
             inventory: None,
             ocr: Default::default(),
@@ -164,8 +167,15 @@ impl SharedDocument {
     }
 
     /// The catalog and inventory use the page count the reader opened.
+    #[cfg(test)]
     pub fn set_total_pages(&mut self, pages: usize) {
         self.total_pages = pages;
+    }
+
+    /// Supplies the opened document's page boxes for PDF-rounding reconciliation at file borders.
+    pub fn set_pages(&mut self, pages: std::sync::Arc<[crate::layout::PageBox]>) {
+        self.total_pages = pages.len();
+        self.pages = pages;
     }
 
     #[cfg(test)]
@@ -259,17 +269,25 @@ impl SharedDocument {
                     return;
                 }
                 let revision = document.revision.clone();
+                let pages = document.pages.clone();
                 let Some(edits) = document.edits.as_mut() else {
                     return;
                 };
+                let was_recovering = edits.recovering_drafts();
                 let result = read.and_then(|(entities, inventory, metadata)| {
                     let count = entities.len();
-                    edits.import(entities, &revision)?;
+                    edits.import_with_pages(entities, &revision, &pages)?;
                     edits.set_untitled(cx.global::<crate::shell::settings::Settings>()
                         .active.strings.text("bookmarks.untitled"));
                     edits.import_metadata(metadata);
                     Ok((count, inventory))
                 });
+                if was_recovering
+                    && result.is_ok()
+                    && let Some(edits) = document.edits.as_ref()
+                {
+                    edits.reconcile_recovered_notes(&mut document.notes, &pages);
+                }
                 let (count, inventory) = match result {
                     Ok(applied) => applied,
                     Err(error) => {

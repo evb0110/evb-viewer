@@ -458,12 +458,18 @@ pub(super) fn encode(
         style.remove("rect");
         if !changes.contains_key(&id) {
             // The working bytes hold any committed style. The v3 entity
-            // can carry the proposal, including for older readers.
-            entity.fields.extend(style);
+            // can carry the proposal, including for older readers; record
+            // the explicit style patch on identity so recovery does not
+            // replay unchanged fields like a rounded fontSize.
+            entity.fields.extend(style.clone());
             if held.is_none() {
                 changes.insert(id, json!(entity.changed_since(None)));
             }
-            entities.push(json!(entity));
+            let mut value = json!(entity);
+            if entity.identity.pdf_ref.is_some() {
+                value["identity"][DRAFT_STYLE] = json!(style);
+            }
+            entities.push(value);
         } else if !style.is_empty() {
             // Keep the first edit intact for Cancel and Undo. N5 already
             // rejected this pair for a newly created label, but requires
@@ -850,11 +856,23 @@ pub(crate) fn decode(
         }
         let page = page(entity.page_index)
             .ok_or("Cannot locate an annotation in the recovered document")?;
+        let entity_id = entity.identity.id.clone();
+        let editing = |key| {
+            value["annotationRecovery"]["payload"]["entities"]
+                .as_array()?
+                .iter()
+                .find(|saved| saved["identity"]["id"] == entity_id)?["identity"]
+                .get(key)
+        };
         let mut style = Map::new();
         let pending = has_pending_text(&entity);
         if editor.is_some() && !pending && entity.kind == Kind::TextBox {
             // The working bytes supply a reopened label's committed style.
             // An unusable draft colour or size must not cost the user their text.
+            // Only fields the reader actually changed join the style patch; older Next
+            // drafts without `DRAFT_STYLE` still fall back to the entity's fields,
+            // while Electron drafts never place style proposals there.
+            let explicit = editing(DRAFT_STYLE).and_then(Value::as_object);
             for (key, valid, fallback) in [
                 ("color", hex(entity.fields.get("color")), Value::Null),
                 (
@@ -865,7 +883,9 @@ pub(crate) fn decode(
             ] {
                 if !valid {
                     entity.fields.insert(key.into(), fallback);
-                } else if entity.identity.pdf_ref.is_some() {
+                } else if entity.identity.pdf_ref.is_some()
+                    && explicit.map_or(native, |patch| patch.contains_key(key))
+                {
                     style.insert(key.into(), entity.fields[key].clone());
                 }
             }
@@ -886,9 +906,11 @@ pub(crate) fn decode(
                 && !recovered.notes.contains_key(owner)
                 && (native || editor.style.is_none())
         });
-        // Markup already exists when its comment opens. Next can also
-        // reopen a committed label or note before the first Save.
-        if entity.kind == Kind::TextMarkup || (native && pending) {
+        // Markup already exists when its comment opens. A saved label or note
+        // with pending committed edits (such as colour/size changed in Electron
+        // while its editor is open) or a reopened Next draft also replays onto
+        // the history; fresh Electron drafts with pending text were rejected above.
+        if entity.kind == Kind::TextMarkup || pending {
             recovered.entities.push(entity.clone());
         }
         let Some(editor) = editor else {
@@ -901,17 +923,12 @@ pub(crate) fn decode(
             if fresh && !pending {
                 // A new, uncommitted field has no earlier box to restore.
                 entity.fields.insert("rect".into(), json!(marker));
-            } else if super::kinds::bounds(&entity) != Some(marker) {
+            } else if !super::kinds::bounds(&entity)
+                .is_some_and(|box_rect| box_rect.same_place_on(marker, page))
+            {
                 style.insert("rect".into(), json!(marker));
             }
         }
-        let editing = |key| {
-            value["annotationRecovery"]["payload"]["entities"]
-                .as_array()?
-                .iter()
-                .find(|saved| saved["identity"]["id"] == entity.identity.id)?["identity"]
-                .get(key)
-        };
         let grows = editing(DRAFT_GROWS)
             .filter(|_| entity.kind == Kind::TextBox)
             .and_then(|placed| Rect::deserialize(placed).ok())
@@ -930,6 +947,7 @@ pub(crate) fn decode(
                 style.insert("fontSize".into(), patch["fontSize"].clone());
             }
         }
+        let recovered_style_keys: BTreeSet<String> = style.keys().cloned().collect();
         recovered.notes.insert(
             editor.owner_tab_id.unwrap_or_else(|| tab.to_owned()),
             NoteDraft {
@@ -938,6 +956,8 @@ pub(crate) fn decode(
                 text: editor.text,
                 generation: editor.generation,
                 grows,
+                recovered: true,
+                recovered_style_keys,
             },
         );
     }

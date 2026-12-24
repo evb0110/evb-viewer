@@ -90,17 +90,14 @@ impl Rect {
         })
     }
 
-    /// A PDF keeps fewer digits than a fraction of the page. Two copies of one place, one of them
-    /// read back from the file, agree only up to that rounding.
-    pub(crate) fn same_place(self, other: Self) -> bool {
-        [
-            self.left - other.left,
-            self.top - other.top,
-            self.width - other.width,
-            self.height - other.height,
-        ]
-        .iter()
-        .all(|difference| difference.abs() < 1e-6)
+    /// Border comparison: whether two marker rectangles name the same place on `page` within
+    /// that page's PDF `f32` rounding.
+    pub(crate) fn same_place_on(self, other: Self, page: PageBox) -> bool {
+        crate::history::semantic::same_rect_within(
+            [self.left, self.top, self.width, self.height],
+            [other.left, other.top, other.width, other.height],
+            Some(crate::history::semantic::PageRounding::for_page(page)),
+        )
     }
 
     pub(crate) fn valid(&self) -> bool {
