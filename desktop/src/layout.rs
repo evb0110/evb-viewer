@@ -1476,7 +1476,13 @@ impl Geometry {
         let start_inset = self.start_anchor_inset(page_number);
         let navigation_top_inset = self.navigation_top_inset.unwrap_or(0.0);
         let top_clearance = if anchor.affinity == Affinity::Start {
-            start_inset
+            // A space above the page never reaches into the page before.
+            let inset = match (anchor.pointer_y, self.row_gap) {
+                (Some(above), Some(gap)) if page_number > 1 => above.min(gap) - above,
+                (Some(above), _) => above.min(self.inset_top) - above,
+                (None, _) => start_inset,
+            };
+            inset
                 + if anchor.viewport_y_fraction == 0.0 {
                     navigation_top_inset
                 } else {
@@ -1559,6 +1565,48 @@ impl Geometry {
             }
         }
         page
+    }
+
+    /// What the view's top edge shows, so that another size or zoom can show
+    /// it there again: the point of a page, or the space above one.
+    pub fn top_anchor(&self, scroll: Scroll) -> Anchor {
+        let x = scroll.left + self.viewport_width / 2.0;
+        let top = scroll.top;
+        let index = self.rows.partition_point(|row| row.rect.bottom() <= top);
+        let Some(row) = self.rows.get(index).or(self.rows.last()) else {
+            return Anchor::page_start(1);
+        };
+        // Of a facing pair the page that reaches the edge, then the nearer one.
+        let away = |page: &usize| {
+            let rect = self.page_rects[page - 1];
+            let aside = (rect.left - x).max(x - rect.left - rect.width).max(0.0);
+            (rect.bottom() <= top, aside)
+        };
+        let page = (row.start_page..=row.end_page)
+            .min_by(|a, b| {
+                let (a, b) = (away(a), away(b));
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            })
+            .unwrap_or(row.start_page);
+        let rect = self.page_rects[page - 1];
+        let above = rect.top - top;
+        let start = Anchor {
+            page_x_fraction: clamp((x - rect.left) / rect.width.max(1.0), 0.0, 1.0),
+            ..Anchor::page_start(page)
+        };
+        if above <= 0.0 {
+            Anchor {
+                page_y_fraction: clamp(-above / rect.height.max(1.0), 0.0, 1.0),
+                affinity: Affinity::Center,
+                ..start
+            }
+        } else {
+            let rests = (above - self.start_anchor_inset(page)).abs() < 0.5;
+            Anchor {
+                pointer_y: (!rests).then_some(above),
+                ..start
+            }
+        }
     }
 
     /// The page point under the viewport point `fraction`.

@@ -2099,8 +2099,12 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     handle
         .update(&mut view, |_, window, _| {
             for length in [640., 700.] {
-                let (_, first, second) =
-                    super::super::window::split_lengths(0.5, gpui::px(length), window);
+                let (_, first, second) = super::super::window::split_lengths(
+                    0.5,
+                    gpui::px(length),
+                    [gpui::px(0.); 2],
+                    window,
+                );
                 assert_eq!(first, second);
             }
         })

@@ -691,18 +691,7 @@ impl Viewer {
         if self.document.is_none() || self.tab.cold.is_some() || self.is_eviction_protected(cx) {
             return false;
         }
-        let mut view = self.capture_view(true);
-        if let Some(geometry) = &self.geometry {
-            let centre = geometry.anchor_from_scroll(self.scroll, (0.5, 0.5));
-            view.anchor = Some(Anchor {
-                page: if self.continuous {
-                    centre.page
-                } else {
-                    self.page
-                },
-                ..centre
-            });
-        }
+        let view = self.capture_view(true);
         let path = self.shared().map_or_else(
             || self.document.as_ref().expect("checked").grant.path.clone(),
             |shared| shared.read(cx).view_path(),
@@ -854,16 +843,14 @@ impl Viewer {
         let anchor = self
             .geometry
             .as_ref()
-            .map(|geometry| geometry.anchor_from_scroll(self.scroll, (0.5, 0.0)))
-            .unwrap_or_else(|| Anchor::page_start(self.page));
-        // A single-page layout holds one page: name it by its number in the document.
-        Anchor {
-            page: if self.continuous {
-                anchor.page
-            } else {
-                self.page
+            .map(|geometry| geometry.top_anchor(self.scroll));
+        match anchor {
+            // A paged layout holds one row: name the page by its number in the document.
+            Some(anchor) => Anchor {
+                page: self.page_of(anchor.page - 1),
+                ..anchor
             },
-            ..anchor
+            None => Anchor::page_start(self.page),
         }
     }
 
@@ -1388,20 +1375,6 @@ impl Viewer {
     ) {
         self.tab.reopening = true;
         let mut view = self.capture_view(true);
-        // The same pages come back: hold the point at the viewport's centre, which lies on a page, so the
-        // view returns exactly where it was. The top edge can lie in the gap above the first page, whose
-        // clamped fraction would scroll that gap away.
-        if let Some(geometry) = &self.geometry {
-            let centre = geometry.anchor_from_scroll(self.scroll, (0.5, 0.5));
-            view.anchor = Some(crate::layout::Anchor {
-                page: if self.continuous {
-                    centre.page
-                } else {
-                    self.page
-                },
-                ..centre
-            });
-        }
         self.tab.reopen_at = Some(self.scroll)
             .filter(|scroll| scroll.slack != Default::default() && matches!(moved, Ok(None)));
         // M18: then the view follows its pages through the operation that moved them.
