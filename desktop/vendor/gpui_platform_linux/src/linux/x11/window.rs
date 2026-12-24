@@ -7,8 +7,8 @@ use gpui::{
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
-    px,
+    WindowDecorations, WindowKind, WindowParams, WindowVisibility, point,
+    popup::PopupNotSupportedError, px,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
 
@@ -18,7 +18,7 @@ use x11rb::{
     connection::Connection,
     cookie::{Cookie, VoidCookie},
     errors::ConnectionError,
-    properties::{WmHints, WmSizeHints},
+    properties::{WmHints, WmSizeHints, WmSizeHintsSpecification},
     protocol::{
         sync,
         xinput::{self, ConnectionExt as _},
@@ -308,6 +308,7 @@ pub struct X11WindowState {
     edge_constraints: Option<EdgeConstraints>,
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
+    mapped: bool,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -557,7 +558,7 @@ impl X11WindowState {
                     visual.depth,
                     x_window,
                     visual_set.root,
-                    bounds.origin.x.0 + 2,
+                    bounds.origin.x.0,
                     bounds.origin.y.0,
                     bounds.size.width.0,
                     bounds.size.height.0
@@ -567,7 +568,7 @@ impl X11WindowState {
                 visual.depth,
                 x_window,
                 visual_set.root,
-                (bounds.origin.x.0 + 2) as i16,
+                bounds.origin.x.0 as i16,
                 bounds.origin.y.0 as i16,
                 bounds.size.width.0 as u16,
                 bounds.size.height.0 as u16,
@@ -806,6 +807,14 @@ impl X11WindowState {
                 size_hints.min_size = Some(scaled_min_size(size, scale_factor));
             }
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
+            if params.kind == WindowKind::Normal {
+                // Without this hint the window manager places the window itself.
+                size_hints.position = Some((
+                    WmSizeHintsSpecification::UserSpecified,
+                    bounds.origin.x.0,
+                    bounds.origin.y.0,
+                ));
+            }
             check_reply(
                 || {
                     format!(
@@ -870,6 +879,7 @@ impl X11WindowState {
                 client_side_decorations_supported,
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
+                mapped: false,
                 edge_constraints: None,
                 accesskit_adapter: None,
                 counter_id: sync_request_counter,
@@ -990,6 +1000,22 @@ impl X11Window {
         prop2: u32,
     ) -> anyhow::Result<()> {
         let state = self.0.state.borrow();
+        if !state.mapped {
+            // A window manager reads the property when the window appears and
+            // ignores requests before that.
+            let states = [prop1, prop2];
+            let count = if prop2 == 0 { 1 } else { 2 };
+            return check_reply(
+                failure_context,
+                self.0.xcb.change_property32(
+                    xproto::PropMode::APPEND,
+                    self.0.x_window,
+                    state.atoms._NET_WM_STATE,
+                    xproto::AtomEnum::ATOM,
+                    &states[..count],
+                ),
+            );
+        }
         let message = ClientMessageEvent::new(
             32,
             self.0.x_window,
@@ -1440,10 +1466,11 @@ impl PlatformWindow for X11Window {
 
     fn window_bounds(&self) -> WindowBounds {
         let state = self.0.state.borrow();
-        if self.is_maximized() {
-            WindowBounds::Maximized(state.bounds)
+        if state.fullscreen {
+            WindowBounds::Fullscreen(state.bounds)
         } else {
-            WindowBounds::Windowed(state.bounds)
+            drop(state);
+            self.inner_window_bounds()
         }
     }
 
@@ -1453,6 +1480,13 @@ impl PlatformWindow for X11Window {
             WindowBounds::Maximized(state.bounds)
         } else {
             let mut bounds = state.bounds;
+            // A resize event carries no usable origin.
+            if let Some(origin) = self.get_root_position(Point::default()).log_err() {
+                bounds.origin = point(
+                    px(f32::from(origin.dst_x) / state.scale_factor),
+                    px(f32::from(origin.dst_y) / state.scale_factor),
+                );
+            }
             let [left, right, top, bottom] = state.last_insets;
 
             let [left, right, top, bottom] = [
@@ -1661,6 +1695,7 @@ impl PlatformWindow for X11Window {
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
         )?;
+        self.0.state.borrow_mut().mapped = true;
         Ok(())
     }
 

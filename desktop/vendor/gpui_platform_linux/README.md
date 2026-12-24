@@ -60,3 +60,8 @@ selection larger than one X request (about 16 MiB) incrementally (ICCCM INCR),
 and a request it cannot answer no longer ends the serving thread. Run
 `xvfb-run -a cargo test --locked -p gpui_platform_linux -p evb-desktop --lib -- --ignored large_selections`
 from `desktop/` on Linux.
+
+**X11 window placement (EVB Viewer).** `src/linux/x11/window.rs` asks for the
+given position, starts maximized or fullscreen through `_NET_WM_STATE` before
+the window appears, and reports the visible frame without the client-side
+shadow, so a stored frame opens the same window again.
