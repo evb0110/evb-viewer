@@ -95,6 +95,29 @@ const TOOLBAR: f32 = crate::ui::tokens::TOOLBAR_ROW_HEIGHT;
 /// gesture streams without delaying discrete wheel steps).
 const ZOOM_GRACE: Duration = Duration::from_millis(28);
 
+#[derive(Debug, PartialEq, Eq)]
+enum ViewportPlanMode {
+    None,
+    Exact,
+    Gesture,
+}
+fn viewport_plan_mode(settling: bool, _read_ahead: bool, asks_pages: bool) -> ViewportPlanMode {
+    if !settling && asks_pages {
+        ViewportPlanMode::Exact
+    } else {
+        ViewportPlanMode::None
+    }
+}
+
+#[test]
+fn zoom_gesture_admission_uses_only_unconstrained_page_requests() {
+    use ViewportPlanMode::*;
+    assert_eq!(viewport_plan_mode(false, true, true), Exact);
+    assert_eq!(viewport_plan_mode(true, false, true), None);
+    assert_eq!(viewport_plan_mode(true, true, false), None);
+    assert_eq!(viewport_plan_mode(true, true, true), Gesture);
+}
+
 fn wheel_zoom_grace(delta: gpui::ScrollDelta) -> Duration {
     match delta {
         gpui::ScrollDelta::Lines(_) => Duration::ZERO,
@@ -3063,7 +3086,12 @@ impl Viewer {
         let settling = self
             .zoom_settles
             .is_some_and(|until| Instant::now() < until);
-        if !settling && self.engine_asks(cx).pages {
+        if viewport_plan_mode(
+            settling,
+            self.ledger.policy().read_ahead,
+            self.engine_asks(cx).pages,
+        ) == ViewportPlanMode::Exact
+        {
             self.zoom_settles = None;
             self.zoom_timer = None;
             self.plan(&placed, viewport, scale_factor);
