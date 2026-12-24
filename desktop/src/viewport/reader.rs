@@ -285,6 +285,7 @@ impl Reader {
             Demand {
                 key: None,
                 work: Work::Prepare(page, slice),
+                optional_base: false,
             },
             Interest {
                 sender: Arc::new(sender),
@@ -365,6 +366,7 @@ enum Work {
 struct Demand {
     key: Option<TileKey>,
     work: Work,
+    optional_base: bool,
 }
 
 impl Demand {
@@ -378,7 +380,8 @@ impl Demand {
     }
 
     fn shared_with(&self, other: &Self) -> bool {
-        self.key.is_some()
+        self.optional_base == other.optional_base
+            && self.key.is_some()
             && self.key == other.key
             && match (&self.work, &other.work) {
                 (Work::Djvu, Work::Djvu) => true,
@@ -411,6 +414,23 @@ struct Queue {
 
 impl Queue {
     fn submit(&mut self, demand: Demand, view: Interest) {
+        // No ordinary demand joins or waits behind an optional base that has not
+        // started. A running base gets the existing cumulative cancellation.
+        for batch in self
+            .active
+            .iter_mut()
+            .filter(|batch| batch.demand.optional_base)
+        {
+            batch.views.iter_mut().for_each(|view| view.wanted = false);
+        }
+        self.pending.retain(|batch| {
+            if batch.demand.optional_base {
+                batch.views.iter().for_each(Interest::cancel);
+                false
+            } else {
+                true
+            }
+        });
         if let Some(batch) = self
             .active
             .iter_mut()
@@ -425,6 +445,29 @@ impl Queue {
             });
         }
         self.yield_prepared();
+    }
+
+    /// Optional whole-page work is admitted only on an idle shared reader.
+    /// Identical requests from linked views may share that one active base.
+    fn try_submit_base(&mut self, demand: Demand, view: Interest) -> bool {
+        debug_assert!(demand.optional_base);
+        if let Some(batch) = self
+            .active
+            .iter_mut()
+            .chain(&mut self.pending)
+            .find(|batch| batch.wanted() && batch.demand.shared_with(&demand))
+        {
+            batch.views.push(view);
+            return true;
+        }
+        if !self.active.is_empty() || !self.pending.is_empty() {
+            return false;
+        }
+        self.pending.push_back(Batch {
+            demand: Arc::new(demand),
+            views: vec![view],
+        });
+        true
     }
 
     /// A page read ahead gives way once views want tiles, but none of its.
@@ -543,7 +586,17 @@ impl Client {
             .withdraw(&self.sender, Some(plan));
     }
 
-    fn submit(&self, work: Work, mut key: Option<TileKey>, generation: u64) -> Result<(), Error> {
+    fn submit(&self, work: Work, key: Option<TileKey>, generation: u64) -> Result<(), Error> {
+        self.submit_work(work, key, generation, false).map(|_| ())
+    }
+
+    fn submit_work(
+        &self,
+        work: Work,
+        mut key: Option<TileKey>,
+        generation: u64,
+        optional_base: bool,
+    ) -> Result<bool, Error> {
         // The reader already identifies the document. This field is just
         // the view's local open sequence and can differ across windows.
         if let Some(key) = &mut key {
@@ -554,16 +607,25 @@ impl Client {
         if self.process_id() == 0 {
             return Err(Error::new("ended", "The document reader stopped"));
         }
-        queue.submit(
-            Demand { key, work },
-            Interest {
-                sender: self.sender.clone(),
-                generation,
-                wanted: true,
-            },
-        );
+        let demand = Demand {
+            key,
+            work,
+            optional_base,
+        };
+        let view = Interest {
+            sender: self.sender.clone(),
+            generation,
+            wanted: true,
+        };
+        if optional_base {
+            if !queue.try_submit_base(demand, view) {
+                return Ok(false);
+            }
+        } else {
+            queue.submit(demand, view);
+        }
         match self.reader.wake.try_send(()) {
-            Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
+            Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(true),
             Err(mpsc::TrySendError::Disconnected(())) => {
                 Err(Error::new("ended", "The document reader stopped"))
             }
@@ -582,6 +644,20 @@ impl Client {
 
     pub fn render_djvu(&self, key: TileKey, generation: u64) -> Result<(), Error> {
         self.submit(Work::Djvu, Some(key), generation)
+    }
+
+    pub fn try_render_base(
+        &self,
+        key: TileKey,
+        tile: TileRequest,
+        appearances: Vec<Arc<Appearance>>,
+    ) -> Result<bool, Error> {
+        let generation = tile.generation;
+        self.submit_work(Work::Pdf(tile, appearances), Some(key), generation, true)
+    }
+
+    pub fn try_render_djvu_base(&self, key: TileKey, generation: u64) -> Result<bool, Error> {
+        self.submit_work(Work::Djvu, Some(key), generation, true)
     }
 
     pub fn read_viewer_data(&self, generation: u64, query: Value) -> Result<(), Error> {
@@ -1105,6 +1181,7 @@ mod tests {
 
     fn demand() -> Demand {
         Demand {
+            optional_base: false,
             work: Work::Pdf(
                 TileRequest {
                     generation: 0,
@@ -1406,6 +1483,7 @@ mod tests {
         let demand = Demand {
             key: None,
             work: Work::Prepare(page, json!({"intent":"display"})),
+            optional_base: false,
         };
         queue.submit(demand, interest(0).0);
     }
@@ -1536,5 +1614,61 @@ mod tests {
         let cancelled_prefix = pipelined_cancel_serials(&mut in_flight, &queue);
         assert_eq!(cancelled_prefix, vec![2, 3]);
         assert!(in_flight[2].cancel_sent.is_none());
+    }
+
+    #[test]
+    fn shared_reader_optional_base_never_queues_ahead_of_ordinary_work() {
+        let mut queue = Queue::default();
+        let mut base = demand_for(1, false);
+        base.optional_base = true;
+        queue.submit(demand_for(2, false), interest(10).0);
+        assert!(!queue.try_submit_base(base, interest(11).0));
+        assert_eq!(queue.pending.len(), 1);
+        assert_eq!(queue.next().unwrap().key.as_ref().unwrap().page, 2);
+        queue.active.clear();
+
+        let mut base = demand_for(1, false);
+        base.optional_base = true;
+        let (base_view, replies) = interest(12);
+        assert!(queue.try_submit_base(base, base_view));
+        let mut other_base = demand_for(3, false);
+        other_base.optional_base = true;
+        assert!(!queue.try_submit_base(other_base, interest(13).0));
+        queue.submit(demand_for(4, false), interest(14).0);
+        assert_eq!(queue.pending.len(), 1);
+        assert_eq!(queue.next().unwrap().key.as_ref().unwrap().page, 4);
+        let cancelled = replies.try_recv().unwrap();
+        assert!(matches!(
+            cancelled.reply,
+            Ok(Reply::Failed {
+                generation: Some(12),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn active_optional_base_is_withdrawn_for_another_panes_visible_or_text_work() {
+        let mut queue = Queue::default();
+        let mut base = demand_for(1, false);
+        base.optional_base = true;
+        assert!(queue.try_submit_base(base, interest(1).0));
+        let active = queue.next().unwrap();
+        assert!(active.optional_base);
+        let mut shared = demand_for(1, false);
+        shared.optional_base = true;
+        assert!(queue.try_submit_base(shared, interest(2).0));
+        assert_eq!(queue.active.len(), 1);
+        assert_eq!(queue.active[0].views.len(), 2);
+        queue.submit(
+            Demand {
+                key: None,
+                work: Work::Text(json!({})),
+                optional_base: false,
+            },
+            interest(3).0,
+        );
+        assert!(!queue.active[0].wanted());
+        assert!(matches!(queue.next().unwrap().work, Work::Text(_)));
     }
 }
