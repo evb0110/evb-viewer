@@ -690,21 +690,26 @@ impl Viewer {
                     Err(Some(error)) => {
                         let detail = format!("[{}] {}", error.code, error.message);
                         crate::app_log::error(&format!("combine failed: {detail}"));
-                        let file = (error.code == "input").then(|| error.message.clone());
+                        let (file, size) = match error.code.as_str() {
+                            "input" => match error.message.split_once('\n') {
+                                Some((file, size)) => (Some(file.to_owned()), Some(size)),
+                                None => (Some(error.message.clone()), None),
+                            },
+                            "too-large" => (None, Some(error.message.as_str())),
+                            _ => (None, None),
+                        };
                         let toast_detail = file.is_none().then_some(detail);
-                        let line = match &file {
-                            Some(file) => format!("{failed} {file}"),
-                            None if error.code == "too-large" => {
+                        let reason = size
+                            .map(|size| {
                                 let strings = &cx.global::<Settings>().active.strings;
-                                let reason = strings
-                                    .size_refusal(&error.message, "combinePdf.combineFailed");
-                                if reason == failed {
-                                    reason
-                                } else {
-                                    format!("{failed} {reason}")
-                                }
-                            }
-                            None => failed,
+                                strings.size_refusal(size, "combinePdf.combineFailed")
+                            })
+                            .filter(|reason| *reason != failed);
+                        let line = match (&file, reason) {
+                            (Some(file), Some(reason)) => format!("{failed} {file}: {reason}"),
+                            (Some(file), None) => format!("{failed} {file}"),
+                            (None, Some(reason)) => format!("{failed} {reason}"),
+                            (None, None) => failed,
                         };
                         let error_id = self.controls.combine_page.as_mut().and_then(|page| {
                             page.set_notice_with_detail(line, toast_detail, true);
@@ -1679,14 +1684,18 @@ mod tests {
                 assert!(!copy.contains(&*dir.to_string_lossy()));
 
                 let huge = "PNG dimensions are too large: 24000x24000 exceeds the 512000000 px limit";
-                viewer.combine_event(
-                    Ran::Done(Box::new(Err(Some(Error::new("too-large", huge))))),
-                    cx,
-                );
-                let toast = viewer.combine_toast("test", &view, cx).unwrap();
-                assert!(toast.description.unwrap().starts_with(
-                    "The files could not be combined. The image is 24000×24000 pixels (576 MP). The limit is 512 MP."
-                ));
+                for (code, message, name) in [
+                    ("too-large", huge.to_owned(), ""),
+                    ("input", format!("huge.png\n{huge}"), "huge.png: "),
+                ] {
+                    viewer.combine_event(
+                        Ran::Done(Box::new(Err(Some(Error::new(code, message))))),
+                        cx,
+                    );
+                    let toast = viewer.combine_toast("test", &view, cx).unwrap();
+                    let wanted = format!("The files could not be combined. {name}The image is 24000×24000 pixels (576 MP). The limit is 512 MP.");
+                    assert!(toast.description.unwrap().starts_with(&wanted));
+                }
             });
         });
         let _ = std::fs::remove_dir_all(dir);
