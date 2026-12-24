@@ -309,6 +309,7 @@ pub struct X11WindowState {
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
     mapped: bool,
+    opens_at_frame: bool,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -880,6 +881,7 @@ impl X11WindowState {
                 decorations: WindowDecorations::Server,
                 last_insets: [0, 0, 0, 0],
                 mapped: false,
+                opens_at_frame: params.kind == WindowKind::Normal,
                 edge_constraints: None,
                 accesskit_adapter: None,
                 counter_id: sync_request_counter,
@@ -1033,6 +1035,29 @@ impl X11Window {
         )?;
         xcb_flush(&self.0.xcb);
         Ok(())
+    }
+
+    /// The opening bounds are the visible frame. The window manager keeps that
+    /// frame when the shadow is announced after mapping, but cuts the shadow out
+    /// of the window when it is announced before.
+    fn grow_before_mapping(&self, from: [u32; 4], to: [u32; 4]) -> anyhow::Result<()> {
+        let geometry = get_reply(
+            || "X11 GetGeometry before mapping failed.",
+            self.0.xcb.get_geometry(self.0.x_window),
+        )?;
+        let [left, right, top, bottom] =
+            std::array::from_fn(|side| to[side] as i32 - from[side] as i32);
+        check_reply(
+            || "X11 ConfigureWindow before mapping failed.",
+            self.0.xcb.configure_window(
+                self.0.x_window,
+                &xproto::ConfigureWindowAux::new()
+                    .x(i32::from(geometry.x) - left)
+                    .y(i32::from(geometry.y) - top)
+                    .width((i32::from(geometry.width) + left + right).max(1) as u32)
+                    .height((i32::from(geometry.height) + top + bottom).max(1) as u32),
+            ),
+        )
     }
 
     fn get_root_position(
@@ -1974,6 +1999,10 @@ impl PlatformWindow for X11Window {
         };
 
         if state.last_insets != insets {
+            if !state.mapped && state.opens_at_frame {
+                self.grow_before_mapping(state.last_insets, insets)
+                    .log_err();
+            }
             state.last_insets = insets;
 
             check_reply(
