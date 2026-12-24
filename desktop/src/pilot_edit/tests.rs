@@ -1897,8 +1897,6 @@ fn late_label_text_does_not_republish_paint_in_the_old_color() {
         entity: proposal,
         style: Default::default(),
         rect_before: None,
-        page: page(),
-        recovered_style_keys: BTreeSet::new(),
         appearance: Arc::new(Appearance {
             digest: "red".into(),
             document: "red paint".into(),

@@ -1342,6 +1342,9 @@ impl Viewer {
             cx.notify();
             return;
         };
+        if edits.ready() {
+            edits.reconcile_recovered_note(&mut note, page);
+        }
         let mut committed_style = note.style_snapshot();
         // A box in the history keeps its width and place. The writer adds the lines it needs.
         let written = edits.get(note.id()).is_some();

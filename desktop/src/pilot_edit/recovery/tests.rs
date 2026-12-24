@@ -58,6 +58,7 @@ fn a_markup_and_its_open_comment_are_recovered_separately() {
         generation: 1,
         recovered: false,
         recovered_style_keys: Default::default(),
+        recovered_changed_fields: Default::default(),
         text: "draft comment".into(),
     };
     let notes = NoteDrafts::from([("tab".into(), draft)]);
@@ -102,7 +103,7 @@ fn electron_capture_replays_into_one_highlight_and_an_uncommitted_field() {
     assert_eq!(request["color"], json!([34, 51, 68]));
     assert_eq!(note.base.fields["fontSize"], 12);
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    Arc::make_mut(&mut edits.history).recover(read.entities);
+    Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
     edits.generation = read.generation;
     assert!(edits.note_edits(&[page(0)]).added.is_empty());
     assert_eq!(edits.overlays().count(), 1);
@@ -269,7 +270,7 @@ fn an_undone_saved_highlight_reopens_as_one_deletion() {
     })
     .unwrap();
     let mut next = PilotEdit::new("unused.pdf".into(), None);
-    Arc::make_mut(&mut next.history).recover(read.entities);
+    Arc::make_mut(&mut next.history).recover(read.entities, read.changed_fields);
     assert!(next.dirty());
     assert_eq!(
         next.removed().collect::<Vec<_>>(),
@@ -379,7 +380,7 @@ fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
     assert_eq!(read.entities.len(), 8);
     assert!(read.notes.is_empty());
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    Arc::make_mut(&mut edits.history).recover(read.entities);
+    Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
     edits.import(read_of_the_same_bytes(), "2").unwrap();
     assert!(edits.dirty());
     let square = edits.get("evb-shape:anno_s1").unwrap();
@@ -605,7 +606,7 @@ fn electron_editors_on_saved_annotations_reopen_with_their_text() {
     assert_eq!(read.notes["right"].text, "box edited");
     assert_eq!(read.notes["right"].base.fields["rect"]["top"], 0.7);
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    Arc::make_mut(&mut edits.history).recover(read.entities);
+    Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
     edits.import(read_of_the_same_bytes(), "2").unwrap();
     let output = encode(&edits, &read.notes, "book", 2).unwrap();
     let payload = &output["annotationRecovery"]["payload"];
@@ -1079,7 +1080,7 @@ fn reopening_a_changed_saved_label_restores_the_unsaved_revision_over_the_pdf() 
     .unwrap();
     assert_eq!(read.notes["tab"].text, "Second");
     let mut restored = PilotEdit::new("unused.pdf".into(), None);
-    Arc::make_mut(&mut restored.history).recover(read.entities);
+    Arc::make_mut(&mut restored.history).recover(read.entities, read.changed_fields);
     restored.import(read_of_the_same_bytes(), "2").unwrap();
     assert_eq!(restored.get("anno_t1").unwrap().fields["text"], "First");
     assert!(restored.dirty());
@@ -1242,7 +1243,7 @@ fn electron_reopened_saved_label_recovers_committed_style_and_open_text() {
     assert_eq!(read.notes["tab"].text, "box still typing");
 
     let mut edits = PilotEdit::new("unused.pdf".into(), None);
-    Arc::make_mut(&mut edits.history).recover(read.entities);
+    Arc::make_mut(&mut edits.history).recover(read.entities, read.changed_fields);
     edits.import(read_of_the_same_bytes(), "2").unwrap();
     assert!(edits.dirty());
     let live = edits.get("anno_t1").unwrap();

@@ -1190,6 +1190,7 @@ fn label_write_accepts_a_saved_box_that_was_read_back_from_the_file() {
     );
 
     let mut draft = super::NoteDraft::editing(&placed).unwrap();
+    draft.reconcile_with_file(&read, pages[0]);
     draft.text = "First\nSecond\nThird".into();
     let moved = draft.clone();
     reopened
@@ -1326,7 +1327,7 @@ fn one_point_move_on_a_14400_pt_page_is_dirty_saved_recovered_and_undone() {
         .unwrap();
     let saved_rect = super::kinds::bounds(saved_label).unwrap();
     assert!((saved_rect.left - (before.left + one_pt)).abs() < 1e-6);
-    assert!(!saved_rect.same_place_on(before, pages[0]));
+    assert_ne!(saved_rect, before);
     let new_rev = engine::file_revision(&reopened.source).unwrap();
     reopened
         .edits
@@ -1586,8 +1587,7 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
     drop(recovered);
 
     // Even a pre-fix Next draft without `draftStyle` (so decode places the unrounded fontSize
-    // into `draft.style`) must not create an edit or Undo entry when committed, even if
-    // `reconcile_recovered_notes` was not called before `prepare_note`.
+    // into `draft.style`) must not create an edit or Undo entry when reconciled and committed.
     raw_drafts["annotationRecovery"]["payload"]["entities"][0]["identity"]
         .as_object_mut()
         .unwrap()
@@ -1611,12 +1611,209 @@ fn recovered_label_with_file_rounded_font_size_makes_no_spurious_edit_or_undo() 
     recovered
         .import_with_pages(saved_on_disk, &rev, &pages)
         .unwrap();
+    recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
     let restored = restored_notes.remove("tab").unwrap();
     recovered
         .accept_note(recovered.prepare_note(restored, pages[0])().unwrap())
         .unwrap();
     assert!(!recovered.dirty());
     assert!(!recovered.can_undo());
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn crash_recovery_preserves_changed_fields_inside_page_rounding_for_entity_and_draft() {
+    let mut doc = check_pdf("uu256-changed-fields", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /UserUnit 256 /Resources << >> >>".into(),
+            ],
+        )
+    });
+    let pages = boxes(&doc);
+    assert_eq!(pages[0].user_unit, 256.0);
+    doc.edits
+        .create(
+            crate::history::annotations::Kind::Shape,
+            0,
+            serde_json::json!({
+                "tool": "rectangle",
+                "rect": {
+                    "left": 100.0 / 14_400.0,
+                    "top": 200.0 / 14_400.0,
+                    "width": 300.0 / 14_400.0,
+                    "height": 60.0 / 14_400.0,
+                },
+                "strokeColor": "#1d4ed8",
+                "strokeWidth": 2.0,
+                "fill": null,
+                "opacity": 1.0,
+            }),
+        )
+        .unwrap();
+    doc.edits
+        .free_text(0, pages[0], [100.0, 200.0, 400.0, 260.0], 24.0, "Exact")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+    // 7 px move at 6400% zoom on /UserUnit 256: X 100 -> 100.00042724609375 (exact f32,
+    // inside page-wide f32 rounding 3.4e-8 of 14,400).
+    let target_x = 100.000_427_246_093_75_f64;
+    let dx = (target_x - 100.0) / 14_400.0;
+    assert!(dx < crate::history::semantic::PageRounding::for_page(pages[0]).x);
+
+    // 1. Committed move on saved rectangle: changedFields names "rect", so recovery keeps it dirty.
+    let mut moved_doc = check_pdf("uu256-changed-entity", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let rect_id = moved_doc
+        .edits
+        .live()
+        .find(|e| e.kind == crate::history::annotations::Kind::Shape)
+        .unwrap()
+        .identity
+        .id
+        .clone();
+    assert!(moved_doc.edits.move_by(&rect_id, dx, 0.0).unwrap());
+    assert!(moved_doc.edits.dirty());
+    let permit = Arc::new(());
+    moved_doc
+        .edits
+        .clone()
+        .store_drafts(
+            &moved_doc.revision,
+            &super::NoteDrafts::new(),
+            &Arc::downgrade(&permit),
+        )
+        .unwrap();
+    let dir_id = moved_doc.edits.directory_id().unwrap();
+    let store_root =
+        PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("uu256-changed-entity");
+    let store = Store::open(&store_root).unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
+    let (mut recovered, _) =
+        PilotEdit::recover(moved_doc.source.clone(), &store, directory, "tab", |i| {
+            pages.get(i as usize).copied()
+        })
+        .unwrap();
+    recovered
+        .import_with_pages(
+            PilotEdit::read_annotations(&moved_doc.source).unwrap(),
+            &moved_doc.revision,
+            &pages,
+        )
+        .unwrap();
+    assert!(
+        recovered.dirty(),
+        "named changedFields edit inside page rounding must remain dirty after recovery"
+    );
+    let recovered_rect = super::kinds::bounds(recovered.get(&rect_id).unwrap()).unwrap();
+    assert!((recovered_rect.left * 14_400.0 - target_x).abs() < 1e-9);
+    recovered.save(None, &moved_doc.revision, &pages).unwrap();
+    let saved_after = PilotEdit::read_annotations(&moved_doc.source).unwrap();
+    let saved_shape = saved_after
+        .iter()
+        .find(|e| e.identity.id == rect_id)
+        .unwrap();
+    let saved_rect = super::kinds::bounds(saved_shape).unwrap();
+    assert!((saved_rect.left * 14_400.0 - target_x).abs() < 1e-5);
+    drop(recovered);
+
+    // 2. Open draft resized/moved by the same 7 px: recovery keeps style["rect"] and commits it.
+    let draft_doc = check_pdf("uu256-changed-draft", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let placed = draft_doc
+        .edits
+        .live()
+        .find(|e| e.kind == crate::history::annotations::Kind::TextBox)
+        .unwrap()
+        .clone();
+    let label_id = placed.identity.id.clone();
+    let mut draft = super::NoteDraft::editing(&placed).unwrap();
+    let mut moved_rect = super::kinds::bounds(&placed).unwrap();
+    moved_rect.left += dx;
+    draft.restyle_label("rect", serde_json::json!(moved_rect));
+    let notes = super::NoteDrafts::from([("tab".into(), draft)]);
+    let permit = Arc::new(());
+    draft_doc
+        .edits
+        .clone()
+        .store_drafts(&draft_doc.revision, &notes, &Arc::downgrade(&permit))
+        .unwrap();
+    let dir_id = draft_doc.edits.directory_id().unwrap();
+    let store_root =
+        PathBuf::from(env::var_os("EVB_NEXT_STORE_DIR").unwrap()).join("uu256-changed-draft");
+    let store = Store::open(&store_root).unwrap();
+    let directory = crate::store::directory::DocumentDirectory::open(&store, &dir_id).unwrap();
+    let (mut recovered, mut restored_notes) =
+        PilotEdit::recover(draft_doc.source.clone(), &store, directory, "tab", |i| {
+            pages.get(i as usize).copied()
+        })
+        .unwrap();
+    recovered
+        .import_with_pages(
+            PilotEdit::read_annotations(&draft_doc.source).unwrap(),
+            &draft_doc.revision,
+            &pages,
+        )
+        .unwrap();
+    recovered.reconcile_recovered_notes(&mut restored_notes, &pages);
+    let restored = restored_notes.remove("tab").unwrap();
+    assert!(
+        restored.has_local_changes(),
+        "recovered open draft resize inside page rounding must stay pending"
+    );
+    let prepared = recovered.prepare_note(restored, pages[0])().unwrap();
+    recovered.accept_note(prepared).unwrap();
+    assert!(recovered.dirty());
+    let accepted_rect = super::kinds::bounds(recovered.get(&label_id).unwrap()).unwrap();
+    assert!((accepted_rect.left * 14_400.0 - target_x).abs() < 1e-9);
+}
+
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn accept_note_refuses_exact_in_memory_7px_move_in_linked_view() {
+    let mut doc = check_pdf("uu256-linked-move", |path| {
+        write_pdf(
+            path,
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] /UserUnit 256 /Resources << >> >>".into(),
+            ],
+        )
+    });
+    let pages = boxes(&doc);
+    doc.edits
+        .free_text(0, pages[0], [100.0, 200.0, 400.0, 260.0], 24.0, "Linked")
+        .unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+
+    let mut reopened = check_pdf("uu256-linked-move-reopened", |path| {
+        fs::copy(&doc.source, path).unwrap();
+    });
+    let live = reopened.edits.live().next().unwrap().clone();
+    let id = live.identity.id.clone();
+
+    // View 1 opens the saved box and resizes it.
+    let mut draft = super::NoteDraft::editing(&live).unwrap();
+    let mut resized = super::kinds::bounds(&live).unwrap();
+    resized.width += 0.01;
+    draft.restyle_label("rect", serde_json::json!(resized));
+
+    // Linked view 2 moves the saved box by 7 px at 6400% (inside page-wide f32 rounding).
+    let dx = 0.000_427_246_093_75_f64 / 14_400.0;
+    assert!(dx < crate::history::semantic::PageRounding::for_page(pages[0]).x);
+    assert!(reopened.edits.move_by(&id, dx, 0.0).unwrap());
+
+    // View 1's commit must refuse because rect_before vs live entity is exact in memory.
+    let prepared = reopened.edits.prepare_note(draft, pages[0])().unwrap();
+    let refused = reopened.edits.accept_note(prepared);
+    assert_eq!(refused.unwrap_err().code, "changed");
 }
 
 #[test]

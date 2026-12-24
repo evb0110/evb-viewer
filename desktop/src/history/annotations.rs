@@ -286,6 +286,9 @@ pub struct AnnotationStore {
     retained: HashMap<String, u32>,
     read_whole_document: bool,
     read_revision: Option<String>,
+    /// Semantic field names a crash-recovery envelope marked changed per entity id;
+    /// preserved against file-rounding adoption on the first import, then cleared.
+    recovered_changes: HashMap<String, BTreeSet<String>>,
 }
 
 /// The live annotations of one side of a page operation (M18): what Undo and Redo of its file entry swap,
@@ -1047,6 +1050,11 @@ impl AnnotationStore {
         std::mem::swap(&mut self.read_revision, &mut other.read_revision);
     }
 
+    /// Records which semantic fields a crash-recovery envelope named as changed per entity id.
+    pub fn set_recovered_changes(&mut self, changes: HashMap<String, BTreeSet<String>>) {
+        self.recovered_changes = changes;
+    }
+
     /// Applies one read of the whole document as one transaction. Parsed entities are the saved baseline
     /// (with `preserve_saved_baseline`, only the working bytes'). A dirty entity or tombstone takes the
     /// parsed object reference and merges field by field. Returns the ids the read removed, whose
@@ -1072,6 +1080,11 @@ impl AnnotationStore {
                 .get(page_index as usize)
                 .copied()
                 .map(super::semantic::PageRounding::for_page)
+        };
+        let recovered_changes = if recovering {
+            std::mem::take(&mut self.recovered_changes)
+        } else {
+            HashMap::new()
         };
         let scoped: Vec<String> = self.order.clone();
         // Keep the parse order for insertion and use the index only for lookups.
@@ -1207,7 +1220,13 @@ impl AnnotationStore {
                         if current.deleted {
                             current.clone()
                         } else {
-                            super::semantic::adopt_file_fields(current, parsed, rounding)
+                            let changed = recovered_changes.get(id);
+                            super::semantic::adopt_file_fields_matching(
+                                current,
+                                parsed,
+                                rounding,
+                                |key| !changed.is_some_and(|fields| fields.contains(key)),
+                            )
                         }
                     }
                     (Some(effective), _) if !current.deleted && !current.is_dirty() => Entity {
@@ -1277,7 +1296,13 @@ impl AnnotationStore {
                     let reconciled = if current.deleted {
                         current.clone()
                     } else {
-                        super::semantic::adopt_file_fields(current, parsed, rounding)
+                        let changed = recovered_changes.get(id);
+                        super::semantic::adopt_file_fields_matching(
+                            current,
+                            parsed,
+                            rounding,
+                            |key| !changed.is_some_and(|fields| fields.contains(key)),
+                        )
                     };
                     let persisted_revision = if !reconciled.deleted
                         && super::semantic::same_entity(parsed, &reconciled)

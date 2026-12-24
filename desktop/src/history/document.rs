@@ -414,7 +414,11 @@ impl DocumentHistory {
 
     /// Takes drafts recovered after a crash: each entity as it was, and for a recovered deletion of a saved
     /// annotation the saved form it removes, so the document reads changed exactly where it was.
-    pub fn recover(&mut self, entities: Vec<Entity>) {
+    pub fn recover(
+        &mut self,
+        entities: Vec<Entity>,
+        changed_fields: HashMap<String, BTreeSet<String>>,
+    ) {
         for entity in entities
             .iter()
             .filter(|entity| entity.deleted && entity.persisted_revision >= 0)
@@ -429,6 +433,7 @@ impl DocumentHistory {
         for entity in entities {
             self.annotations.import(entity, true);
         }
+        self.annotations.set_recovered_changes(changed_fields);
     }
 
     /// S1: freezes the edits this Save writes against the byte revision `revision` names. Later edits
