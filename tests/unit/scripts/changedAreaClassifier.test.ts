@@ -2161,29 +2161,21 @@ describe('changed-area classifier', () => {
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
                 jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
             };
-            expect(nightly.jobs.nightly_android_build).toBeDefined();
-            // Both builds consume one shared WASM build; a cold build in each passed their time limits.
-            for (const jobId of ['electron_e2e_macos_build', 'nightly_android_build']) {
-                const job = nightly.jobs[jobId];
-                expect(job?.needs, jobId).toBe('nightly_browser_wasm');
-                expect(
-                    job?.steps?.filter((step) => step.with?.wasm !== undefined),
-                    jobId,
-                ).toEqual([]);
-                expect(
-                    job?.steps?.some((step) => step.run?.includes('run-wasm-transfer.mjs restore browser')),
-                    jobId,
-                ).toBe(true);
-            }
+            // The macOS build consumes the shared WASM build; a cold build inside it passed its time limit.
+            const macosBuild = nightly.jobs.electron_e2e_macos_build;
+            expect(macosBuild?.needs).toBe('nightly_browser_wasm');
+            expect(macosBuild?.steps?.filter((step) => step.with?.wasm !== undefined)).toEqual([]);
+            expect(macosBuild?.steps?.some((step) => step.run?.includes('run-wasm-transfer.mjs restore browser'))).toBe(true);
             expect(nightly.jobs.nightly_browser_wasm?.steps?.find((step) => step.with?.wasm === 'true')?.with).toMatchObject({
                 'scan-simd-oracle': 'true',
             });
             expect(nightly.jobs.report?.needs).toContain('nightly_browser_wasm');
-            expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
             expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
-            expect(nightly.jobs.report?.needs).toEqual(
-                expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e', 'nightly_desktop_native_release']),
-            );
+            expect(nightly.jobs.report?.needs).toContain('nightly_desktop_native_release');
+            // Android runs once a day, in the daily full ci.yml run.
+            expect(Object.keys(nightly.jobs).filter((jobId) => jobId.includes('android'))).toEqual([]);
+            expect(jobs.android_build).toBeDefined();
+            expect(jobs.android_e2e).toBeDefined();
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('changed_areas: cancelled');
