@@ -1100,16 +1100,21 @@ impl Viewer {
         let mut freed = 0u64;
         if let Some(document) = self.document.as_mut() {
             let before_used = self.ledger.used();
-            let dropped = if self.pane_visible {
-                document.tiles.discard_settled(&mut self.ledger)
+            if self.pane_visible {
+                document
+                    .dropped_stand_ins
+                    .extend(document.tiles.discard_settled(&mut self.ledger));
+                document
+                    .dropped_stand_ins
+                    .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
             } else {
-                document.tiles.release_hidden(&mut self.ledger)
-            };
-            document.dropped_stand_ins.extend(dropped);
+                // Hidden views have no renderer references to retire on the next paint.
+                // Drop the handles now, as the ordinary hidden-view eviction does.
+                drop(document.tiles.release_hidden(&mut self.ledger));
+                document.rotated_stand_ins.clear();
+                document.dropped_stand_ins.clear();
+            }
             freed = freed.saturating_add(before_used.saturating_sub(self.ledger.used()));
-            document
-                .dropped_stand_ins
-                .extend(document.rotated_stand_ins.drain().map(|(_, image)| image));
             freed = freed.saturating_add(document.preview_cached_jpeg_bytes as u64);
             document.preview_cached_jpegs.clear();
             document.preview_cached_jpeg_bytes = 0;
@@ -7057,6 +7062,66 @@ mod tests {
                 0
             );
         });
+    }
+
+    #[gpui::test]
+    fn free_memory_releases_hidden_thumbnails_without_another_paint(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = tab::tests::uneditable_tab("free-hidden-thumbnail", cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let key = TileKey {
+                    document: 1,
+                    revision: Arc::from("rev-1"),
+                    appearance: 0,
+                    page: 3,
+                    rotation: 0,
+                    scale: 1.0f64.to_bits(),
+                    raster: (16, 16),
+                    rect: [0, 0, 16, 16],
+                };
+                // First paint a cached thumbnail, then hide this tab. It will not paint
+                // again during Free Memory. Retired stand-ins on that tab must go too.
+                viewer.set_pane_visible(true);
+                let make = || {
+                    Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::new(16, 16),
+                    )]))
+                };
+                let thumbnail = make();
+                let rotated = make();
+                let already_retired = make();
+                let thumbnails_ref = Arc::downgrade(&thumbnail);
+                let rotated_ref = Arc::downgrade(&rotated);
+                let retired_ref = Arc::downgrade(&already_retired);
+                let document = viewer.document.as_mut().unwrap();
+                assert!(document.tiles.insert_cached_thumbnail(
+                    key.clone(),
+                    thumbnail,
+                    &mut viewer.ledger,
+                ));
+                document.tiles.painted(&key, &mut viewer.ledger);
+                document.rotated_stand_ins.insert((key, 90), rotated);
+                document.dropped_stand_ins.push(already_retired);
+                let page = viewer.page;
+                viewer.set_pane_visible(false);
+                let freed = viewer.free_rebuildable_caches(cx);
+                assert_eq!(viewer.page, page);
+                assert!(freed >= 16 * 16 * 4);
+                assert!(
+                    thumbnails_ref.upgrade().is_none(),
+                    "a freed thumbnail is still held"
+                );
+                assert!(
+                    rotated_ref.upgrade().is_none(),
+                    "a freed stand-in is still held"
+                );
+                assert!(
+                    retired_ref.upgrade().is_none(),
+                    "a previously retired stand-in is still held"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Delivers every visible tile the view still waits for.
