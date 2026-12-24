@@ -225,11 +225,11 @@ fn preview_refusal_keeps_the_note_mutation_and_undo_history() {
     edits.shaped.insert(id.clone(), print);
     let request = kinds::text_box(edits.history.annotations().get(&id).unwrap(), page()).unwrap();
     assert!(!edits.discard_preview("superseded"));
-    assert_eq!(edits.displays(None).count(), 1);
+    assert_eq!(edits.displays(None, &|_| true).count(), 1);
     assert_eq!(edits.overlays().count(), 0, "the engine paints the preview");
     assert!(edits.discard_preview("current"));
     assert!(edits.appearances().is_empty());
-    assert_eq!(edits.displays(None).count(), 0);
+    assert_eq!(edits.displays(None, &|_| true).count(), 0);
     assert_eq!(edits.overlays().count(), 1, "the view outlines it instead");
     assert!(edits.dirty());
     assert!(edits.undo());
@@ -404,7 +404,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     edits.import(entities, "1").unwrap();
     assert!(edits.ready());
     assert!(!edits.dirty());
-    assert_eq!(edits.displays(None).count(), 0);
+    assert_eq!(edits.displays(None, &|_| true).count(), 0);
     let icons = |edits: &PilotEdit| {
         edits
             .note_icons()
@@ -420,7 +420,7 @@ fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     assert!(edits.undo());
     assert!(edits.move_by("evb-shape:anno_s1", 0.1, 0.).unwrap());
     edits.remove("evb-shape:anno_ink").unwrap();
-    let (page_number, slice) = edits.displays(None).next().unwrap();
+    let (page_number, slice) = edits.displays(None, &|_| true).next().unwrap();
     assert_eq!(page_number, 1);
     assert_eq!(
         slice["edits"]["entries"],
@@ -1066,12 +1066,23 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     assert_eq!(decoded.get_pixel(10, 20).0, [220, 30, 30, 255]);
     assert_eq!(decoded.get_pixel(60, 20).0, [30, 30, 220, 255]);
 
-    let err = super::prepare_image(b"GIF89a not an image").err().unwrap();
-    assert!(
-        err.message.contains("WebP"),
-        "error message should mention WebP: {}",
-        err.message
-    );
+    for format in [
+        image::ImageFormat::Tiff,
+        image::ImageFormat::Gif,
+        image::ImageFormat::Bmp,
+    ] {
+        let mut bytes = Vec::new();
+        image::DynamicImage::from(pixels.clone())
+            .write_to(&mut std::io::Cursor::new(&mut bytes), format)
+            .unwrap();
+        let other = super::prepare_image(&bytes).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert_eq!(other.raster["mimeType"], "image/png");
+        assert_eq!(other.raster["width"], 80);
+    }
+    for bytes in [b"GIF89a not an image".as_slice(), b"", b"%PDF-1.7"] {
+        let err = super::prepare_image(bytes).err().unwrap();
+        assert_eq!(err.message, super::ACCEPTED_IMAGES);
+    }
 
     // Interior clicked point centres the draft there on the clicked page.
     let p = page();

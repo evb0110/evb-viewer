@@ -9728,6 +9728,28 @@ impl<'a> ScanSource<'a> {
     pub fn inspect(&mut self, first: u32, last: u32) -> Result<Vec<u8>> {
         inspect_scan_cleanup_pdf_range_session(&mut self.session, first, last)
     }
+    /// Every page as `inspect` describes its boxes and rotation, from the page tree
+    /// that is already open. What a page paints takes `inspect`, which parses its content.
+    pub fn outline(&self) -> Result<Vec<serde_json::Value>> {
+        let source = self.session.source();
+        let resolver = crate::PageTreeResolver::new(&source.document)?;
+        (1..=self.page_count())
+            .map(|number| {
+                let (page_id, ancestors) =
+                    resolver.page_id_with_ancestors(&source.document, number)?;
+                let ancestors = ancestors.as_deref();
+                Ok(serde_json::to_value(page_size_entry(
+                    source,
+                    number,
+                    page_id,
+                    resolve_page_rotation_with_ancestors(source, page_id, ancestors)?,
+                    crate::resolve_poppler_page_rotation(source, page_id, ancestors),
+                    resolve_page_view(source, page_id)?,
+                    None,
+                )?)?)
+            })
+            .collect()
+    }
     pub fn slice(&self, page: u32, max: usize) -> Result<Vec<u8>> {
         evb_pdf_reader::pdf_source::viewer::slice::read_viewer_page_slice(
             self.data, self.len, page, max,

@@ -329,7 +329,11 @@ fn run(
                     None,
                 )));
             }
-            viewer.update(cx, |v, cx| v.agent_save(cx));
+            handle
+                .update(cx, |_, window, cx| {
+                    viewer.update(cx, |v, cx| v.agent_save(window, cx))
+                })
+                .map_err(|_| "The window has closed.".to_owned())?;
             Ok((
                 Outcome {
                     result: json!({"ok": true, "saved": true, "tabId": id}),

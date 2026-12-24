@@ -299,6 +299,327 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The move carries a text label as it was when it began. The source must not write it too.
+#[gpui::test]
+fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("moving-label");
+    let (sender, _writes) = mpsc::channel();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+        let (seed, shared) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = source
+        .update(cx, |w, window, _| {
+            // Only the window in front hears that its focus is gone.
+            window.activate_window();
+            w.active_viewer().unwrap().clone()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    source
+        .update(cx, |workspace, window, cx| {
+            let focused = window.is_action_available(&field::CommitNote, cx);
+            assert!(focused, "the label is being typed in");
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+        })
+        .unwrap();
+    let writing = cx.read(|cx| !viewer.read(cx).accepts_input());
+    assert!(!writing, "the source writes the label it is giving away");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspaces(cx).len(), 2);
+        let viewer = viewer.read(cx);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Label text");
+        assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, false, true, cx);
+}
+
+#[gpui::test]
+fn closing_a_window_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, true, true, cx);
+}
+
+#[gpui::test]
+fn quitting_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(true, false, true, cx);
+}
+
+#[gpui::test]
+fn quitting_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(true, true, true, cx);
+}
+
+#[gpui::test]
+fn a_second_close_request_keeps_the_answers(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, false, false, cx);
+}
+
+/// A quit asks window after window. A press on a page in another window goes back to work there.
+#[gpui::test]
+fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-called-off");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        for name in ["first", "second"] {
+            let (tab, _) = noted_tab(&root.join(name).with_extension("pdf"), name, false, cx);
+            window::open(options.clone(), vec![tab], None, cx);
+        }
+    });
+    cx.run_until_parked();
+    let handles = cx.read(workspaces);
+    let asking = |cx: &gpui::TestAppContext| -> Vec<bool> {
+        cx.read(|cx| {
+            let asks = |handle: &WorkspaceHandle| {
+                let tabs = handle.read(cx).unwrap().agent_tabs().1;
+                tabs[0].3.read(cx).dialog_kind() == Some("confirm-close")
+            };
+            handles.iter().map(asks).collect()
+        })
+    };
+    cx.update(quit);
+    cx.run_until_parked();
+    let first = asking(cx).iter().position(|asks| *asks).unwrap();
+    let mut view = gpui::VisualTestContext::from_window(handles[first].window(), cx);
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let discard = view.debug_bounds("dialog-button-2").unwrap();
+    view.simulate_click(discard.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    assert!(asking(&view)[1 - first], "the other window is asked next");
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_click(
+        gpui::point(gpui::px(500.), gpui::px(500.)),
+        Default::default(),
+    );
+    view.run_until_parked();
+    assert_eq!(asking(&view), [false, false]);
+    assert!(!view.read(is_quitting));
+    // Back in the window that asked, the keyboard is in its note again.
+    let asked = handles[1 - first];
+    let note = view.read(|cx| asked.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    asked
+        .update(&mut view, |_, window, cx| {
+            assert!(!window.is_window_active());
+            assert!(note.read(cx).focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
+    // The close of one window is no business of the other.
+    let mut other = gpui::VisualTestContext::from_window(asked.window(), cx);
+    assert!(!other.simulate_close());
+    other.run_until_parked();
+    view.simulate_click(
+        gpui::point(gpui::px(500.), gpui::px(500.)),
+        Default::default(),
+    );
+    view.run_until_parked();
+    assert!(asking(&view)[1 - first]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn a_new_tab_calls_the_close_of_its_window_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("close-new-tab");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let (tab, _) = noted_tab(&root.join("only.pdf"), "Unsaved", false, cx);
+        window::open(options, vec![tab], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    view.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close")));
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let pane = view.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].1.clone());
+    let button = view.debug_bounds(format!("new-tab-{pane}").leak()).unwrap();
+    view.simulate_click(button.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    view.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), None));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The toast of a running OCR opens its dialog over the question. The quit may not wait for good.
+#[gpui::test]
+fn a_dialog_over_the_close_question_calls_the_quit_off(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("quit-covered");
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let (tab, _) = noted_tab(&root.join("only.pdf"), "Unsaved", false, cx);
+        window::open(options, vec![tab], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+    cx.update(quit);
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(viewer.read(cx).dialog_kind(), Some("confirm-close")));
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    view.update(|window, cx| viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx)));
+    view.run_until_parked();
+    view.read(|cx| {
+        assert_eq!(viewer.read(cx).dialog_kind(), Some("ocr"));
+        assert!(!is_quitting(cx));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Closing asks about one tab after the other. Meanwhile nothing hands a note the reader just
+/// discarded to another view of its document. With `stay` they go back to work, else they close.
+fn discarded_note_stays_private(
+    quitting: bool,
+    label: bool,
+    stay: bool,
+    cx: &mut gpui::TestAppContext,
+) {
+    let root =
+        crate::store::testing::scratch(&format!("close-discarded-{quitting}-{label}-{stay}"));
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let (first, shared) = noted_tab(&root.join("first.pdf"), "Throw me away", label, cx);
+        let (second, _) = noted_tab(&root.join("second.pdf"), "Asked next", false, cx);
+        window::open(options, vec![first, second], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let (tabs, viewers): (Vec<_>, Vec<_>) = handle
+        .update(cx, |w, window, cx| {
+            let tabs = w.agent_tabs().1.into_iter();
+            let tabs: (Vec<_>, Vec<_>) = tabs.map(|tab| (tab.0.clone(), tab.3.clone())).unzip();
+            assert!(w.activate_tab(&tabs.0[0], window, cx));
+            tabs
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // A view in another window shows this document too.
+    cx.update(|cx| shared.update(cx, |shared, _| shared.attach()));
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    // Writing a text box needs the engine. Without one here, the refusal shows that it was tried.
+    let written = |view: &gpui::VisualTestContext| {
+        view.read(|cx| {
+            let written = shared.read(cx).edits.as_ref().unwrap().live().count();
+            written + usize::from(viewers[0].read(cx).has_editor_feedback_for_test())
+        })
+    };
+    let asked = |view: &gpui::VisualTestContext, tab: usize| {
+        view.read(|cx| viewers[tab].read(cx).dialog_kind() == Some("confirm-close"))
+    };
+    let look_at_both = |view: &mut gpui::VisualTestContext| {
+        for tab in &tabs {
+            handle
+                .update(view, |w, window, cx| {
+                    assert!(w.activate_tab(tab, window, cx))
+                })
+                .unwrap();
+            view.run_until_parked();
+        }
+    };
+    let close = |view: &mut gpui::VisualTestContext| {
+        if quitting {
+            view.update(|_, cx| quit(cx));
+        } else {
+            assert!(!view.simulate_close());
+        }
+        view.run_until_parked();
+    };
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    close(&mut view);
+    assert!(asked(&view, 0));
+    // The window loses the focus while the question is open.
+    view.update(|window, cx| {
+        viewers[0].update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
+    view.run_until_parked();
+    assert_eq!(written(&view), 0, "shared while the question was open");
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let discard = view.debug_bounds("dialog-button-2").unwrap();
+    view.simulate_click(discard.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    assert!(asked(&view, 1), "the next tab is asked about");
+    assert_eq!(
+        written(&view),
+        0,
+        "the discarded note reached the other view"
+    );
+    close(&mut view);
+    assert!(asked(&view, 1), "the open question stays");
+    // The window loses the focus again.
+    view.update(|window, cx| {
+        viewers[0].update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
+    view.run_until_parked();
+    assert_eq!(written(&view), 0, "a second request forgot the answer");
+    if !stay {
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let discard = view.debug_bounds("dialog-button-2").unwrap();
+        view.simulate_click(discard.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+        assert!(view.read(|cx| workspaces(cx).is_empty()), "asked again");
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
+    // Work in another tab calls the close off. The note is an ordinary open note again.
+    look_at_both(&mut view);
+    assert!(!asked(&view, 0) && !asked(&view, 1));
+    assert!(!view.read(is_quitting));
+    assert_eq!(written(&view), 1, "the kept note was not shared");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A tab of `path` with an unfinished sticky note, or a text label, holding `text`.
+fn noted_tab(
+    path: &std::path::Path,
+    text: &str,
+    label: bool,
+    cx: &mut gpui::App,
+) -> (Seed, gpui::Entity<SharedDocument>) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    std::fs::write(path, b"%PDF-1.4\n").unwrap();
+    let opened = cx
+        .global::<Session>()
+        .readers
+        .inert_pdf(path.to_owned(), page);
+    let revision = crate::engine::file_revision(path).unwrap();
+    let mut edits = PilotEdit::new(path.to_owned(), None);
+    edits.import(vec![], &revision).unwrap();
+    let shared = cx.new(|cx| SharedDocument::new(path.to_owned(), revision, Some(edits), cx));
+    let mut note = if label {
+        crate::pilot_edit::NoteDraft::new(0, page, [60., 600., 260., 660.], 14.)
+    } else {
+        crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400")
+    }
+    .unwrap();
+    note.text = text.into();
+    let mut seed = Seed::opened(Ok(opened));
+    seed.tab.shared = Some(shared.clone());
+    seed.tab.note = Some(note);
+    (seed, shared)
+}
+
 /// The combined output reached the store, but the reader could not acquire its first grant.
 #[gpui::test]
 fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::TestAppContext) {
@@ -1670,16 +1991,17 @@ fn c2_title_row_split_menu_splits_moves_and_joins_panes(cx: &mut gpui::TestAppCo
         "split-view menu must open"
     );
 
-    // Choose "Another view of this PDF" (first enabled action after Direction submenu -> down + enter,
-    // or navigate cleanly via menu items). Verify linked split creates a second pane.
-    handle
-        .update(&mut view, |w, window, cx| {
-            w.choose_split_another_view_for_test(window, cx);
-        })
-        .unwrap();
+    // Each arrow splits at once, on its own side. The menu closes and focus
+    // moves to the new view of the same document.
+    view.simulate_keystrokes("right right enter");
     view.run_until_parked();
     let after_link = panes(handle, &mut view);
-    assert_eq!(after_link.len(), 2, "Another View must split into 2 panes");
+    assert_eq!(after_link.len(), 2, "an arrow must split into 2 panes");
+    assert!(
+        !handle
+            .update(&mut view, |w, _, cx| w.split_menu_open(cx))
+            .unwrap()
+    );
     assert_eq!(after_link[0].len(), 3);
     assert_eq!(after_link[1].len(), 1);
 
@@ -1734,7 +2056,7 @@ fn double_clicking_split_divider_resets_only_that_split_to_equal_halves(
     handle
         .update(&mut view, |w, window, cx| {
             w.open_split_menu(&first_pane, window, cx);
-            w.choose_split_another_view_for_test(window, cx);
+            w.choose_split_for_test(super::super::layout::Direction::Right, window, cx);
         })
         .unwrap();
     view.run_until_parked();
@@ -1897,7 +2219,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         seed_a.tab.shared = Some(shared.clone());
         let mut note =
             crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
-        note.text = "keep this uncommitted line".into();
+        note.text = "a first line".into();
         let mut seed_b = Seed::opened(Ok(opened_b));
         seed_b.tab.shared = Some(shared);
         seed_b.tab.note = Some(note);
@@ -1929,6 +2251,16 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
         })
         .unwrap();
     view.run_until_parked();
+    // Leaving B shared its text with the document. A note can still be unfinished there: the
+    // engine may refuse it.
+    view.update(|_, cx| {
+        viewer_b.update(cx, |viewer, cx| {
+            assert!(!viewer.has_unsaved_note(cx), "leaving B shared its note");
+            let mut note = viewer.note_draft(cx).unwrap();
+            note.text = "keep this uncommitted line".into();
+            viewer.restore_note_for_test(note, cx);
+        });
+    });
     assert_eq!(panes(handle, &mut view).len(), 2);
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).note_draft(cx).map(|d| d.text)),
@@ -4750,6 +5082,11 @@ fn closing_a_window_puts_its_idle_dialog_away_and_still_asks(cx: &mut gpui::Test
     cx.run_until_parked();
     let handles = cx.read(workspaces);
     let open = |window: usize, tab: usize, cx: &mut gpui::TestAppContext| {
+        // Use compact width so "..." opens the full MoreTools modal sheet.
+        {
+            let visual = gpui::VisualTestContext::from_window(handles[window].window(), cx);
+            visual.simulate_resize(gpui::size(gpui::px(600.), gpui::px(700.)));
+        }
         let viewer = handles[window]
             .update(cx, |w, window, cx| {
                 let viewer = w.agent_tabs().1[tab].3.clone();
@@ -7274,16 +7611,17 @@ fn r17_1_clicking_toolbar_keeps_active_pane_and_text_selection(cx: &mut gpui::Te
 }
 
 /// R17.1 edge case 3: switching panes while a page number or custom zoom is
-/// half-typed cancels the transient input and never applies it to either pane.
+/// typed commits the valid input to the pane that owned it and never applies it
+/// to the newly active pane.
 #[gpui::test]
-fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
+fn r17_1_switching_pane_commits_typed_page_and_zoom_only_to_previous_pane(
     cx: &mut gpui::TestAppContext,
 ) {
-    let root = crate::store::testing::scratch("r17-1-cancel-transients");
+    let root = crate::store::testing::scratch("r17-1-commit-transients");
     let (handle, mut view, (_, tab_a, viewer_a), (_, tab_b, viewer_b)) =
         two_pane_pdf_split(&root, cx);
 
-    // 1. Half-typed page number in Pane A, then switch to Pane B.
+    // 1. Typed page number in Pane A, then switch to Pane B.
     assert_eq!(view.read(|cx| viewer_a.read(cx).page_for_test()), 1);
     assert_eq!(view.read(|cx| viewer_b.read(cx).page_for_test()), 1);
     view.update(|window, cx| {
@@ -7303,27 +7641,26 @@ fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
 
     assert!(
         !view.read(|cx| viewer_a.read(cx).page_editor_open_for_test()),
-        "switching pane must cancel Pane A's half-typed page editor"
+        "switching pane must close Pane A's page editor"
     );
     assert_eq!(
         view.read(|cx| viewer_a.read(cx).page_for_test()),
-        1,
-        "half-typed page must not commit to Pane A"
+        3,
+        "valid typed page must commit to Pane A"
     );
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).page_for_test()),
         1,
-        "half-typed page must not apply to Pane B"
+        "typed page must not apply to Pane B"
     );
 
-    // 2. Half-typed custom zoom in Pane A, then switch to Pane B.
+    // 2. Typed custom zoom in Pane A, then switch to Pane B.
     handle
         .update(&mut view, |w, window, cx| {
             w.activate_tab(&tab_a, window, cx);
         })
         .unwrap();
     view.run_until_parked();
-    let zoom_a_before = view.read(|cx| viewer_a.read(cx).zoom_scale_for_test());
     let zoom_b_before = view.read(|cx| viewer_b.read(cx).zoom_scale_for_test());
     view.update(|window, cx| {
         viewer_a.update(cx, |v, cx| {
@@ -7344,15 +7681,14 @@ fn r17_1_switching_pane_cancels_half_typed_page_and_zoom_without_applying(
         !view.read(|cx| viewer_a.read(cx).zoom_popover_open_for_test()),
         "switching pane must close Pane A's zoom popover"
     );
-    assert_eq!(
-        view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()),
-        zoom_a_before,
-        "half-typed zoom must not apply to Pane A"
+    assert!(
+        (view.read(|cx| viewer_a.read(cx).zoom_scale_for_test()) - 2.75).abs() < 0.01,
+        "valid typed zoom must commit to Pane A"
     );
     assert_eq!(
         view.read(|cx| viewer_b.read(cx).zoom_scale_for_test()),
         zoom_b_before,
-        "half-typed zoom must not apply to Pane B"
+        "typed zoom must not apply to Pane B"
     );
 
     std::fs::remove_dir_all(root).unwrap();
@@ -8939,6 +9275,147 @@ fn quit_is_blocked_during_text_review_apply_ocr_adoption_and_page_operations(
     cx.update(quit);
     cx.run_until_parked();
     assert!(cx.read(workspaces).is_empty());
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// N3: A tab's export toast stays hidden while another tab is active, keeps
+/// ticking without restarting on return, never revives after expiry, and shows
+/// a fresh toast when a new export finishes on that tab.
+#[gpui::test]
+fn tab_switch_does_not_restart_or_revive_tab_toast_and_shows_new_outcome(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = crate::store::testing::scratch("toast-tab-switch");
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        let seed = |name: &str, cx: &App| {
+            let path = root.join(name);
+            std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+            Seed::opened(Ok(cx.global::<Session>().readers.inert_pdf(path, page)))
+        };
+        let first = seed("first.pdf", cx);
+        let second = seed("second.pdf", cx);
+        window::open(options, vec![first, second], None, cx);
+    });
+    cx.run_until_parked();
+
+    let handle = cx.read(workspaces)[0];
+    let (tab0_id, tab0_viewer, tab1_id, toasts) = handle
+        .update(cx, |w, _, _| {
+            let (_, tabs) = w.agent_tabs();
+            (
+                tabs[0].0.clone(),
+                tabs[0].3.clone(),
+                tabs[1].0.clone(),
+                w.toasts(),
+            )
+        })
+        .unwrap();
+
+    let draw = |cx: &mut gpui::TestAppContext| {
+        let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+        visual.refresh().unwrap();
+        cx.run_until_parked();
+    };
+
+    // Activate tab 0 and finish an export on it.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+            tab0_viewer.update(cx, |v, cx| {
+                v.set_export_outcome_for_test("Exported to PNG", cx);
+            });
+        })
+        .unwrap();
+    draw(cx);
+
+    let toast_id = format!("export-{tab0_id}");
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id.clone()]
+    );
+    let initial_remaining = cx
+        .read(|cx| toasts.read(cx).remaining(&toast_id))
+        .expect("export toast must have a finite lifetime");
+
+    // Switch to tab 1: toast hides, but keeps ticking in the background.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab1_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert!(
+        cx.read(|cx| toasts.read(cx).visible_ids()).is_empty(),
+        "tab 0's toast must stay hidden while tab 1 is active"
+    );
+
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+
+    // Switch back to tab 0: countdown must have progressed (never restarted).
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id.clone()]
+    );
+    let after_return = cx
+        .read(|cx| toasts.read(cx).remaining(&toast_id))
+        .expect("toast should still have remaining time");
+    assert!(
+        after_return <= initial_remaining.saturating_sub(std::time::Duration::from_millis(1500)),
+        "returning to tab 0 must not restart toast countdown: initial={initial_remaining:?}, after={after_return:?}"
+    );
+
+    // Switch back to tab 1 and let the remaining lifetime expire while hidden.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab1_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    cx.executor()
+        .advance_clock(initial_remaining + std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    // Returning to tab 0 must NEVER revive the expired toast.
+    handle
+        .update(cx, |w, window, cx| {
+            assert!(w.activate_tab(&tab0_id, window, cx));
+        })
+        .unwrap();
+    draw(cx);
+    assert!(
+        cx.read(|cx| toasts.read(cx).visible_ids()).is_empty(),
+        "expired toast must never reappear on return to tab 0"
+    );
+
+    // Running a NEW export with the exact same message on tab 0 must show a fresh toast.
+    handle
+        .update(cx, |_, _, cx| {
+            tab0_viewer.update(cx, |v, cx| {
+                v.set_export_outcome_for_test("Exported to PNG", cx);
+            });
+        })
+        .unwrap();
+    draw(cx);
+    assert_eq!(
+        cx.read(|cx| toasts.read(cx).visible_ids()),
+        vec![toast_id],
+        "a new export outcome on tab 0 must show even with the same message"
+    );
 
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -136,7 +136,6 @@ pub struct Dialog {
     fullscreen: bool,
     flush_body: bool,
     body_scroll: Option<ScrollHandle>,
-    height: Option<f32>,
     close_label: Option<SharedString>,
     on_back: Option<Handler>,
     on_dismiss: Option<Handler>,
@@ -169,7 +168,6 @@ impl Dialog {
             fullscreen: false,
             flush_body: false,
             body_scroll: None,
-            height: None,
             close_label: None,
             on_back: None,
             on_dismiss: None,
@@ -272,12 +270,6 @@ impl Dialog {
     /// The surface's width before UI scale, at most the window's.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
-        self
-    }
-
-    /// The height the dialog keeps whatever its body holds, when the window has room.
-    pub fn height(mut self, height: f32) -> Self {
-        self.height = Some(height);
         self
     }
 
@@ -741,7 +733,6 @@ impl RenderOnce for Dialog {
             .w(px(width))
             .max_w_full()
             .max_h_full()
-            .when_some(self.height, |surface, height| surface.h(pad(height)))
             .rounded(pad(tokens::RADIUS_3XL))
             .bg(theme.overlay)
             .text_color(theme.text)
@@ -1365,5 +1356,70 @@ mod tests {
                 cx,
             );
         });
+    }
+
+    #[gpui::test]
+    fn dialog_body_has_no_sliver_scroll_when_window_has_room(cx: &mut TestAppContext) {
+        struct ScrollHost {
+            focus: FocusHandle,
+            scroll: ScrollHandle,
+            rows: usize,
+        }
+
+        impl Render for ScrollHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut dialog = Dialog::new(&self.focus, "Optimize PDF")
+                    .description("Adjust compression settings before saving.")
+                    .body_scroll(&self.scroll)
+                    .button(DialogButton::secondary("Cancel", |_, _| {}))
+                    .button(DialogButton::primary("Optimize", |_, _| {}));
+                for i in 0..self.rows {
+                    dialog = dialog.child(div().h(px(36.)).flex_none().child(format!("Row {i}")));
+                }
+                div().size_full().relative().child(dialog)
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| ScrollHost {
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            rows: 10,
+        });
+        // Window with plenty of room: body must take full content height with zero scroll.
+        cx.simulate_resize(gpui::size(px(1200.), px(900.)));
+        for scale_pref in [2, 4, 6] {
+            cx.update(|window, cx| {
+                crate::shell::settings::Settings::set_preference(
+                    crate::shell::settings::PreferenceEdit::UiScale(scale_pref),
+                    cx,
+                );
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let max_y = cx.read(|cx| host.read(cx).scroll.max_offset().y);
+            assert_eq!(
+                max_y,
+                px(0.),
+                "dialog with room in window must not scroll by a sliver at scale pref {scale_pref}: max_offset.y={max_y:?}"
+            );
+        }
+        // Short window where content genuinely exceeds height: must scroll.
+        cx.update(|_, cx| {
+            crate::shell::settings::Settings::set_preference(
+                crate::shell::settings::PreferenceEdit::UiScale(2),
+                cx,
+            );
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(300.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let short_max_y = cx.read(|cx| host.read(cx).scroll.max_offset().y);
+        assert!(
+            short_max_y > px(0.),
+            "dialog in a genuinely short window must scroll: {short_max_y:?}"
+        );
     }
 }

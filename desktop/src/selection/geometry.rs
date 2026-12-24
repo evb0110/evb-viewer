@@ -2,7 +2,8 @@
 //! Work in each run's own axes until the last step, including for skewed OCR.
 mod bands;
 
-use super::{Direction, Item, Style};
+use super::{Direction, Entry, Item, Style};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use unicode_bidi::{Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
@@ -31,8 +32,142 @@ pub(super) fn inverse([a, b, c, d, e, f]: [f64; 6], [x, y]: [f64; 2]) -> [f64; 2
     ]
 }
 
+/// A GlyphLessFont shared by EVB and Tesseract describes cap height, not
+/// descender depth. As in Stable, infer a band only for words that actually
+/// share a baseline. Individually fitted words keep their PDF boxes.
+pub(super) fn ocr_bands(items: &[Entry], styles: &HashMap<String, Style>) -> Vec<Option<f64>> {
+    let fonts: HashSet<_> = styles
+        .iter()
+        .filter(|(_, style)| style.glyphless_font)
+        .map(|(name, _)| name)
+        .collect();
+    if fonts.is_empty() {
+        return Vec::new();
+    }
+
+    /// Words drawn on one baseline, measured along it and across it: a scan is often a little
+    /// askew, and its text layer with it.
+    struct Row {
+        members: Vec<usize>,
+        words: usize,
+        up: [f64; 2],
+        origin: [f64; 2],
+        /// Where the latest word starts. The space after it still has its height.
+        last: [f64; 2],
+        cap: f64,
+        left: f64,
+        right: f64,
+    }
+    let along = |up: [f64; 2], [x, y]: [f64; 2]| x * up[1] - y * up[0];
+    let across = |up: [f64; 2], [x, y]: [f64; 2]| x * up[0] + y * up[1];
+    // Where the baseline of a row lies at a place along it.
+    let at = |row: &Row, place: f64| {
+        let start = along(row.up, row.origin);
+        let run = along(row.up, row.last) - start;
+        let rise = across(row.up, row.last) - across(row.up, row.origin);
+        let slope = if run == 0. { 0. } else { rise / run };
+        let [far, high] = [place - start, slope * (place - start)];
+        [
+            row.origin[0] + row.up[1] * far + row.up[0] * high,
+            row.origin[1] - row.up[0] * far + row.up[1] * high,
+        ]
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    let mut ended = true;
+    for (i, entry) in items.iter().enumerate() {
+        let Entry::Item(item) = entry else { continue };
+        if item.str.is_empty() {
+            ended |= item.has_eol;
+            continue;
+        }
+        let [a, b, c, d, x, y] = item.transform;
+        let (advance, cap) = (a.hypot(b), c.hypot(d));
+        let up = [c / cap, d / cap];
+        if !(advance > 0.0 && cap > 0.0)
+            || (across(up, [a, b]) / advance).abs() > 0.01
+            || item.dir == Direction::Ttb
+            || !item
+                .font_name
+                .as_ref()
+                .is_some_and(|name| fonts.contains(name))
+        {
+            ended |= item.has_eol;
+            continue;
+        }
+        let word = usize::from(!item.str.trim().is_empty());
+        let start = along(up, [x, y]);
+        let end = start + item.width.copysign(along(up, [a, b]));
+        // Rounding only: a line has one letter height, words fitted one by one do not.
+        // Tesseract writes a small lean as upright words that step along the baseline.
+        let same = |a: f64, b: f64| (a - b).abs() <= cap * 1e-3;
+        if !ended
+            && let Some(last) = rows.last_mut()
+            && same(last.cap, cap)
+            && same(last.up[0] * cap, up[0] * cap)
+            && same(last.up[1] * cap, up[1] * cap)
+            && (across(up, last.last) - across(up, [x, y])).abs()
+                <= cap * 1e-3 + 0.03 * (along(up, last.last) - start).abs()
+        {
+            last.members.push(i);
+            if word > 0 {
+                last.last = [x, y];
+            }
+            last.words += word;
+            last.left = last.left.min(start.min(end));
+            last.right = last.right.max(start.max(end));
+        } else {
+            rows.push(Row {
+                members: vec![i],
+                words: word,
+                up,
+                origin: [x, y],
+                last: [x, y],
+                cap,
+                left: start.min(end),
+                right: start.max(end),
+            });
+        }
+        ended = item.has_eol;
+    }
+    let mut bands = vec![None; items.len()];
+    for (i, row) in rows.iter().enumerate().filter(|(_, row)| row.words >= 2) {
+        // The measured cap already contains accent ink. Only the extension
+        // below the baseline may yield to the next row, never the cap itself.
+        let mut descent = row.cap / 3.;
+        for next in [i.checked_sub(1).and_then(|j| rows.get(j)), rows.get(i + 1)]
+            .into_iter()
+            .flatten()
+        {
+            // Lines of one block lean alike; text turned another way limits nothing.
+            if across(row.up, next.up) < 0.99 {
+                continue;
+            }
+            // Lines that step or lean by different amounts come closest at an end of what they share.
+            let ends = [next.left, next.right].map(|place| at(next, place));
+            let [from, to] = ends.map(|end| along(row.up, end));
+            let [low, high] = ends.map(|end| across(row.up, end));
+            let shared = [row.left.max(from), row.right.min(to)];
+            let below = shared
+                .map(|place| {
+                    let next = low + (high - low) * (place - from) / (to - from);
+                    across(row.up, at(row, place)) - next
+                })
+                .into_iter()
+                .fold(f64::INFINITY, f64::min);
+            let gap = below - next.cap;
+            if below > 0. && shared[0] < shared[1] {
+                descent = descent.min((gap - 1.0_f64.min(gap.max(0.) * 0.5)).max(0.));
+            }
+        }
+        for &member in &row.members {
+            bands[member] = Some(descent / row.cap);
+        }
+    }
+    bands
+}
+
 impl Run {
-    pub fn new(index: usize, offset: usize, item: &Item, style: &Style) -> Self {
+    pub fn new(index: usize, offset: usize, item: &Item, style: &Style, band: Option<f64>) -> Self {
         let bytes = offset..offset + item.str.len();
         let [a, b, c, d, x, y] = item.transform;
         let vertical = item.dir == Direction::Ttb;
@@ -42,8 +177,13 @@ impl Run {
             [-c * advance, -d * advance, a, b, x - a / 2.0, y - b / 2.0]
         } else {
             let advance = item.width / a.hypot(b);
-            let bottom = style.descent.unwrap_or(-0.2);
-            let height = style.ascent.unwrap_or(1.0 + bottom) - bottom;
+            let (bottom, height) = match band {
+                Some(descent) => (-descent, 1.0 + descent),
+                None => {
+                    let bottom = style.descent.unwrap_or(-0.2);
+                    (bottom, style.ascent.unwrap_or(1.0 + bottom) - bottom)
+                }
+            };
             [
                 a * advance,
                 b * advance,

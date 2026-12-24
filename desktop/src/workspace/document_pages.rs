@@ -66,6 +66,21 @@ impl SharedDocument {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn commit_pages_for_test(
+        &mut self,
+        map: PageMap,
+        parsed: Vec<crate::history::annotations::Entity>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(edits) = &mut self.edits {
+            edits.apply_pages_for_test(map.clone(), parsed);
+        }
+        self.advance_generation();
+        self.moved(Some(Arc::new(map)), None);
+        cx.notify();
+    }
+
     /// Why a page operation cannot start now, as an `errors` key, or `None`.
     pub fn pages_blocked(&self) -> Option<&'static str> {
         if self.edits.as_ref().is_none_or(|edits| !edits.ready()) {

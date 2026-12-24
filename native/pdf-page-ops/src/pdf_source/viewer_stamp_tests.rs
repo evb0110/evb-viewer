@@ -384,9 +384,21 @@ fn evb_alpha_stamp_on_rotated_page_recovers_unrotated_image_and_smask_sparsely()
         .unwrap()
         .as_stream()
         .unwrap();
-    assert_eq!(content_stream.content, b"q\n3 0 0 2 0 0 cm\n/Im0 Do\nQ\n");
+    assert_eq!(content_stream.content, b"/Im0 Do\n");
 
-    let xobjects = slice_page
+    // The form lets the renderer stream a large picture together with its opacity plane.
+    let form_ref = slice_page
+        .get(b"Resources")
+        .and_then(Object::as_dict)
+        .and_then(|resources| resources.get(b"XObject"))
+        .and_then(Object::as_dict)
+        .and_then(|xobjects| xobjects.get(b"Im0"))
+        .and_then(Object::as_reference)
+        .unwrap();
+    let form = slice_doc.get_object(form_ref).unwrap().as_stream().unwrap();
+    assert_eq!(form.content, b"q\n3 0 0 2 0 0 cm\n/Im0 Do\nQ\n");
+    let xobjects = form
+        .dict
         .get(b"Resources")
         .unwrap()
         .as_dict()
@@ -920,12 +932,12 @@ fn rejects_unsupported_stamp_graphs_via_discover_stamp_image_graph() {
 #[test]
 fn enforces_dimension_pixel_and_byte_caps() {
     let cases = [
-        (4096_i64, 4096_i64, true),  // exact 16,777,216 pixel cap
-        (32768_i64, 512_i64, true),  // exact 32,768 edge & 16,777,216 pixel cap
-        (32769_i64, 1_i64, false),   // exceeds 32,768 edge cap
-        (4096_i64, 4097_i64, false), // exceeds 16,777,216 pixel cap
-        (0_i64, 10_i64, false),      // zero dimension
-        (-4_i64, 10_i64, false),     // negative dimension
+        (16_000_i64, 10_000_i64, true),  // exact 160,000,000 pixel cap
+        (32768_i64, 512_i64, true),      // exact 32,768 edge
+        (32769_i64, 1_i64, false),       // exceeds 32,768 edge cap
+        (16_000_i64, 10_001_i64, false), // exceeds 160,000,000 pixel cap
+        (0_i64, 10_i64, false),          // zero dimension
+        (-4_i64, 10_i64, false),         // negative dimension
     ];
 
     for (w, h, allowed) in cases {

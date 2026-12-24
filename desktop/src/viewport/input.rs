@@ -184,6 +184,11 @@ impl Viewer {
                 {
                     return;
                 }
+                if viewer.deciding_close().is_none() {
+                    crate::workspace::session::call_off_close(window, cx);
+                }
+                // This press can change the selection a typed value belongs to.
+                viewer.commit_inline_editors(window, cx);
                 let sample = evb_pointer::current();
                 let source = sample.source;
                 if viewer.editor.eraser.is_some()
@@ -244,7 +249,11 @@ impl Viewer {
                         window.focus(&viewer.focus, cx);
                         viewer.wheel.fence();
                         viewer.input("pan-start", json!({"middle": true}));
-                        viewer.drag = Some(Drag::Pan(event.position, MouseButton::Middle));
+                        viewer.drag = Some(Drag::Pan(
+                            event.position,
+                            MouseButton::Middle,
+                            event.position,
+                        ));
                         cx.notify();
                     }
                     return;
@@ -316,7 +325,8 @@ impl Viewer {
                     viewer.dismiss_note_tooltip(cx);
                     viewer.wheel.fence();
                     viewer.input("pan-start", json!({}));
-                    viewer.drag = Some(Drag::Pan(event.position, MouseButton::Left));
+                    viewer.drag =
+                        Some(Drag::Pan(event.position, MouseButton::Left, event.position));
                 } else if !select && viewer.sketch_from(event.position) {
                     viewer.input("sketch-start", json!({}));
                 } else if !select && viewer.stroke_from(event.position) {
@@ -369,14 +379,14 @@ impl Viewer {
                     return;
                 }
                 // Middle-button pan runs independently of left-button annotation tools.
-                if let Some(Drag::Pan(last, MouseButton::Middle)) = viewer.drag {
+                if let Some(Drag::Pan(last, MouseButton::Middle, start)) = viewer.drag {
                     if event.pressed_button == Some(MouseButton::Middle) {
                         let delta = event.position - last;
                         viewer.scroll_by(
                             -f64::from(f32::from(delta.x)),
                             -f64::from(f32::from(delta.y)),
                         );
-                        viewer.drag = Some(Drag::Pan(event.position, MouseButton::Middle));
+                        viewer.drag = Some(Drag::Pan(event.position, MouseButton::Middle, start));
                     } else {
                         viewer.drag = None;
                     }
@@ -402,14 +412,14 @@ impl Viewer {
                         viewer.drag_thumb(event.position, axis, grab);
                         cx.notify();
                     }
-                    Some(Drag::Pan(last, button)) => {
+                    Some(Drag::Pan(last, button, start)) => {
                         if event.pressed_button == Some(button) {
                             let delta = event.position - last;
                             viewer.scroll_by(
                                 -f64::from(f32::from(delta.x)),
                                 -f64::from(f32::from(delta.y)),
                             );
-                            viewer.drag = Some(Drag::Pan(event.position, button));
+                            viewer.drag = Some(Drag::Pan(event.position, button, start));
                         } else {
                             viewer.drag = None;
                         }
@@ -1027,7 +1037,7 @@ mod pointer_tests {
         cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
         assert!(cx.read(|cx| matches!(
             view.read(cx).drag,
-            Some(super::super::Drag::Pan(_, MouseButton::Middle))
+            Some(super::super::Drag::Pan(_, MouseButton::Middle, _))
         )));
         cx.simulate_mouse_move(dragged, MouseButton::Middle, Modifiers::none());
         let after_select_pan = cx.read(|cx| view.read(cx).scroll);

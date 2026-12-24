@@ -22,9 +22,20 @@ use gpui::{
     AnyElement, BoxShadow, ClickEvent, Context, FontWeight, MouseButton, Role, SharedString, Task,
     Window, div, point, prelude::*, px, rgba, svg,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
-struct ExportOutcome {
+static EXPORT_OUTCOME_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_export_outcome_seq() -> u64 {
+    EXPORT_OUTCOME_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone)]
+pub struct ExportOutcome {
+    seq: u64,
     line: String,
     description: Option<String>,
     detail: Option<String>,
@@ -41,7 +52,7 @@ const DJVU_BANNER_NARROW_WIDTH: f32 = 340.0;
 pub(super) struct Export {
     running: Option<(Running, u32, u32)>,
     /// The outcome line, whether it warns, the dialog Retry reopens, and its reveal path.
-    outcome: Option<ExportOutcome>,
+    pub(super) outcome: Option<ExportOutcome>,
     /// Outcome of the most recent completed export run, for agent waiters.
     last_result: Option<Result<(), String>>,
     /// Non-blocking print warning toast (omitted annotations / layout warnings, matching Stable).
@@ -142,6 +153,7 @@ impl Viewer {
         };
         self.editor.feedback_key("");
         self.export.outcome = Some(ExportOutcome {
+            seq: next_export_outcome_seq(),
             description: None,
             detail: None,
             line,
@@ -316,6 +328,7 @@ impl Viewer {
                 viewer.record(serde_json::json!({"event": "docx-finished", "outcome": event}));
                 let reveal = matches!(event, "saved" | "partial").then_some(reveal_target);
                 viewer.export.outcome = outcome.map(|(line, warn, retry)| ExportOutcome {
+                    seq: next_export_outcome_seq(),
                     description,
                     detail: None,
                     line,
@@ -345,6 +358,43 @@ impl Viewer {
     }
 
     /// The export's status toast: pages read with Cancel, then its outcome.
+    #[cfg(test)]
+    pub(crate) fn set_export_outcome_for_test(
+        &mut self,
+        line: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.outcome = Some(ExportOutcome {
+            seq: next_export_outcome_seq(),
+            description: None,
+            detail: None,
+            line: line.into(),
+            warn: false,
+            retry: None,
+            reveal: None,
+        });
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_export_failure_for_test(
+        &mut self,
+        line: impl Into<String>,
+        retry: Action,
+        cx: &mut Context<Self>,
+    ) {
+        self.export.outcome = Some(ExportOutcome {
+            seq: next_export_outcome_seq(),
+            description: Some("Write failed".into()),
+            detail: Some("io error".into()),
+            line: line.into(),
+            warn: true,
+            retry: Some(retry),
+            reveal: None,
+        });
+        cx.notify();
+    }
+
     pub(super) fn export_toast(
         &self,
         tab_id: &str,
@@ -359,12 +409,23 @@ impl Viewer {
             return None;
         }
         if let Some((active, done, total)) = &self.export.running {
-            let label = strings.text(match active {
+            let (done, total, phase) =
+                if matches!(active, Running::Engine(_, output::Format::MultipageTiff)) {
+                    let pages = total / 2;
+                    if *done > pages {
+                        (*done - pages, pages, Some("export.combiningTiff"))
+                    } else {
+                        (*done, pages, Some("export.renderingTiff"))
+                    }
+                } else {
+                    (*done, *total, None)
+                };
+            let label = strings.text(phase.unwrap_or(match active {
                 Running::Docx(_) => "toolbar.exportDocx",
                 Running::Engine(_, format) => format.status(),
                 Running::PreparingPrint(_) => "print.preparing",
                 Running::SystemPrint(_) => "print.waitingForSystem",
-            });
+            }));
             let line = if matches!(active, Running::SystemPrint(_)) {
                 label.to_owned()
             } else {
@@ -394,6 +455,7 @@ impl Viewer {
         }
 
         let ExportOutcome {
+            seq,
             description,
             detail,
             line,
@@ -401,7 +463,8 @@ impl Viewer {
             retry,
             reveal,
         } = self.export.outcome.as_ref()?;
-        let mut item = if *warn {
+        let seq = *seq;
+        let mut item = if *warn && reveal.is_none() {
             ToastItem::error(
                 format!("export-{tab_id}"),
                 line.clone(),
@@ -410,13 +473,20 @@ impl Viewer {
             )
             .lifetime(ToastLifetime::Failure)
         } else {
-            let mut item =
-                ToastItem::new(format!("export-{tab_id}"), ToastTone::Success, line.clone())
-                    .lifetime(if reveal.is_some() {
-                        ToastLifetime::SavedFile
-                    } else {
-                        ToastLifetime::Default
-                    });
+            let mut item = ToastItem::new(
+                format!("export-{tab_id}"),
+                if *warn {
+                    ToastTone::Warning
+                } else {
+                    ToastTone::Success
+                },
+                line.clone(),
+            )
+            .lifetime(if reveal.is_some() {
+                ToastLifetime::SavedFile
+            } else {
+                ToastLifetime::Default
+            });
             if let Some(description) = description {
                 item = item.description(description.clone());
             }
@@ -462,13 +532,26 @@ impl Viewer {
                 .icon("ph:folder-open"),
             );
         }
-        let dismiss_viewer = weak;
-        item = item.on_dismiss(move |_, cx| {
-            let _ = dismiss_viewer.update(cx, |viewer, cx| {
-                viewer.export.outcome = None;
-                cx.notify();
+        let dismiss_viewer = weak.clone();
+        let expire_viewer = weak;
+        item = item
+            .revision(seq)
+            .on_dismiss(move |_, cx| {
+                let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                    if viewer.export.outcome.as_ref().is_some_and(|o| o.seq == seq) {
+                        viewer.export.outcome = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_expire(move |cx| {
+                let _ = expire_viewer.update(cx, |viewer, cx| {
+                    if viewer.export.outcome.as_ref().is_some_and(|o| o.seq == seq) {
+                        viewer.export.outcome = None;
+                        cx.notify();
+                    }
+                });
             });
-        });
         Some(item)
     }
 
@@ -480,6 +563,7 @@ impl Viewer {
         use crate::ui::{ToastItem, ToastLifetime, ToastTone};
         let (title, description) = self.export.print_warning.as_ref()?;
         let dismiss_viewer = viewer.downgrade();
+        let expire_viewer = viewer.downgrade();
         Some(
             ToastItem::new(
                 format!("print-warning-{tab_id}"),
@@ -490,6 +574,12 @@ impl Viewer {
             .lifetime(ToastLifetime::Default)
             .on_dismiss(move |_, cx| {
                 let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                    viewer.export.print_warning = None;
+                    cx.notify();
+                });
+            })
+            .on_expire(move |cx| {
+                let _ = expire_viewer.update(cx, |viewer, cx| {
                     viewer.export.print_warning = None;
                     cx.notify();
                 });
@@ -948,7 +1038,12 @@ impl Viewer {
             .readers
             .clone();
         let owner = source.owner;
-        self.export.running = Some((Running::Engine(stop.clone(), format), 0, count));
+        let progress_total = if format == output::Format::MultipageTiff {
+            count * 2
+        } else {
+            count
+        };
+        self.export.running = Some((Running::Engine(stop.clone(), format), 0, progress_total));
         self.record(
             serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
         );
@@ -1011,12 +1106,26 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(strings.text("djvu.sourceTextOmitted"));
                         }
-                        if let Some((requested, used)) = dpi_clamped {
-                            summary.push_str(&format!(
-                                " · Exported at {used} DPI (lowered from {requested} DPI)"
+                        if let Some((requested, used, page_count)) = dpi_clamped {
+                            summary.push_str(" · ");
+                            summary.push_str(&fill(
+                                strings.text("export.loweredDpi"),
+                                &[
+                                    ("count", page_count.to_string()),
+                                    ("requested", requested.to_string()),
+                                    ("used", used.to_string()),
+                                ],
                             ));
                         }
-                        let warn = omitted || dpi_clamped.is_some();
+                        let split = format == output::Format::MultipageTiff && paths.len() > 1;
+                        if split {
+                            summary.push_str(" · ");
+                            summary.push_str(&fill(
+                                strings.text("export.tiffSplit"),
+                                &[("count", paths.len().to_string())],
+                            ));
+                        }
+                        let warn = omitted || dpi_clamped.is_some() || split;
                         ("saved", Some((summary, warn, None)), first)
                     }
                     output::Outcome::Warning(message) => {
@@ -1031,6 +1140,7 @@ impl Viewer {
                     output::Outcome::Cancelled => ("cancelled", None, None),
                 };
                 viewer.export.outcome = notice.map(|(line, warn, retry)| ExportOutcome {
+                    seq: next_export_outcome_seq(),
                     description: (reveal.is_some() && format != output::Format::Pdf)
                         .then(|| strings.count("export.pageCount", count as usize)),
                     detail: None,
@@ -1164,6 +1274,7 @@ impl Viewer {
                         let key = if unconfirmed { "print.unconfirmed" } else { "print.submitted" };
                         viewer.record(serde_json::json!({"event":"print-finished","route":report["route"],"outcome":if unconfirmed {"unconfirmed"} else {"submitted"}}));
                         viewer.export.outcome = Some(ExportOutcome {
+                            seq: next_export_outcome_seq(),
                             description: None,
                             detail: None,
                             line: cx.global::<Settings>().active.strings.text(key).to_owned(),
@@ -1184,6 +1295,7 @@ impl Viewer {
     pub(super) fn print_cancelled(&mut self, cx: &mut Context<Self>) {
         self.record(serde_json::json!({"event":"print-finished","outcome":"cancelled"}));
         self.export.outcome = Some(ExportOutcome {
+            seq: next_export_outcome_seq(),
             description: None,
             detail: None,
             line: cx
@@ -1214,6 +1326,7 @@ impl Viewer {
                 .replace("{reason}", &error.message),
         };
         self.export.outcome = Some(ExportOutcome {
+            seq: next_export_outcome_seq(),
             description: None,
             detail: Some(detail),
             line: message,
@@ -1248,6 +1361,48 @@ mod tests {
     use std::{fs, time::Duration};
 
     #[gpui::test]
+    fn multipage_tiff_shows_the_page_count_and_the_current_phase(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let title = |viewer: &mut Viewer, done, cx: &mut Context<Viewer>| {
+                viewer.export.running = Some((
+                    Running::Engine(Stop::default(), output::Format::MultipageTiff),
+                    done,
+                    52,
+                ));
+                viewer
+                    .export_toast("t", &cx.entity(), cx)
+                    .unwrap()
+                    .title
+                    .to_string()
+            };
+            let rendering = title(viewer, 3, cx);
+            let combining = title(viewer, 29, cx);
+            assert!(rendering.contains("3/26"), "{rendering}");
+            assert!(combining.contains("3/26"), "{combining}");
+            assert_ne!(rendering, combining);
+            assert!(title(viewer, 52, cx).contains("26/26"));
+        });
+    }
+
+    #[gpui::test]
+    fn a_saved_export_with_a_notice_is_not_an_error(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.export.outcome = Some(ExportOutcome {
+                seq: next_export_outcome_seq(),
+                description: Some("26 pages".into()),
+                detail: None,
+                line: "TIFF exported".into(),
+                warn: true,
+                retry: None,
+                reveal: Some(std::env::temp_dir().join("book.tiff")),
+            });
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            assert_eq!(toast.tone, ToastTone::Warning);
+            assert!(toast.actions.iter().any(|a| a.id.as_ref() == "export-open"));
+        });
+    }
+
+    #[gpui::test]
     fn only_a_print_job_still_drawing_sheets_offers_cancel(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = editable_tab("cancel-print-sheets", cx);
         let stop = Stop::default();
@@ -1271,6 +1426,7 @@ mod tests {
     fn finished_export_offers_open_and_folder_for_eight_seconds(cx: &mut gpui::TestAppContext) {
         crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
             viewer.export.outcome = Some(ExportOutcome {
+                seq: next_export_outcome_seq(),
                 description: Some("1 page".into()),
                 detail: None,
                 line: "TIFF exported".into(),
@@ -1329,6 +1485,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.export.outcome = Some(ExportOutcome {
+                    seq: next_export_outcome_seq(),
                     description: None,
                     detail: None,
                     line: "Exported".into(),

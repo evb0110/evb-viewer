@@ -88,6 +88,7 @@ pub struct ExportFile {
 pub struct ExportDpiLimit {
     pub requested_dpi: u32,
     pub used_dpi: u32,
+    pub page_count: u32,
 }
 
 #[derive(Serialize, Default)]

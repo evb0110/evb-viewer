@@ -5,6 +5,7 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 (SHA-256 `661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51`).
 
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
+Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
 `src/linux/x11/client.rs` and `src/linux/x11/window.rs` backport
 [GPUI #848](https://github.com/zed-industries/gpui/pull/848) at

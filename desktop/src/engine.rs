@@ -192,16 +192,15 @@ pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, E
 }
 
 /// Runs one durable job through `evb-engine run`, reporting progress and killing
-/// the engine promptly when `cancelled` becomes `true`.
+/// the engine promptly when `stopped` answers `true`.
 pub fn run_cancellable(
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
-    cancelled: &std::sync::atomic::AtomicBool,
+    stopped: &dyn Fn() -> bool,
     mut on_progress: impl FnMut(u32, u32),
 ) -> Result<Outcome, Error> {
-    use std::sync::atomic::Ordering;
-    if cancelled.load(Ordering::Relaxed) {
+    if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
@@ -209,7 +208,7 @@ pub fn run_cancellable(
         let _ = sender.send(event);
     })?;
     let result = loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if stopped() {
             let _ = process.kill();
             return Err(Error::new("cancelled", "Cancelled"));
         }
@@ -228,13 +227,29 @@ pub fn run_cancellable(
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {
         Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
-        Err(_) => process.kill()?,
+        Err(error) => {
+            log_failed_job(&job, error);
+            process.kill()?;
+        }
     }
     let result = result?;
     Ok(Outcome {
         output: result.output.map(|name| scratch.0.join(name)),
         report: result.report,
     })
+}
+
+/// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
+pub(crate) fn log_failed_job(job: &Value, error: &Error) {
+    let options = &job["options"];
+    let detail = options["operation"].as_str().or(options["kind"].as_str());
+    log::warn!(
+        "Engine job {}{} failed: {}: {}",
+        job["kind"].as_str().unwrap_or("unknown"),
+        detail.map(|name| format!(" {name}")).unwrap_or_default(),
+        error.code,
+        error.message
+    );
 }
 
 struct TypedOutcome<R> {
@@ -259,6 +274,9 @@ fn run_typed<R: DeserializeOwned>(
     drop(stdin);
     let reader = BufReader::new(stdout.take(MAX_REPLY_BYTES));
     let result = parse_reply_typed::<R>(reader, &mut |_| ());
+    if let Err(error) = &result {
+        log_failed_job(&job, error);
+    }
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
     match &result {

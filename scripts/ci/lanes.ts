@@ -67,6 +67,7 @@ export const DOCS_INPUTS = ['docs/**', '**/*.md'] as const satisfies readonly st
 export const DESKTOP_NATIVE_OWN_INPUTS = ['desktop/**'] as const satisfies readonly string[];
 
 export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
+    'packages/contracts/text_markup_stroke.rs',
     'public/fonts/annotation/**',
     ...shellInputs,
     'electron/features/agent/t3ModelManifest.json',

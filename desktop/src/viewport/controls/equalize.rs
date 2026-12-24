@@ -998,12 +998,25 @@ impl Viewer {
             ToastTone::Info
         };
         let weak = viewer.downgrade();
+        let expire_weak = viewer.downgrade();
         Some(
             ToastItem::new(format!("viewer-equalize-{tab_id}-{seq}"), tone, title)
                 .description(description)
                 .lifetime(ToastLifetime::Default)
                 .on_dismiss(move |_, cx| {
                     let _ = weak.update(cx, |viewer, cx| {
+                        if viewer
+                            .controls
+                            .equalize_notice
+                            .is_some_and(|n| n.seq == seq)
+                        {
+                            viewer.controls.equalize_notice = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_expire(move |cx| {
+                    let _ = expire_weak.update(cx, |viewer, cx| {
                         if viewer
                             .controls
                             .equalize_notice

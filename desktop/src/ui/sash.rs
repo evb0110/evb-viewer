@@ -981,9 +981,8 @@ mod tests {
                         .unwrap();
                     handle
                         .update(&mut view, |w, window, cx| {
-                            w.set_split_direction_for_test(dir);
                             w.open_split_menu(&pane_id, window, cx);
-                            w.choose_split_another_view_for_test(window, cx);
+                            w.choose_split_for_test(dir, window, cx);
                         })
                         .unwrap();
                     view.run_until_parked();

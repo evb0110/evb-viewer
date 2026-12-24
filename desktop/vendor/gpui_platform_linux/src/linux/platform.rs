@@ -826,15 +826,24 @@ impl Platform for LinuxPlatform {
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let identifier = self.connection.borrow().window_identifier();
+        #[cfg(any(feature = "wayland", feature = "x11"))]
+        let types = evb_pointer::picker::current();
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         self.foreground_executor()
             .spawn(async move {
-                let title = if options.directories {
-                    "Open Folder"
-                } else {
-                    "Open File"
+                let title = match &types {
+                    Some(types) => types.title.as_str(),
+                    None if options.directories => "Open Folder",
+                    None => "Open File",
                 };
+                let filter = types.as_ref().map(|types| {
+                    types
+                        .globs()
+                        .fold(ashpd::desktop::file_chooser::FileFilter::new(&types.name), |filter, glob| {
+                            filter.glob(&glob)
+                        })
+                });
 
                 let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
                     .identifier(identifier.await)
@@ -843,6 +852,7 @@ impl Platform for LinuxPlatform {
                     .accept_label(options.prompt.as_ref().map(gpui::SharedString::as_str))
                     .multiple(options.multiple)
                     .directory(options.directories)
+                    .filters(filter)
                     .send()
                     .await
                 {

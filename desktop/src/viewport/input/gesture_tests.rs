@@ -92,7 +92,32 @@ fn image_placement_changes_nothing_until_apply_and_then_undo_removes_it(
         assert!((rect.top + rect.height / 2. - 0.30).abs() < 0.001);
         assert!(edits.undo() && !edits.dirty());
         assert_eq!(edits.live().count(), 0);
+        assert!(
+            view.read(cx).editor.selected.is_empty(),
+            "no frame stays around an applied picture"
+        );
     });
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A click beside the annotations lets the selection go with the hand too; moving the pages keeps it.
+#[gpui::test]
+fn a_hand_click_drops_the_selection_and_a_pan_keeps_it(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("hand-selection", cx);
+    saved_square(&view, cx);
+    view.update(cx, |viewer, _| {
+        viewer.hand = true;
+        viewer.editor.select(Some(ID.into()));
+    });
+    let paper = at(&view, cx, 0.5, 0.35);
+    let selected = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).editor.selected.len());
+    cx.simulate_mouse_down(paper, Left, Modifiers::none());
+    cx.simulate_mouse_move(paper + point(px(0.), px(-40.)), Left, Modifiers::none());
+    cx.simulate_mouse_up(paper + point(px(0.), px(-40.)), Left, Modifiers::none());
+    assert_eq!(selected(cx), 1);
+    assert_ne!(at(&view, cx, 0.5, 0.35), paper, "the pages moved");
+    cx.simulate_click(paper, Modifiers::none());
+    assert_eq!(selected(cx), 0);
     let _ = fs::remove_dir_all(dir);
 }
 

@@ -11,6 +11,9 @@ use serde_json::{json, Value as V};
 pub struct Sheet {
     pub view: V,
     pub media: Option<V>,
+    /// Whether the page's content was read. The fields below, except `facing`,
+    /// hold their defaults until it is.
+    pub inspected: bool,
     pub annotated: bool,
     pub complete: bool,
     pub binary: bool,
@@ -192,69 +195,47 @@ fn images_carry_page(page: &V) -> bool {
     covered >= page_area * 0.90
 }
 
+/// Every page with what it paints. This parses each page's content, so its cost
+/// grows with the document.
 pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
-    let mut sheets = vec![];
-    for first in (1..=source.page_count()).step_by(128) {
-        let data: V =
-            serde_json::from_slice(&source.inspect(first, source.page_count().min(first + 127))?)?;
-        for p in data["pages"].as_array().ok_or("No page inventory")? {
-            let mut view = p.clone();
-            let map = view.as_object_mut().ok_or("Invalid page")?;
-            for k in [
-                "rasterUses",
-                "hasAnnotations",
-                "hasVisibleTextOutsideImages",
-                "rasterInventoryComplete",
-                "rasterInventoryIncompleteReason",
-                "popplerRotation",
-            ] {
-                map.remove(k);
-            }
-            let (detected, binary, background) = raster_facts(p);
-            let raw_dpi = detected.or_else(|| dominant(p)).unwrap_or_default();
-            let carries_page = raw_dpi > 0. && (raw_dpi >= 300. || images_carry_page(p));
-            let (detected, dpi) = if carries_page {
-                (true, raw_dpi)
-            } else {
-                (false, 300.)
-            };
-            let media = if num(&p["mediaWidthPoints"]) > num(&p["widthPoints"]) + 0.01
-                || num(&p["mediaHeightPoints"]) > num(&p["heightPoints"]) + 0.01
-            {
-                let mut v = view.clone();
-                for (field, key) in [
-                    ("widthPoints", "mediaWidthPoints"),
-                    ("heightPoints", "mediaHeightPoints"),
-                    ("xPoints", "mediaXPoints"),
-                    ("yPoints", "mediaYPoints"),
-                ] {
-                    v[field] = p[key].clone();
-                }
-                Some(v)
-            } else {
-                None
-            };
-            sheets.push(Sheet {
-                view,
-                media,
-                annotated: p["hasAnnotations"] == true,
-                complete: p["rasterInventoryComplete"] == true,
-                binary,
-                facing: false,
-                background,
-                detected,
-                dpi,
-            });
-        }
+    let count = source.page_count();
+    let mut sheets = Vec::with_capacity(count as usize);
+    for first in (1..=count).step_by(128) {
+        sheets.extend(inspect_range(source, first, count.min(first + 127))?);
     }
+    mark_facing(&mut sheets);
+    Ok(sheets)
+}
+/// Every page's boxes, and what page `number` paints. One page's preview needs
+/// the content of no other page.
+pub fn inspect_one(source: &mut ScanSource<'_>, number: u32) -> Result<Vec<Sheet>> {
+    let mut sheets = source
+        .outline()?
+        .iter()
+        .map(|page| Sheet::new(page, false))
+        .collect::<Result<Vec<_>>>()?;
+    mark_facing(&mut sheets);
+    sheets[number as usize - 1].inspect(source, number)?;
+    Ok(sheets)
+}
+fn inspect_range(source: &mut ScanSource<'_>, first: u32, last: u32) -> Result<Vec<Sheet>> {
+    let data: V = serde_json::from_slice(&source.inspect(first, last)?)?;
+    data["pages"]
+        .as_array()
+        .ok_or("No page inventory")?
+        .iter()
+        .map(|page| Sheet::new(page, true))
+        .collect()
+}
+fn mark_facing(sheets: &mut [Sheet]) {
     let mut sizes = std::collections::BTreeSet::new();
-    for sheet in &sheets {
+    for sheet in &*sheets {
         let (x, y) = physical(&sheet.view);
         if sizes.len() < 4096 && x > 0. && y > 0. {
             sizes.insert((x.round() as i64, y.round() as i64));
         }
     }
-    for s in &mut sheets {
+    for s in sheets {
         let (x, y) = physical(&s.view);
         s.facing = x > y
             && (-1..=1).any(|dx| {
@@ -263,9 +244,86 @@ pub fn inspect(source: &mut ScanSource<'_>) -> Result<Vec<Sheet>> {
                 })
             });
     }
-    Ok(sheets)
 }
 impl Sheet {
+    fn new(p: &V, inspected: bool) -> Result<Self> {
+        let mut view = p.clone();
+        let map = view.as_object_mut().ok_or("Invalid page")?;
+        for k in [
+            "rasterUses",
+            "hasAnnotations",
+            "hasVisibleTextOutsideImages",
+            "rasterInventoryComplete",
+            "rasterInventoryIncompleteReason",
+            "popplerRotation",
+        ] {
+            map.remove(k);
+        }
+        let (detected, binary, background) = raster_facts(p);
+        let raw_dpi = detected.or_else(|| dominant(p)).unwrap_or_default();
+        let carries_page = raw_dpi > 0. && (raw_dpi >= 300. || images_carry_page(p));
+        let (detected, dpi) = if carries_page {
+            (true, raw_dpi)
+        } else {
+            (false, 300.)
+        };
+        let media = if num(&p["mediaWidthPoints"]) > num(&p["widthPoints"]) + 0.01
+            || num(&p["mediaHeightPoints"]) > num(&p["heightPoints"]) + 0.01
+        {
+            let mut v = view.clone();
+            for (field, key) in [
+                ("widthPoints", "mediaWidthPoints"),
+                ("heightPoints", "mediaHeightPoints"),
+                ("xPoints", "mediaXPoints"),
+                ("yPoints", "mediaYPoints"),
+            ] {
+                v[field] = p[key].clone();
+            }
+            Some(v)
+        } else {
+            None
+        };
+        Ok(Self {
+            view,
+            media,
+            inspected,
+            annotated: p["hasAnnotations"] == true,
+            complete: p["rasterInventoryComplete"] == true,
+            binary,
+            facing: false,
+            background,
+            detected,
+            dpi,
+        })
+    }
+    fn inspect(&mut self, source: &mut ScanSource<'_>, number: u32) -> Result<()> {
+        let facing = self.facing;
+        *self = inspect_range(source, number, number)?
+            .pop()
+            .ok_or("No page inventory")?;
+        self.facing = facing;
+        Ok(())
+    }
+    /// The page as the matched page size counts it. Only a cropped output on an
+    /// oversized sheet depends on the resolution. Detection recorded it, and
+    /// without a record the page's content is read.
+    pub fn counted_page(
+        &mut self,
+        source: &mut ScanSource<'_>,
+        index: usize,
+        settings: &V,
+        record: &V,
+        canvas: &CanvasAccumulator,
+    ) -> Result<Page> {
+        if !self.inspected {
+            if let Some(dpi) = record["sourcePageMetadata"]["sourceDpi"].as_f64() {
+                self.dpi = dpi;
+            } else if canvas.needs_resolution(&self.page(index, settings, record, false)?, record) {
+                self.inspect(source, index as u32 + 1)?;
+            }
+        }
+        self.page(index, settings, record, false)
+    }
     pub fn view(&self, media: bool) -> &V {
         if media {
             self.media.as_ref().unwrap_or(&self.view)
@@ -449,8 +507,11 @@ impl PaperTally {
         best.map(|(_, k, s)| (k, s))
     }
 }
+fn oversized(long: f64) -> bool {
+    long * 25.4 / 72. > 500.
+}
 fn placement_scale(long: f64, dpi: f64) -> f64 {
-    if (dpi - 72.).abs() > 0.5 || long * 25.4 / 72. <= 500. {
+    if (dpi - 72.).abs() > 0.5 || !oversized(long) {
         return 1.;
     }
     let target = if long * dpi * 25.4 / 72. / 300. <= 500. {
@@ -931,6 +992,12 @@ impl CanvasAccumulator {
             dpi: 1.,
             detection_open,
         }
+    }
+    fn needs_resolution(&self, p: &Page, record: &V) -> bool {
+        let g = p.geometry;
+        oversized(g.width_points.max(g.height_points) * g.user_unit.unwrap_or(1.))
+            && classify_page(p, record, self.detection_open)
+                .is_some_and(|page| !page.outputs.is_empty())
     }
     pub fn add(&mut self, p: &Page, record: &V) {
         let Some(page) = classify_page(p, record, self.detection_open) else {

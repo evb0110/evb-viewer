@@ -49,7 +49,7 @@ pub use icon_button::IconButton;
 pub use kept::Kept;
 pub use markdown::{CodeCopyHandler, MarkdownLabels, markdown};
 pub use menu::{
-    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem,
+    Menu, MenuAnchor, MenuChosen, MenuColorSwatch, MenuEntry, MenuIconButton, MenuItem, MenuSearch,
     MenuStyleFlagState, MenuStyleToggle, menu_layer,
 };
 #[allow(unused_imports)]
@@ -74,7 +74,8 @@ pub use slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider};
 #[allow(unused_imports)]
 pub use switch::{Switch, SwitchSize};
 pub use toast::{
-    ToastAction, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone, toast_layer,
+    ToastAction, ToastCarryover, ToastHost, ToastItem, ToastLabels, ToastLifetime, ToastTone,
+    toast_layer,
 };
 #[allow(unused_imports)]
 pub use tooltip::{

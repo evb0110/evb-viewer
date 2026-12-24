@@ -1594,7 +1594,7 @@ impl Viewer {
     /// source text or accessibility tags were lost, PR-S15).
     pub(super) fn scan_toast(
         &self,
-        tab_id: &str,
+        _tab_id: &str,
         viewer: &gpui::Entity<Viewer>,
         cx: &App,
     ) -> Option<crate::ui::ToastItem> {
@@ -1621,7 +1621,7 @@ impl Viewer {
         let warning = summary.lost_source_content();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
-            format!("scan-summary-{tab_id}"),
+            format!("scan-summary-{}", shared.entity_id()),
             if warning {
                 ToastTone::Warning
             } else {
@@ -1652,13 +1652,22 @@ impl Viewer {
             },
         ));
         let weak = shared.downgrade();
-        item = item.on_dismiss(move |_, cx| {
-            let _ = weak.update(cx, |document, cx| {
-                document.scan.made = None;
-                document.scan.made_partial = false;
-                cx.notify();
+        let expire_weak = shared.downgrade();
+        item = item
+            .on_dismiss(move |_, cx| {
+                let _ = weak.update(cx, |document, cx| {
+                    document.scan.made = None;
+                    document.scan.made_partial = false;
+                    cx.notify();
+                });
+            })
+            .on_expire(move |cx| {
+                let _ = expire_weak.update(cx, |document, cx| {
+                    document.scan.made = None;
+                    document.scan.made_partial = false;
+                    cx.notify();
+                });
             });
-        });
         Some(item)
     }
 

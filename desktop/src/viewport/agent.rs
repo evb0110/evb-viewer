@@ -176,7 +176,8 @@ impl Viewer {
 
     /// The Save command, as the toolbar runs it. Its outcome shows in
     /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
-    pub fn agent_save(&mut self, cx: &mut Context<Self>) {
+    pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_editors(window, cx);
         self.save(cx);
     }
 

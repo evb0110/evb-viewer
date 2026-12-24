@@ -1154,20 +1154,35 @@ pub fn encode_tiff_rgba_strip_deflate(
     height: usize,
     rgba: &[u8],
 ) -> Result<Vec<u8>, RasterError> {
-    if width == 0 || height == 0 {
+    encode_tiff_strip_deflate(width, height, 4, false, rgba)
+}
+
+/// Deflates packed TIFF rows. Byte-aligned samples use horizontal differencing;
+/// packed one-bit samples must not use a byte predictor.
+pub fn encode_tiff_strip_deflate(
+    width: usize,
+    height: usize,
+    samples: usize,
+    bitonal: bool,
+    data: &[u8],
+) -> Result<Vec<u8>, RasterError> {
+    if width == 0 || height == 0 || !(1..=4).contains(&samples) || (bitonal && samples != 1) {
         return Err(RasterError::invalid(
-            "TIFF strip dimensions must be non-zero",
+            "Invalid TIFF strip dimensions or samples",
         ));
     }
-    let row_bytes = width
-        .checked_mul(4)
-        .ok_or_else(|| RasterError::invalid("TIFF strip row overflow"))?;
+    let row_bytes = if bitonal {
+        Some(width.div_ceil(8))
+    } else {
+        width.checked_mul(samples)
+    }
+    .ok_or_else(|| RasterError::invalid("TIFF strip row overflow"))?;
     let expected_len = row_bytes
         .checked_mul(height)
         .ok_or_else(|| RasterError::invalid("TIFF strip payload length overflow"))?;
-    if rgba.len() != expected_len {
+    if data.len() != expected_len {
         return Err(RasterError::invalid(
-            "TIFF strip RGBA payload length does not match dimensions",
+            "TIFF strip payload length does not match dimensions",
         ));
     }
     let mut predicted_row = Vec::new();
@@ -1181,12 +1196,47 @@ pub fn encode_tiff_rgba_strip_deflate(
         Vec::with_capacity(initial_compressed_cap),
         Compression::fast(),
     );
-    for row in rgba.chunks_exact(row_bytes) {
-        predicted_row[..4].copy_from_slice(&row[..4]);
-        filter_up_row(&mut predicted_row[4..], &row[4..], &row[..row_bytes - 4]);
-        encoder.write_all(&predicted_row)?;
+    for row in data.chunks_exact(row_bytes) {
+        if bitonal {
+            encoder.write_all(row)?;
+        } else {
+            predicted_row[..samples].copy_from_slice(&row[..samples]);
+            filter_up_row(
+                &mut predicted_row[samples..],
+                &row[samples..],
+                &row[..row_bytes - samples],
+            );
+            encoder.write_all(&predicted_row)?;
+        }
     }
     Ok(encoder.finish()?)
+}
+
+/// Expands one previously encoded strip for widening a page's sample layout.
+pub fn inflate_tiff_strip(
+    strip: &[u8],
+    row_bytes: usize,
+    rows: usize,
+    samples: usize,
+    bitonal: bool,
+) -> Result<Vec<u8>, RasterError> {
+    let length = row_bytes
+        .checked_mul(rows)
+        .ok_or_else(|| RasterError::invalid("TIFF strip length overflow"))?;
+    let mut data = vec![0; length];
+    let mut decoder = ZlibDecoder::new(strip);
+    decoder.read_exact(&mut data)?;
+    if decoder.read(&mut [0])? != 0 {
+        return Err(RasterError::invalid("Unexpected TIFF strip length"));
+    }
+    if !bitonal {
+        for row in data.chunks_exact_mut(row_bytes) {
+            for i in samples..row_bytes {
+                row[i] = row[i].wrapping_add(row[i - samples]);
+            }
+        }
+    }
+    Ok(data)
 }
 pub fn decode_p4(
     bytes: &[u8],

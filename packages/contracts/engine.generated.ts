@@ -44,7 +44,7 @@ export type DjvuTextZoneReport = { type: string, lineId: number, xmin: number, y
 
 export type Event = { "type": "progress", completed: number, total: number, phase?: string, page?: number, } | { "type": "result", result: JobResult, } | { "type": "error", code: string, message: string, };
 
-export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, };
+export type ExportDpiLimit = { requestedDpi: number, usedDpi: number, pageCount: number, };
 
 export type ExportFile = { suffix: string, offset: number, length: number, };
 

@@ -1078,6 +1078,7 @@ impl Viewer {
                                                 .size(s(20.0))
                                                 .icon_size(s(tokens::ICON_SIZE_XS))
                                                 .icon_color(warning_color)
+                                                .hover_bg(theme.row_action_hover)
                                                 .disabled(busy)
                                                 .on_click(move |_, _, cx| {
                                                     inspect_entity.update(cx, |viewer, cx| {
@@ -1143,6 +1144,7 @@ impl Viewer {
                                     st.opacity(1.0).border_color(theme_copy.primary)
                                 })
                                 .cursor_default()
+                                .hover(move |st| st.bg(theme_copy.row_action_hover))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     |_: &MouseDownEvent, window, cx| {

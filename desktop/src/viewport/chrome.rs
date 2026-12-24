@@ -43,10 +43,13 @@ impl SharedChrome {
         &self.status_bar
     }
 
+    pub(crate) fn viewer(&self, cx: &App) -> Option<Entity<Viewer>> {
+        self.toolbar.read(cx).viewer.clone()
+    }
+
     /// Rebinds both chrome bars to `next`. Switching away from a previous
-    /// viewer cancels its transient toolbar inputs (half-typed page number,
-    /// zoom popover, or open anchored menu) without committing or applying them
-    /// to either document.
+    /// viewer commits its active inline editors on that viewer (never on `next`)
+    /// and closes any open anchored menu.
     pub(crate) fn bind(&self, next: Option<Entity<Viewer>>, window: &mut Window, cx: &mut App) {
         let prev = self.toolbar.read(cx).viewer.clone();
         let same = match (&prev, &next) {
@@ -59,7 +62,7 @@ impl SharedChrome {
         }
         if let Some(prev) = prev {
             prev.update(cx, |viewer, cx| {
-                viewer.cancel_toolbar_transients(window, cx);
+                viewer.leave_toolbar_transients(window, cx);
             });
         }
         self.toolbar

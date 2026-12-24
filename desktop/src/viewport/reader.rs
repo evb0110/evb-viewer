@@ -1048,6 +1048,7 @@ mod tests {
                     height: 1,
                     preview: false,
                     view: None,
+                    opaque: true,
                     slice: json!({"intent":"display"}),
                 },
                 Vec::new(),

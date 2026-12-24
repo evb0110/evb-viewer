@@ -141,7 +141,7 @@ step_touches_wasm_inputs() {
         [ -n "$file" ] || continue
         case "$file" in
             native/* | public/wasm/* | resources/wasm/* | public/fonts/annotation/* | .cargo/* | rust-toolchain.toml | \
-                packages/contracts/annotationFontCoverage.json | scripts/*wasm* | scripts/lib/build-environment.mjs | \
+                packages/contracts/annotationFontCoverage.json | packages/contracts/text_markup_stroke.rs | scripts/*wasm* | scripts/lib/build-environment.mjs | \
                 scripts/native-build-id.mjs)
                 return 0
                 ;;
