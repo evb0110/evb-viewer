@@ -179,6 +179,47 @@ struct Slot {
 }
 
 impl Slot {
+    fn projection(&self, source: &Path) -> DocumentProjection {
+        let slot = self.directory.lock().unwrap();
+        self.projection_locked(source, &slot)
+    }
+
+    fn projection_locked(
+        &self,
+        source: &Path,
+        slot: &Option<DocumentDirectory>,
+    ) -> DocumentProjection {
+        let Some(document) = slot.as_ref() else {
+            return DocumentProjection {
+                destination: source.to_owned(),
+                published_destination: true,
+                directory: None,
+                requires_save_as: false,
+                working: None,
+            };
+        };
+        let state = document.state();
+        let published_destination = state.destination.is_some();
+        let working = self.working_lease(document);
+        DocumentProjection {
+            destination: state
+                .destination
+                .map_or_else(|| source.to_owned(), PathBuf::from),
+            published_destination,
+            directory: Some(state.id),
+            requires_save_as: !published_destination || state.protected_original.is_some(),
+            working,
+        }
+    }
+
+    fn working_lease(&self, document: &DocumentDirectory) -> Option<store::lease::ReadLease> {
+        (document.snapshot().destination.is_none()
+            || document.snapshot().needs_publication()
+            || self.replaced.load(Ordering::Relaxed))
+        .then(|| document.lease_current())
+        .flatten()
+    }
+
     /// The bytes that were opened, through the handle that has been open since. Each copy needs
     /// exclusive access to the file cursor.
     fn opened_bytes(&self) -> Result<std::sync::MutexGuard<'_, File>, Error> {
@@ -488,6 +529,15 @@ impl Shaped {
     fn refused_for(&self, entity: &Entity) -> bool {
         matches!(self, Self::Refused(snapshot) if snapshot.matches_entity(entity))
     }
+}
+
+/// The store's one authority snapshot. The UI can retain these values without taking its lock.
+pub(crate) struct DocumentProjection {
+    pub destination: PathBuf,
+    pub published_destination: bool,
+    pub directory: Option<String>,
+    pub requires_save_as: bool,
+    pub working: Option<store::lease::ReadLease>,
 }
 
 #[derive(Clone)]
@@ -971,6 +1021,10 @@ fn ensure_directory<'a>(
 impl PilotEdit {
     pub fn new(source: PathBuf, store: Option<Store>) -> Self {
         let opened = File::open(&source).ok();
+        Self::with_opened(source, store, opened)
+    }
+
+    fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
         Self {
             source,
             document: Arc::new(Slot {
@@ -1167,7 +1221,12 @@ impl PilotEdit {
         tab: &str,
         page: impl Fn(u32) -> Option<PageBox>,
     ) -> Result<(Self, NoteDrafts), Unrecovered> {
-        let mut edits = Self::new(source, Some(store.clone()));
+        let mut edits = if directory.snapshot().destination.is_some() {
+            Self::new(source, Some(store.clone()))
+        } else {
+            // A generated document's proposed filename does not name its opened bytes.
+            Self::with_opened(source, Some(store.clone()), None)
+        };
         edits.unpublished = directory.snapshot().needs_publication();
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
@@ -1273,6 +1332,7 @@ impl PilotEdit {
     }
 
     /// Where the document's bytes are published: the store's destination once it has one.
+    #[cfg(test)]
     pub fn source(&self) -> PathBuf {
         self.document
             .directory
@@ -1284,6 +1344,7 @@ impl PilotEdit {
     }
 
     /// The document's store directory, once it has one.
+    #[cfg(test)]
     pub fn directory_id(&self) -> Option<String> {
         self.document
             .directory
@@ -1293,7 +1354,16 @@ impl PilotEdit {
             .map(|document| document.id().to_owned())
     }
 
+    pub(crate) fn projection(&self) -> DocumentProjection {
+        self.document.projection(&self.source)
+    }
+
+    pub(crate) fn shares_store(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.document, &other.document)
+    }
+
     /// Whether a plain Save must ask for a new name: a protected signed original, or no destination.
+    #[cfg(test)]
     pub fn needs_save_as(&self) -> bool {
         self.document
             .directory
@@ -1327,9 +1397,7 @@ impl PilotEdit {
     pub fn working(&self) -> Option<store::lease::ReadLease> {
         let document = self.document.directory.lock().unwrap();
         let document = document.as_ref()?;
-        (document.snapshot().needs_publication() || self.document.replaced.load(Ordering::Relaxed))
-            .then(|| document.lease_current())
-            .flatten()
+        self.document.working_lease(document)
     }
 
     /// Zero-based page. Quads are in PDF user space, TL TR BL BR.
@@ -2182,25 +2250,51 @@ impl PilotEdit {
         })
     }
 
-    /// Bind the snapshot to the directory and its byte revision under the Save
-    /// lock, including the very first edit, when the directory does not exist yet.
-    /// Returns the directory's id.
-    ///
-    /// Takes its own handle: the next edit need not copy the history once this one is encoded.
+    /// The direct test caller observes the same transaction and receipt as the UI.
+    #[cfg(test)]
     pub fn store_drafts(
         self,
         revision: &str,
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> Result<Option<String>, Error> {
-        let mut slot = self.document.directory.lock().unwrap();
+        self.store_drafts_with_projection(revision, notes, permit).0
+    }
+
+    /// Bind the snapshot to the directory and its byte revision under the Save lock.
+    /// Drafts only change their own manifest pointer. Project the source authority
+    /// only when this very transaction created a directory from the opened bytes.
+    pub(crate) fn store_drafts_with_projection(
+        self,
+        revision: &str,
+        notes: &NoteDrafts,
+        permit: &std::sync::Weak<()>,
+    ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
+        let document = self.document.clone();
+        let source = self.source.clone();
+        let mut slot = document.directory.lock().unwrap();
+        let created_here = slot.is_none();
+        let result = self.store_drafts_locked(&mut slot, revision, notes, permit);
+        let projection =
+            (created_here && slot.is_some()).then(|| document.projection_locked(&source, &slot));
+        (result, projection)
+    }
+
+    /// Takes its own history handle so later edits need not copy it after encoding.
+    fn store_drafts_locked(
+        self,
+        slot: &mut Option<DocumentDirectory>,
+        revision: &str,
+        notes: &NoteDrafts,
+        permit: &std::sync::Weak<()>,
+    ) -> Result<Option<String>, Error> {
         // Check under the same lock as Save and retire. A delayed snapshot
         // cannot put consumed edits back or recreate a discarded directory.
         // Before the bytes' read, a recovered change has no working baseline to
         // name its fields against: the drafts on disk stay until then.
         let named = |slot: &Option<DocumentDirectory>| slot.as_ref().map(|it| it.id().to_owned());
         if permit.strong_count() == 0 || self.recovering_drafts() {
-            return Ok(named(&slot));
+            return Ok(named(slot));
         }
         // A real-app drill holds a draft write in flight while the system ends the session (W42).
         crate::store::drill::delay_at("drafts");
@@ -2208,9 +2302,9 @@ impl PilotEdit {
         if slot.is_none() && !pending {
             return Ok(None);
         }
-        let document = ensure_directory(&mut slot, &self.document, &self.source, revision)?;
+        let document = ensure_directory(slot, &self.document, &self.source, revision)?;
         if document.snapshot().drafts.is_none() && !pending {
-            return Ok(named(&slot));
+            return Ok(named(slot));
         }
         let expected = document
             .snapshot()
@@ -2225,7 +2319,7 @@ impl PilotEdit {
             .set_drafts(expected, drafts, DraftGuard::default())
             .map_err(store_error)?
         {
-            DraftResult::Stored(_) => Ok(named(&slot)),
+            DraftResult::Stored(_) => Ok(named(slot)),
             DraftResult::Stale { .. } => Err(Error::new("drafts", "the document changed")),
         }
     }

@@ -11,7 +11,10 @@ use crate::{
     application::grant::Grant,
     engine::Error,
     jobs::Stop,
-    pilot_edit::{AnnotationInventory, NoteDraft, NoteDrafts, PilotEdit, SaveDone, SaveTicket},
+    pilot_edit::{
+        AnnotationInventory, DocumentProjection, NoteDraft, NoteDrafts, PilotEdit, SaveDone,
+        SaveTicket,
+    },
     store::lease::ReadLease,
 };
 use gpui::{App, AppContext, Context, Entity};
@@ -49,6 +52,8 @@ pub struct SharedDocument {
     // UI projections of the store. Painting a tab, serializing a window
     // and switching views must not wait for a publication's directory lock.
     destination: PathBuf,
+    /// False while destination is only the suggested name of an unpublished document.
+    published_destination: bool,
     directory: Option<String>,
     /// The revision its first view read: the first drafts or Save checks the file still has it.
     revision: String,
@@ -100,7 +105,7 @@ pub struct SharedDocument {
 
 #[derive(Default)]
 struct Drafts {
-    /// Invalidated when Save or final close takes ownership of the directory.
+    /// Invalidated when a new byte generation, Save or final close takes ownership of the directory.
     permit: std::sync::Arc<()>,
     writing: bool,
     again: bool,
@@ -124,17 +129,25 @@ impl Drafts {
 
 impl SharedDocument {
     pub fn new(path: PathBuf, revision: String, edits: Option<PilotEdit>, cx: &mut App) -> Self {
+        let projection = edits.as_ref().map_or_else(
+            || DocumentProjection {
+                destination: path,
+                published_destination: true,
+                directory: None,
+                requires_save_as: false,
+                working: None,
+            },
+            PilotEdit::projection,
+        );
         Self {
             key: session::next_key(cx),
             grant: None,
-            destination: edits.as_ref().map_or(path, PilotEdit::source),
-            directory: edits.as_ref().and_then(PilotEdit::directory_id),
+            destination: projection.destination,
+            published_destination: projection.published_destination,
+            directory: projection.directory,
             revision,
-            working: edits
-                .as_ref()
-                .and_then(PilotEdit::working)
-                .map(std::sync::Arc::new),
-            requires_save_as: edits.as_ref().is_some_and(PilotEdit::needs_save_as),
+            working: projection.working.map(std::sync::Arc::new),
+            requires_save_as: projection.requires_save_as,
             protected: edits.as_ref().is_some_and(PilotEdit::opened_decrypted),
             edits,
             generation: 0,
@@ -323,6 +336,9 @@ impl SharedDocument {
     /// Whether `grant` names this document: the file it opened, even if renamed since, or the one it
     /// saves to.
     pub fn shows(&self, grant: &Grant) -> bool {
+        if !self.published_destination {
+            return false;
+        }
         match &self.grant {
             Some(own) => own.same_document(grant),
             None => grant.names(&self.destination),
@@ -331,7 +347,7 @@ impl SharedDocument {
 
     /// A view that attaches late can still hold the file a Save As left behind.
     pub fn adopt_grant(&mut self, grant: &Grant) {
-        if self.grant.is_none() && grant.names(&self.destination) {
+        if self.published_destination && self.grant.is_none() && grant.names(&self.destination) {
             self.grant = Some(grant.clone());
         }
     }
@@ -341,9 +357,26 @@ impl SharedDocument {
         self.destination.clone()
     }
 
+    /// The on-disk source, including a protected original that needs Save As.
+    pub fn published_path(&self) -> Option<&Path> {
+        self.published_destination.then_some(&self.destination)
+    }
+
     /// A newly combined PDF only has a private working copy until its first Save As.
     pub fn saved_path(&self) -> Option<&Path> {
         (!self.requires_save_as).then_some(&self.destination)
+    }
+
+    /// Adopt the exact store authority at the existing edit, draft and publication settlement points.
+    fn adopt_projection(&mut self, projection: DocumentProjection) {
+        if !projection.published_destination || self.destination != projection.destination {
+            self.grant = None;
+        }
+        self.destination = projection.destination;
+        self.published_destination = projection.published_destination;
+        self.directory = projection.directory;
+        self.requires_save_as = projection.requires_save_as;
+        self.working = projection.working.map(std::sync::Arc::new);
     }
 
     pub fn lease(&self) -> Option<std::sync::Arc<ReadLease>> {
@@ -435,6 +468,9 @@ impl SharedDocument {
     /// Advances the document's byte generation and drops any queued scan run whose admitted basis
     /// is now stale so its working read lease is released immediately.
     pub(super) fn advance_generation(&mut self) {
+        // A draft receipt still naming the previous bytes cannot change the new
+        // revision's directory, lease, or flush acknowledgement.
+        self.drafts.reset();
         self.generation += 1;
         self.scan.expire_queued_run(self.generation);
     }
@@ -453,8 +489,21 @@ impl SharedDocument {
         // Commit an admitted composition and its edit in one draft write.
         self.notes.remove(tab);
         // An Undo or Redo of a file entry changed the current bytes: every view reads them again.
-        if self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes()) {
-            self.working = edits.working().map(std::sync::Arc::new);
+        let changed_bytes = self.edits.as_ref().map(PilotEdit::bytes) != Some(edits.bytes());
+        let changed_store = self
+            .edits
+            .as_ref()
+            .is_none_or(|old| !edits.shares_store(old));
+        if changed_store && !changed_bytes {
+            self.drafts.reset();
+        }
+        if changed_bytes || changed_store {
+            if changed_store {
+                self.grant = None;
+            }
+            self.adopt_projection(edits.projection());
+        }
+        if changed_bytes {
             self.advance_generation();
             if !edits.same_page_order() {
                 self.moved(edits.moved(), edits.moved_checkpoint());
@@ -610,42 +659,58 @@ impl SharedDocument {
         let writer = permit.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { edits.store_drafts(&revision, &notes, &writer) });
+            .spawn(async move { edits.store_drafts_with_projection(&revision, &notes, &writer) });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            if permit.strong_count() == 0 {
-                return;
-            }
+            let (result, projection) = task.await;
             let _ = this.update(cx, |document, cx| {
-                document.drafts.writing = false;
-                match result {
-                    Ok(directory) => {
-                        document.directory = directory;
-                        document.drafts.stored = Some(wanted);
-                        document.drafts.failure = None;
-                        if let Some(edits) = document.edits.clone() {
-                            cx.background_executor()
-                                .spawn(async move { edits.keep_copy() })
-                                .detach();
-                        }
-                    }
-                    Err(error) => {
-                        document.drafts.failure = Some(error.message);
-                        session::log(
-                            serde_json::json!({"event": "drafts-refused", "code": error.code}),
-                            cx,
-                        );
-                    }
-                }
-                if std::mem::take(&mut document.drafts.again) {
-                    document.write_drafts(cx);
-                }
-                document.settle_flushes();
-                // The directory may be new: the window checkpoints name it.
-                cx.notify();
+                document.settle_draft_receipt(permit, wanted, result, projection, cx);
             });
         })
         .detach();
+    }
+
+    /// A worker result belongs to one permit and byte generation. A newer
+    /// generation invalidates its permit before any replacement draft is queued.
+    fn settle_draft_receipt(
+        &mut self,
+        permit: std::sync::Weak<()>,
+        wanted: (u64, NoteDrafts),
+        result: Result<Option<String>, Error>,
+        projection: Option<DocumentProjection>,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::sync::Weak::ptr_eq(&permit, &std::sync::Arc::downgrade(&self.drafts.permit)) {
+            return;
+        }
+        self.drafts.writing = false;
+        if let Some(projection) = projection {
+            self.adopt_projection(projection);
+        }
+        match result {
+            Ok(directory) => {
+                self.directory = directory;
+                self.drafts.stored = Some(wanted);
+                self.drafts.failure = None;
+                if let Some(edits) = self.edits.clone() {
+                    cx.background_executor()
+                        .spawn(async move { edits.keep_copy() })
+                        .detach();
+                }
+            }
+            Err(error) => {
+                self.drafts.failure = Some(error.message);
+                session::log(
+                    serde_json::json!({"event": "drafts-refused", "code": error.code}),
+                    cx,
+                );
+            }
+        }
+        if std::mem::take(&mut self.drafts.again) {
+            self.write_drafts(cx);
+        }
+        self.settle_flushes();
+        // The directory may be new: the window checkpoints name it.
+        cx.notify();
     }
 
     /// S1 of a Save from any view, or of Repair PDF and Save (`repair`, M18). `None` when one is
@@ -733,17 +798,14 @@ impl SharedDocument {
         } else {
             None
         };
-        self.destination = edits.source();
-        self.directory = edits.directory_id();
-        let working = edits.working();
+        let projection = edits.projection();
         // A Save that wrote nothing (refused before any commit, such as `save-as` for a document with no
         // file) leaves the bytes as they were: the views keep them, and a Save As it led to still finds
         // the same document when its dialog returns.
-        let same_working = working.as_ref().map(|lease| &lease.path)
+        let same_working = projection.working.as_ref().map(|lease| &lease.path)
             == self.working.as_ref().map(|lease| &lease.path);
-        let changed_bytes = result.is_ok() || (working.is_some() && !same_working);
-        self.working = working.map(std::sync::Arc::new);
-        self.requires_save_as = edits.needs_save_as();
+        let changed_bytes = result.is_ok() || (projection.working.is_some() && !same_working);
+        self.adopt_projection(projection);
         if let Ok(saved) = &result {
             self.grant = None;
             if save_as && !matches!(saved, crate::pilot_edit::Saved::Unadopted) {

@@ -554,11 +554,12 @@ impl Viewer {
             viewer.tab.history = view.history.clone();
         }
         if let Some(path) = &path {
-            let source = shared
-                .as_ref()
-                .map_or_else(|| path.clone(), |s| s.read(cx).destination());
+            let owner = shared.as_ref().map(|s| s.read(cx));
+            let source = owner.map_or_else(|| path.clone(), SharedDocument::destination);
             viewer.tab.restoring = Some(TabState {
-                source_ref: Some(source.to_string_lossy().into_owned()),
+                source_ref: owner
+                    .map_or(Some(path.as_path()), SharedDocument::published_path)
+                    .map(|path| path.to_string_lossy().into_owned()),
                 file_name: source
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned()),
@@ -1030,12 +1031,13 @@ impl Viewer {
         let Some(document) = &self.document else {
             if let Some(cold) = &self.tab.cold {
                 let shared = self.shared().map(|shared| shared.read(cx));
-                let source = shared.map_or_else(|| cold.path.clone(), SharedDocument::destination);
                 return TabState {
                     tab_id: tab.to_owned(),
                     pane_id: Some(pane.to_owned()),
                     file_name: Some(self.title(cx)),
-                    source_ref: Some(source.to_string_lossy().into_owned()),
+                    source_ref: shared
+                        .map_or(Some(cold.path.as_path()), SharedDocument::published_path)
+                        .map(|path| path.to_string_lossy().into_owned()),
                     requires_save_as_on_first_save: shared
                         .filter(|s| s.requires_save_as)
                         .map(|_| true),
@@ -1058,13 +1060,16 @@ impl Viewer {
             };
         };
         let shared = self.shared().map(|shared| shared.read(cx));
-        let source =
-            shared.map_or_else(|| document.grant.path.clone(), SharedDocument::destination);
         TabState {
             tab_id: tab.to_owned(),
             pane_id: Some(pane.to_owned()),
             file_name: Some(self.title(cx)),
-            source_ref: Some(source.to_string_lossy().into_owned()),
+            source_ref: shared
+                .map_or(
+                    Some(document.grant.path.as_path()),
+                    SharedDocument::published_path,
+                )
+                .map(|path| path.to_string_lossy().into_owned()),
             requires_save_as_on_first_save: shared.filter(|s| s.requires_save_as).map(|_| true),
             is_djvu: matches!(document.source, super::Source::Djvu(_)),
             current_page: Some(self.page as u64),
@@ -1579,11 +1584,16 @@ impl Viewer {
         if self.geometry.is_none() || !session::persists(cx) {
             return;
         }
-        let path = self
+        let Some(path) = self
             .shared()
-            .map_or_else(|| document.grant.path.clone(), |s| s.read(cx).destination());
+            .map_or(Some(document.grant.path.as_path()), |s| {
+                s.read(cx).published_path()
+            })
+        else {
+            return;
+        };
         session::remember_view(
-            &path,
+            path,
             ReadingView {
                 current_page: self.page,
                 page_count: self.pages().len().max(1),

@@ -85,6 +85,7 @@ impl TabState {
 
     pub fn has_document(&self) -> bool {
         self.source_ref.is_some()
+            || (self.requires_save_as_on_first_save == Some(true) && self.file_name.is_some())
     }
 }
 
@@ -241,15 +242,46 @@ impl Checkpoints {
     pub(super) fn plan_claim(&self) -> io::Result<Claim> {
         let root = self.store.root();
         let mut kept_originals = Vec::new();
-        let mut claim = plan(
-            self.read_all()?,
-            &|dir| holds_unsaved_work(root, dir),
-            |shown| {
-                let (recovered, kept) = self.unshown_settled(shown);
-                kept_originals = kept;
-                recovered
-            },
-        );
+        let mut found = self.read_all()?;
+        // A checkpoint may predate a first Save As or the move of an open file.
+        // Its explicitly named directory, not its stored suggestion, owns that decision.
+        for (_, stored) in &mut found {
+            let Ok(Some(stored)) = stored else { continue };
+            for tab in &mut stored.workspace.tabs {
+                if !tab.has_document() {
+                    continue;
+                }
+                let Some(id) = stored.directories.get(&tab.tab_id) else {
+                    continue;
+                };
+                let path = root.join(DOCUMENTS_DIR).join(id).join(MANIFEST_NAME);
+                let Ok(bytes) = fs::read(path) else { continue };
+                let Ok(manifest) = manifest::decode_bytes(&bytes) else {
+                    continue;
+                };
+                if (manifest.destination.is_none() && manifest.current.is_none())
+                    || (tab.requires_save_as_on_first_save != Some(true)
+                        && manifest.destination.is_some())
+                {
+                    continue;
+                }
+                let protected = root
+                    .join("signed-originals")
+                    .join(format!("{id}.json"))
+                    .exists();
+                if tab.source_ref != manifest.destination || manifest.destination.is_none() {
+                    tab.file_name = Some(recovered_name(&manifest));
+                }
+                tab.requires_save_as_on_first_save =
+                    (manifest.destination.is_none() || protected).then_some(true);
+                tab.source_ref = manifest.destination;
+            }
+        }
+        let mut claim = plan(found, &|dir| holds_unsaved_work(root, dir), |shown| {
+            let (recovered, kept) = self.unshown_settled(shown);
+            kept_originals = kept;
+            recovered
+        });
         claim.kept_originals = kept_originals;
         Ok(claim)
     }
@@ -261,7 +293,25 @@ impl Checkpoints {
     /// it, as in the old app.
     pub fn remove_leftovers(&self) {
         let root = self.store.root();
-        let named = self.read_all().ok().and_then(|found| {
+        let found = self.read_all().ok();
+        // Keep a first Save As receipt until a new checkpoint has actually replaced the old
+        // suggestion. A second crash before that write must still find the real destination.
+        let mut save_as_sources = BTreeMap::<String, Vec<Option<String>>>::new();
+        for (_, stored) in found.iter().flatten() {
+            let Ok(Some(stored)) = stored else { continue };
+            for tab in &stored.workspace.tabs {
+                if tab.has_document()
+                    && tab.requires_save_as_on_first_save == Some(true)
+                    && let Some(id) = stored.directories.get(&tab.tab_id)
+                {
+                    save_as_sources
+                        .entry(id.clone())
+                        .or_default()
+                        .push(tab.source_ref.clone());
+                }
+            }
+        }
+        let named = found.and_then(|found| {
             let mut named = BTreeSet::new();
             for (_, stored) in found {
                 named.extend(stored.ok()??.directories.into_values());
@@ -272,12 +322,17 @@ impl Checkpoints {
             if !manifest::is_store_id(&id) || holds_unsaved_work(root, &id) {
                 continue;
             }
-            let has_manifest = root
-                .join(DOCUMENTS_DIR)
-                .join(&id)
-                .join(MANIFEST_NAME)
-                .exists();
-            if has_manifest || named.as_ref().is_some_and(|named| !named.contains(&id)) {
+            let path = root.join(DOCUMENTS_DIR).join(&id).join(MANIFEST_NAME);
+            if let Some(sources) = save_as_sources.get(&id)
+                && let Ok(bytes) = fs::read(&path)
+                && let Ok(manifest) = manifest::decode_bytes(&bytes)
+                && sources
+                    .iter()
+                    .any(|source| source.is_none() || source != &manifest.destination)
+            {
+                continue;
+            }
+            if path.exists() || named.as_ref().is_some_and(|named| !named.contains(&id)) {
                 let _ = DocumentDirectory::remove_leftover(&self.store, &id);
             }
         }
@@ -351,14 +406,7 @@ impl Checkpoints {
                 .join(format!("{id}.json"))
                 .exists();
             found.push(Recovered {
-                file_name: manifest
-                    .destination
-                    .as_deref()
-                    .and_then(|d| Path::new(d).file_name())
-                    .map_or_else(
-                        || RECOVERED_NAME.to_owned(),
-                        |name| name.to_string_lossy().into_owned(),
-                    ),
+                file_name: recovered_name(&manifest),
                 requires_save_as: manifest.destination.is_none() || protected,
                 source_ref: manifest.destination,
                 directory: id,
@@ -366,6 +414,22 @@ impl Checkpoints {
         }
         (found, kept_originals)
     }
+}
+
+/// A filename offered in Save As, never a destination inferred from a store name.
+pub(super) fn recovered_name(manifest: &manifest::Manifest) -> String {
+    manifest
+        .destination
+        .as_deref()
+        .and_then(|d| Path::new(d).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .or_else(|| {
+            let name = manifest.name.as_deref()?;
+            (!name.contains(['/', '\\', ':'])
+                && Path::new(name).file_name() == Some(std::ffi::OsStr::new(name)))
+            .then(|| name.to_owned())
+        })
+        .unwrap_or_else(|| RECOVERED_NAME.to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -448,6 +512,10 @@ fn plan(
             if !seen.insert(tab.tab_id.clone()) {
                 dropped.insert(tab.tab_id.clone());
                 continue;
+            }
+            if tab.has_document() && tab.source_ref.is_none() && directory.is_none() {
+                // The orphan, if still on disk, is offered separately by its directory.
+                tab = TabState::blank(tab.tab_id, tab.pane_id);
             }
             let dirty = directory.is_some_and(|d| unsaved(d));
             if restoring && !dirty && tab.has_document() && shown.contains(&tab.tab_id) {
