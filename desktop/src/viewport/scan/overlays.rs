@@ -757,7 +757,7 @@ pub(super) fn paint_spread_cutter(
 /// Applied margins are measured in the pre-render crop grid for an intrinsic
 /// canvas, and in the final placement grid for a matched canvas.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct MarginGeometry {
+pub(in crate::viewport) struct MarginGeometry {
     matched: bool,
     applied: [f64; 4],
     per_mm: Option<(f64, f64)>,
