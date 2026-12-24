@@ -278,7 +278,7 @@ impl Viewer {
         Ok(self.agent_page_wait(answer, cx))
     }
 
-    /// Waits for a Save, Save As or Repair this step started, until nothing of it runs any more.
+    /// Waits for a Save or Repair this step started, until nothing of it runs any more.
     fn agent_save_wait(
         &self,
         done: impl Fn(&Viewer, &App) -> Result<Value, String> + Send + 'static,
@@ -594,17 +594,13 @@ impl Viewer {
             "ocr.cancel" => done(self.agent_ocr_cancel(cx)),
             "document.capture_page_image" => self.agent_capture(input, cx),
             "file.save_as" => {
-                self.agent_dispatch(Action::Reader(Reader::SaveAs), window, cx)?;
-                Ok(self.agent_save_wait(
-                    |view, cx| {
-                        if view.agent_tab(cx).dirty {
-                            Err("Save As did not complete.".into())
-                        } else {
-                            Ok(json!({}))
-                        }
-                    },
-                    cx,
-                ))
+                let (answer, wait) = later(SAVE_TIMEOUT);
+                self.editor.pending_agent_save_as =
+                    Some(super::super::editor::SaveAsReceipt::new(answer));
+                let dispatched = self.agent_dispatch(Action::Reader(Reader::SaveAs), window, cx);
+                drop(self.editor.pending_agent_save_as.take());
+                dispatched?;
+                Ok(Run::Wait(wait))
             }
             "file.repair_save" => {
                 let before = self.agent_revision(cx);
@@ -803,6 +799,138 @@ mod tests {
         .unwrap();
         assert_eq!(options.languages.unwrap(), ["eng", "deu"]);
         assert!(!options.open);
+    }
+
+    #[gpui::test]
+    fn save_as_reports_cancel_and_refused_copy_on_clean_document(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("agent-save-as-outcome", cx);
+        let source = dir.join("sample.pdf");
+        let before = std::fs::read(&source).unwrap();
+        let copy = dir.join("copy.pdf");
+        for choice in [None, Some(copy.clone())] {
+            let mut wait = cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    assert!(!viewer.agent_tab(cx).dirty);
+                    match viewer
+                        .agent_action("file.save_as", &Map::new(), false, window, cx)
+                        .expect("Save As starts")
+                    {
+                        Run::Wait(wait) => wait,
+                        Run::Done(value) => panic!("expected Wait, got Done({value})"),
+                    }
+                })
+            });
+            assert!(cx.did_prompt_for_new_path());
+            assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+            cx.simulate_new_path_selection(|_| choice.clone());
+            cx.run_until_parked();
+            let outcome = cx
+                .update(|_, cx| (wait.poll)(cx))
+                .expect("Save As must settle");
+            assert!(
+                outcome.is_err(),
+                "cancelled or refused Save As must fail: {outcome:?}"
+            );
+            assert_eq!(std::fs::read(&source).unwrap(), before);
+            assert!(!copy.exists());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_as_waits_for_protection_confirmation(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("agent-save-as-protected", cx);
+        let mut wait = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer
+                    .shared()
+                    .unwrap()
+                    .update(cx, |shared, _| shared.protected = true);
+                match viewer
+                    .agent_action("file.save_as", &Map::new(), false, window, cx)
+                    .expect("Save As starts")
+                {
+                    Run::Wait(wait) => wait,
+                    Run::Done(value) => panic!("expected Wait, got Done({value})"),
+                }
+            })
+        });
+        assert!(!cx.did_prompt_for_new_path());
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+        assert!(
+            cx.update(|_, cx| (wait.poll)(cx))
+                .expect("dismiss settles")
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_as_reports_success_only_after_copy_is_written(cx: &mut gpui::TestAppContext) {
+        use crate::viewport::tab::tests::{PAGE, install, test_tab};
+        use crate::workspace::{document::SharedDocument, session::Session};
+
+        let dir = crate::store::testing::scratch("agent-save-as-copy");
+        let source = dir.join("sample.pdf");
+        let copy = dir.join("copy.pdf");
+        let original = crate::whiteboard::build_blank_pdf(4);
+        std::fs::write(&source, &original).unwrap();
+        let revision = crate::engine::file_revision(&source).unwrap();
+        let store = crate::store::Store::open(&dir.join("store")).unwrap();
+        install(cx, None, Some(store.clone()));
+        cx.update(crate::field::install);
+        cx.update(|cx| cx.global_mut::<Settings>().active.optimize_pdf_on_save_as = false);
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let mut edits = crate::pilot_edit::PilotEdit::new(source.clone(), Some(store));
+        edits.import(vec![], &revision).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab("agent-save-as-copy", shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = revision.clone().into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+        let mut wait = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                match viewer
+                    .agent_action("file.save_as", &Map::new(), false, window, cx)
+                    .unwrap()
+                {
+                    Run::Wait(wait) => wait,
+                    Run::Done(value) => panic!("expected Wait, got Done({value})"),
+                }
+            })
+        });
+        assert!(cx.did_prompt_for_new_path());
+        assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+        assert!(!copy.exists());
+        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(std::fs::read(&copy).unwrap(), original);
+        assert!(
+            cx.update(|_, cx| (wait.poll)(cx))
+                .expect("publication settles")
+                .is_ok()
+        );
+        let _reader = cx.update(|_, cx| {
+            cx.global::<Session>()
+                .readers
+                .inert_pdf_pages(copy.clone(), vec![PAGE; 4])
+        });
+        gate.send(Ok(())).unwrap();
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

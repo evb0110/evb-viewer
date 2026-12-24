@@ -69,14 +69,18 @@ pub struct SharedDocument {
     pub requires_save_as: bool,
     views: usize,
     notes: NoteDrafts,
+    pictures: Vec<std::sync::Weak<()>>,
     drafts: Drafts,
     persist: bool,
     /// The read of the bytes' annotations is running.
     importing: Option<Stop>,
+    shaping_previews: bool,
+    previews_again: bool,
     /// Page count already available when the reader opens the PDF.
     total_pages: usize,
     /// Page boxes of the open PDF, for file-border rounding during annotation import.
     pages: std::sync::Arc<[crate::layout::PageBox]>,
+    preview_pages_generation: u64,
     /// Completeness of the background annotation inventory once settled (ED-36).
     inventory: Option<AnnotationInventory>,
     /// The document's OCR settings and run (M20).
@@ -153,11 +157,15 @@ impl SharedDocument {
             failed_save: None,
             views: 0,
             notes: NoteDrafts::new(),
+            pictures: Vec::new(),
             drafts: Drafts::default(),
             persist: session::persists(cx),
             importing: None,
+            shaping_previews: false,
+            previews_again: false,
             total_pages: 0,
             pages: std::sync::Arc::from([]),
+            preview_pages_generation: 0,
             inventory: None,
             ocr: Default::default(),
             search: Default::default(),
@@ -185,6 +193,22 @@ impl SharedDocument {
     pub fn set_pages(&mut self, pages: std::sync::Arc<[crate::layout::PageBox]>) {
         self.total_pages = pages.len();
         self.pages = pages;
+        self.preview_pages_generation = self.generation;
+    }
+
+    /// Reopening may change page geometry or order. Only pages read from the
+    /// current generation can shape its pending labels.
+    pub(crate) fn reopened_pages(
+        &mut self,
+        generation: u64,
+        pages: std::sync::Arc<[crate::layout::PageBox]>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.generation != generation {
+            return;
+        }
+        self.set_pages(pages);
+        self.import(cx);
     }
 
     #[cfg(test)]
@@ -231,7 +255,11 @@ impl SharedDocument {
     /// One whole-document read, shared by the linked views. Apply it to the
     /// live history so creations and undo during the read remain in it.
     pub fn import(&mut self, cx: &mut Context<Self>) {
-        if self.importing.is_some() || self.edits.as_ref().is_none_or(PilotEdit::ready) {
+        if self.importing.is_some() {
+            return;
+        }
+        if self.edits.as_ref().is_none_or(PilotEdit::ready) {
+            self.refresh_previews(cx);
             return;
         }
         let stop = Stop::default();
@@ -317,6 +345,10 @@ impl SharedDocument {
                     cx,
                 );
                 document.persist_drafts(cx);
+                // The PDF read may change a recovered pending label's exact
+                // paint fields (e.g. geometry/font rounding). Shape the
+                // reconciled history, not the pre-import envelope.
+                document.refresh_previews(cx);
                 cx.notify();
             });
         })
@@ -506,10 +538,50 @@ impl SharedDocument {
         }
         self.edits = Some(edits);
         self.persist_drafts(cx);
+        if !changed_bytes {
+            self.refresh_previews(cx);
+        }
         cx.notify();
     }
 
-    /// Takes FreeText previews a view shaped on a worker; the labels they show have not changed since.
+    /// One shaping worker for the current shared history, not one per linked
+    /// pane. Queue another pass only when an owner mutation asks while the
+    /// worker is active; a refused or failed preview never spins on notify.
+    fn refresh_previews(&mut self, cx: &mut Context<Self>) {
+        if self.pages.is_empty() || self.preview_pages_generation != self.generation {
+            return;
+        }
+        let Some(mut shaped) = self.edits.clone().filter(PilotEdit::stale_previews) else {
+            return;
+        };
+        if self.shaping_previews {
+            self.previews_again = true;
+            return;
+        }
+        self.shaping_previews = true;
+        let pages = self.pages.clone();
+        let generation = self.generation;
+        let task = cx.background_executor().spawn(async move {
+            shaped.regenerate_previews(|index| pages.get(index as usize).copied());
+            shaped
+        });
+        cx.spawn(async move |this, cx| {
+            let shaped = task.await;
+            let _ = this.update(cx, |doc, cx| {
+                doc.shaping_previews = false;
+                let again = std::mem::take(&mut doc.previews_again);
+                if doc.generation == generation {
+                    doc.adopt_previews(&shaped, cx);
+                }
+                if again {
+                    doc.refresh_previews(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Takes FreeText previews shaped on a worker; the labels they show have not changed since.
     pub fn adopt_previews(&mut self, shaped: &PilotEdit, cx: &mut Context<Self>) {
         if let Some(edits) = &mut self.edits {
             edits.adopt_previews(shaped);
@@ -542,6 +614,68 @@ impl SharedDocument {
 
     pub fn has_open_note(&self) -> bool {
         !self.notes.is_empty()
+    }
+
+    /// A picture's target is fixed before the picker or decoder starts. The view owns
+    /// the strong lease until Apply or Cancel; a dropped view cannot strand a lease.
+    pub fn reserve_picture(
+        &mut self,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<std::sync::Arc<()>, Error> {
+        self.current(generation)?;
+        if self.paging {
+            return Err(Error::new(
+                "busy",
+                "Finish the page operation before placing a picture.",
+            ));
+        }
+        self.pictures.retain(|lease| lease.strong_count() != 0);
+        let lease = std::sync::Arc::new(());
+        self.pictures.push(std::sync::Arc::downgrade(&lease));
+        cx.notify();
+        Ok(lease)
+    }
+
+    pub fn has_open_picture(&self) -> bool {
+        self.pictures.iter().any(|lease| lease.strong_count() != 0)
+    }
+
+    /// Apply against the live shared history, never a stale pane projection.
+    /// Refusal leaves the view's picture draft intact.
+    pub fn accept_picture(
+        &mut self,
+        tab: &str,
+        lease: &std::sync::Arc<()>,
+        image: crate::history::annotations::Entity,
+        author: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<PilotEdit, Error> {
+        if self.paging {
+            return Err(Error::new(
+                "busy",
+                "Finish the page operation before placing a picture.",
+            ));
+        }
+        let weak = std::sync::Arc::downgrade(lease);
+        if !self
+            .pictures
+            .iter()
+            .any(|current| std::sync::Weak::ptr_eq(current, &weak))
+        {
+            return Err(Error::new(
+                "image",
+                "The document changed. Your picture was kept.",
+            ));
+        }
+        let mut edits = self
+            .edits
+            .clone()
+            .ok_or_else(|| Error::new("image", "The document is not editable."))?;
+        edits.set_author(author);
+        edits.accept_image(image)?;
+        self.set_edits(tab, edits, cx);
+        Ok(self.edits.as_ref().expect("the edit was admitted").clone())
     }
 
     pub fn note(&self, tab: &str) -> Option<&NoteDraft> {
@@ -722,6 +856,12 @@ impl SharedDocument {
         if self.saving {
             return None;
         }
+        if self.has_open_picture() {
+            return Some(Err(Error::new(
+                "busy",
+                "Finish or cancel the picture being placed first.",
+            )));
+        }
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
         if self.asks_before_save(cx) {
             return Some(Err(Error::new(
@@ -814,6 +954,9 @@ impl SharedDocument {
         }
         self.drafts.stored = None;
         self.persist_drafts(cx);
+        if !changed_bytes {
+            self.refresh_previews(cx);
+        }
         // ED-24: persist kept-original notices and surface them until dismissed.
         for (original, kept) in kept_originals {
             if let Some(profile) = session::profile(cx)

@@ -856,7 +856,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.editor.image.is_some() {
+        if self.editor.image.is_some() || self.editor.picture_pending() {
             if matches!(key, "enter" | "escape") {
                 self.finish_image(key == "enter", cx);
                 return true;

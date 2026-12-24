@@ -5218,7 +5218,11 @@ impl Viewer {
     /// leaving a pane or tab.
     pub(crate) fn leave_toolbar_transients(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors(window, cx);
-        self.finish_image(true, cx);
+        if self.editor.picture_pending() {
+            self.editor.picture_left = true;
+        } else {
+            self.finish_image(true, cx);
+        }
         self.close_menu(window, cx);
     }
 

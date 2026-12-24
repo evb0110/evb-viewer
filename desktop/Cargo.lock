@@ -1671,6 +1671,7 @@ dependencies = [
  "futures-lite",
  "getrandom 0.3.4",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "gpui_platform_apple",

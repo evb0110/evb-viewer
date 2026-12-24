@@ -204,15 +204,37 @@ enum BusyKind {
     Picker,
 }
 
+/// An Assistant Save As must settle on this request's publication, even if the tab is clean.
+pub(super) struct SaveAsReceipt(Option<super::agent::Answer>);
+
+impl SaveAsReceipt {
+    pub(super) fn new(answer: super::agent::Answer) -> Self {
+        Self(Some(answer))
+    }
+
+    fn finish(mut self, result: Result<serde_json::Value, String>) {
+        if let Some(answer) = self.0.take() {
+            answer.send(result);
+        }
+    }
+}
+
+impl Drop for SaveAsReceipt {
+    fn drop(&mut self) {
+        if let Some(answer) = self.0.take() {
+            answer.finish_if_pending(Err("Save As did not complete.".into()));
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
+    pub(super) pending_agent_save_as: Option<SaveAsReceipt>,
     pub(super) sliders: Vec<super::styles::ToolSlider>,
     pub(super) style_numbers: Vec<super::styles::StyleNumberField>,
     pub(super) color_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) fill_popover: Option<gpui::Entity<crate::ui::Popover>>,
     pub(super) style_entry: Option<super::styles::StyleEntry>,
-    /// A worker shapes FreeText previews the history lacks.
-    shaping: bool,
     pub(super) tool: Option<Tool>,
     pub(super) annotation_select: bool,
     /// The device that started the current annotation gesture.
@@ -226,6 +248,8 @@ pub(super) struct Editor {
     placing: Option<Label>,
     /// An image being placed is local to this view until Apply.
     pub(super) image: Option<crate::history::annotations::Entity>,
+    pub(super) picture_lease: Option<std::sync::Arc<()>>,
+    pub(super) picture_left: bool,
     draft: Option<Draft>,
     note_placements: HashMap<String, (Point<f32>, Option<Size<Pixels>>)>,
     busy: Option<BusyKind>,
@@ -282,7 +306,7 @@ impl Editor {
     }
 
     pub(super) fn reset_tools(&mut self) {
-        if self.busy.is_none() && self.draft.is_none() {
+        if !self.busy() && self.draft.is_none() && self.picture_lease.is_none() {
             *self = Self::default();
         }
     }
@@ -365,14 +389,18 @@ impl Editor {
 
     /// A job (Save, FreeText worker, file picker) is running.
     /// An open note, label or picture never blocks other commands.
+    pub(super) fn picture_pending(&self) -> bool {
+        self.picture_lease.is_some() && self.image.is_none()
+    }
+
     pub(super) fn busy(&self) -> bool {
-        self.busy.is_some()
+        self.busy.is_some() || self.picture_pending()
     }
 
     /// Busy for a local operation other than an in-flight `publish` Save (e.g.
     /// shaping a committed FreeText label or an open native Save As picker).
     pub(super) fn busy_non_save(&self) -> bool {
-        matches!(self.busy, Some(BusyKind::Other | BusyKind::Picker))
+        self.picture_pending() || matches!(self.busy, Some(BusyKind::Other | BusyKind::Picker))
     }
 
     pub(super) fn picking(&self) -> bool {
@@ -563,37 +591,6 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Shapes, on a worker, the FreeText previews of labels changed since theirs (a recolour, a resize,
-    /// an undo); the shared document takes them if the labels still look the same.
-    fn refresh_previews(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = &self.document else {
-            return;
-        };
-        let Some(mut edits) = doc.edits.clone().filter(PilotEdit::stale_previews) else {
-            return;
-        };
-        if self.editor.shaping {
-            return;
-        }
-        self.editor.shaping = true;
-        let pages = doc.pages.clone();
-        let task = cx.background_executor().spawn(async move {
-            edits.regenerate_previews(|index| pages.get(index as usize).copied());
-            edits
-        });
-        cx.spawn(async move |this, cx| {
-            let shaped = task.await;
-            let _ = this.update(cx, |viewer, cx| {
-                viewer.editor.shaping = false;
-                if let Some(shared) = viewer.shared().cloned() {
-                    shared.update(cx, |shared, cx| shared.adopt_previews(&shaped, cx));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// The edits after a change in this view: the shared document takes them, and every view shows them.
     pub(super) fn commit_edits(&mut self, edits: PilotEdit, cx: &mut Context<Self>) {
         // What the view shows changes: the next settled frame is a new rest.
@@ -604,7 +601,6 @@ impl Viewer {
         if let Some(shared) = self.shared().cloned() {
             shared.update(cx, |shared, cx| shared.set_edits(&self.tab.id, edits, cx));
         }
-        self.refresh_previews(cx);
     }
 
     pub(super) fn apply_armed_markup(&mut self, cx: &mut Context<Self>) {
@@ -684,13 +680,19 @@ impl Viewer {
         } else {
             Direction::Undo
         };
-        let note_open = self
-            .shared()
-            .is_some_and(|shared| shared.read(cx).has_open_note());
-        let changed = match edits.step(direction, note_open) {
+        let (note_open, picture_open) = self.shared().map_or((false, false), |shared| {
+            let shared = shared.read(cx);
+            (shared.has_open_note(), shared.has_open_picture())
+        });
+        let changed = match edits.step(direction, note_open || picture_open) {
             Ok(changed) => changed,
             Err(error) => {
-                self.editor.feedback(error.message);
+                if picture_open && !note_open && error.code == "note" {
+                    self.editor
+                        .feedback("Finish or cancel the picture being placed first.");
+                } else {
+                    self.editor.feedback(error.message);
+                }
                 cx.notify();
                 return;
             }
@@ -1611,6 +1613,14 @@ impl Viewer {
 
     /// The `save-as` command: a destination from the picker, which proposes the current name.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
+        self.save_as_with_receipt(None, cx);
+    }
+
+    pub(super) fn save_as_with_receipt(
+        &mut self,
+        mut receipt: Option<SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             self.settle_close(false, cx);
             return;
@@ -1647,17 +1657,32 @@ impl Viewer {
                 }
                 match choice {
                     Ok(Some(path)) => match path_fact(&path) {
-                        Ok(fact) => viewer.publish(FailedSave::SaveAs { path, fact }, cx),
+                        Ok(fact) => viewer.publish_with_receipt(
+                            FailedSave::SaveAs { path, fact },
+                            receipt.take(),
+                            cx,
+                        ),
                         Err(error) => {
+                            if let Some(receipt) = receipt.take() {
+                                receipt.finish(Err(error.to_string()));
+                            }
                             viewer.save_refused_intent(error.into(), FailedSave::PickSaveAs, cx)
                         }
                     },
                     Ok(None) => {
+                        if let Some(receipt) = receipt.take() {
+                            receipt.finish(Err("Save As cancelled.".into()));
+                        }
                         viewer.settle_close(false, cx);
                         viewer.editor.feedback_key("");
                         viewer.record(json!({"event":"save-cancelled"}));
                     }
-                    Err(error) => viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx),
+                    Err(error) => {
+                        if let Some(receipt) = receipt.take() {
+                            receipt.finish(Err(error.to_string()));
+                        }
+                        viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1670,6 +1695,15 @@ impl Viewer {
     /// against the history as it is when it ends. Every view of the document then reopens the bytes that
     /// hold the edits, at the place it shows.
     fn publish(&mut self, intent: FailedSave, cx: &mut Context<Self>) {
+        self.publish_with_receipt(intent, None, cx);
+    }
+
+    fn publish_with_receipt(
+        &mut self,
+        intent: FailedSave,
+        mut receipt: Option<SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
         if self.editor.busy() {
             self.settle_close(false, cx);
             return;
@@ -1721,6 +1755,9 @@ impl Viewer {
                 return;
             }
             Some(Err(error)) => {
+                if let Some(receipt) = receipt.take() {
+                    receipt.finish(Err(error.to_string()));
+                }
                 self.save_refused_intent(error, intent, cx);
                 cx.notify();
                 return;
@@ -1734,6 +1771,11 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let done = work.await;
             let result = shared.update(cx, |shared, cx| shared.finish_save(done, cx));
+            if result.is_ok()
+                && let Some(receipt) = receipt.take()
+            {
+                receipt.finish(Ok(json!({})));
+            }
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
@@ -1762,7 +1804,7 @@ impl Viewer {
                             && path_fact(path).is_ok_and(|current| current != *fact) =>
                     {
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
-                        viewer.save_as(cx);
+                        viewer.save_as_with_receipt(receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as && !repair => {
                         shared.update(cx, |shared, cx| {
@@ -1772,7 +1814,12 @@ impl Viewer {
                         viewer.record(json!({"event":"save-refused","code":error.code}));
                         viewer.save_as(cx);
                     }
-                    Err(error) => viewer.save_refused_intent(error, intent, cx),
+                    Err(error) => {
+                        if let Some(receipt) = receipt.take() {
+                            receipt.finish(Err(error.to_string()));
+                        }
+                        viewer.save_refused_intent(error, intent, cx);
+                    }
                 }
                 cx.notify();
             });

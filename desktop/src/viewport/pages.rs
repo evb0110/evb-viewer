@@ -332,7 +332,7 @@ impl Viewer {
             "busy" if error.message == "errors.pageOps.prepare" => Some("errors.pageOps.prepare"),
             "busy" => Some("pageOps.operationInProgress"),
             "stale" => Some("errors.pageOps.changed"),
-            "note" | "revision" | "extract" => None,
+            "note" | "picture" | "revision" | "extract" => None,
             _ if error.message.contains("Cannot delete all pages") => {
                 Some("errors.pageOps.deleteAll")
             }

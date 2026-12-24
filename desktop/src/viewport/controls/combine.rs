@@ -1614,7 +1614,11 @@ impl Viewer {
                         .h(px(0.0))
                         .overflow_hidden()
                 }))
-                .child(list.vertical_scrollbar(&page.scroll))
+                .child(ui::nested_vertical_wheel(
+                    "combine-list-wheel",
+                    &page.scroll,
+                    list.vertical_scrollbar(&page.scroll),
+                ))
                 .children(progress_el)
                 .child(options_el)
                 .child(footer);
@@ -2189,6 +2193,110 @@ mod tests {
                 "{width}x{height}, {count} files: submit outside {shell:?}: {submit:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combine_low_window_wheel_scrolls_list_before_page(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("combine-wheel", cx);
+        let files: Vec<_> = (0..30).map(|i| dir.join(format!("{i}.pdf"))).collect();
+        for file in &files {
+            std::fs::write(file, b"%PDF-1.4\n").unwrap();
+        }
+        cx.simulate_scale_factor_change(2.0);
+        cx.simulate_resize(gpui::size(px(480.), px(320.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(files, cx);
+            });
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let handle = cx.update(|_, cx| {
+            view.read(cx)
+                .controls
+                .combine_page
+                .as_ref()
+                .unwrap()
+                .scroll
+                .clone()
+        });
+        let shell = cx.debug_bounds("combine-page-shell").unwrap();
+        let rail = cx.debug_bounds("start-rail").unwrap();
+        let outer = gpui::point(rail.left() - px(2.), shell.center().y);
+        let wheel = |cx: &mut gpui::VisualTestContext, position, lines| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., lines)),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        // Bring the actual list into view without moving it inside its scrollport.
+        for _ in 0..100 {
+            let top = cx.debug_bounds("combine-file-list").unwrap().top();
+            if top <= shell.center().y {
+                break;
+            }
+            wheel(cx, outer, -1.);
+            assert!(cx.debug_bounds("combine-file-list").unwrap().top() < top);
+        }
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let visible_top = list.top().max(shell.top());
+        let visible_bottom = list.bottom().min(shell.bottom());
+        assert!(visible_bottom > visible_top);
+        assert!(
+            cx.debug_bounds("combine-submit").unwrap().bottom() > shell.bottom(),
+            "outer page must still have room"
+        );
+        assert_eq!(handle.offset().y, px(0.));
+        assert!(handle.max_offset().y > px(0.));
+        let inside = gpui::point(list.center().x, (visible_top + visible_bottom) / 2.);
+        let first = cx.debug_bounds("combine-row-0").unwrap();
+        wheel(cx, inside, -1.);
+        assert!(handle.offset().y < px(0.), "first wheel must move the list");
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top(),
+            "outer page must not move"
+        );
+        assert!(cx.debug_bounds("combine-row-0").unwrap().top() < first.top());
+        wheel(cx, inside, -10000.);
+        assert_eq!(handle.offset().y, -handle.max_offset().y);
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top()
+        );
+        wheel(cx, inside, -1.);
+        assert_eq!(handle.offset().y, -handle.max_offset().y);
+        assert!(
+            cx.debug_bounds("combine-file-list").unwrap().top() < list.top(),
+            "at the list end the outer page must scroll"
+        );
+
+        let list = cx.debug_bounds("combine-file-list").unwrap();
+        let inside = gpui::point(
+            list.center().x,
+            (list.top().max(shell.top()) + list.bottom().min(shell.bottom())) / 2.,
+        );
+        wheel(cx, inside, 1.);
+        assert!(handle.offset().y > -handle.max_offset().y);
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top()
+        );
+        wheel(cx, inside, 10000.);
+        assert_eq!(handle.offset().y, px(0.));
+        assert_eq!(
+            cx.debug_bounds("combine-file-list").unwrap().top(),
+            list.top()
+        );
+        wheel(cx, inside, 1.);
+        assert_eq!(handle.offset().y, px(0.));
+        assert!(cx.debug_bounds("combine-file-list").unwrap().top() > list.top());
         let _ = std::fs::remove_dir_all(dir);
     }
 
