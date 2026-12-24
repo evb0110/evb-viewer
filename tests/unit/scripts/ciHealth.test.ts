@@ -67,6 +67,7 @@ interface ILandingMetrics {
         failedOrCancelledRunnerMinutes: number;
         unmatchedRunnerMinutes: number;
         missingTimestampJobCount: number;
+        runs: number;
     };
 }
 
