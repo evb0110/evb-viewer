@@ -89,3 +89,47 @@ fn dialog(title: &str, description: &str) {
         alert.runModal();
     });
 }
+
+#[cfg(any(windows, test))]
+fn installing_notice_with<T>(
+    ownership: T,
+    _strings: &Strings,
+    _send: impl FnOnce(&str, &str, u32, bool),
+) {
+    drop(ownership);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installing_notice_releases_profile_and_sends_without_waiting() {
+        use std::cell::Cell;
+        struct Owned<'a>(&'a Cell<bool>);
+        impl Drop for Owned<'_> {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        let dropped = Cell::new(false);
+        let sent = Cell::new(false);
+        let strings = Strings::new(crate::shell::catalog::language("en"));
+        installing_notice_with(
+            Owned(&dropped),
+            &strings,
+            |title, message, timeout, wait| {
+                assert!(dropped.get());
+                assert_eq!(title, crate::version::product_name());
+                assert_eq!(message, "Installing update…");
+                assert_eq!(timeout, 15);
+                assert!(!wait);
+                sent.set(true);
+            },
+        );
+        assert!(
+            sent.get(),
+            "a launch that yields to the installer must notify"
+        );
+    }
+}
