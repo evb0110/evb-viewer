@@ -1915,6 +1915,7 @@ impl Viewer {
         Some(
             div()
                 .id("sidebar-number-pages")
+                .debug_selector(|| "sidebar-number-pages".into())
                 .flex()
                 .flex_col()
                 .min_h_0()
@@ -2225,7 +2226,17 @@ impl Viewer {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
-                            .child(div().flex().flex_col().flex_1().pb_2().children(rail))
+                            .child(
+                                div()
+                                    .debug_selector(|| "pages-rail-slot".into())
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .pb_2()
+                                    .children(rail),
+                            )
                             .children(footer),
                     )
                 })

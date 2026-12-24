@@ -225,6 +225,7 @@ impl Viewer {
             .child(
                 div()
                     .debug_selector(|| "annotations-tools-slot".into())
+                    .flex_none()
                     .child(tools),
             )
             .child(
@@ -234,6 +235,7 @@ impl Viewer {
                     .flex_col()
                     .flex_1()
                     .min_h(px(108.0 * scale))
+                    .overflow_hidden()
                     .child(list),
             )
             .child(inspector)
@@ -1480,6 +1482,106 @@ mod tests {
             max_scroll_y > px(0.0),
             "320 px window must scroll the annotations panel so tools, list, and inspector remain reachable"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn sidebar_panels_never_overlap_fixed_lower_parts_at_700px_and_125_scale(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("sidebar-no-overlap-700", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            shared.update(cx, |shared, cx| {
+                shared.edits.as_mut().expect("edits").import_metadata(
+                    crate::history::metadata::Metadata {
+                        bookmarks: Some(vec![]),
+                        ..Default::default()
+                    },
+                );
+                cx.notify();
+            });
+        });
+        for (scale_idx, label) in [(2usize, "100%"), (4usize, "125%")] {
+            cx.update(|_, cx| {
+                Settings::set_preference(PreferenceEdit::UiScale(scale_idx), cx);
+            });
+            cx.simulate_resize(size(px(1024.0), px(700.0)));
+            cx.update(|window, cx| {
+                window.activate_window();
+                view.update(cx, |viewer, cx| {
+                    if !viewer.tab.sidebar.as_ref().is_some_and(|s| s.open) {
+                        viewer.toggle_sidebar(window, cx);
+                    }
+                    viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let tools = cx.debug_bounds("annotations-tools-slot").unwrap();
+            let list_slot = cx.debug_bounds("annotations-list-slot").unwrap();
+            let empty_scroll = cx.debug_bounds("notes-empty-scroll").unwrap();
+            let inspector = cx.debug_bounds("annotation-inspector").unwrap();
+            assert!(
+                tools.bottom() <= list_slot.top() + px(1.0),
+                "Annotations tools must not overlap list at {label}: tools={tools:?} list={list_slot:?}"
+            );
+            assert!(
+                list_slot.bottom() <= inspector.top() + px(1.0),
+                "Annotations list slot must not overlap Tool defaults at {label}: list={list_slot:?} inspector={inspector:?}"
+            );
+            assert!(
+                empty_scroll.bottom() <= inspector.top() + px(1.0),
+                "Annotations empty caption container must stay above Tool defaults at {label}: empty={empty_scroll:?} inspector={inspector:?}"
+            );
+
+            // Pages panel with Page Numbering footer expanded must keep rail above footer.
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.show_sidebar_panel(Panel::Pages, window, cx);
+                    if !viewer
+                        .tab
+                        .sidebar
+                        .as_ref()
+                        .is_some_and(|s| s.numbering_open)
+                    {
+                        viewer.toggle_sidebar_numbering(cx);
+                    }
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let rail_slot = cx.debug_bounds("pages-rail-slot").unwrap();
+            let footer = cx.debug_bounds("sidebar-number-pages").unwrap();
+            assert!(
+                rail_slot.bottom() <= footer.top() + px(1.0),
+                "Pages rail slot must not overlap Number Pages footer at {label}: rail={rail_slot:?} footer={footer:?}"
+            );
+
+            // Bookmarks and Search empty states must stay inside the sidebar bounds.
+            for panel in [Panel::Bookmarks, Panel::Search] {
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.show_sidebar_panel(panel, window, cx);
+                    });
+                });
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let expected = if panel == Panel::Bookmarks {
+                    "bookmarks-empty"
+                } else {
+                    "search-status"
+                };
+                let bounds = cx
+                    .debug_bounds(expected)
+                    .unwrap_or_else(|| panic!("{expected} must render at {label}"));
+                assert!(
+                    bounds.bottom() <= px(700.0),
+                    "{expected} must stay inside 700 px window at {label}: {bounds:?}"
+                );
+            }
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -317,8 +317,10 @@ impl Viewer {
         let empty = |icon, title: &str, description: String| {
             Some(
                 status(title.to_owned())
+                    .debug_selector(|| "search-status".into())
                     .flex_1()
                     .min_h_0()
+                    .overflow_y_scroll()
                     .child(empty_state(icon, title, description, theme, scale))
                     .into_any_element(),
             )
