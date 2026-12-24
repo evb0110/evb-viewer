@@ -907,7 +907,7 @@ mod tests {
         let generated = make(false, false, false);
         let recovered = make(true, false, true);
         let ids = [&prepared, &edited, &generated, &recovered].map(|doc| doc.id().to_owned());
-        let stored = window(
+        let mut stored = window(
             1,
             &[
                 ("tab-p", Some(&ids[0]), None),
@@ -916,6 +916,11 @@ mod tests {
                 ("tab-r", Some(&ids[3]), None),
             ],
         );
+        // These views show the file that the directories were opened from.
+        let source = fsio::resolve_destination(&source).unwrap();
+        for tab in &mut stored.workspace.tabs {
+            tab.source_ref = Some(source.to_string_lossy().into_owned());
+        }
         checkpoints.write("w-1", &stored).unwrap();
         // The crash: nothing retires the directories, and the next start reads the checkpoint. Its
         // claim recovers the directories that hold unsaved work (`session::claim`); the tab of the
@@ -974,7 +979,7 @@ mod tests {
             fs::write(documents.join(id).join("r1.pdf"), b"%PDF-1.7 part").unwrap();
         }
         fs::write(documents.join("unreadable").join(MANIFEST_NAME), b"{").unwrap();
-        let stored = window(
+        let mut stored = window(
             1,
             &[
                 ("tab-c", Some(&clean), None),
@@ -982,6 +987,11 @@ mod tests {
                 ("tab-n", Some("named"), None),
             ],
         );
+        // Only the first two directories were created from this file.
+        let resolved = fsio::resolve_destination(&source).unwrap();
+        for tab in &mut stored.workspace.tabs[..2] {
+            tab.source_ref = Some(resolved.to_string_lossy().into_owned());
+        }
         checkpoints.write("w-1", &stored).unwrap();
         let left = || {
             fsio::list(&documents)
@@ -1153,5 +1163,224 @@ mod tests {
         assert!(store.root().join(DOCUMENTS_DIR).join(&id2).exists());
 
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ordinary_save_as_before_ui_receipt_restores_new_destination_twice() {
+        use crate::store::{
+            directory::{
+                Change, DocumentDirectory, Init, Mutation, Name, SaveOptions, SaveResult, Source,
+            },
+            publication::Expected,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let source = fsio::resolve_destination(&root.path().join("Original.pdf")).unwrap();
+        let target = fsio::resolve_destination(&root.path().join("Published.pdf")).unwrap();
+        let original = crate::whiteboard::build_blank_pdf(1);
+        let edited = crate::whiteboard::build_blank_pdf(2);
+        fs::write(&source, &original).unwrap();
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("Original.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        let id = dir.id().to_owned();
+        let mut old = window(1, &[("tab-a", Some(&id), None)]);
+        old.workspace.tabs[0].source_ref = Some(source.to_string_lossy().into_owned());
+        old.workspace.tabs[0].file_name = Some("Original.pdf".into());
+        assert_eq!(old.workspace.tabs[0].requires_save_as_on_first_save, None);
+        checkpoints.write("w-source", &old).unwrap();
+        let expected = dir.state().current.as_ref().map(|r| r.id);
+        assert!(matches!(
+            dir.save(SaveOptions {
+                expected,
+                commit: Some(Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(&edited),
+                    imported: false,
+                    open_only: false,
+                    destination: None
+                })),
+                save_as: Some(&target),
+                save_as_expected: Expected::Missing,
+                ..Default::default()
+            })
+            .unwrap(),
+            SaveResult::Saved { .. }
+        ));
+        assert!(!dir.state().dirty);
+        assert_eq!(dir.state().destination.as_deref(), target.to_str());
+        drop(dir);
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(&target).unwrap(), edited);
+        assert_eq!(
+            checkpoints.read_all().unwrap()[0]
+                .1
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap(),
+            &old
+        );
+        let mut observed = vec![];
+        for _ in 0..2 {
+            let claim = checkpoints.plan_claim().unwrap();
+            checkpoints.remove_leftovers();
+            assert_eq!(claim.documents(), 1);
+            let tab = &claim.windows[0].workspace.tabs[0];
+            observed.push((
+                tab.source_ref.clone(),
+                tab.file_name.clone(),
+                DocumentDirectory::open(&store, &id).is_ok(),
+            ));
+        }
+        assert_eq!(
+            observed,
+            vec![
+                (
+                    Some(target.to_string_lossy().into_owned()),
+                    Some("Published.pdf".into()),
+                    true
+                );
+                2
+            ]
+        );
+        let corrected = checkpoints.plan_claim().unwrap();
+        checkpoints
+            .write("w-source", &corrected.windows[0])
+            .unwrap();
+        checkpoints.remove_leftovers();
+        assert!(DocumentDirectory::open(&store, &id).is_err());
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(&target).unwrap(), edited);
+    }
+
+    #[test]
+    fn ordinary_save_as_keeps_receipt_until_all_linked_windows_record_new_destination() {
+        use crate::store::directory::{
+            Change, Init, Mutation, Name, SaveOptions, SaveResult, Source,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let source = fsio::resolve_destination(&root.path().join("Original.pdf")).unwrap();
+        let target = fsio::resolve_destination(&root.path().join("Published.pdf")).unwrap();
+        let original = crate::whiteboard::build_blank_pdf(1);
+        let edited = crate::whiteboard::build_blank_pdf(2);
+        fs::write(&source, &original).unwrap();
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("Original.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        let id = dir.id().to_owned();
+        for (index, window_id, tab_id) in [(1, "w-a", "tab-a"), (2, "w-b", "tab-b")] {
+            let mut old = window(index, &[(tab_id, Some(&id), None)]);
+            let tab = &mut old.workspace.tabs[0];
+            tab.source_ref = Some(source.to_string_lossy().into_owned());
+            tab.file_name = Some("Original.pdf".into());
+            checkpoints.write(window_id, &old).unwrap();
+        }
+        assert!(matches!(
+            dir.save(SaveOptions {
+                commit: Some(Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(&edited),
+                    imported: false,
+                    open_only: false,
+                    destination: None
+                })),
+                save_as: Some(&target),
+                save_as_expected: crate::store::publication::Expected::Missing,
+                ..Default::default()
+            })
+            .unwrap(),
+            SaveResult::Saved { .. }
+        ));
+        assert!(!dir.state().dirty);
+        drop(dir);
+        let claim = checkpoints.plan_claim().unwrap();
+        checkpoints.remove_leftovers();
+        assert_eq!(claim.documents(), 2);
+        for stored in &claim.windows {
+            let tab = &stored.workspace.tabs[0];
+            assert_eq!(tab.source_ref.as_deref(), target.to_str());
+            assert_eq!(tab.file_name.as_deref(), Some("Published.pdf"));
+            assert_ne!(tab.requires_save_as_on_first_save, Some(true));
+        }
+        let receipt = store.root().join(DOCUMENTS_DIR).join(&id);
+        assert!(receipt.exists());
+        checkpoints.write("w-a", &claim.windows[0]).unwrap();
+        checkpoints.remove_leftovers();
+        assert!(
+            receipt.exists(),
+            "the other linked window has not recorded Save As"
+        );
+        let again = checkpoints.plan_claim().unwrap();
+        assert_eq!(again.documents(), 2);
+        for stored in &again.windows {
+            assert_eq!(
+                stored.workspace.tabs[0].source_ref.as_deref(),
+                target.to_str()
+            );
+        }
+        checkpoints.write("w-b", &again.windows[1]).unwrap();
+        checkpoints.remove_leftovers();
+        assert!(!receipt.exists());
+        assert_eq!(fs::read(&source).unwrap(), original);
+        assert_eq!(fs::read(&target).unwrap(), edited);
+    }
+
+    #[test]
+    fn ordinary_save_with_equivalent_checkpoint_folder_spelling_removes_clean_directory() {
+        use crate::store::directory::{
+            Change, Init, Mutation, Name, SaveOptions, SaveResult, Source,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let checkpoints = Checkpoints::new(store.clone());
+        let source = fsio::resolve_destination(&root.path().join("Book.pdf")).unwrap();
+        let alias_folder = root.path().join("alias-folder");
+        fs::create_dir(&alias_folder).unwrap();
+        let alias = alias_folder.join("..").join("Book.pdf");
+        assert_ne!(alias, source);
+        assert_eq!(fsio::resolve_destination(&alias).unwrap(), source);
+        fs::write(&source, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let edited = crate::whiteboard::build_blank_pdf(2);
+        let mut dir = DocumentDirectory::create(
+            &store,
+            Name::File("Book.pdf"),
+            None,
+            Init::Destination(&source),
+        )
+        .unwrap();
+        let id = dir.id().to_owned();
+        let mut old = window(1, &[("tab-a", Some(&id), None)]);
+        old.workspace.tabs[0].source_ref = Some(alias.to_string_lossy().into_owned());
+        old.workspace.tabs[0].file_name = Some("Book.pdf".into());
+        checkpoints.write("w-a", &old).unwrap();
+        assert!(matches!(
+            dir.save(SaveOptions {
+                commit: Some(Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(&edited),
+                    imported: false,
+                    open_only: false,
+                    destination: None
+                })),
+                ..Default::default()
+            })
+            .unwrap(),
+            SaveResult::Saved { .. }
+        ));
+        assert!(!dir.state().dirty);
+        drop(dir);
+        let claim = checkpoints.plan_claim().unwrap();
+        assert_eq!(claim.windows[0].workspace.tabs[0], old.workspace.tabs[0]);
+        checkpoints.remove_leftovers();
+        assert!(!store.root().join(DOCUMENTS_DIR).join(&id).exists());
+        assert_eq!(fs::read(&alias).unwrap(), edited);
     }
 }
