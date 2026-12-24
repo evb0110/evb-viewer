@@ -30,6 +30,7 @@ export const STAGED_WASM_TESTS = Object.freeze([
     'tests/unit/app/modules/pdf-viewer/runtime/pdfPageIdentityScope.test.ts',
     'tests/unit/app/modules/pdf-viewer/runtime/pdfTextLayer.test.ts',
     'tests/unit/app/platform/browserDjvuWorkerClient.test.ts',
+    'tests/unit/app/platform/browserPageOpsTile.test.ts',
     'tests/unit/app/platform/browserSearchWorker.test.ts',
     'tests/unit/app/platform/djvujsLoader.test.ts',
     'tests/unit/app/platform/pdfJbig2Consumer.test.ts',
@@ -42,7 +43,14 @@ export const STAGED_WASM_TESTS = Object.freeze([
     'tests/unit/packages/pdfEngine.test.ts',
     'tests/unit/packages/pdfEngineParity.test.ts',
     'tests/unit/packages/wasm-runtime/pdfPageTileSession.test.ts',
+    'tests/unit/scripts/androidBundle.test.ts',
+    'tests/unit/scripts/buildBrowserExtension.test.ts',
+    'tests/unit/scripts/deployVercelPrivate.test.ts',
+    'tests/unit/scripts/deployYandex.test.ts',
+    'tests/unit/scripts/ensureWasmArtifacts.test.ts',
     'tests/unit/scripts/wasmImportContracts.test.ts',
+    'tests/unit/scripts/wasmTransfer.test.ts',
+    'tests/unit/scripts/webDeployAssets.test.ts',
 ]);
 
 const STAGED_WASM_TEST_PROJECTS = Object.freeze([

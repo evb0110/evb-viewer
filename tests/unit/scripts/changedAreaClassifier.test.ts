@@ -20,6 +20,7 @@ import { removeTemporaryDirectory, removeTemporaryDirectorySync } from '@tests/h
 import { execFile, spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import { STAGED_WASM_TESTS } from '@scripts/ci/staged-wasm-tests.mjs';
 import { vitestProjects } from '../../../vitest.shared.config';
 
 const execFileAsync = promisify(execFile);
@@ -2368,7 +2369,11 @@ describe('changed-area classifier', () => {
                 .map((project) => ({
                     name: project.test!.name as string,
                     include: (project.test!.include ?? []) as string[],
-                    exclude: ('exclude' in project.test! ? (project.test!.exclude ?? []) : []) as string[],
+                    // CI runs the staged WASM tests in their own job, so its other
+                    // unit jobs load a config that leaves them out.
+                    exclude: (('exclude' in project.test! ? (project.test!.exclude ?? []) : []) as string[]).filter(
+                        (file) => !STAGED_WASM_TESTS.includes(file),
+                    ),
                 }));
             const trackedUnitTests = runGit(process.cwd(), ['ls-files', 'tests/unit'])
                 .split('\n')
