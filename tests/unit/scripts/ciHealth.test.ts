@@ -533,6 +533,61 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
         });
     });
 
+    it('reads every run of a window that passes the 1,000-run query limit, once each', async () => {
+        const RUNS = 1_301;
+        const stepMs = Math.floor((WINDOW_TO - WINDOW_FROM) / RUNS / 1_000) * 1_000;
+        const runs = Array.from({ length: RUNS }, (_, index) => ({
+            id: index + 1,
+            run_number: index + 1,
+            run_attempt: 1,
+            head_sha: `head${index + 1}`,
+            head_branch: `feat/${index + 1}`,
+            event: 'pull_request',
+            status: 'completed',
+            conclusion: 'success',
+            created_at: new Date(WINDOW_FROM + index * stepMs).toISOString(),
+            html_url: `https://example.test/runs/${index + 1}`,
+            repositoryId: 1,
+            pullNumbers: [],
+        }));
+        const inspectedRunIds: number[] = [];
+        const report = await ciHealth.collectLanding((args) => {
+            const endpoint = args.find((arg) => arg.startsWith('repos/')) ?? '';
+            const attempt = /\/runs\/(\d+)\/attempts\/1\/jobs/u.exec(endpoint);
+            if (attempt) {
+                inspectedRunIds.push(Number(attempt[1]));
+                return '';
+            }
+            if (endpoint.includes('/pulls?')) {
+                return '[]';
+            }
+            const created = /event=pull_request&.*created=([^&]+)\.\.([^&]+)/u.exec(endpoint);
+            if (!created) {
+                return '';
+            }
+            const [from, to] = [Date.parse(created[1]!), Date.parse(created[2]!)];
+            return runs
+                .filter((run) => Date.parse(run.created_at) >= from && Date.parse(run.created_at) <= to)
+                .reverse()
+                .slice(0, 1_000)
+                .map((run) => JSON.stringify(run))
+                .join('\n');
+        }, SCOPE);
+
+        expect(report.metrics.samples.runs).toBe(RUNS);
+        expect(inspectedRunIds.sort((left, right) => left - right)).toEqual(runs.map(({ id }) => id));
+    });
+
+    it('refuses to report when a window at the 1,000-run limit cannot be split further', async () => {
+        const full = Array.from({ length: 1_000 }, (_, index) => JSON.stringify({ id: index + 1 })).join('\n');
+        await expect(
+            ciHealth.collectLanding((args) => {
+                const endpoint = args.find((arg) => arg.startsWith('repos/')) ?? '';
+                return endpoint.includes('event=pull_request') ? full : endpoint.includes('/pulls?') ? '[]' : '';
+            }, SCOPE),
+        ).rejects.toThrow("pull_request reached the Actions API's 1,000-run limit");
+    });
+
     it('serves paginated landing REST calls via native fetch with 502 attempt fallback, retries, and gh fallback for non-API commands', async () => {
         const requests: string[] = [];
         let pullListCalls = 0;

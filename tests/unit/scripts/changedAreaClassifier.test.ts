@@ -2159,9 +2159,23 @@ describe('changed-area classifier', () => {
                 "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
-                jobs: Record<string, { needs?: string[] }>;
+                jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
             };
             expect(nightly.jobs.nightly_android_build).toBeDefined();
+            // Both builds consume one shared WASM build; a cold build in each passed their time limits.
+            for (const jobId of ['electron_e2e_macos_build', 'nightly_android_build']) {
+                const job = nightly.jobs[jobId];
+                expect(job?.needs, jobId).toBe('nightly_browser_wasm');
+                expect(
+                    job?.steps?.filter((step) => step.with?.wasm !== undefined),
+                    jobId,
+                ).toEqual([]);
+                expect(
+                    job?.steps?.some((step) => step.run?.includes('run-wasm-transfer.mjs restore browser')),
+                    jobId,
+                ).toBe(true);
+            }
+            expect(nightly.jobs.report?.needs).toContain('nightly_browser_wasm');
             expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
             expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
             expect(nightly.jobs.report?.needs).toEqual(
