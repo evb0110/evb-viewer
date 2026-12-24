@@ -271,14 +271,15 @@ pub fn recent_load_failed(cx: &App) -> bool {
 }
 
 pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {
-    if !cx
-        .global::<crate::shell::settings::Settings>()
+    Recent::view(&reading_views(cx)?, path)
+}
+
+/// The entries whose reading positions an open returns to, if the user wants that.
+pub fn reading_views(cx: &App) -> Option<Arc<[Entry]>> {
+    cx.global::<crate::shell::settings::Settings>()
         .active
         .remember_view
-    {
-        return None;
-    }
-    Recent::view(recent_entries(cx), path)
+        .then(|| cx.global::<Session>().recent.entries.clone())
 }
 
 pub fn remember_view(path: &Path, view: ReadingView, cx: &App) {

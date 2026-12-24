@@ -1400,6 +1400,11 @@ impl<I> Tiles<I> {
         count > 0
     }
 
+    /// Whether the whole view can be painted sharp, whatever the page list still lacks.
+    pub fn viewport_ready(&self) -> bool {
+        self.all_ready(&self.plan[..self.viewport_plan_len])
+    }
+
     /// Whether every wanted tile of `probe`'s exact page raster in the current
     /// plan has an image ready to paint (D33 complete reveal). Returns false
     /// when `plan` has no tiles for `probe` (for example during zoom grace).

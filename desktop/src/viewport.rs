@@ -515,6 +515,23 @@ impl Opened {
     }
 }
 
+impl Opened {
+    /// Has the engine read the page a plain open shows first: where the reader left it, or where the
+    /// document opens itself.
+    pub(crate) fn prepare_first_page(&self, recent: &[crate::workspace::recent::Entry]) {
+        let Source::Pdf(slice) = &self.source else {
+            return;
+        };
+        let count = self.pages.len();
+        let page = crate::workspace::recent::Recent::view(recent, &self.path)
+            .filter(|view| view.fits(count))
+            .map(|view| view.current_page)
+            .or_else(|| self.reader.catalog.as_ref()?.opening_page(count))
+            .unwrap_or(1);
+        self.reader.prepare_page(page as u32, slice.clone());
+    }
+}
+
 /// One page as this frame paints it.
 struct Placed {
     page: usize,
@@ -4473,12 +4490,12 @@ impl Viewer {
     }
 
     /// Whether the visible opening plan already has its complete tiles uploaded
-    /// and ready to paint on this render frame.
+    /// and ready to paint on this render frame. The page list fills in later.
     pub(in crate::viewport) fn opening_page_ready(&self) -> bool {
         let Some(document) = &self.document else {
             return false;
         };
-        document.tiles.all_ready(&self.planned)
+        document.tiles.viewport_ready()
     }
 
     /// The one commit of an open, as a browser commits a navigation. Until it
@@ -8562,6 +8579,38 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[gpui::test]
+    fn a_document_appears_with_its_first_view_whatever_the_page_list_lacks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(760.)));
+            let rail = Bounds::new(point(px(0.), px(0.)), size(px(260.), px(400.)));
+            viewer.status = Status::Presenting;
+            viewer.prepare_rail(rail, 1.0, cx);
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(!viewer.rail.wanted().is_empty());
+
+            // Only the view's own tiles arrive.
+            let image = Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::new(4, 4),
+            )]));
+            let ledger = &mut viewer.ledger;
+            let tiles = &mut viewer.document.as_mut().unwrap().tiles;
+            let mut id = 1;
+            while let Some(key) = tiles.next_visible_request(id, ledger) {
+                assert!(!viewer.rail.wanted().contains(&key));
+                assert!(!tiles.viewport_ready());
+                tiles.delivered(id, true, ledger);
+                tiles.uploaded(&key, Arc::clone(&image), ledger);
+                id += 1;
+            }
+            assert!(id > 1);
+            assert!(!tiles.all_ready(viewer.rail.wanted()));
+            assert!(viewer.opening_page_ready());
+        });
     }
 
     #[gpui::test]

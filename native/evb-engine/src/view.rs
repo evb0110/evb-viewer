@@ -75,6 +75,13 @@ enum Request {
         view: Option<[i32; 4]>,
         slice: Box<RawValue>,
     },
+    /// Reads a page for the tiles to come, so that the first one finds it
+    /// ready. Answered by a `Data` reply without data.
+    Prepare {
+        generation: u64,
+        page: u32,
+        slice: Box<RawValue>,
+    },
     Read {
         generation: u64,
         operation: ViewerRead,
@@ -160,6 +167,7 @@ struct TilePayload<'a> {
     matrix: [f64; 6],
     revision: &'a str,
     preview: bool,
+    prepare: bool,
     view: Option<[i32; 4]>,
     slice: &'a RawValue,
 }
@@ -260,6 +268,17 @@ impl View {
         Ok(self.pdf_reader.as_mut().expect("pdf reader initialized"))
     }
 
+    /// The executor's host for one tile request of up to `limit` bytes.
+    fn tile_host(&self, generation: u64, limit: usize) -> Result<Host<'_>> {
+        let cancelled = self.cancelled_before.clone();
+        let images = crate::page::image_budget(self.memory_mb, move || {
+            generation < cancelled.load(Ordering::Acquire)
+        });
+        let mut host = Host::new(self.document()?, &self.interned, limit, Some(images));
+        host.pages_bytes = crate::page::image_cache_bytes(self.memory_mb.unwrap_or(2048));
+        Ok(host)
+    }
+
     /// The open revision and its DjVu session.
     fn djvu(&mut self) -> Result<(&Document, &mut djvu::Session)> {
         let document = current(self.document.as_ref())?;
@@ -350,25 +369,20 @@ impl View {
                 view,
                 slice,
             } => {
-                let document = self.document()?;
+                // The executor enforces the pixel limits before it writes.
+                let size = (u64::from(width) * u64::from(height) * 4).try_into()?;
+                let host = self.tile_host(generation, size)?;
                 let payload = serde_json::to_vec(&TilePayload {
                     width,
                     height,
                     opaque,
                     matrix,
-                    revision: &document.revision,
+                    revision: &host.document.revision,
                     preview,
+                    prepare: false,
                     view,
                     slice: &slice,
                 })?;
-                // The executor enforces the pixel limits before it writes.
-                let size = (u64::from(width) * u64::from(height) * 4).try_into()?;
-                let cancelled = self.cancelled_before.clone();
-                let images = crate::page::image_budget(self.memory_mb, move || {
-                    generation < cancelled.load(Ordering::Acquire)
-                });
-                let mut host = Host::new(document, &self.interned, size, Some(images));
-                host.pages_bytes = crate::page::image_cache_bytes(self.memory_mb.unwrap_or(2048));
                 host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
                 let pixels = host.sink.into_inner();
                 if pixels.len() != size {
@@ -383,6 +397,32 @@ impl View {
                         reused,
                     },
                     pixels,
+                ))
+            }
+            Request::Prepare {
+                generation,
+                page,
+                slice,
+            } => {
+                let host = self.tile_host(generation, 0)?;
+                let payload = serde_json::to_vec(&TilePayload {
+                    width: 1,
+                    height: 1,
+                    opaque: true,
+                    matrix: [1., 0., 0., 1., 0., 0.],
+                    revision: &host.document.revision,
+                    preview: false,
+                    prepare: true,
+                    view: None,
+                    slice: &slice,
+                })?;
+                host.execute(FileOperation::RenderPageTile, &[page], payload.as_slice())?;
+                Ok((
+                    Reply::Data {
+                        generation,
+                        data: None,
+                    },
+                    Vec::new(),
                 ))
             }
             Request::Read {
@@ -694,6 +734,7 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
             let generation = match &request {
                 Ok(
                     Request::Render { generation, .. }
+                    | Request::Prepare { generation, .. }
                     | Request::Read { generation, .. }
                     | Request::DjvuRead { generation, .. },
                 ) => Some(*generation),
