@@ -808,14 +808,13 @@ fn project_status(
         StateSummary::Disabled => None,
         StateSummary::Idle | StateSummary::Suppressed => Some(idle()),
         StateSummary::Checking => {
-            if check_origin == Origin::Auto {
-                return Some(idle());
-            }
             let label = strings.text("updates.checkingStatus").to_owned();
             Some(StatusPresentation {
                 kind: StatusKind::Checking,
                 tooltip: label.clone(),
-                announcement: Some(label.clone()),
+                // Background checks stay quiet, but never offer a Check
+                // action that the owner would reject while checking.
+                announcement: (check_origin == Origin::Manual).then(|| label.clone()),
                 label,
                 percent_label: None,
                 icon: "ph:circle-notch",
@@ -1847,6 +1846,9 @@ fn check(origin: Origin, cx: &mut App) {
                 owner.clear_toast();
             }
         }
+        // Automatic polls bypass perform(), so invalidate the status
+        // presentation as soon as this check has been admitted.
+        cx.refresh_windows();
         run(job, origin, cx);
     }
 }
@@ -1980,13 +1982,14 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
 
 fn apply_resolution(resolution: EventResolution, cx: &mut App) {
     match resolution {
-        EventResolution::Ignore => return,
+        // A quiet outcome may still have ended an ongoing status. Let it
+        // reach the common refresh without showing a notification.
+        EventResolution::Ignore => {}
         EventResolution::DismissSkippedOffer => {
             let owner = cx.global_mut::<Owner>();
             if let Some(updates) = owner.source.live_mut() {
                 updates.dismiss_offer();
             }
-            return;
         }
         EventResolution::OpenModalOrToast(toast) => {
             let owner = cx.global_mut::<Owner>();
@@ -2372,6 +2375,70 @@ mod tests {
     }
 
     #[test]
+    fn automatic_checking_does_not_offer_an_unadmitted_check_action() {
+        let strings = Strings::new(0);
+        let automatic = project_status(
+            &StateSummary::Checking,
+            Origin::Auto,
+            false,
+            false,
+            &strings,
+        )
+        .unwrap();
+        assert!(!Command::Check.admitted_summary(&StateSummary::Checking));
+        assert_eq!(automatic.kind, StatusKind::Checking);
+        assert_eq!(automatic.label, strings.text("updates.checkingStatus"));
+        assert_eq!(automatic.action, None);
+        let idle =
+            project_status(&StateSummary::Idle, Origin::Auto, false, false, &strings).unwrap();
+        assert!(Command::Check.admitted_summary(&StateSummary::Idle));
+        assert_eq!(idle.action, Some(StatusAction::Check));
+    }
+
+    #[gpui::test]
+    fn quiet_automatic_check_completion_repaints_the_status_without_a_toast(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Context, IntoElement, ParentElement, Render, Window, div};
+        use std::{cell::Cell, rc::Rc};
+
+        struct StatusView(Rc<Cell<Option<StatusKind>>>);
+        impl Render for StatusView {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let status = status_presentation(cx).unwrap();
+                self.0.set(Some(status.kind));
+                div().child(status.label)
+            }
+        }
+
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(StateSummary::Checking, cx);
+            test_support::set_check_origin(Origin::Auto, cx);
+        });
+        let painted = Rc::new(Cell::new(None));
+        let observed = painted.clone();
+        let _window = cx.add_window(move |_, _| StatusView(observed));
+        cx.run_until_parked();
+        assert_eq!(painted.get(), Some(StatusKind::Checking));
+        cx.update(|cx| {
+            test_support::simulate_event(
+                Event::UpToDate(ReleaseTag::parse_version(APP_VERSION)),
+                StateSummary::Idle,
+                Origin::Auto,
+                false,
+                false,
+                false,
+                cx,
+            );
+        });
+        // Do not force a draw. GPUI's test effect flush must repaint the
+        // previously drawn view after the quiet result, independently of input.
+        assert_eq!(painted.get(), Some(StatusKind::Idle));
+        assert_eq!(cx.read(toast), None);
+    }
+
+    #[test]
     fn status_projection_covers_every_state_and_preserves_version_on_idle() {
         let strings = Strings::new(0);
         let ver = format!("v{APP_VERSION}");
@@ -2398,7 +2465,7 @@ mod tests {
             assert_eq!(item.announcement, None);
         }
 
-        // Auto checking keeps the idle version button; manual checking shows non-clickable status.
+        // Both checks show the non-clickable status; only an explicit check announces it.
         let auto_checking = project_status(
             &StateSummary::Checking,
             Origin::Auto,
@@ -2407,9 +2474,11 @@ mod tests {
             &strings,
         )
         .unwrap();
-        assert_eq!(auto_checking.kind, StatusKind::Idle);
-        assert_eq!(auto_checking.label, ver);
-        assert_eq!(auto_checking.action, Some(StatusAction::Check));
+        assert_eq!(auto_checking.kind, StatusKind::Checking);
+        assert_eq!(auto_checking.label, strings.text("updates.checkingStatus"));
+        assert_eq!(auto_checking.icon, "ph:circle-notch");
+        assert_eq!(auto_checking.action, None);
+        assert_eq!(auto_checking.announcement, None);
 
         let manual_checking = project_status(
             &StateSummary::Checking,
@@ -2426,6 +2495,10 @@ mod tests {
         );
         assert_eq!(manual_checking.icon, "ph:circle-notch");
         assert_eq!(manual_checking.action, None);
+        assert_eq!(
+            manual_checking.announcement.as_deref(),
+            Some(strings.text("updates.checkingStatus"))
+        );
 
         // Available (fresh) vs Available (after retryable download failure).
         let avail = StateSummary::Available {
