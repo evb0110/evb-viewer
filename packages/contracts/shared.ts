@@ -137,21 +137,6 @@ export interface IOcrWord extends IPdfGeometryBox {
     text: string;
 }
 
-export function isOcrWord(value: unknown): value is IOcrWord {
-    return (
-        isRecord(value) &&
-        typeof value.text === 'string' &&
-        typeof value.x === 'number' &&
-        typeof value.y === 'number' &&
-        typeof value.width === 'number' &&
-        typeof value.height === 'number' &&
-        Number.isFinite(value.x) &&
-        Number.isFinite(value.y) &&
-        Number.isFinite(value.width) &&
-        Number.isFinite(value.height)
-    );
-}
-
 export type TFitMode = 'width' | 'height';
 export type TZoomMode = 'custom' | 'fit-width' | 'fit-height';
 export type TPdfZoomState =

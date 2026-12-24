@@ -263,8 +263,3 @@ export function* walkTiffFrameDimensions(options: IIterateDecodedTiffFramesOptio
 export function readTiffFrameDimensions(read: TTiffByteReader, options: IIterateDecodedTiffFramesOptions): Promise<ITiffFrameDimensions[]> {
     return runImageByteWalkerAsync(walkTiffFrameDimensions(options), read);
 }
-
-/** The in-memory form of readTiffFrameDimensions: sizes and caps without decoding pixels. */
-export function readTiffFrameDimensionsFromBytes(bytes: Uint8Array, options: IIterateDecodedTiffFramesOptions): ITiffFrameDimensions[] {
-    return runImageByteWalker(walkTiffFrameDimensions(options), readImageBytesInMemory(bytes));
-}

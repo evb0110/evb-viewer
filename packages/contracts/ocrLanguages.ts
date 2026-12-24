@@ -1,5 +1,3 @@
-import { isOneOf, isRecord } from '@contracts/runtimeGuards';
-
 /** The writing system of a language's text, which decides what a recognized page may contain. */
 export type TOcrLanguageScript = 'latin' | 'cyrillic' | 'greek' | 'georgian' | 'hebrew' | 'arabic' | 'syriac';
 
@@ -27,58 +25,8 @@ export interface IOcrLanguage {
     earlyPrintModelState?: TOcrModelState;
 }
 
-const OCR_LANGUAGE_SCRIPTS = [
-    'latin',
-    'cyrillic',
-    'greek',
-    'georgian',
-    'hebrew',
-    'arabic',
-    'syriac',
-] as const satisfies readonly TOcrLanguageScript[];
-const OCR_LANGUAGE_DIRECTIONS = ['ltr', 'rtl'] as const satisfies readonly TOcrLanguageDirection[];
 const OCR_LANGUAGE_MAX_COUNT = 128;
 const OCR_LANGUAGE_CODE_MAX_LENGTH = 32;
-const OCR_LANGUAGE_MODEL_STATES = ['installed', 'downloading', 'missing'] as const satisfies readonly TOcrModelState[];
-
-export function decodeOcrLanguages(value: unknown): IOcrLanguage[] | null {
-    if (!Array.isArray(value) || value.length === 0 || value.length > OCR_LANGUAGE_MAX_COUNT) {
-        return null;
-    }
-    const languages: IOcrLanguage[] = [];
-    const codes = new Set<string>();
-    for (const candidate of value) {
-        if (
-            !isRecord(candidate) ||
-            typeof candidate.code !== 'string' ||
-            candidate.code.length > OCR_LANGUAGE_CODE_MAX_LENGTH ||
-            !/^[a-z][a-z0-9_]*$/u.test(candidate.code) ||
-            !isAvailableOcrLanguageCode(candidate.code) ||
-            typeof candidate.script !== 'string' ||
-            !isOneOf(OCR_LANGUAGE_SCRIPTS, candidate.script) ||
-            typeof candidate.direction !== 'string' ||
-            !isOneOf(OCR_LANGUAGE_DIRECTIONS, candidate.direction) ||
-            (candidate.modelState !== undefined && !isOneOf(OCR_LANGUAGE_MODEL_STATES, candidate.modelState)) ||
-            (candidate.earlyPrintModelState !== undefined && !isOneOf(OCR_LANGUAGE_MODEL_STATES, candidate.earlyPrintModelState)) ||
-            codes.has(candidate.code)
-        ) {
-            return null;
-        }
-        const entry = findOcrLanguage(candidate.code);
-        if (!entry || candidate.script !== entry.script || candidate.direction !== entry.direction) {
-            return null;
-        }
-        codes.add(candidate.code);
-        languages.push({
-            code: candidate.code,
-            script: candidate.script,
-            direction: candidate.direction,
-            ...(candidate.modelState === undefined ? {} : { modelState: candidate.modelState }),
-            ...(candidate.earlyPrintModelState === undefined ? {} : { earlyPrintModelState: candidate.earlyPrintModelState }),
-        });
-    }
-    return languages;
-}
 
 /**
  * Every language the OCR picker offers, with the script its text is written

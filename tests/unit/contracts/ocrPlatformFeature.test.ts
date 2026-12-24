@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OCR_PLATFORM_FEATURE } from '@contracts/ocrPlatformFeature';
-import { decodeOcrLanguages } from '@contracts/ocrLanguages';
 import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
 import type { IpcRenderer } from 'electron';
 
 describe('OCR platform feature', () => {
-    it('forwards trusted main OCR language results in preload while decodeOcrLanguages validates wire payloads', async () => {
+    it('forwards trusted main OCR language results in preload unchanged', async () => {
         let result: unknown = [
             {
                 code: 'eng',
@@ -27,7 +26,6 @@ describe('OCR platform feature', () => {
         };
         const client = createPlatformFeaturePreloadClient(ipcRenderer as IpcRenderer, OCR_PLATFORM_FEATURE);
 
-        expect(decodeOcrLanguages(result)).toEqual(result);
         await expect(client.getLanguages()).resolves.toEqual(result);
 
         for (result of [
@@ -63,7 +61,6 @@ describe('OCR platform feature', () => {
                 },
             ],
         ]) {
-            expect(decodeOcrLanguages(result)).toBeNull();
             await expect(client.getLanguages()).resolves.toEqual(result);
         }
     });

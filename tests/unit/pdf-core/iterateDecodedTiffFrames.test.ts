@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readTiffFrameDimensions, readTiffFrameDimensionsFromBytes } from '@pdf-core/iterateDecodedTiffFrames';
+import { readTiffFrameDimensions } from '@pdf-core/iterateDecodedTiffFrames';
 import { createTiffBytes } from './createTiffBytes';
 
 function createByteReader(bytes: Uint8Array) {
@@ -142,6 +142,20 @@ describe('readTiffFrameDimensions', () => {
         ).rejects.toThrow('TIFF frame dimensions are too large to decode safely: huge.tif');
     });
 
+    it('rejects frames whose combined pixels pass the total cap', async () => {
+        const bytes = createTiffBytes([
+            { width: 2550, height: 3300 },
+            { width: 1700, height: 2200 },
+        ]);
+
+        await expect(
+            readTiffFrameDimensions(createByteReader(bytes).read, {
+                maxTotalPixels: 10_000_000,
+                sourceLabel: 'scan.tif',
+            }),
+        ).rejects.toThrow('TIFF aggregate decoded pixels are capped at 10000000: scan.tif');
+    });
+
     it.each([
         [
             'loops back to an earlier directory',
@@ -180,38 +194,5 @@ describe('readTiffFrameDimensions', () => {
         await expect(readTiffFrameDimensions(createByteReader(bytes).read, { sourceLabel: 'damaged.tif' })).rejects.toThrow(
             'TIFF page directory is damaged or truncated: damaged.tif',
         );
-    });
-});
-
-describe('readTiffFrameDimensionsFromBytes', () => {
-    it('reads in-memory frame sizes and enforces the total budget without decoding pixels', () => {
-        // Neither frame has strip data, so only the directories can supply these sizes.
-        const bytes = createTiffBytes([
-            {
-                width: 2550,
-                height: 3300,
-            },
-            {
-                width: 1700,
-                height: 2200,
-            },
-        ]);
-
-        expect(readTiffFrameDimensionsFromBytes(bytes, {})).toEqual([
-            {
-                width: 2550,
-                height: 3300,
-            },
-            {
-                width: 1700,
-                height: 2200,
-            },
-        ]);
-        expect(() =>
-            readTiffFrameDimensionsFromBytes(bytes, {
-                maxTotalPixels: 10_000_000,
-                sourceLabel: 'scan.tif',
-            }),
-        ).toThrow('TIFF aggregate decoded pixels are capped at 10000000: scan.tif');
     });
 });

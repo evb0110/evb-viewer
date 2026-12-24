@@ -4,7 +4,6 @@ import type { IPdfPageRange } from '@app/types/pdfUi';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import {
     createExplicitPageSelection as createCompactExplicitPageSelection,
-    createRangePageSelection as createCompactRangePageSelection,
     isPageSelected as isPageInSelection,
 } from '@pdf-core/pdfPageSelection';
 export type {
@@ -64,15 +63,6 @@ export function shouldSelectPageFromThumbnailClick(modifiers: IPageThumbnailClic
     return modifiers.shiftKey === true || modifiers.metaKey === true || modifiers.ctrlKey === true;
 }
 
-export function resolveThumbnailContextMenuPages(page: number, selectedPages: number[], totalPages: number) {
-    const normalizedSelection = normalizeSelectedPageNumbers(selectedPages, totalPages);
-    if (normalizedSelection.includes(page)) {
-        return normalizedSelection;
-    }
-
-    return normalizeSelectedPageNumbers([page], totalPages);
-}
-
 export function resolveThumbnailContextMenuSelection(page: number, selection: TPageSelection, totalPages: number): TPageSelection {
     if (selection.pageCount === totalPages && isPageInSelection(selection, page)) {
         return selection;
@@ -99,13 +89,6 @@ export function expandPageRange(range: IPdfPageRange | null): number[] | null {
     }
 
     return createRange(range.startPage, range.endPage + 1);
-}
-
-export function createPageSelectionFromRange(range: IPdfPageRange | null, totalPages: number): TPageSelection | null {
-    if (!range) {
-        return null;
-    }
-    return createCompactRangePageSelection(totalPages, range.startPage, range.endPage);
 }
 
 export function createAllPageNumbers(totalPages: number): number[] {

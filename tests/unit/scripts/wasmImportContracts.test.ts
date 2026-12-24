@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { assertBrowserWasmImportContract, checkStagedWasmImportContracts } from '@scripts/check-wasm-import-contracts.mjs';
-import { computeWasmBuildIdentity } from '@scripts/ensure-wasm-artifacts.mjs';
+import { computeWasmBuildIdentity, computeWasmCacheKey } from '@scripts/ensure-wasm-artifacts.mjs';
 import { getCargoFingerprintEnvironment } from '@scripts/lib/build-environment.mjs';
 import { BROWSER_WASM_ENGINES, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
 
@@ -56,6 +56,34 @@ describe('staged WASM import contracts', () => {
         ]);
         expect(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => path.posix.basename(relativePath)).sort()).toEqual(manifestKeys);
         expect(declaredKeys).toEqual(manifestKeys);
+    });
+
+    it('keeps WASM cache keys identical across worker counts and non-release profile settings', () => {
+        const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+        const withWorkers = (workers: string): NodeJS.ProcessEnv => ({
+            HOME: process.env.HOME,
+            PATH: process.env.PATH,
+            CARGO_BUILD_JOBS: workers,
+            CARGO_PROFILE_DEV_DEBUG: '0',
+            CARGO_PROFILE_TEST_DEBUG: '0',
+            RUSTC_WRAPPER: '',
+            RUST_TEST_THREADS: workers,
+        });
+        expect(getCargoFingerprintEnvironment(withWorkers('4'))).toEqual({});
+        expect(getCargoFingerprintEnvironment({ CARGO_PROFILE_RELEASE_LTO: 'fat', RUSTC_WRAPPER: 'sccache' })).toEqual({
+            CARGO_PROFILE_RELEASE_LTO: 'fat',
+            RUSTC_WRAPPER: 'sccache',
+        });
+
+        const plainEnv: NodeJS.ProcessEnv = { HOME: process.env.HOME, PATH: process.env.PATH };
+        for (const artifact of WASM_ARTIFACTS) {
+            expect(computeWasmBuildIdentity(repoRoot, artifact, withWorkers('4'))).toBe(
+                computeWasmBuildIdentity(repoRoot, artifact, plainEnv),
+            );
+            expect(computeWasmCacheKey(repoRoot, artifact, withWorkers('4'))).toBe(
+                computeWasmCacheKey(repoRoot, artifact, withWorkers('8')),
+            );
+        }
     });
 
     it('keeps WASM build identities identical when Swatinem/rust-cache exports CARGO_INCREMENTAL=0', () => {

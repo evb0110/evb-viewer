@@ -1,5 +1,5 @@
 import type { IReleaseInstaller, IUserAgentProfile, TReleaseArch, TReleasePlatform } from '@contracts/release';
-import { groupBy, orderBy, uniq } from 'es-toolkit/array';
+import { orderBy, uniq } from 'es-toolkit/array';
 
 // The shipped installers: macOS DMG, Windows NSIS EXE, Linux DEB and Android APK. Older
 // releases also carry AppImage, Intel ZIP and Windows 7 legacy assets, which
@@ -411,26 +411,6 @@ export function formatInstallerMeta(asset: IReleaseInstaller) {
     }
 
     return `${formatExtension(asset.extension)} · ${size}`;
-}
-
-export function selectPreferredInstallers(assets: IReleaseInstaller[]): IReleaseInstaller[] {
-    const first = assets[0];
-    if (!first) {
-        return assets;
-    }
-
-    const formatOrder = PREFERRED_EXTENSION_ORDER[first.platform];
-    const assetsByArch = groupBy(assets, (asset) => asset.arch);
-
-    const preferredInstallers: IReleaseInstaller[] = [];
-    for (const archAssets of Object.values(assetsByArch)) {
-        const preferred = orderBy(archAssets, [(asset) => extensionRank(asset.extension, formatOrder)], ['asc'])[0];
-        if (preferred) {
-            preferredInstallers.push(preferred);
-        }
-    }
-
-    return preferredInstallers;
 }
 
 export function compareInstallersForSelect(left: IReleaseInstaller, right: IReleaseInstaller) {

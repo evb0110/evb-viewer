@@ -11,7 +11,6 @@ import {
     MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
     MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES,
     type IJobResourceVector,
-    resolveBatchLeaseCeiling,
     resolveMainJobBrokerCapacity,
 } from '@electron/resources/jobBroker';
 import { decodeSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
@@ -151,30 +150,6 @@ describe('JobBroker', () => {
         expected: IJobResourceVector;
     }>)('scales the main budget on a $host host', ({ cpus, ramGiB, tier, expected }) => {
         expect(resolveMainJobBrokerCapacity(createResourceProfile(cpus, ramGiB * GIB, tier))).toEqual(expected);
-    });
-
-    it('computes a batch lease ceiling that reserves one maximum single job on capable profiles', () => {
-        const capacity11c = resolveMainJobBrokerCapacity(createResourceProfile(11, 36 * GIB, 'high'));
-        expect(resolveBatchLeaseCeiling(capacity11c)).toEqual({
-            cpuTokens: 7,
-            estimatedResidentBytes: capacity11c.estimatedResidentBytes - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
-            nativeProcesses: 4,
-            ioWeight: 1,
-        });
-        const capacity16c = resolveMainJobBrokerCapacity(createResourceProfile(16, 32 * GIB, 'high'));
-        expect(resolveBatchLeaseCeiling(capacity16c)).toEqual({
-            cpuTokens: 11,
-            estimatedResidentBytes: capacity16c.estimatedResidentBytes - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
-            nativeProcesses: 7,
-            ioWeight: 4,
-        });
-        const capacity2c = resolveMainJobBrokerCapacity(createResourceProfile(2, 4 * GIB, 'low'));
-        expect(resolveBatchLeaseCeiling(capacity2c)).toEqual({
-            cpuTokens: 1,
-            estimatedResidentBytes: capacity2c.estimatedResidentBytes - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
-            nativeProcesses: 1,
-            ioWeight: 1,
-        });
     });
 
     it('lets bounded single-job work run ahead of an aged batch waiter that is already blocked by an active batch lease', async () => {

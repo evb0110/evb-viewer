@@ -26,16 +26,11 @@ import { MIN_MARKER_RECT_SIZE } from '@app/modules/pdf-viewer/engine/annotation-
  *   Each quad is therefore converted to its min/max bounds before
  *   {@link toCanonicalTextMarkupRect} normalizes the rect, so any corner order
  *   yields one rect.
- * - **Quad order.** Nothing in the format pins the order of quads inside
- *   `/QuadPoints`. {@link matchCanonicalTextMarkupGeometry} compares the two
- *   lists as multisets instead of index by index, so a reordered array is not
- *   a fidelity failure while a moved rect still is.
  * - **Float representation.** A quad round trip can lose float precision. The
  *   Rust writer serializes non-integer coordinates as 32-bit floats, and
  *   external writers including legacy PDF.js saves may round to two decimals of
  *   a PDF unit. Canonical coordinates are rounded to
- *   {@link CANONICAL_COORDINATE_STEP} so equal geometry compares equal, and
- *   the residue is bounded by {@link TEXT_MARKUP_COORDINATE_TOLERANCE}.
+ *   {@link CANONICAL_COORDINATE_STEP} so equal geometry compares equal.
  * - **Degenerate rects.** A selection fragment can be narrower than the
  *   overlay's minimum marker size, and the marker mapping widens it around its
  *   centre. The canonical rule applies that same widening — the one
@@ -50,28 +45,6 @@ import { MIN_MARKER_RECT_SIZE } from '@app/modules/pdf-viewer/engine/annotation-
 
 /** Canonical coordinates are rounded to this many normalized units. */
 const CANONICAL_COORDINATE_STEP = 1e-6;
-
-/**
- * Largest per-coordinate difference a faithful text-markup round trip may show,
- * in page-normalized units. The Rust writer serializes non-integer coordinates
- * as 32-bit floats, and external writers including legacy PDF.js saves may
- * round to two decimals of a PDF unit. On the smallest page this project
- * supports that is well under 1e-4 of the page box (≈0.06 pt on US Letter,
- * roughly a fifteenth of a text pixel at 100% zoom), so the tolerance covers
- * representation loss without covering any movement a reader could see.
- */
-export const TEXT_MARKUP_COORDINATE_TOLERANCE = 0.0001;
-
-export interface ICanonicalGeometryMatch {
-    readonly countMatches: boolean;
-    readonly matched: boolean;
-    readonly expectedCount: number;
-    readonly reopenedCount: number;
-    /** Largest coordinate delta over the matched rects, or over the best available pairing. */
-    readonly maxCoordinateDelta: number;
-    /** Index into the expected geometry whose closest reopened rect was worst. */
-    readonly worstRectIndex: number | null;
-}
 
 function roundCanonicalCoordinate(value: number) {
     return Math.round(value / CANONICAL_COORDINATE_STEP) * CANONICAL_COORDINATE_STEP;
@@ -124,64 +97,4 @@ export function toCanonicalTextMarkupGeometry(geometry: readonly IAnnotationMark
         const canonical = toCanonicalTextMarkupRect(rect);
         return canonical ? [canonical] : [];
     });
-}
-
-function coordinateDelta(left: IAnnotationMarkerRect, right: IAnnotationMarkerRect) {
-    return Math.max(
-        Math.abs(left.left - right.left),
-        Math.abs(left.top - right.top),
-        Math.abs(left.width - right.width),
-        Math.abs(left.height - right.height),
-    );
-}
-
-/**
- * Pairs authored geometry with reopened geometry as multisets. Each expected
- * rect claims its closest unclaimed reopened rect, so quad reordering is not a
- * fidelity failure, and the worst pairing distance is reported either way.
- */
-export function matchCanonicalTextMarkupGeometry(
-    expected: readonly IAnnotationMarkerRect[],
-    reopened: readonly IAnnotationMarkerRect[],
-    tolerance = TEXT_MARKUP_COORDINATE_TOLERANCE,
-): ICanonicalGeometryMatch {
-    const claimed = new Set<number>();
-    let maxCoordinateDelta = 0;
-    let worstRectIndex: number | null = null;
-    let matched = true;
-    for (const [expectedIndex, expectedRect] of expected.entries()) {
-        let bestIndex: number | null = null;
-        let bestDelta = Number.POSITIVE_INFINITY;
-        for (const [reopenedIndex, reopenedRect] of reopened.entries()) {
-            if (claimed.has(reopenedIndex)) {
-                continue;
-            }
-            const delta = coordinateDelta(expectedRect, reopenedRect);
-            if (delta < bestDelta) {
-                bestDelta = delta;
-                bestIndex = reopenedIndex;
-            }
-        }
-        if (bestIndex === null) {
-            matched = false;
-            continue;
-        }
-        claimed.add(bestIndex);
-        if (bestDelta > tolerance) {
-            matched = false;
-        }
-        if (bestDelta > maxCoordinateDelta) {
-            maxCoordinateDelta = bestDelta;
-            worstRectIndex = expectedIndex;
-        }
-    }
-    const countMatches = expected.length === reopened.length;
-    return {
-        countMatches,
-        matched: Boolean(matched) && countMatches,
-        expectedCount: expected.length,
-        reopenedCount: reopened.length,
-        maxCoordinateDelta,
-        worstRectIndex,
-    };
 }
