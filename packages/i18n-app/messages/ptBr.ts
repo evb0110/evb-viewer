@@ -429,6 +429,7 @@ export default {
             inkPlacementTooLarge:
                 'O posicionamento por tinta não está disponível para documentos com mais de 20.000 páginas. Selecione um intervalo limitado ou outro alinhamento.',
             corruptXref: 'O índice do PDF está corrompido e não pôde ser lido.',
+            damagedImage: 'Uma imagem deste PDF está danificada e não pôde ser lida.',
             unsupportedFilter: 'Este PDF usa um filtro de imagem não compatível.',
             invalidRequest:
                 'A solicitação de limpeza da digitalização é inválida. Revise o documento e as configurações e tente novamente.',

@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'Le placement par encre n’est pas disponible pour les documents de plus de 20 000 pages. Sélectionnez une plage limitée ou un autre alignement.',
             corruptXref: 'L’index du PDF est corrompu et n’a pas pu être lu.',
+            damagedImage: 'Une image de ce PDF est endommagée et n’a pas pu être lue.',
             unsupportedFilter: 'Ce PDF utilise un filtre d’image non pris en charge.',
             invalidRequest: 'La demande de nettoyage du scan est invalide. Vérifiez le document et les réglages, puis réessayez.',
             io: 'Le PDF n’a pas pu être lu ou le résultat nettoyé n’a pas pu être écrit.',

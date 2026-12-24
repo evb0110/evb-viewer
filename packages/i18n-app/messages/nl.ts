@@ -428,6 +428,7 @@ export default {
             inkPlacementTooLarge:
                 'Plaatsing op basis van inkt is niet beschikbaar voor documenten met meer dan 20.000 pagina’s. Selecteer een begrensd paginabereik of een andere uitlijning.',
             corruptXref: 'De PDF-index is beschadigd en kon niet worden gelezen.',
+            damagedImage: 'Een afbeelding in deze PDF is beschadigd en kon niet worden gelezen.',
             unsupportedFilter: 'Deze PDF gebruikt een niet-ondersteund afbeeldingsfilter.',
             invalidRequest:
                 'Het verzoek voor het opschonen van de scan is ongeldig. Controleer het document en de instellingen en probeer het opnieuw.',

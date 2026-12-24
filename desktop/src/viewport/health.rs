@@ -46,6 +46,7 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     matches!(
         code,
         "too-large"
+            | "damaged-image"
             | "unsupported-filter"
             | "corrupt-xref"
             | "invalid-request"
@@ -55,19 +56,22 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     )
 }
 
-/// What a refused page says, and the label of its Retry. A page over a size limit has none:
-/// asking again cannot make it smaller.
+/// What a refused page says, and the label of its Retry. A page over a size limit or with an
+/// unreadable picture has none: asking again changes neither.
 fn refusal_notice(strings: &Strings, error: Option<&Error>) -> (String, Option<String>) {
     match error {
         Some(error) if error.code == "too-large" => {
-            // The renderer files damaged picture data under the same code. Only a refusal that
-            // speaks of a limit is about size.
+            // The renderer files pictures it can only stream alone under the same code. Only a
+            // refusal that speaks of a limit is about size.
             let otherwise = if error.message.contains("exceed") {
                 "errors.file.pageTooLarge"
             } else {
                 "common.pageRenderFailed"
             };
             (strings.size_refusal(&error.message, otherwise), None)
+        }
+        Some(error) if error.code == "damaged-image" => {
+            (strings.text("common.pageRenderFailed").to_owned(), None)
         }
         _ => (
             strings.text("common.pageRenderFailed").to_owned(),
@@ -550,7 +554,7 @@ mod tests {
                 "This page is too large to display.",
             ),
             (
-                "Short Flate image row",
+                "Streamed image reused as a mask",
                 strings.text("common.pageRenderFailed"),
             ),
         ] {
@@ -560,6 +564,11 @@ mod tests {
                 (words.to_owned(), None)
             );
         }
+        let picture = Error::new("damaged-image", "The Flate picture has no readable rows");
+        assert_eq!(
+            super::refusal_notice(&strings, Some(&picture)),
+            (strings.text("common.pageRenderFailed").to_owned(), None)
+        );
         let damaged = Error::new("corrupt-xref", "broken");
         assert!(super::refusal_notice(&strings, Some(&damaged)).1.is_some());
     }
@@ -580,6 +589,7 @@ mod tests {
         }
         for code in [
             "too-large",
+            "damaged-image",
             "unsupported-filter",
             "corrupt-xref",
             "invalid-request",
