@@ -1,0 +1,37 @@
+tests/setupUnitElectronGlobal.ts
+  s_d8647bbbefec28::t_91f7e5de8b8dc3 23-25
+vitest.shared.config.ts
+  s_d8647bbbefec28::t_f9d03362f0de8f 497
+tests/unit/scripts/verify.test.ts
+  s_d8647bbbefec28::t_f9d03362f0de8f 316-335
+scripts/electron-run/ensureElectronBuild.ts
+  s_d8647bbbefec28::t_f9d03362f0de8f 5,10-11,100-107,113-115
+tests/unit/scripts/ensureWasmArtifacts.test.ts
+  s_d8647bbbefec28::t_f9d03362f0de8f 232,423
+  s_d8647bbbefec28::t_91f7e5de8b8dc3 6
+scripts/verify.mjs
+  s_d8647bbbefec28::t_f9d03362f0de8f 40-45
+scripts/stagedNativeTools.ts
+  s_d8647bbbefec28::t_f9d03362f0de8f 1-21
+tests/e2e/electron/globalSetup.ts
+  s_d8647bbbefec28::t_f9d03362f0de8f 6,51
+tests/unit/scripts/worktreeReady.test.ts
+  s_d8647bbbefec28::t_f9d03362f0de8f 1,4-5,22,87-103
+  s_d8647bbbefec28::t_91f7e5de8b8dc3 6-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0815eece0c7c6a671e4057d3ac1e1feb28da8478",
+  "prompts": {},
+  "sessions": {
+    "s_d8647bbbefec28": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a39f83b8-f1e5-4303-ab42-e19bcd135e1d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
