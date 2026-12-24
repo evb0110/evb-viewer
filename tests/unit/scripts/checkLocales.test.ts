@@ -105,7 +105,8 @@ describe('desktop indirect visible literals and technical errors', () => {
             'fn f(){ let s="Unlocalized"; {let s=strings.text("menu.open"); d.child(s);} item.details(s); }',
             'fn f(){ let title=error.message; {let title=strings.text("menu.open"); d.child(title);} item.details(title); }',
             'fn f(){ let detail=error.message; ToastItem::error("id", strings.text("menu.open"), None, Some(detail)); }',
-        ])
+        ]) {
             expect(checkDesktopLocaleSource(file, source, keys)).toEqual([]);
+        }
     });
 });

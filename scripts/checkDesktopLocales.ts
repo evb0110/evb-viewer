@@ -1,7 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-type Token = { value: string; line: number; string?: boolean };
+interface IToken {
+    value: string;
+    line: number;
+    string?: boolean;
+}
 const TEST_FILE = /(?:^|\/)(?:tests(?:\/|\.rs$)|[^/]+_tests\.rs$)/u;
 const DIAGNOSTIC = /(?:^|\/)(?:probe|profile_inspect|view_check)\.rs$/u;
 // These owners also contain dotted MCP action IDs, not catalogue key tables.
@@ -38,8 +42,8 @@ const NOTICE_VARIANTS = new Set(['Key', 'Limit', 'Count', 'CountTotal', 'FileNam
 const WORDS_ALLOWED =
     /^(?:EVB Viewer(?: Next)?|EVB|PDFs?|DJVU|DjVu|OCR|MCP|GPUI|JPEG|JPG|PNG|WebP|TIFF?|GIF|BMP|DOCX|SVG|RGB|RGBA|sRGB|CMYK|CPU|GPU|RAM|DPI|MiB|GiB|KB|MB|GB|B|mm|cm|in|pt|px|ms|s|Ctrl|Shift|Alt|Cmd|Enter|Escape|Tab|Space|Backspace|Delete|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/u;
 
-function tokens(source: string): Token[] {
-    const out: Token[] = [];
+function tokens(source: string): IToken[] {
+    const out: IToken[] = [];
     let i = 0;
     let line = 1;
     const consume = (end: number) => {
@@ -69,7 +73,9 @@ function tokens(source: string): Token[] {
                 } else if (source.startsWith('*/', end)) {
                     depth--;
                     end += 2;
-                } else end++;
+                } else {
+                    end++;
+                }
             }
             consume(end);
             continue;
@@ -80,7 +86,9 @@ function tokens(source: string): Token[] {
             const close = '"' + raw[2];
             const found = source.indexOf(close, start);
             const end = found < 0 ? source.length : found;
-            if (raw[1] === 'r') out.push({ value: source.slice(start, end), line: at, string: true });
+            if (raw[1] === 'r') {
+                out.push({ value: source.slice(start, end), line: at, string: true });
+            }
             consume(found < 0 ? end : end + close.length);
             continue;
         }
@@ -88,8 +96,12 @@ function tokens(source: string): Token[] {
             const byte = rest[0] === 'b';
             const start = i + (byte ? 2 : 1);
             let end = start;
-            while (end < source.length && source[end] !== '"') end += source[end] === '\\' ? 2 : 1;
-            if (!byte) out.push({ value: source.slice(start, end), line: at, string: true });
+            while (end < source.length && source[end] !== '"') {
+                end += source[end] === '\\' ? 2 : 1;
+            }
+            if (!byte) {
+                out.push({ value: source.slice(start, end), line: at, string: true });
+            }
             consume(Math.min(source.length, end + 1));
             continue;
         }
@@ -110,11 +122,13 @@ const CLOSERS = new Map([
     ['[', ']'],
     ['{', '}'],
 ]);
-function endGroup(items: readonly Token[], start: number): number {
+function endGroup(items: readonly IToken[], start: number): number {
     const stack: string[] = [];
     for (let i = start; i < items.length; i++) {
         const t = items[i]!;
-        if (t.string) continue;
+        if (t.string) {
+            continue;
+        }
         const close = CLOSERS.get(t.value);
         if (close) {
             stack.push(close);
@@ -122,13 +136,15 @@ function endGroup(items: readonly Token[], start: number): number {
         }
         if (stack.at(-1) === t.value) {
             stack.pop();
-            if (stack.length === 0) return i;
+            if (stack.length === 0) {
+                return i;
+            }
         }
     }
     return items.length - 1;
 }
-function production(items: Token[]): Token[] {
-    const out: Token[] = [];
+function production(items: IToken[]): IToken[] {
+    const out: IToken[] = [];
     for (let i = 0; i < items.length; i++) {
         if (!items[i]!.string && items[i]!.value === '#' && items[i + 1]?.value === '[') {
             const end = endGroup(items, i + 1);
@@ -138,7 +154,9 @@ function production(items: Token[]): Token[] {
                 .join('');
             if (attr === 'cfg(test)' || attr === 'test' || attr === 'gpui::test') {
                 i = end + 1;
-                while (items[i]?.value === '#' && items[i + 1]?.value === '[') i = endGroup(items, i + 1) + 1;
+                while (items[i]?.value === '#' && items[i + 1]?.value === '[') {
+                    i = endGroup(items, i + 1) + 1;
+                }
                 const item = items
                     .slice(i, i + 12)
                     .some(
@@ -150,7 +168,9 @@ function production(items: Token[]): Token[] {
                 // Consume exact test-only item or field, not the surrounding production block.
                 while (i < items.length) {
                     const value = items[i]!.value;
-                    if (value === ';' || (!item && value === ',')) break;
+                    if (value === ';' || (!item && value === ',')) {
+                        break;
+                    }
                     if (value === '}') {
                         i--;
                         break;
@@ -159,7 +179,9 @@ function production(items: Token[]): Token[] {
                         i = endGroup(items, i);
                         break;
                     }
-                    if (value === '(' || value === '[') i = endGroup(items, i);
+                    if (value === '(' || value === '[') {
+                        i = endGroup(items, i);
+                    }
                     i++;
                 }
                 continue;
@@ -171,11 +193,13 @@ function production(items: Token[]): Token[] {
     }
     return out;
 }
-function args(items: readonly Token[], open: number): Token[][] {
-    const result: Token[][] = [[]];
+function args(items: readonly IToken[], open: number): IToken[][] {
+    const result: IToken[][] = [[]];
     for (let i = open + 1; i < items.length; i++) {
         const t = items[i]!;
-        if (!t.string && t.value === ')') break;
+        if (!t.string && t.value === ')') {
+            break;
+        }
         if (!t.string && t.value === ',') {
             result.push([]);
             continue;
@@ -184,18 +208,28 @@ function args(items: readonly Token[], open: number): Token[][] {
             const end = endGroup(items, i);
             result.at(-1)!.push(...items.slice(i, end + 1));
             i = end;
-        } else result.at(-1)!.push(t);
+        } else {
+            result.at(-1)!.push(t);
+        }
     }
     return result;
 }
-function firstText(arg: readonly Token[]): Token | undefined {
-    if (arg[0]?.string) return arg[0];
-    if (arg[0]?.value === 'Some' && arg[1]?.value === '(') return firstText(arg.slice(2));
-    if (arg[0]?.value === 'format' && arg[1]?.value === '!' && arg[2]?.value === '(' && arg[3]?.string) return arg[3];
+function firstText(arg: readonly IToken[]): IToken | undefined {
+    if (arg[0]?.string) {
+        return arg[0];
+    }
+    if (arg[0]?.value === 'Some' && arg[1]?.value === '(') {
+        return firstText(arg.slice(2));
+    }
+    if (arg[0]?.value === 'format' && arg[1]?.value === '!' && arg[2]?.value === '(' && arg[3]?.string) {
+        return arg[3];
+    }
     return undefined;
 }
 function literalAllowed(value: string): boolean {
-    if (value === 'v{version}') return true; // version number, not prose
+    if (value === 'v{version}') {
+        return true;
+    } // version number, not prose
     const literal = value
         .trim()
         .replace(/\{[^{}]*\}|\\u\{[0-9A-Fa-f]+\}|\\[nrt]/gu, '')
@@ -204,45 +238,62 @@ function literalAllowed(value: string): boolean {
     return !/[\p{L}]/u.test(literal) || WORDS_ALLOWED.test(clean) || (FILE_EXTENSION.test(literal) && !literal.includes(' '));
 }
 
-function expression(tokens: readonly Token[]): string {
+function expression(tokens: readonly IToken[]): string {
     return tokens.map((t) => (t.string ? '""' : t.value)).join('');
 }
-function rawError(tokens: readonly Token[]): boolean {
+function rawError(tokens: readonly IToken[]): boolean {
     const expr = expression(tokens);
     return /\b(?:error|err|reason)\.(?:message|to_string)\b|\bError::new\(/u.test(expr) || /^(?:Some\()?raw_message\b/u.test(expr);
 }
-function expressionEnd(items: readonly Token[], start: number): number {
+function expressionEnd(items: readonly IToken[], start: number): number {
     let i = start;
     while (i < items.length) {
         const t = items[i]!;
-        if (!t.string && [';', '}', ','].includes(t.value)) break;
-        if (!t.string && CLOSERS.has(t.value)) i = endGroup(items, i);
+        if (!t.string && [';', '}', ','].includes(t.value)) {
+            break;
+        }
+        if (!t.string && CLOSERS.has(t.value)) {
+            i = endGroup(items, i);
+        }
         i++;
     }
     return i;
 }
-type Binding = { raw: boolean; literal: Token[] };
-function localBinding(items: readonly Token[], start: number): [string, Binding] | undefined {
-    if (['if', 'while', '&'].includes(items[start - 1]?.value ?? '')) return undefined;
+interface IBinding {
+    raw: boolean;
+    literal: IToken[];
+}
+function localBinding(items: readonly IToken[], start: number): [string, IBinding] | undefined {
+    if (['if', 'while', '&'].includes(items[start - 1]?.value ?? '')) {
+        return undefined;
+    }
     let i = start + 1;
-    if (items[i]?.value === 'mut') i++;
+    if (items[i]?.value === 'mut') {
+        i++;
+    }
     const name = items[i]?.value;
-    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) return undefined;
+    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) {
+        return undefined;
+    }
     i++;
     if (items[i]?.value === ':') {
         i++;
-        while (i < items.length && !['=', ';', ',', '}'].includes(items[i]!.value)) i++;
+        while (i < items.length && !['=', ';', ',', '}'].includes(items[i]!.value)) {
+            i++;
+        }
     }
-    if (items[i]?.value !== '=') return undefined;
+    if (items[i]?.value !== '=') {
+        return undefined;
+    }
     const value = items.slice(i + 1, expressionEnd(items, i + 1));
     return [name, { raw: rawError(value), literal: visibleTexts(value) }];
 }
-function bareLocal(arg: readonly Token[]): string | undefined {
+function bareLocal(arg: readonly IToken[]): string | undefined {
     return /^(?:Some\()?&?([A-Za-z_][A-Za-z0-9_]*)(?:\.(?:clone|as_str|as_ref|to_owned|to_string|into)\(\))*\)?$/u.exec(
         expression(arg),
     )?.[1];
 }
-function terminalText(block: readonly Token[]): Token | undefined {
+function terminalText(block: readonly IToken[]): IToken | undefined {
     let last = 0;
     for (let i = 0; i < block.length; i++) {
         const t = block[i]!;
@@ -250,24 +301,34 @@ function terminalText(block: readonly Token[]): Token | undefined {
             i = endGroup(block, i);
             continue;
         }
-        if (!t.string && t.value === ';') last = i + 1;
+        if (!t.string && t.value === ';') {
+            last = i + 1;
+        }
     }
     return firstText(block.slice(last));
 }
-function visibleTexts(arg: readonly Token[]): Token[] {
+function visibleTexts(arg: readonly IToken[]): IToken[] {
     const direct = firstText(arg);
-    if (direct) return [direct];
-    if (arg[0]?.value !== 'if' && arg[0]?.value !== 'match') return [];
-    const result: Token[] = [];
+    if (direct) {
+        return [direct];
+    }
+    if (arg[0]?.value !== 'if' && arg[0]?.value !== 'match') {
+        return [];
+    }
+    const result: IToken[] = [];
     for (let i = 1; i < arg.length; i++) {
         const t = arg[i]!;
-        if (t.string || !CLOSERS.has(t.value)) continue;
+        if (t.string || !CLOSERS.has(t.value)) {
+            continue;
+        }
         const end = endGroup(arg, i);
         if (t.value === '{') {
             const block = arg.slice(i + 1, end);
             if (arg[0]?.value === 'if') {
                 const value = terminalText(block);
-                if (value) result.push(value);
+                if (value) {
+                    result.push(value);
+                }
             } else {
                 for (let j = 0; j < block.length; j++) {
                     const arm = block[j]!;
@@ -277,9 +338,13 @@ function visibleTexts(arg: readonly Token[]): Token[] {
                             block[start]?.value === '{'
                                 ? terminalText(block.slice(start + 1, endGroup(block, start)))
                                 : firstText(block.slice(start));
-                        if (value) result.push(value);
+                        if (value) {
+                            result.push(value);
+                        }
                     }
-                    if (!arm.string && CLOSERS.has(arm.value)) j = endGroup(block, j);
+                    if (!arm.string && CLOSERS.has(arm.value)) {
+                        j = endGroup(block, j);
+                    }
                 }
             }
         }
@@ -287,45 +352,67 @@ function visibleTexts(arg: readonly Token[]): Token[] {
     }
     return result;
 }
-function siblingKeys(items: readonly Token[], keys: ReadonlySet<string>, checkKey: (token: Token) => void): void {
+function siblingKeys(items: readonly IToken[], keys: ReadonlySet<string>, checkKey: (token: IToken) => void): void {
     for (let i = 0; i < items.length; i++) {
         const start = items[i]!;
-        if (start.string || !['{', '['].includes(start.value)) continue;
+        if (start.string || !['{', '['].includes(start.value)) {
+            continue;
+        }
         const end = endGroup(items, i);
-        const siblings: Token[] = [];
+        const siblings: IToken[] = [];
         for (let j = i + 1; j < end; j++) {
             const t = items[j]!;
             if (!t.string && CLOSERS.has(t.value)) {
                 j = endGroup(items, j);
                 continue;
             }
-            if (t.string && (start.value === '[' || items[j - 1]?.value === '=>')) siblings.push(t);
+            if (t.string && (start.value === '[' || items[j - 1]?.value === '=>')) {
+                siblings.push(t);
+            }
         }
-        if (siblings.some((t) => keys.has(t.value))) for (const t of siblings) if (DOTTED.test(t.value)) checkKey(t);
+        if (siblings.some((t) => keys.has(t.value))) {
+            for (const t of siblings) {
+                if (DOTTED.test(t.value)) {
+                    checkKey(t);
+                }
+            }
+        }
     }
 }
 
 export function checkDesktopLocaleSource(file: string, source: string, keys: ReadonlySet<string>): string[] {
-    if (TEST_FILE.test(file)) return [];
+    if (TEST_FILE.test(file)) {
+        return [];
+    }
     const items = production(tokens(source));
     const errors = new Set<string>();
     const roots = new Set([...keys].map((key) => key.split('.')[0]!));
-    const diagnose = (at: Token, why: string) => {
+    const diagnose = (at: IToken, why: string) => {
         errors.add(`${file}:${at.line}: ${why}`);
     };
-    const checkKey = (at: Token) => {
-        if (at.value !== '' && !keys.has(at.value)) diagnose(at, `unknown desktop locale key ${JSON.stringify(at.value)}`);
+    const checkKey = (at: IToken) => {
+        if (at.value !== '' && !keys.has(at.value)) {
+            diagnose(at, `unknown desktop locale key ${JSON.stringify(at.value)}`);
+        }
     };
     const diagnostic = DIAGNOSTIC.test(file);
-    if (!TECHNICAL_KEYS.test(file) && !diagnostic) siblingKeys(items, keys, checkKey);
-    const localScopes: Map<string, Binding>[] = [new Map()];
+    if (!TECHNICAL_KEYS.test(file) && !diagnostic) {
+        siblingKeys(items, keys, checkKey);
+    }
+    const localScopes: Map<string, IBinding>[] = [new Map()];
     for (let i = 0; i < items.length; i++) {
         const t = items[i]!;
-        if (!t.string && t.value === '{') localScopes.push(new Map());
-        if (!t.string && t.value === '}' && localScopes.length > 1) localScopes.pop();
+        if (!t.string && t.value === '{') {
+            localScopes.push(new Map());
+        }
+        if (!t.string && t.value === '}' && localScopes.length > 1) {
+            localScopes.pop();
+        }
         if (!t.string && t.value === 'let') {
             const binding = localBinding(items, i);
-            if (binding) localScopes.at(-1)!.set(...binding);
+            if (binding) {
+                localScopes.at(-1)!.set(...binding);
+            }
         }
         // Static key tables: includes values passed dynamically to catalogue calls.
         if (
@@ -335,9 +422,12 @@ export function checkDesktopLocaleSource(file: string, source: string, keys: Rea
             !FILE_EXTENSION.test(t.value) &&
             !TECHNICAL_KEYS.test(file) &&
             !diagnostic
-        )
+        ) {
             checkKey(t);
-        if (t.string || items[i + 1]?.value !== '(') continue;
+        }
+        if (t.string || items[i + 1]?.value !== '(') {
+            continue;
+        }
         const method = items[i - 1]?.value === '.';
         const owner = items[i - 1]?.value === '::' ? items[i - 2]?.value : undefined;
         const receiver = method ? items[i - 2]?.value : undefined;
@@ -354,11 +444,16 @@ export function checkDesktopLocaleSource(file: string, source: string, keys: Rea
             if (
                 key?.string &&
                 (!OVERLOADED_KEYS.has(t.value) || DOTTED.test(key.value) || receiver === 'strings' || receiver === 'catalog')
-            )
+            ) {
                 checkKey(key);
+            }
         }
-        if (diagnostic) continue;
-        if (method && t.value === 'feedback') diagnose(t, 'raw feedback is not allowed; use the typed notice owner');
+        if (diagnostic) {
+            continue;
+        }
+        if (method && t.value === 'feedback') {
+            diagnose(t, 'raw feedback is not allowed; use the typed notice owner');
+        }
         if (
             method &&
             t.value === 'replace' &&
@@ -367,13 +462,19 @@ export function checkDesktopLocaleSource(file: string, source: string, keys: Rea
                 ?.map((token) => token.value)
                 .join('')
                 .includes('error.message')
-        )
+        ) {
             diagnose(t, 'raw error interpolation; use localized notice + Details');
-        let visible: Token[][] = [];
-        if (method && WIDGET_CALLS.has(t.value)) visible = callArgs.slice(0, 1);
-        else if (owner === 'ToastItem' && t.value === 'new') visible = callArgs.slice(2, 3);
-        else if (owner === 'ToastItem' && t.value === 'error') visible = callArgs.slice(1, 3);
-        else if (owner === 'Dialog' && t.value === 'new') visible = callArgs.slice(1, 2);
+        }
+        let visible: IToken[][] = [];
+        if (method && WIDGET_CALLS.has(t.value)) {
+            visible = callArgs.slice(0, 1);
+        } else if (owner === 'ToastItem' && t.value === 'new') {
+            visible = callArgs.slice(2, 3);
+        } else if (owner === 'ToastItem' && t.value === 'error') {
+            visible = callArgs.slice(1, 3);
+        } else if (owner === 'Dialog' && t.value === 'new') {
+            visible = callArgs.slice(1, 2);
+        }
         for (const arg of visible) {
             const local = bareLocal(arg);
             const binding = local
@@ -383,10 +484,14 @@ export function checkDesktopLocaleSource(file: string, source: string, keys: Rea
                       .find((scope) => scope.has(local))
                       ?.get(local)
                 : undefined;
-            for (const literal of [...visibleTexts(arg), ...(binding?.literal ?? [])])
-                if (!literalAllowed(literal.value)) diagnose(literal, `literal visible ${t.value} text; use the catalogue`);
-            if (rawError(arg) || binding?.raw)
+            for (const literal of [...visibleTexts(arg), ...(binding?.literal ?? [])]) {
+                if (!literalAllowed(literal.value)) {
+                    diagnose(literal, `literal visible ${t.value} text; use the catalogue`);
+                }
+            }
+            if (rawError(arg) || binding?.raw) {
                 diagnose(t, 'technical error text in visible title or description; use localized notice + Details');
+            }
         }
     }
     return [...errors];
@@ -396,9 +501,11 @@ export function checkDesktopLocaleTree(root: string, keys: ReadonlySet<string>):
     const walk = (dir: string) => {
         for (const entry of readdirSync(path.join(root, dir), { withFileTypes: true })) {
             const file = `${dir}/${entry.name}`;
-            if (entry.isDirectory()) walk(file);
-            else if (entry.isFile() && file.endsWith('.rs'))
+            if (entry.isDirectory()) {
+                walk(file);
+            } else if (entry.isFile() && file.endsWith('.rs')) {
                 errors.push(...checkDesktopLocaleSource(file, readFileSync(path.join(root, file), 'utf8'), keys));
+            }
         }
     };
     walk('desktop/src');
