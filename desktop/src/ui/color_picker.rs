@@ -8,6 +8,7 @@
 //! live preview updates, [`ColorCommitted`] for the single undoable commit, and
 //! [`ColorCancelled`] for Escape / Cancel dismissal.
 
+use super::swatch;
 use crate::field::{CancelSearch, CommitSearch, Field};
 use crate::ui::slider::{Slider, SliderChanged, SliderRange, SliderReleased, slider_over_track};
 use crate::ui::tokens::{
@@ -21,7 +22,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, hsla,
     linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{ActiveTheme as _, Colorize as _};
+use gpui_component::ActiveTheme as _;
 
 /// Live `#rrggbb` preview update while typing a valid hex colour, hovering a
 /// palette swatch, or dragging an HSL slider.
@@ -120,6 +121,8 @@ pub struct ColorPicker {
     hex_editing: bool,
     /// Currently highlighted `(col, row)` in the swatch grid for keyboard navigation.
     swatch_cursor: Option<(usize, usize)>,
+    /// The arrow keys placed the cursor, so it shows the keyboard's ring.
+    cursor_by_key: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -222,6 +225,7 @@ impl ColorPicker {
                 pointer_moved: false,
                 hex_editing: false,
                 swatch_cursor: None,
+                cursor_by_key: false,
                 _subscriptions: subscriptions,
             }
         })
@@ -351,6 +355,7 @@ impl ColorPicker {
             }
             self.pointer_moved = true;
         }
+        self.cursor_by_key = false;
         if self.hex_editing {
             return;
         }
@@ -402,6 +407,7 @@ impl ColorPicker {
         let next_col = (col as isize + dx).rem_euclid(cols) as usize;
         let next_row = (row as isize + dy).rem_euclid(depth) as usize;
         self.swatch_cursor = Some((next_col, next_row));
+        self.cursor_by_key = true;
         let color = rows[next_col][next_row];
         self.preview_swatch(color, window, cx);
     }
@@ -525,6 +531,8 @@ pub fn color_picker(
         .and_then(parse_rrggbb)
         .unwrap_or_else(|| hsla(0.0, 0.0, 0.0, 1.0));
     let swatch_cursor = read.swatch_cursor;
+    let key_cursor = swatch_cursor.filter(|_| read.cursor_by_key);
+    let swatch_theme = crate::shell::theme::Theme::new(cx.theme().mode.is_dark());
     let hex_field = read.hex_field.clone();
     let hue = read.hue.clone();
     let saturation = read.saturation.clone();
@@ -556,28 +564,25 @@ pub fn color_picker(
         for (col_ix, scale) in rows.iter().enumerate() {
             let color = scale[row_ix];
             let hex = format_rrggbb(color);
-            let is_selected = preview_hex.as_deref() == Some(hex.as_str())
-                || swatch_cursor == Some((col_ix, row_ix));
+            let chosen = preview_hex.as_deref() == Some(hex.as_str());
+            let highlighted = key_cursor == Some((col_ix, row_ix));
             let picker_click = picker.clone();
             let hex_click = hex.clone();
             let picker_hover = picker.clone();
+            let id = SharedString::from(format!("color-picker-swatch-{col_ix}-{row_ix}"));
             line = line.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "color-picker-swatch-{col_ix}-{row_ix}"
-                    )))
+                swatch::swatch(id, Some(color), chosen, px(18.0), swatch_theme)
                     .debug_selector(move || format!("color-picker-swatch-{col_ix}-{row_ix}"))
                     .role(Role::RadioButton)
                     .aria_label(SharedString::from(format!("{} {hex}", labels.label)))
-                    .aria_selected(preview_hex.as_deref() == Some(hex.as_str()))
+                    .aria_selected(chosen)
                     .when(swatch_cursor == Some((col_ix, row_ix)), |swatch| {
                         swatch.aria_active_descendant()
                     })
-                    .size(px(18.0))
+                    .when(highlighted, |el| {
+                        el.shadow(swatch::focus_ring(swatch_theme))
+                    })
                     .rounded(px(RADIUS_SM))
-                    .bg(color)
-                    .border_2()
-                    .border_color(if is_selected { fg } else { color.darken(0.12) })
                     .on_hover(move |entered, window, cx| {
                         if *entered {
                             picker_hover.update(cx, |p, cx| p.hover_swatch(color, window, cx));
@@ -589,6 +594,7 @@ pub fn color_picker(
                     .on_click(move |_: &ClickEvent, window, cx| {
                         picker_click.update(cx, |p, cx| {
                             p.swatch_cursor = Some((col_ix, row_ix));
+                            p.cursor_by_key = false;
                             p.commit_color(color, hex_click.clone(), window, cx);
                         });
                     }),

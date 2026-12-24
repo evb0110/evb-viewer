@@ -21,6 +21,7 @@ pub mod search_field;
 pub mod segmented;
 pub mod select;
 pub mod slider;
+pub(crate) mod swatch;
 pub mod switch;
 pub mod toast;
 pub mod tokens;

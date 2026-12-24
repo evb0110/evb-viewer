@@ -1590,11 +1590,6 @@ impl Viewer {
             let selected_ix = SWATCHES
                 .iter()
                 .position(|swatch| active.default_annotation_color.eq_ignore_ascii_case(swatch));
-            let ring = if settings.active.dark {
-                tokens::DARK.pdf_color_swatch_border
-            } else {
-                tokens::LIGHT.pdf_color_swatch_border
-            };
             let mut row = div()
                 .id("settings-colors")
                 .role(Role::RadioGroup)
@@ -1604,14 +1599,13 @@ impl Viewer {
                 .items_center()
                 .min_h(px(tokens::CONTROL_HEIGHT_SM * scale))
                 .gap(px(tokens::SPACE_3XL * scale))
-                // Room for the selected ring, which the scroller would clip.
+                // Room for the focus ring, which the scroller would clip.
                 .p(px(4.));
             for (ix, swatch) in SWATCHES.into_iter().enumerate() {
                 let selected = selected_ix == Some(ix);
                 let handle = page.swatches[ix]
                     .clone()
                     .tab_stop(ix == selected_ix.unwrap_or(0));
-                let focused = handle.is_focused(window) && window.last_input_was_keyboard();
                 let handles = page.swatches.clone();
                 let hex_val = u32::from_str_radix(&swatch[1..], 16).unwrap_or(0);
                 let aria = t("settings.annotationColorLabel").replace("{color}", swatch);
@@ -1623,12 +1617,12 @@ impl Viewer {
                         );
                     }
                 };
+                let id = SharedString::from(format!("settings-color-{}", &swatch[1..]));
+                let fill = Some(gpui::rgb(hex_val).into());
+                let size = px(tokens::SPACE_16XL * scale);
+                let theme = crate::shell::theme::Theme::new(settings.active.dark);
                 row = row.child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "settings-color-{}",
-                            &swatch[1..]
-                        )))
+                    crate::ui::swatch::swatch(id, fill, selected, size, theme)
                         .role(Role::RadioButton)
                         .aria_label(aria)
                         .aria_selected(selected)
@@ -1638,28 +1632,6 @@ impl Viewer {
                             gpui::Toggled::False
                         })
                         .track_focus(&handle)
-                        .relative()
-                        .w(px(tokens::SPACE_16XL * scale))
-                        .h(px(tokens::SPACE_16XL * scale))
-                        .rounded_full()
-                        .bg(gpui::rgb(hex_val))
-                        .border_1()
-                        .border_color(rgba(ring))
-                        // Stable's 2px surface gap and 2px primary ring.
-                        .when(selected || focused, |d| {
-                            d.child(
-                                div()
-                                    .debug_selector(move || format!("color-mark-{}", &swatch[1..]))
-                                    .absolute()
-                                    .top(px(-5.))
-                                    .left(px(-5.))
-                                    .right(px(-5.))
-                                    .bottom(px(-5.))
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(theme.primary),
-                            )
-                        })
                         .on_click(move |_: &ClickEvent, _, cx| choose(ix, cx))
                         .on_key_down(move |event: &KeyDownEvent, window, cx| {
                             let len = SWATCHES.len();
@@ -2582,7 +2554,7 @@ mod tests {
             Settings::set_preference(PreferenceEdit::DefaultAnnotationColor("#3b82f6".into()), cx)
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("color-mark-3b82f6").is_some());
+        assert!(cx.debug_bounds("swatch-check-3b82f6").is_some());
         let handles = cx.update(|_, cx| {
             let page = view.read(cx).controls.settings_page.as_ref();
             page.unwrap().swatches.clone()

@@ -4769,6 +4769,8 @@ mod tests {
             press_on(selector, cx);
             assert!(menu_is_open(&view, cx), "closed after {selector}");
         }
+        assert!(cx.debug_bounds("swatch-check-b91c1c").is_some());
+        assert!(cx.debug_bounds("swatch-check-none").is_none());
         let plain = (false, false, None);
         assert_eq!(
             styles(&view, 2, cx),
@@ -4778,6 +4780,8 @@ mod tests {
         press_on("menu-bookmark-toggle-0", cx);
         press_on("menu-bookmark-swatch-2", cx);
         press_on("menu-bookmark-swatch-0", cx);
+        assert!(cx.debug_bounds("swatch-check-none").is_some());
+        assert!(cx.debug_bounds("swatch-check-b91c1c").is_none());
         assert_eq!(styles(&view, 2, cx), [(false, true, None), plain.clone()]);
         // One Undo step for each of the six clicks.
         for _ in 0..3 {
@@ -4832,7 +4836,29 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        // One of the two is coloured: mixed colours check nothing.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.bookmark_identity(&[2]).expect("bookmark");
+                let blue = super::super::context_menu::BookmarkChoice::SetColor(Some("#1d4ed8"));
+                viewer
+                    .tab
+                    .sidebar
+                    .as_mut()
+                    .expect("sidebar")
+                    .outline
+                    .selection = Selection::single(Some(vec![2]));
+                viewer.apply_bookmark_choice(target, blue, window, cx);
+                let sidebar = viewer.tab.sidebar.as_mut().expect("sidebar");
+                sidebar.outline.selection = Selection::single(Some(vec![0]));
+                sidebar.outline.selection.toggle(vec![2]);
+            });
+        });
+        cx.run_until_parked();
         open_style_menu(&view, cx);
+        for mark in ["swatch-check-none", "swatch-check-1d4ed8"] {
+            assert!(cx.debug_bounds(mark).is_none(), "{mark}");
+        }
         press_on("menu-bookmark-toggle-0", cx);
         press_on("menu-bookmark-swatch-3", cx);
         press_on("menu-bookmark-toggle-1", cx);

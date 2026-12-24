@@ -7,6 +7,7 @@
 //! for the row chosen and [`MenuClosed`] for every close. A row's value is
 //! whatever it acts on, captured when the menu opened.
 
+use super::swatch;
 use super::tooltip::TooltipExt as _;
 use crate::{
     field::{CancelSearch, CommitSearch, Down, Up},
@@ -21,10 +22,9 @@ use crate::{
 use gpui::{
     Anchor, AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, DismissEvent, Entity,
     EventEmitter, FocusHandle, Focusable as _, FontWeight, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, PathBuilder, Pixels, Point,
-    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _,
-    Subscription, Window, WindowId, anchored, canvas, deferred, div, point,
-    prelude::FluentBuilder as _, px, rgba, svg,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled as _, Subscription, Window,
+    WindowId, anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, rgba, svg,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Side, Sizable as _, Size,
@@ -807,52 +807,6 @@ fn parse_hex_rgb(hex: &str) -> Option<u32> {
     }
 }
 
-fn swatch_ring_shadows(sidebar_bg: gpui::Hsla, text: gpui::Hsla, scale: f32) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: sidebar_bg,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.0 * scale),
-            inset: false,
-        },
-        BoxShadow {
-            color: text,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.5 * scale),
-            inset: false,
-        },
-    ]
-}
-
-fn diagonal_slash_canvas(color: gpui::Hsla, stroke: Pixels, descending: bool) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
-                return;
-            }
-            let inset = px(2.5);
-            let mut builder = PathBuilder::stroke(stroke);
-            let top = bounds.top() + inset;
-            let bottom = bounds.bottom() - inset;
-            let (left_y, right_y) = if descending {
-                (top, bottom)
-            } else {
-                (bottom, top)
-            };
-            builder.move_to(point(bounds.left() + inset, left_y));
-            builder.line_to(point(bounds.right() - inset, right_y));
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .size_full()
-    .into_any_element()
-}
-
 fn is_rich_entry<T>(entry: &MenuEntry<T>) -> bool {
     matches!(
         entry,
@@ -1298,14 +1252,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
-        let sidebar_bg: gpui::Hsla = rgba(palette.sidebar_bg).into();
-        let swatch_border: gpui::Hsla = {
-            let mut c: gpui::Hsla = rgba(palette.pdf_color_swatch_border).into();
-            c.a = 0.45;
-            c
-        };
         let dot_border: gpui::Hsla = rgba(palette.pdf_context_menu_swatch_border).into();
-        let active_border: gpui::Hsla = rgba(palette.control_active_border).into();
         let active_bg: gpui::Hsla = rgba(palette.control_active_bg).into();
         let highlighted_text: gpui::Hsla = rgba(palette.text_highlighted).into();
         let base_bg: gpui::Hsla = rgba(palette.bg).into();
@@ -1453,31 +1400,16 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let rgb = swatch.color.and_then(parse_hex_rgb);
-                        let fill_el = match rgb {
-                            Some(rgb) => div()
-                                .size_full()
-                                .rounded(s(RADIUS_XS))
-                                .bg(gpui::rgb(rgb))
-                                .into_any_element(),
-                            None => diagonal_slash_canvas(colors.muted, s(1.25), false),
-                        };
+                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = fill.map(|rgb| gpui::rgb(rgb).into());
                         let is_focused = self.highlighted
                             == Some(RichFocus::ColorSwatch {
                                 entry: ix,
                                 swatch: sw_ix,
                             });
                         let show_ring = is_focused && keyboard_focus && !disabled;
-                        let mut shadows = if selected {
-                            swatch_ring_shadows(sidebar_bg, colors.text, scale)
-                        } else {
-                            Vec::new()
-                        };
-                        if show_ring {
-                            shadows.push(focus_ring_shadow(colors.primary, scale));
-                        }
-                        let sw_btn = div()
-                            .id(("menu-swatch", ix * 64 + sw_ix))
+                        let id = ("menu-swatch", ix * 64 + sw_ix);
+                        let sw_btn = swatch::swatch(id, fill, selected, swatch_size, colors)
                             .debug_selector(move || format!("menu-swatch-{sw_ix}"))
                             .role(Role::Button)
                             .aria_label(sw_label.clone())
@@ -1488,14 +1420,8 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             })
                             .when(is_focused && !disabled, |el| el.aria_active_descendant())
                             .app_tooltip(sw_label, "")
-                            .flex_none()
-                            .size(swatch_size)
                             .rounded(s(RADIUS_XS))
-                            .border_1()
-                            .border_color(if selected { sidebar_bg } else { swatch_border })
-                            .bg(base_bg)
-                            .overflow_hidden()
-                            .when(!shadows.is_empty(), |el| el.shadow(shadows))
+                            .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
@@ -1509,8 +1435,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                     cx.stop_propagation();
                                     this.choose_and_keep(value.clone(), cx);
                                 }))
-                            })
-                            .child(fill_el);
+                            });
                         grid = grid.child(sw_btn);
                     }
                     body = body.child(
@@ -1557,10 +1482,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             MenuStyleFlagState::Off => accesskit::Toggled::False,
                             MenuStyleFlagState::Mixed => accesskit::Toggled::Mixed,
                         };
-                        let border_color = match state {
-                            MenuStyleFlagState::On | MenuStyleFlagState::Mixed => active_border,
-                            MenuStyleFlagState::Off => colors.border,
-                        };
                         let bg_color = match state {
                             MenuStyleFlagState::On => active_bg,
                             MenuStyleFlagState::Mixed => colors.hover,
@@ -1595,7 +1516,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             .border_color(if show_ring {
                                 colors.primary
                             } else {
-                                border_color
+                                colors.border
                             })
                             .bg(bg_color)
                             .when(show_ring, |el| {
@@ -1645,23 +1566,16 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                         let sw_label = swatch.label.clone();
                         let selected = swatch.selected;
                         let disabled = swatch.disabled;
-                        let rgb = swatch.color.and_then(parse_hex_rgb);
+                        let fill = swatch.color.and_then(parse_hex_rgb);
+                        let fill = fill.map(|rgb| gpui::rgb(rgb).into());
                         let is_focused = self.highlighted
                             == Some(RichFocus::BookmarkSwatch {
                                 entry: ix,
                                 swatch: sw_ix,
                             });
                         let show_ring = is_focused && keyboard_focus && !disabled;
-                        let mut shadows = if selected {
-                            swatch_ring_shadows(sidebar_bg, colors.text, scale)
-                        } else {
-                            Vec::new()
-                        };
-                        if show_ring {
-                            shadows.push(focus_ring_shadow(colors.primary, scale));
-                        }
-                        let sw_btn = div()
-                            .id(("menu-bookmark-swatch", ix * 32 + sw_ix))
+                        let id = ("menu-bookmark-swatch", ix * 32 + sw_ix);
+                        let sw_btn = swatch::swatch(id, fill, selected, circle_size, colors)
                             .debug_selector(move || format!("menu-bookmark-swatch-{sw_ix}"))
                             .role(Role::Button)
                             .aria_label(sw_label.clone())
@@ -1672,20 +1586,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                             })
                             .when(is_focused && !disabled, |el| el.aria_active_descendant())
                             .app_tooltip(sw_label, "")
-                            .flex_none()
-                            .size(circle_size)
-                            .rounded_full()
-                            .border_1()
-                            .border_color(if selected {
-                                sidebar_bg
-                            } else if rgb.is_some() {
-                                swatch_border
-                            } else {
-                                dot_border
-                            })
-                            .bg(rgb.map(gpui::rgb).map(gpui::Hsla::from).unwrap_or(base_bg))
-                            .overflow_hidden()
-                            .when(!shadows.is_empty(), |el| el.shadow(shadows))
+                            .when(show_ring, |el| el.shadow(swatch::focus_ring(colors)))
                             .when(disabled, |el| {
                                 el.opacity(OPACITY_DISABLED)
                                     .a11y_synthetic_children(|t| t.parent_node().set_disabled())
@@ -1699,9 +1600,6 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                     cx.stop_propagation();
                                     this.choose_and_keep(value.clone(), cx);
                                 }))
-                            })
-                            .when(rgb.is_none(), |el| {
-                                el.child(diagonal_slash_canvas(colors.muted, s(1.), true))
                             });
                         color_row = color_row.child(sw_btn);
                     }
@@ -3599,8 +3497,8 @@ mod tests {
 
         cx.simulate_click(blue_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue", "closed"]);
-        assert!(!cx.read(|cx| menu.read(cx).is_open()));
+        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue"]);
+        assert!(cx.read(|cx| menu.read(cx).is_open()));
 
         // 2. Bookmark-style menu with Bold/Italic toggles and hollow default + circular swatches.
         seen.borrow_mut().clear();
@@ -3676,13 +3574,14 @@ mod tests {
 
         cx.simulate_click(italic_bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(seen.borrow().as_slice(), &["chosen italic", "closed"]);
+        assert_eq!(seen.borrow().as_slice(), &["chosen italic"]);
 
         // 3. Keyboard-only navigation reaches swatches and toggles via arrows & Tab,
         // activates with Enter, and Escape closes while a swatch/toggle is focused.
         let focus = cx.read(|cx| host.read(cx).focus.clone());
         let open_annot = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
+                menu.update(cx, |menu, cx| menu.close(window, cx));
                 window.focus(&focus, cx);
                 menu.update(cx, |menu, cx| {
                     menu.open(
@@ -3711,10 +3610,12 @@ mod tests {
             cx.run_until_parked();
         };
 
-        seen.borrow_mut().clear();
         open_annot(cx);
+        seen.borrow_mut().clear();
         // Down lands on selected swatch (c-red), Right moves to c-blue, Enter activates it.
         press(cx, "down right enter");
+        assert_eq!(seen.borrow().as_slice(), &["chosen c-blue"]);
+        press(cx, "escape");
         assert_eq!(seen.borrow().as_slice(), &["chosen c-blue", "closed"]);
         cx.update(|window, _| assert!(focus.is_focused(window)));
 
@@ -3773,7 +3674,7 @@ mod tests {
         });
         cx.run_until_parked();
         press(cx, "down down right enter");
-        assert_eq!(seen.borrow().as_slice(), &["chosen italic", "closed"]);
+        assert_eq!(seen.borrow().as_slice(), &["chosen italic"]);
     }
 
     #[gpui::test]

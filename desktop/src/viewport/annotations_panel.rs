@@ -13,6 +13,7 @@ use super::{
     },
     tab::TabEvent,
 };
+use crate::ui::swatch;
 use crate::{
     shell::{
         commands::Action,
@@ -725,12 +726,6 @@ impl Viewer {
         let mut rows: Vec<AnyElement> = Vec::new();
         let step_bg: Hsla = gpui::rgba(palette.bg_muted).into();
         let step_hover_bg: Hsla = gpui::rgba(palette.control_active_hover_bg).into();
-        let swatch_border: Hsla = {
-            let mut c: Hsla = gpui::rgba(palette.pdf_color_swatch_border).into();
-            c.a = 0.45;
-            c
-        };
-        let sidebar_bg: Hsla = gpui::rgba(palette.sidebar_bg).into();
 
         if controls.has_color {
             let current = self.current_color(cx).map(str::to_owned);
@@ -753,7 +748,6 @@ impl Viewer {
                     .clamp(18.0 * scale, tokens::ANNOTATION_COLOR_CONTROL_SIZE * scale)
             };
             let swatch_radius = tokens::CONTROL_RADIUS * scale;
-            let inner_radius = (swatch_radius - 1.5 * scale).max(2.0);
             let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(swatch_gap));
             for color in SWATCHES {
                 let rgb = u32::from_str_radix(&color[1..], 16).unwrap_or_default();
@@ -761,37 +755,19 @@ impl Viewer {
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(color));
                 let swatch_label = format!("{color_prefix} {color}");
-                let swatch_el = div()
-                    .id(SharedString::from(format!("panel-swatch-{color}")))
+                let id = SharedString::from(format!("panel-swatch-{color}"));
+                let fill = Some(gpui::rgb(rgb).into());
+                let swatch_el = swatch::swatch(id, fill, picked, px(swatch_size), theme)
                     .when(color == SWATCHES[0], |el| {
                         el.debug_selector(|| "panel-swatch-first".into())
                     })
                     .role(Role::Button)
-                    .keyboard_swatch(theme)
+                    .focusable()
+                    .tab_stop(true)
                     .aria_label(swatch_label.clone())
                     .aria_selected(picked)
                     .app_tooltip(swatch_label, "")
-                    .flex_none()
-                    .size(px(swatch_size))
-                    .when(picked, |el| {
-                        el.rounded(px(swatch_radius + 1.0))
-                            .border_2()
-                            .border_color(theme.text)
-                            .bg(sidebar_bg)
-                            .p(px(1.0))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .rounded(px(inner_radius))
-                                    .bg(gpui::rgb(rgb)),
-                            )
-                    })
-                    .when(!picked, |el| {
-                        el.rounded(px(swatch_radius))
-                            .border_1()
-                            .border_color(swatch_border)
-                            .bg(gpui::rgb(rgb))
-                    })
+                    .rounded(px(swatch_radius))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                         window.prevent_default()
                     })
@@ -809,44 +785,34 @@ impl Viewer {
                 custom_active.and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok());
             let initial_custom = current.clone().unwrap_or_default();
             let custom_label = format!("{color_prefix} {}", custom_active.unwrap_or("#rrggbb"));
-            let custom_el = div()
-                .id("style-color-custom")
-                .when(custom_rgb.is_some(), |el| {
-                    el.debug_selector(|| "panel-swatch-custom-active".into())
-                })
+            let custom_el = match custom_rgb {
+                Some(rgb) => {
+                    let fill = Some(gpui::rgb(rgb).into());
+                    swatch::swatch("style-color-custom", fill, true, px(swatch_size), theme)
+                        .debug_selector(|| "panel-swatch-custom-active".into())
+                }
+                None => div()
+                    .id("style-color-custom")
+                    .flex_none()
+                    .size(px(swatch_size))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(step_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .hover(|s| s.bg(step_hover_bg))
+                    .child("…"),
+            };
+            let custom_el = custom_el
                 .role(Role::Button)
                 .keyboard_swatch(theme)
                 .aria_label(custom_label.clone())
                 .aria_selected(custom_rgb.is_some())
                 .app_tooltip(custom_label, "")
-                .flex_none()
-                .size(px(swatch_size))
-                .when_some(custom_rgb, |el, rgb| {
-                    el.rounded(px(swatch_radius + 1.0))
-                        .border_2()
-                        .border_color(theme.text)
-                        .bg(sidebar_bg)
-                        .p(px(1.0))
-                        .child(
-                            div()
-                                .size_full()
-                                .rounded(px(inner_radius))
-                                .bg(gpui::rgb(rgb)),
-                        )
-                })
-                .when(custom_rgb.is_none(), |el| {
-                    el.rounded(px(swatch_radius))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(step_bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .hover(|s| s.bg(step_hover_bg))
-                        .child("…")
-                })
+                .rounded(px(swatch_radius))
                 .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
                     window.prevent_default()
                 })
