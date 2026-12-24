@@ -4,7 +4,6 @@ import { DEV_OUTPUT_TEE_DIR_ENV, createDevServerOutputTee } from '@scripts/elect
 import { projectRoot } from '@scripts/electron-run/projectRoot';
 
 const PNPM_COMMAND = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
-const TSX_COMMAND = process.platform === 'win32' ? 'tsx.cmd' : 'tsx';
 
 interface ICommandStep {
     source: string;
@@ -122,8 +121,8 @@ async function main() {
         {
             source: 'pnpm-dev-start-electron-session',
             label: 'Starting Electron session',
-            command: TSX_COMMAND,
-            args: ['scripts/electronRun.ts', 'start'],
+            command: process.execPath,
+            args: ['--import', 'tsx', 'scripts/electronRun.ts', 'start'],
             stdio: 'inherit',
         },
     ];
