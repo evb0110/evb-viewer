@@ -2173,6 +2173,28 @@ describe('changed-area classifier', () => {
             expect(() => requireWorkflowGates(needs, 'push')).toThrow('changed_areas: cancelled');
         });
 
+        it('leaves nightly desktop Clippy and tests to the daily full CI run where that covers the target', () => {
+            const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
+                jobs: {
+                    nightly_desktop_native_release: {
+                        steps: { name?: string; if?: string }[];
+                        strategy: { matrix: { include: { target: string; check?: boolean }[] } };
+                    };
+                };
+            };
+            const { steps, strategy } = nightly.jobs.nightly_desktop_native_release;
+            expect(strategy.matrix.include).toHaveLength(5);
+            expect(strategy.matrix.include.filter(({ check }) => check).map(({ target }) => target)).toEqual([
+                'aarch64-unknown-linux-gnu',
+                'aarch64-pc-windows-msvc',
+            ]);
+            for (const name of ['Clippy', 'Tests']) {
+                expect(steps.find((step) => step.name === name)?.if, name).toBe('${{ matrix.check == true }}');
+            }
+            expect(steps.find((step) => step.name === 'Release build')).toBeDefined();
+            expect(steps.find((step) => step.name === 'Release build')?.if).toBeUndefined();
+        });
+
         it.each(['skipped', 'cancelled', 'failure', 'missing'])(
             'rejects a selected unit_app, Electron, or catastrophe job with result %s',
             (result) => {

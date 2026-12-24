@@ -1211,6 +1211,8 @@ jobs:
   # desktop targets (x64 + ARM64). Runs nightly without persisting target caches
   # so CI keeps lean single-profile caches while every target's full release
   # binary, size baseline, and D09 markers are verified visibly every night.
+  # The daily full ci.yml run already runs Clippy and tests on the x64 and macOS
+  # targets, so only the ARM64 Linux and Windows targets run them here.
   nightly_desktop_native_release:
     name: Desktop Native Release (${{ matrix.target }})
     if: ${{ inputs.warm_caches_only != true }}
@@ -1228,8 +1230,10 @@ jobs:
             target: x86_64-pc-windows-msvc
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
+            check: true
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
+            check: true
     defaults:
       run:
         shell: bash
@@ -1281,9 +1285,11 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
+        if: ${{ matrix.check == true }}
         run: cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
 
       - name: Tests
+        if: ${{ matrix.check == true }}
         run: cargo test --locked --target "$TARGET"
 
       - name: Release build
