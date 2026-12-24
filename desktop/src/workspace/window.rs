@@ -818,6 +818,19 @@ impl WorkspaceWindow {
 
     fn sync_chrome(&self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.active_viewer().cloned();
+        let left = self.chrome.viewer(cx).filter(|left| {
+            // A moving tab exists twice under one id until its destination answers. If only one copy
+            // shared the note, the two would contradict each other without end. The snapshot
+            // carries the note. A closed tab's note was dealt with when it closed.
+            Some(left) != active.as_ref()
+                && self
+                    .tabs
+                    .iter()
+                    .any(|(tab, viewer)| viewer == left && !self.moving(tab))
+        });
+        if let Some(left) = left {
+            left.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+        }
         self.chrome.bind(active, window, cx);
     }
 

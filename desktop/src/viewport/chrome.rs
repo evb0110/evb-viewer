@@ -43,6 +43,10 @@ impl SharedChrome {
         &self.status_bar
     }
 
+    pub(crate) fn viewer(&self, cx: &App) -> Option<Entity<Viewer>> {
+        self.toolbar.read(cx).viewer.clone()
+    }
+
     /// Rebinds both chrome bars to `next`. Switching away from a previous
     /// viewer commits its active inline editors on that viewer (never on `next`)
     /// and closes any open anchored menu.

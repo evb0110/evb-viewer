@@ -2036,6 +2036,8 @@ fn an_emptied_label_keeps_its_new_style_when_the_document_changes(cx: &mut gpui:
 #[gpui::test]
 fn export_failure_toast_with_retry_survives_tab_snapshot_transfer(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
+    // The transferred view opens the file with a real reader, which answers from its own thread.
+    cx.executor().allow_parking();
     let (dir, view, cx) = editable_tab("export-toast-transfer", cx);
     cx.update(|_, cx| {
         view.update(cx, |viewer, cx| {
@@ -2102,8 +2104,8 @@ fn a_save_from_the_other_pane_writes_the_note_left_open_here(cx: &mut gpui::Test
             note.text.push('!');
             viewer.edit_draft(note, window, cx);
             assert!(viewer.has_unsaved_note(cx));
-            // What a press in the other pane does first.
-            viewer.leave_toolbar_transients(window, cx);
+            // What the workspace does first when another pane is pressed.
+            viewer.share_open_note(window, cx);
             assert!(viewer.editor.composing(), "the card stays open");
         });
     });
@@ -2124,6 +2126,50 @@ fn a_save_from_the_other_pane_writes_the_note_left_open_here(cx: &mut gpui::Test
             b.read(cx).note_draft(cx).unwrap().text,
             "Typed on the right!"
         );
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_note_refused_while_its_pane_is_left_does_not_take_the_focus_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (views, cx) = linked(cx, "note-refused-while-left");
+    let (a, b, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.b.clone(), views.dir.clone())
+    });
+    let mut seed = saved_sticky_entity("locked-note", 0, "Old");
+    seed.fields
+        .insert("readOnly".into(), serde_json::json!(true));
+    cx.update(|window, cx| {
+        window.activate_window();
+        let shared = a.read(cx).shared().unwrap().clone();
+        shared.update(cx, |doc, cx| {
+            let revision = doc.destination().to_string_lossy().into_owned();
+            let edits = doc.edits.as_mut().unwrap();
+            edits.import(vec![seed.clone()], &revision).unwrap();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        b.update(cx, |viewer, cx| {
+            viewer.edit_draft(NoteDraft::editing(&seed).unwrap(), window, cx);
+            let field = viewer.editor.draft.as_ref().unwrap().field.clone();
+            field.update(cx, |f, cx| f.set_text("New", window, cx));
+        });
+        let page = a.read(cx).focus.clone();
+        window.focus(&page, cx);
+        b.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(a.read(cx).focus.is_focused(window));
+        let viewer = b.read(cx);
+        assert!(!viewer.editor.message.is_empty(), "the refusal is said");
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "New");
+        assert!(viewer.has_unsaved_note(cx));
     });
     fs::remove_dir_all(dir).unwrap();
 }

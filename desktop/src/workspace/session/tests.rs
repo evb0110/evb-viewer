@@ -1907,6 +1907,7 @@ fn join_panes_prompts_instead_of_dropping_redundant_views_unfinished_note(
     // engine may refuse it.
     view.update(|_, cx| {
         viewer_b.update(cx, |viewer, cx| {
+            assert!(!viewer.has_unsaved_note(cx), "leaving B shared its note");
             let mut note = viewer.note_draft(cx).unwrap();
             note.text = "keep this uncommitted line".into();
             viewer.restore_note_for_test(note, cx);

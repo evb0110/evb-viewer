@@ -33,6 +33,9 @@ enum FinishNote {
     /// Flush the draft's text into the document history without closing the
     /// note or label window, keeping caret, selection and focus, then run Save.
     KeepOpenThen(AfterNote),
+    /// The same flush for a view that is being left. It joins the latest history and never takes
+    /// the focus back.
+    Share,
 }
 
 struct Draft {
@@ -1198,15 +1201,14 @@ impl Viewer {
     }
 
     /// Flushes any open note or label into the document history without closing
-    /// the window, then runs `run` (Save, Save As, Repair and Save, or leaving the view).
+    /// the window, then runs `run` (Save, Save As, or Repair and Save).
     pub(super) fn keep_note_open_then(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if let Some(draft) = &self.editor.draft {
-            draft.field.update(cx, |field, _| field.end_undo_step());
+        if self.editor.composing() {
             self.finish_note(FinishNote::KeepOpenThen(Box::new(run)), window, cx);
         } else {
             run(self, window, cx);
@@ -1224,7 +1226,7 @@ impl Viewer {
             && self.has_unsaved_note(cx)
             && !self.note_waits_for_pages(cx)
         {
-            self.keep_note_open_then(window, cx, |_, _, _| {});
+            self.finish_note(FinishNote::Share, window, cx);
         }
     }
 
@@ -1269,7 +1271,11 @@ impl Viewer {
             }
             return;
         }
-        let keep_open = matches!(intent, FinishNote::KeepOpenThen(_));
+        let keep_open = matches!(intent, FinishNote::KeepOpenThen(_) | FinishNote::Share);
+        let sharing = matches!(intent, FinishNote::Share);
+        if keep_open && let Some(draft) = &self.editor.draft {
+            draft.field.update(cx, |field, _| field.end_undo_step());
+        }
         // Only an explicit submit validates an empty field. Commands and
         // click-away leave an empty or unchanged note without an Undo entry.
         // Save keeps an empty or unchanged note open and still runs Save.
@@ -1288,6 +1294,7 @@ impl Viewer {
                     run(self, window, cx);
                     return;
                 }
+                FinishNote::Share => return,
                 FinishNote::Commit | FinishNote::DeleteComment => {}
             }
         }
@@ -1410,7 +1417,9 @@ impl Viewer {
                 }
                 Err(error) => {
                     viewer.editor.feedback(error.message);
-                    window.focus(&field.focus_handle(cx), cx);
+                    if !sharing {
+                        window.focus(&field.focus_handle(cx), cx);
+                    }
                     let kept = field.read(cx).text().to_owned();
                     viewer.record(
                         json!({"event":"note-refused","code":error.code,"draft":digest(&kept)}),
