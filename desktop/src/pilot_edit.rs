@@ -580,7 +580,6 @@ pub struct PilotEdit {
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
 pub struct PreparedNote {
-    existing: bool,
     document: Arc<Slot>,
     byte_revision: u64,
     entity: Entity,
@@ -657,7 +656,7 @@ pub struct NoteDraft {
     // The entity is only a proposal until the user accepts the field.
     // Its identity and appearance survive typing, transfer and recovery.
     base: Arc<Entity>,
-    // An existing host is never recreated by finishing its editor.
+    // The history held this annotation, so its absence there means it was removed.
     existing: bool,
     // Only the properties changed in this editor join the text command.
     style: serde_json::Map<String, Value>,
@@ -773,10 +772,6 @@ impl NoteDraft {
         } else {
             self.style.remove(key);
         }
-    }
-
-    pub(crate) fn existing(&self) -> bool {
-        self.existing
     }
 
     pub(crate) fn is_recovered(&self) -> bool {
@@ -1798,6 +1793,8 @@ impl PilotEdit {
                 return Err(Error::new("free-text", "Enter text for this FreeText note"));
             }
             let mut note = Arc::unwrap_or_clone(draft.base);
+            // Finishing a recovered editor writes the text again, also after its box was removed.
+            note.deleted = false;
             let same = crate::history::semantic::same_field;
             let changed = !same(
                 note.kind,
@@ -1815,7 +1812,6 @@ impl PilotEdit {
             let before = kinds::bounds(&note);
             note.fields.extend(draft.style.clone());
             let mut prepared = preview(&document, byte_revision, note, page, changed)?;
-            prepared.existing = draft.existing;
             prepared.style = draft.style;
             if prepared.style.remove("rect").is_some() {
                 prepared.rect_before = before;
@@ -1835,7 +1831,6 @@ impl PilotEdit {
         session_key: Option<u64>,
     ) -> Result<Option<u64>, Error> {
         let id = note.entity.identity.id.clone();
-        self.check_note_host(&id, note.existing)?;
         let (next_key, same_paint) = if let Some(current) = self.get(&id) {
             let mut patch = note.style;
             patch.insert("text".into(), note.entity.fields["text"].clone());
@@ -1875,17 +1870,6 @@ impl PilotEdit {
         Ok(next_key)
     }
 
-    /// A deleted host cannot become a new annotation just because its editor was still open.
-    pub(crate) fn check_note_host(&self, id: &str, existing: bool) -> Result<(), Error> {
-        if existing && self.get(id).is_none() {
-            return Err(Error::new(
-                "history",
-                "That annotation is no longer here. Your draft was kept.",
-            ));
-        }
-        Ok(())
-    }
-
     /// Write a sticky note or markup comment. Its host remains when a comment is cleared.
     pub fn accept_sticky(&mut self, draft: NoteDraft) -> Result<(), Error> {
         self.accept_sticky_session(draft, None).map(|_| ())
@@ -1897,7 +1881,6 @@ impl PilotEdit {
         session_key: Option<u64>,
     ) -> Result<Option<u64>, Error> {
         let id = draft.base.identity.id.clone();
-        self.check_note_host(&id, draft.existing)?;
         if draft.markup_comment() || self.get(&id).is_some() {
             let mut patch = serde_json::Map::new();
             patch.insert("contents".into(), draft.text.into());
@@ -2622,7 +2605,6 @@ fn preview(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     Ok(PreparedNote {
-        existing: false,
         document: document.clone(),
         byte_revision,
         entity: note,

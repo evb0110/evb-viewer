@@ -1322,10 +1322,21 @@ fn deleted_saved_hosts_keep_their_drafts_in_old_and_new_records() {
             Arc::make_mut(&mut recovered.history).recover(read.entities, read.changed_fields);
             recovered.import(seed.clone(), "2").unwrap();
             assert!(recovered.get(id).is_none());
-            if retained.sticky_note() {
-                assert!(recovered.accept_sticky(retained.clone()).is_err());
+            // Finishing the editor does what it does without a crash: a note is written again,
+            // a comment waits for its markup.
+            for edits in [&mut edits.clone(), &mut recovered] {
+                match id {
+                    "anno_n1" => {
+                        edits.accept_sticky(retained.clone()).unwrap();
+                        assert_eq!(edits.get(id).unwrap().fields["contents"], draft.text);
+                    }
+                    "anno_u1" => {
+                        assert!(edits.accept_sticky(retained.clone()).is_err());
+                        assert!(edits.get(id).is_none());
+                    }
+                    _ => {}
+                }
             }
-            assert!(recovered.get(id).is_none());
         }
     }
 }

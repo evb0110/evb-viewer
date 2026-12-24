@@ -412,7 +412,6 @@ impl Draft {
         };
         let label = cx.global::<Settings>().active.strings.text(key).to_owned();
         let field = cx.new(|cx| Field::note(&note.text, label, cx));
-        let in_history = note.existing();
         let changes = cx.observe(&field, |viewer, _, cx| {
             viewer.sync_note(cx);
             cx.notify();
@@ -423,7 +422,7 @@ impl Draft {
             blur: None,
             window: note::Position::default(),
             session_undo_key: None,
-            in_history,
+            in_history: false,
             _changes: changes,
         }
     }
@@ -768,7 +767,7 @@ impl Viewer {
             .edit_snapshot()
             .is_some_and(|(_, edits)| edits.get(&note_id).is_some());
         let mut draft = Draft::new(note, cx);
-        draft.in_history |= exists;
+        draft.in_history = exists;
         if draft.note.sticky_note()
             && let Some(&(anchor, size)) = self.editor.note_placements.get(&note_id)
         {
@@ -1342,15 +1341,6 @@ impl Viewer {
             self.settle_close(false, cx);
             return;
         };
-        if edits.ready()
-            && self.has_unsaved_note(cx)
-            && let Err(error) = edits.check_note_host(draft.note.id(), draft.note.existing())
-        {
-            self.editor.feedback(error.message);
-            self.settle_close(false, cx);
-            cx.notify();
-            return;
-        }
         let command_target = matches!(intent, FinishNote::Then(_) | FinishNote::KeepOpenThen(_))
             .then(|| (self.shown_generation(), edits.generation()));
         let mut note = draft.note.clone();
