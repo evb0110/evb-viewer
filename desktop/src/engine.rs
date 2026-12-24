@@ -47,10 +47,36 @@ pub struct PageSizes {
     pub pages: Vec<PageSize>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserReason {
+    AnnotationGone,
+    ReadOnlyLabel,
+    FreeTextEmpty,
+    TextBoxMoved,
+    FreeTextDraftKept,
+    InkTooShort,
+    InkTooComplex,
+    MarkupFragments(usize),
+    ImageFormat,
+    ImageTooLarge,
+    ImageBytesMissing,
+    FinishNote,
+    FinishPicture,
+    FinishPageOperation,
+    PictureKept,
+    DocumentNotEditable,
+    SaveReadingAnnotations,
+    SaveApplyingOcr,
+    BookmarkDepth(usize),
+    RecoveryNoteTooLong,
+    PublicationUncertain,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Error {
     pub code: String,
     pub message: String,
+    pub(crate) user_reason: Option<UserReason>,
 }
 
 impl Error {
@@ -58,7 +84,12 @@ impl Error {
         Self {
             code: code.into(),
             message: message.to_string(),
+            user_reason: None,
         }
+    }
+    pub(crate) fn with_reason(mut self, reason: UserReason) -> Self {
+        self.user_reason = Some(reason);
+        self
     }
 }
 
@@ -549,7 +580,7 @@ fn parse_reply_typed<R: DeserializeOwned>(
                 let (Some(code), Some(message)) = (event.code, event.message) else {
                     return Err(Error::new("protocol", "malformed error reply"));
                 };
-                return Err(Error { code, message });
+                return Err(Error::new(&code, message));
             }
             "result" => event
                 .result
@@ -995,7 +1026,7 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, Error> {
             message,
         } => Reply::Failed {
             generation,
-            error: Error { code, message },
+            error: Error::new(&code, message),
         },
     })
 }

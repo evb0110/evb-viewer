@@ -1519,7 +1519,9 @@ impl Viewer {
                 self.record(json!({"event": "bookmarks-edited", "edit": name}));
             }
             Ok(false) => {}
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.bookmarks", &error),
         }
         cx.notify();
     }

@@ -501,13 +501,15 @@ fn placed_image(entity: &Entity, payload: &mut Value) -> Result<(), Error> {
         return Err(Error::new(
             "image",
             "The image's bytes are no longer available. It stays unsaved.",
-        ));
+        )
+        .with_reason(crate::engine::UserReason::ImageBytesMissing));
     }
     let Some(bytes_base64) = entity.image_data_base64() else {
         return Err(Error::new(
             "image",
             "The image's bytes are no longer available. It stays unsaved.",
-        ));
+        )
+        .with_reason(crate::engine::UserReason::ImageBytesMissing));
     };
     for key in ["mimeType", "byteLength", "sha256"] {
         record[key] = image[key].clone();

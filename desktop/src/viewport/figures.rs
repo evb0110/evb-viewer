@@ -530,7 +530,9 @@ impl Viewer {
                 self.record(json!({"event":"shape-added","tool":sketch.figure.tool(),
                     "page":sketch.page_index + 1}));
             }
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.create", &error),
         }
         cx.notify();
         true
@@ -559,7 +561,8 @@ impl Viewer {
         let lease = match shared.update(cx, |doc, cx| doc.reserve_picture(generation, cx)) {
             Ok(lease) => lease,
             Err(error) => {
-                self.editor.feedback(error.message);
+                self.editor
+                    .feedback_error("errors.annotation.create", &error);
                 cx.notify();
                 return None;
             }
@@ -628,7 +631,8 @@ impl Viewer {
             Some(Ok(prepared)) => prepared,
             Some(Err(error)) => {
                 self.clear_picture(cx);
-                self.editor.feedback(error.message);
+                self.editor
+                    .feedback_error("errors.annotation.create", &error);
                 cx.notify();
                 return;
             }
@@ -696,7 +700,8 @@ impl Viewer {
         }) {
             Ok(edits) => edits,
             Err(error) => {
-                self.editor.feedback(error.message);
+                self.editor
+                    .feedback_error("errors.annotation.update", &error);
                 return false;
             }
         };
@@ -909,7 +914,7 @@ mod tests {
                 viewer.run_page_op(crate::pilot_edit::PageOp::Delete { pages: vec![0] }, viewer.shown_generation(), cx);
             });
             assert!(!shared.read(cx).paging, "a linked deletion cannot be admitted while the picture target is outstanding");
-            assert_eq!(b.read(cx).editor.feedback_state().1, "Finish or cancel the picture being placed first.");
+            assert_eq!(b.read(cx).editor.feedback_state().map(|n|n.key()), Some("errors.annotation.finishPicture"));
             assert!(a.read(cx).snapshot(cx).is_none(), "transfer cannot discard the pending picture");
             assert_eq!(a.update(cx, |viewer, cx| viewer.may_close(Scope::Tab, true, &Confirmations::default(), window, cx)), Decision::Blocked);
             let refused = shared.update(cx, |doc,cx| doc.begin_save(crate::workspace::document::FailedSave::Save, "unused", Arc::from([crate::viewport::tab::tests::PAGE;4]), cx));
@@ -963,8 +968,8 @@ mod tests {
             b.update(cx, |viewer, cx| {
                 viewer.history(false, cx);
                 assert_eq!(
-                    viewer.editor.feedback_state().1,
-                    "Finish or cancel the picture being placed first."
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.annotation.finishPicture")
                 );
                 viewer.place_image(test_png(), cx);
             });
@@ -979,8 +984,8 @@ mod tests {
             });
             assert!(!shared.read(cx).paging);
             assert_eq!(
-                a.read(cx).editor.feedback_state().1,
-                "Finish or cancel the picture being placed first."
+                a.read(cx).editor.feedback_state().map(|n| n.key()),
+                Some("errors.annotation.finishPicture")
             );
             let generation = shared.read(cx).generation;
             let revision = shared.read(cx).edits.as_ref().unwrap().bytes();

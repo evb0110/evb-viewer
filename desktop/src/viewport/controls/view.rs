@@ -2254,17 +2254,16 @@ impl Viewer {
         if let Status::Failed(error) = &self.status {
             let title = text(cx, "errors.file.open");
             let reason = error.to_string();
-            let details = self
-                .options
-                .file
-                .as_ref()
-                .map(|path| format!("{}\n{reason}", path.display()));
+            let details = Some(self.options.file.as_ref().map_or_else(
+                || reason.clone(),
+                |path| format!("{}\n{reason}", path.display()),
+            ));
             let keep_unsaved =
                 self.controls.error.is_none() && self.retained_output() && self.unsaved(cx);
             let mut item = ToastItem::error(
                 format!("viewer-open-{tab_id}"),
                 title,
-                Some(reason),
+                Some(text(cx, "errors.file.openDescription")),
                 details,
             )
             .lifetime(if keep_unsaved {
@@ -2332,7 +2331,9 @@ impl Viewer {
                 problem.page,
                 text(cx, "common.pageRenderFailed"),
             );
-            let detail = problem.detail.clone();
+            let detail = problem
+                .notice
+                .render(&cx.global::<Settings>().active.strings);
             let technical = format!(
                 "Page {} ({}): {}",
                 problem.page, problem.reason, problem.detail
@@ -2363,19 +2364,32 @@ impl Viewer {
         }
 
         if let Some(doc) = self.shared()
-            && let Some(message) = doc.read(cx).recovery_failure()
+            && let Some(error) = doc.read(cx).recovery_failure()
         {
             // W08: recovery protection failures stay until explicitly dismissed.
             let title = text(cx, "errors.workspace.recoveryProtectionTitle");
-            let description = text(cx, "errors.workspace.recoveryProtectionDescription")
-                .replace("{fileName}", &self.title(cx))
-                .replace("{message}", message);
+            let strings = &cx.global::<Settings>().active.strings;
+            let mut description = crate::shell::catalog::NoticeText::FileName(
+                "errors.workspace.recoveryProtectionHint",
+                self.title(cx).to_string(),
+            )
+            .render(strings);
+            if error.user_reason.is_some() {
+                description.push(' ');
+                description.push_str(
+                    &crate::shell::catalog::NoticeText::from_error(
+                        error,
+                        "errors.save.notCompleted",
+                    )
+                    .render(strings),
+                );
+            }
             items.push(
                 ToastItem::error(
                     format!("viewer-recovery-{}", doc.entity_id()),
                     title,
                     Some(description),
-                    Some(message.to_owned()),
+                    Some(format!("[{}] {}", error.code, error.message)),
                 )
                 .lifetime(ToastLifetime::Persistent),
             );
@@ -2412,7 +2426,8 @@ impl Viewer {
         weak: &gpui::WeakEntity<Viewer>,
         cx: &App,
     ) -> Option<ToastItem> {
-        let (notice_key, raw_message) = self.editor.feedback_state();
+        let notice = self.editor.feedback_state()?;
+        let notice_key = Some(notice.key());
         let sticky_draft = self.editor.composing_sticky_note();
         if notice_key == Some("annotations.placeHint")
             || (sticky_draft
@@ -2420,14 +2435,10 @@ impl Viewer {
                     notice_key,
                     Some("noteWindow.writeNote" | "noteWindow.saving")
                 ))
-            || (notice_key.is_none() && raw_message.is_empty())
         {
             return None;
         }
-        let title = match notice_key {
-            Some(key) => text(cx, key),
-            None => raw_message.to_owned(),
-        };
+        let title = notice.render(&cx.global::<Settings>().active.strings);
         if title.is_empty() {
             return None;
         }
@@ -2448,9 +2459,19 @@ impl Viewer {
         let mut item = if notice_key == Some("noteWindow.writeNote") {
             ToastItem::new(id, ToastTone::Info, title)
         } else {
-            let kept_original = notice_key.is_none() && raw_message.contains("was kept");
+            let kept_original = self.editor.feedback_persistent_warning();
             if kept_original {
-                ToastItem::new(id, ToastTone::Warning, title).lifetime(ToastLifetime::Persistent)
+                {
+                    let mut item = ToastItem::error(
+                        id,
+                        title,
+                        Option::<String>::None,
+                        self.editor.feedback_detail().map(str::to_owned),
+                    )
+                    .lifetime(ToastLifetime::Persistent);
+                    item.tone = ToastTone::Warning;
+                    item
+                }
             } else {
                 ToastItem::error(
                     id,

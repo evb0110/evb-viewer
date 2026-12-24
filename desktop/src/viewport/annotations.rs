@@ -686,7 +686,9 @@ impl Viewer {
                     self.record(json!({"event":"annotation-resized"}));
                     self.commit_edits(edits, cx);
                 }
-                Err(error) => self.editor.feedback(error.message),
+                Err(error) => self
+                    .editor
+                    .feedback_error("errors.annotation.update", &error),
             }
             return true;
         }
@@ -733,7 +735,9 @@ impl Viewer {
                 self.commit_edits(edits, cx);
             }
             Ok(false) => {}
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.update", &error),
         }
     }
 
@@ -772,7 +776,9 @@ impl Viewer {
                 self.record(json!({"event":"annotation-deleted"}));
             }
             Ok(false) => {}
-            Err(error) => self.editor.feedback(error.message),
+            Err(error) => self
+                .editor
+                .feedback_error("errors.annotation.delete", &error),
         }
         cx.notify();
     }

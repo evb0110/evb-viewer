@@ -5063,7 +5063,16 @@ fn confirm_close_window_save_discard_and_composing_error_toast(cx: &mut gpui::Te
             .collect_toasts("tab-err", &err_viewer, cx)
             .iter()
             .any(|t| {
-                t.tone == crate::ui::ToastTone::Error && t.title.contains("Could not save note")
+                t.tone == crate::ui::ToastTone::Error
+                    && t.title.as_ref()
+                        == cx
+                            .global::<Settings>()
+                            .active
+                            .strings
+                            .text("errors.annotation.updateNote")
+                    && t.details
+                        .as_ref()
+                        .is_some_and(|d| d.contains("Could not save note"))
             })
     });
     assert!(
@@ -8619,8 +8628,8 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| doc_a.update(cx, |doc, cx| doc.finish_save(done, cx)))
         .expect("published Save As copy must settle as success with unadopted notice");
     assert!(
-        message.contains("still uses the original"),
-        "expected unadopted message, got: {message}"
+        message == crate::pilot_edit::Saved::Unadopted,
+        "expected unadopted outcome, got: {message:?}"
     );
     assert_eq!(std::fs::read(&copy_b).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_a.read(cx).destination()), source_a);
@@ -8731,8 +8740,8 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
         .update(|cx| doc_c.update(cx, |doc, cx| doc.finish_save(done2, cx)))
         .expect("landed Save As with post-commit warning must succeed");
     assert!(
-        message2.contains("Recording the save failed"),
-        "landed warning must keep Unacknowledged wording, got: {message2}"
+        message2 == crate::pilot_edit::Saved::Unacknowledged,
+        "landed warning must keep Unacknowledged outcome, got: {message2:?}"
     );
     assert_eq!(std::fs::read(&copy_b2).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_c.read(cx).destination()), copy_b2);
@@ -8771,7 +8780,7 @@ fn save_as_unadopted_reports_original_and_skips_recent_while_landed_warning_ente
     let message3 = cx
         .update(|cx| doc_d.update(cx, |doc, cx| doc.finish_save(done3, cx)))
         .expect("ordinary Save As must succeed");
-    assert_eq!(message3, "Saved");
+    assert_eq!(message3, crate::pilot_edit::Saved::Done);
     assert_eq!(std::fs::read(&copy_b3).unwrap(), [ORIG, EDIT].concat());
     assert_eq!(cx.read(|cx| doc_d.read(cx).destination()), copy_b3);
     for _ in 0..30 {
