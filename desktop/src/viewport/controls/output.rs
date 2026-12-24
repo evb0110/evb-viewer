@@ -1114,6 +1114,10 @@ impl Viewer {
         let rows = d.rows();
         let key = event.keystroke.key.as_str();
         let in_field = d.field.focus_handle(cx).is_focused(window);
+        // A focused page range is the Range row, however it got the focus.
+        if in_field && let Some(range) = rows.iter().position(|row| *row == Row::Range) {
+            *selected = range;
+        }
         let row = rows[(*selected).min(rows.len().saturating_sub(1))];
         match key {
             "escape" => self.dismiss(window, cx),
@@ -1121,7 +1125,12 @@ impl Viewer {
                 let back = key == "up" || (key == "tab" && event.keystroke.modifiers.shift);
                 *selected = (*selected + if back { rows.len() - 1 } else { 1 }) % rows.len();
                 scroll.scroll_to_item(*selected);
-                window.focus(focus, cx);
+                // The chosen Range is its text field.
+                if key == "tab" && rows[*selected] == Row::Range && d.scope == Row::Range {
+                    window.focus(&d.field.focus_handle(cx), cx);
+                } else {
+                    window.focus(focus, cx);
+                }
             }
             "left" | "right" if !in_field && row.cycles() => {
                 self.choose_row(row, if key == "left" { -1 } else { 1 }, window, cx)
@@ -1897,6 +1906,22 @@ mod tests {
         });
         cx.run_until_parked();
         cx.read(|cx| check(cx, Row::Range));
+
+        // Tab leaves the range field and comes back to it from either side.
+        for (away, back) in [("tab", "shift-tab"), ("shift-tab", "tab")] {
+            for (keys, on_field) in [(away, false), (back, true)] {
+                cx.simulate_keystrokes(keys);
+                cx.run_until_parked();
+                let focused = cx.update(|window, cx| {
+                    let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+                    let Panel::Output(output) = &dialog.panel else {
+                        panic!("print")
+                    };
+                    output.field.focus_handle(cx).is_focused(window)
+                });
+                assert_eq!(focused, on_field, "{keys}");
+            }
+        }
 
         // Tab follows the dialog cursor without changing either selected option.
         for id in ["print-layout-option-1", "print-orientation-option-2"] {

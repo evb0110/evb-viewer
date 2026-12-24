@@ -1109,6 +1109,10 @@ impl Viewer {
                 self.more_tools_focus_list(key == "end", window, cx);
                 return true;
             }
+            if key == "tab" && !m.control && !m.platform && !m.alt && !m.function {
+                self.more_tools_focus_list(m.shift, window, cx);
+                return true;
+            }
             return false;
         }
 
@@ -1178,7 +1182,9 @@ impl Viewer {
             "up" | "down" | "tab" if !enabled.is_empty() => {
                 let back = key == "up" || (key == "tab" && m.shift);
                 let pos = enabled.iter().position(|&i| i == selected);
-                if key == "up" && !in_section && pos == Some(0) {
+                // The search stands before the first row and after the last one.
+                let wraps = key == "tab" && pos == Some(if back { 0 } else { enabled.len() - 1 });
+                if !in_section && (wraps || (key == "up" && pos == Some(0))) {
                     let focus = search_entity.read(cx).field().focus_handle(cx);
                     window.focus(&focus, cx);
                     cx.notify();
@@ -1632,6 +1638,33 @@ mod tests {
                 assert_eq!(field.read(cx).text(), "113");
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn tab_and_shift_tab_come_back_to_the_tool_search(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("more-tools-tab", cx);
+        cx.simulate_resize(gpui::size(px(600.), px(900.)));
+        let (search, rows) = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let target = viewer.document.as_ref().map(|doc| doc.id);
+                viewer.dispatch(Action::Menu, Origin::Toolbar, target, window, cx);
+                let sheet = sheet(viewer);
+                let rows = MoreToolsDialog::enabled_indices(&sheet.rows()).len();
+                (sheet.search.read(cx).field().focus_handle(cx), rows)
+            })
+        });
+        for keys in ["tab", "shift-tab"] {
+            for step in 1..=rows + 1 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.simulate_keystrokes(keys);
+                assert_eq!(
+                    cx.update(|window, _| search.is_focused(window)),
+                    step == rows + 1,
+                    "{keys} step {step}"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
