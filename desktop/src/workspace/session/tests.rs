@@ -9618,5 +9618,36 @@ fn undo_after_moving_tab_with_open_text_box_falls_through_to_document_undo(
     );
     assert!(cx.read(|cx| shared_sticky.read(cx).edits.as_ref().unwrap().can_redo()));
 
+    // Case 3: an empty search box has nothing to undo or redo, and never reaches the pages.
+    win1.update(cx, |_, window, cx| {
+        window.dispatch_action(Box::new(crate::shell::commands::Find), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focused = win1
+        .update(cx, |_, window, cx| {
+            !viewer_b.read(cx).focus_handle(cx).is_focused(window)
+        })
+        .unwrap();
+    assert!(focused, "Find puts the keyboard into the search box");
+    let redo_key = if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-shift-z"
+    };
+    cx.simulate_keystrokes(win1.window(), redo_key);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| shared_sticky
+            .read(cx)
+            .edits
+            .as_ref()
+            .unwrap()
+            .live()
+            .count()),
+        0,
+        "Redo in the search box must not bring back a page edit"
+    );
+
     std::fs::remove_dir_all(root).unwrap();
 }

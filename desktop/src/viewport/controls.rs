@@ -2109,9 +2109,6 @@ impl Viewer {
             }
             return;
         }
-        if self.controls.entering_page() {
-            return;
-        }
         let command = if redo { Command::Redo } else { Command::Undo };
         self.platform(Action::Reader(command), window, cx);
     }
