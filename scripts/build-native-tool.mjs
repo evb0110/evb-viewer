@@ -26,6 +26,8 @@ import {
     readBuildEnvironment,
 } from './lib/build-environment.mjs';
 import {
+    ArtifactCacheMissError,
+    getArtifactCliExitCode,
     normalizeCacheInputLabel,
     normalizeProjectRootForCache,
     pruneLocalCacheDirectory,
@@ -35,10 +37,11 @@ import {
 } from './lib/local-artifact-cache.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const usage = `Usage: node scripts/build-native-tool.mjs <tool...>|--all [--dry-run]
+const usage = `Usage: node scripts/build-native-tool.mjs <tool...>|--all [--dry-run|--restore-only]
 
 Builds one or more generated native tools from the canonical native resource manifest.
-Use --dry-run to resolve and print the build plan without invoking Cargo.`;
+Use --dry-run to resolve and print the build plan without invoking Cargo.
+Use --restore-only to restore from the local artifact cache and fail instead of compiling.`;
 
 export function createNativeToolBuildPlan({ projectRoot: root, staticLinuxCrt = false, target, tool }) {
     const manifestPath = `native/${tool.crateName}/Cargo.toml`;
@@ -69,12 +72,16 @@ export function parseNativeToolBuildRequest(argv) {
         return {
             dryRun: false,
             help: true,
+            restoreOnly: false,
             toolIds: [],
         };
     }
     const dryRun = argv.includes('--dry-run');
+    const restoreOnly = argv.includes('--restore-only');
     const all = argv.includes('--all');
-    const unsupportedOptions = argv.filter((argument) => argument.startsWith('-') && !['--all', '--dry-run'].includes(argument));
+    const unsupportedOptions = argv.filter(
+        (argument) => argument.startsWith('-') && !['--all', '--dry-run', '--restore-only'].includes(argument),
+    );
     const toolIds = argv.filter((argument) => !argument.startsWith('-'));
     if (unsupportedOptions.length > 0 || (all && toolIds.length > 0) || (!all && toolIds.length === 0)) {
         throw new Error(usage);
@@ -83,6 +90,7 @@ export function parseNativeToolBuildRequest(argv) {
         all,
         dryRun,
         help: false,
+        restoreOnly,
         toolIds: [...new Set(toolIds)],
     };
 }
@@ -571,6 +579,13 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
         return;
     }
 
+    if (request.restoreOnly) {
+        throw new ArtifactCacheMissError(
+            `Native tool cache miss in --restore-only mode for: ${missingPlans.map((plan) => plan.binaryName).join(', ')}. ` +
+                'Run `pnpm run build:native` to build and populate the cache.',
+        );
+    }
+
     console.log(`Building ${missingPlans.length} native tool(s) with shared metadata preparation; sccache ${cargoEnvironment.sccache}.`);
     for (const rustTarget of new Set(missingPlans.map((plan) => plan.rustTarget))) {
         discardCargoBuildFromOtherWrapperFlags({
@@ -706,6 +721,6 @@ const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 if (isDirectRun) {
     await runNativeToolBuilder().catch((error) => {
         console.error(getCliErrorMessage(error));
-        process.exitCode = 1;
+        process.exitCode = getArtifactCliExitCode(error);
     });
 }

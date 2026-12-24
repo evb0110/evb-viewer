@@ -1337,7 +1337,7 @@ async function probeNativeOcrExecutables() {
     if (!engineResolution.binaryPath) {
         const target = engineResolution.configuredPath ?? engineResolution.searchedPaths[0];
         missing.push(
-            `evb-engine binary is unavailable (${target}); build it with "node scripts/build-native-tool.mjs --tool evb-engine" or set EVB_ENGINE_PATH`,
+            `evb-engine binary is unavailable (${target}); build it with "node scripts/build-native-tool.mjs evb-engine" or set EVB_ENGINE_PATH`,
         );
     } else {
         try {
