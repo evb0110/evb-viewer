@@ -4,7 +4,7 @@ import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { createDocumentAgentBookmarks } from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { createServer } from 'node:net';
+import { runtimeConfig } from '@electron/runtimeConfig';
 import { request as createHttpRequest } from 'node:http';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -197,15 +197,13 @@ const workspaceSnapshot: IAgentWorkspaceSnapshot = {
     },
 };
 
-async function findFreePort() {
-    const server = createServer();
-    await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => resolve());
-    });
-    const address = server.address();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    return typeof address === 'object' && address !== null ? address.port : 38672;
+let restoreFixtureMcpPort = () => {};
+
+function useEphemeralLocalMcpPort() {
+    // These lifecycle cases do not test a configured port. Bind directly to an
+    // OS-assigned loopback port instead of releasing a socket before startup.
+    const port = vi.spyOn(runtimeConfig, 'mcpPort').mockReturnValue(0);
+    restoreFixtureMcpPort = () => port.mockRestore();
 }
 
 function createOptions() {
@@ -450,6 +448,8 @@ describe('processMcpRequest', () => {
         setAssistantTurnSuccessorListener(null);
         vi.clearAllMocks();
         await shutdownLocalMcpServer();
+        restoreFixtureMcpPort();
+        restoreFixtureMcpPort = () => {};
         await rm(join(userDataPath, 'agent-mcp'), {
             recursive: true,
             force: true,
@@ -458,7 +458,7 @@ describe('processMcpRequest', () => {
     });
 
     it('publishes generated local MCP tokens through the configured Codex env var', async () => {
-        vi.stubEnv('EVB_MCP_PORT', String(await findFreePort()));
+        useEphemeralLocalMcpPort();
         vi.stubEnv(ASSISTANT_MCP_TOKEN_ENV, '');
 
         await startLocalMcpServer();
@@ -467,7 +467,7 @@ describe('processMcpRequest', () => {
     });
 
     it('reuses the persisted local MCP token across server restarts', async () => {
-        vi.stubEnv('EVB_MCP_PORT', String(await findFreePort()));
+        useEphemeralLocalMcpPort();
         vi.stubEnv(ASSISTANT_MCP_TOKEN_ENV, '');
 
         await startLocalMcpServer();
@@ -482,7 +482,7 @@ describe('processMcpRequest', () => {
     });
 
     it('does not resurrect a canceled startup across start, stop, then start', async () => {
-        vi.stubEnv('EVB_MCP_PORT', String(await findFreePort()));
+        useEphemeralLocalMcpPort();
         vi.stubEnv(ASSISTANT_MCP_TOKEN_ENV, '');
 
         const canceledStart = startLocalMcpServer();
