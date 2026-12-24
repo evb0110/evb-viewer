@@ -474,7 +474,7 @@ pub(super) fn render_timeline(
     file_name: Option<&str>,
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
-    empty_presets: Option<AnyElement>,
+    presets: Option<AnyElement>,
     strings: &Strings,
     theme: Theme,
     window: &mut Window,
@@ -538,7 +538,7 @@ pub(super) fn render_timeline(
         conversation,
         scroll,
         panel_copied,
-        empty_presets,
+        presets,
         &timeline_state,
         strings,
         theme,
@@ -555,7 +555,7 @@ fn render_timeline_contents(
     conversation: Option<&Conversation>,
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
-    empty_presets: Option<AnyElement>,
+    presets: Option<AnyElement>,
     timeline_state: &Entity<TimelineState>,
     strings: &Strings,
     theme: Theme,
@@ -638,9 +638,14 @@ fn render_timeline_contents(
                         .whitespace_normal()
                         .child(body),
                 )
-                .when_some(empty_presets, |el, presets| el.child(presets)),
+                .when_some(presets, |el, presets| el.child(presets)),
         );
     } else if let Some(conversation) = conversation {
+        // Suggestions scroll away before the latest conversation. They never reserve
+        // space beside the fixed composer.
+        if let Some(presets) = presets {
+            content = content.child(div().flex_none().pb(px(tokens::SPACE_9XL)).child(presets));
+        }
         let rows = build_timeline_rows(conversation);
         let active_turn_first_row = conversation
             .busy()
@@ -1495,8 +1500,10 @@ mod tests {
             .unwrap();
 
         let assert_visible = |visual: &mut VisualTestContext| {
+            let viewport = visual.update(|window, _| window.viewport_size());
             visual.refresh().unwrap();
             visual.run_until_parked();
+            let bottom = visual.debug_bounds("status-bar").expect("status bar").top();
             for name in [
                 "assistant-composer-input",
                 "assistant-model-picker-trigger",
@@ -1506,9 +1513,9 @@ mod tests {
                 assert!(
                     bounds.size.height > px(0.)
                         && bounds.top() >= px(0.)
-                        && bounds.bottom() <= px(600.)
+                        && bounds.bottom() <= bottom + px(1.)
                         && bounds.left() >= px(0.)
-                        && bounds.right() <= px(960.),
+                        && bounds.right() <= viewport.width,
                     "{name} outside the window: {bounds:?}"
                 );
             }
@@ -1555,6 +1562,27 @@ mod tests {
             error.size.height < px(200.),
             "unbounded composer error: {error:?}"
         );
+
+        visual.update(|_, cx| {
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .error = None;
+            cx.refresh_windows();
+        });
+        visual.simulate_scale_factor_change(2.0);
+        for height in [350., 320., 300.] {
+            visual.simulate_resize(size(px(480.), px(height)));
+            assert_visible(&mut visual);
+            let scroll = visual.read(|cx| cx.global::<Assistant>().panels[&owner].scroll.clone());
+            if height >= 320. {
+                assert!(
+                    scroll.bounds().size.height > px(0.),
+                    "no conversation at 480x{height}"
+                );
+            }
+        }
     }
 
     #[gpui::test]

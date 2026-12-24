@@ -382,7 +382,6 @@ pub(super) fn render_composer(
     owner: &DocumentTab,
     target: Rc<Target>,
     has_document: bool,
-    has_messages: bool,
     status: Option<&Status>,
     field: Entity<Field>,
     popover_entity: Entity<Popover>,
@@ -605,10 +604,8 @@ pub(super) fn render_composer(
 
     let picker_control =
         picker::render_picker_control(owner, &popover_entity, px(picker_width), theme, window, cx);
-    let send_target = target.clone();
+    let send_target = target;
     let paste_owner = owner.clone();
-    let presets_el = (has_document && has_messages)
-        .then(|| render_presets(target, provider_reason.is_some(), theme, cx));
 
     let composer_card = div()
         .id("assistant-composer")
@@ -698,22 +695,7 @@ pub(super) fn render_composer(
             send(&send_target, window, cx);
         });
 
-    if let Some(presets) = presets_el {
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(px(tokens::SPACE_9XL))
-                    .pt(px(tokens::SPACE_LG))
-                    .child(presets),
-            )
-            .child(composer_card)
-            .into_any_element()
-    } else {
-        composer_card.into_any_element()
-    }
+    composer_card.into_any_element()
 }
 
 /// Full-window image attachment lightbox matching Stable's `AgentAssistantPanel.vue`.

@@ -926,13 +926,23 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .when(page_scrolls, |d| d.flex_none())
-                    .when(!page_scrolls, |d| d.flex_1().min_h_0())
-                    .when(layout.side_rail, |d| d.h_full())
+                    // Combine's content minimum includes its measured rows and all fixed parts.
+                    // Keep that intrinsic minimum in both rail arrangements.
+                    .when(active == StartRailSection::Combine, |d| d.flex_auto())
+                    .when(active != StartRailSection::Combine && page_scrolls, |d| {
+                        d.flex_none()
+                    })
+                    .when(active != StartRailSection::Combine && !page_scrolls, |d| {
+                        d.flex_1().min_h_0()
+                    })
+                    .when(
+                        layout.side_rail && active != StartRailSection::Combine,
+                        |d| d.h_full(),
+                    )
                     .child(main_content),
             );
 
-        let shell = if page_scrolls {
+        let shell = if page_scrolls || active == StartRailSection::Combine {
             shell.overflow_y_scrollbar().into_any_element()
         } else {
             shell.into_any_element()
