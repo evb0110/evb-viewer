@@ -13,8 +13,8 @@ use std::{
 };
 
 fn path(label: &str, extension: &str) -> std::path::PathBuf {
-    // Tests run in parallel threads and the clock can repeat a value, so a
-    // per-process sequence keeps two paths with the same label apart.
+    // Tests run in parallel threads and processes and the clock can repeat a value, so
+    // the process id and a per-process sequence keep two paths with the same label apart.
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nonce = SystemTime::now()
@@ -22,7 +22,8 @@ fn path(label: &str, extension: &str) -> std::path::PathBuf {
         .unwrap()
         .as_nanos();
     env::temp_dir().join(format!(
-        "evb-pdf-page-ops-{label}-{nonce}-{sequence}.{extension}"
+        "evb-pdf-page-ops-{label}-{}-{nonce}-{sequence}.{extension}",
+        std::process::id()
     ))
 }
 

@@ -561,8 +561,7 @@ impl Viewer {
                 let result = plan
                     .render(&source, tile, &stop)
                     .map_err(|e| e.message)
-                    .and_then(png)
-                    .map(|png| {
+                    .map(|crate::output::capture::Captured { png, .. }| {
                         use base64::Engine as _;
                         json!({"pageNumber": number,
                             "crop": {"x": left, "y": top, "width": width, "height": height},
@@ -756,27 +755,6 @@ impl Viewer {
             _ => Err(format!("Unsupported EVB agent action: {id}")),
         }
     }
-}
-
-#[cfg(target_os = "linux")]
-fn png(captured: crate::output::capture::Captured) -> Result<Vec<u8>, String> {
-    use image::ImageEncoder;
-    let image = captured.image;
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut png)
-        .write_image(
-            &image,
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(png)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn png(captured: crate::output::capture::Captured) -> Result<Vec<u8>, String> {
-    Ok(captured.png)
 }
 
 #[cfg(test)]

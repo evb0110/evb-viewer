@@ -789,7 +789,11 @@ fn deleting_a_page_preserves_the_closed_outline_through_undo_redo_and_save() {
     let mut doc = check_pdf("delete-outlines", |path| {
         fs::write(
             path,
-            include_bytes!("../../../native/pdf-page-ops/tests/fixtures/delete-outlines.pdf"),
+            fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../native/pdf-page-ops/tests/fixtures/delete-outlines.pdf"
+            ))
+            .unwrap(),
         )
         .unwrap();
     });
