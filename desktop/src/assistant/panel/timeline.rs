@@ -1420,6 +1420,144 @@ mod tests {
     }
 
     #[gpui::test]
+    fn long_assistant_messages_and_errors_leave_the_composer_visible_at_960_by_600(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::workspace::{
+            document::SharedDocument,
+            session::{self, Session},
+            window::{self, Seed},
+        };
+
+        cx.executor().allow_parking();
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("generated.pdf");
+        std::fs::write(&path, crate::whiteboard::build_blank_pdf(1)).unwrap();
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        cx.update(|cx| {
+            crate::field::install(cx);
+            cx.set_global(Settings::load(None));
+            use crate::shell::settings::PreferenceEdit;
+            Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+            Settings::set_preference(PreferenceEdit::AssistantWidth(400.0), cx);
+            crate::ui::install(cx);
+            crate::application::install_test_workspace(cx);
+            let recent = crate::workspace::recent::Recent::load(None, false).unwrap();
+            session::install(None, None, recent, options.clone(), (960., 600.), cx);
+            crate::shell::install(cx);
+            runtime::install_with(Some(profile.path().to_path_buf()), true, Vec::new(), cx);
+            let opened = cx.global::<Session>().readers.inert_pdf(
+                path.clone(),
+                crate::layout::PageBox {
+                    view_box: [0., 0., 612., 792.],
+                    rotation: 0,
+                    user_unit: 1.,
+                },
+            );
+            let revision = crate::engine::file_revision(&path).unwrap();
+            let mut edits = crate::pilot_edit::PilotEdit::new(path.clone(), None);
+            edits.import(vec![], &revision).unwrap();
+            let mut seed = Seed::opened(Ok(opened));
+            seed.tab.shared =
+                Some(cx.new(|cx| SharedDocument::new(path, revision, Some(edits), cx)));
+            window::open(options, vec![seed], None, cx);
+        });
+        cx.run_until_parked();
+        let handle = cx.read(|cx| session::workspaces(cx)[0]);
+        let mut visual = VisualTestContext::from_window(handle.window(), cx);
+        visual.simulate_resize(size(px(960.), px(600.)));
+        let long = "A long diagnostic message with ordinary wrapping words. ".repeat(120);
+        let (owner, key, _chat_profile) = handle
+            .update(&mut visual, |workspace, window, cx| {
+                let tab = workspace.agent_tabs().0.unwrap().clone();
+                let viewer = workspace.active_viewer().unwrap().clone();
+                let owner = DocumentTab::of(tab, viewer.read(cx), cx);
+                super::super::ensure(&owner, cx);
+                super::super::set_open(&owner, Some(&viewer), true, window, cx);
+                let (key, chat_profile) = install_test_chat(
+                    &owner,
+                    vec![test_message(Role::User, "Question", None)],
+                    Vec::new(),
+                    cx,
+                );
+                (owner, key, chat_profile)
+            })
+            .unwrap();
+
+        let assert_visible = |visual: &mut VisualTestContext| {
+            visual.refresh().unwrap();
+            visual.run_until_parked();
+            for name in [
+                "assistant-composer-input",
+                "assistant-model-picker-trigger",
+                "assistant-send",
+            ] {
+                let bounds = visual.debug_bounds(name).expect(name);
+                assert!(
+                    bounds.size.height > px(0.)
+                        && bounds.top() >= px(0.)
+                        && bounds.bottom() <= px(600.)
+                        && bounds.left() >= px(0.)
+                        && bounds.right() <= px(960.),
+                    "{name} outside the window: {bounds:?}"
+                );
+            }
+        };
+        assert_visible(&mut visual);
+
+        for message in [
+            test_message(Role::Assistant, &long, None),
+            test_message(
+                Role::Notice,
+                &long,
+                Some(Notice::ProviderError(long.clone())),
+            ),
+        ] {
+            visual.update(|_, cx| {
+                cx.global_mut::<Assistant>()
+                    .chats
+                    .as_mut()
+                    .unwrap()
+                    .open_for_test(&key, Driver::Codex)
+                    .messages = vec![test_message(Role::User, "Question", None), message];
+                cx.refresh_windows();
+            });
+            assert_visible(&mut visual);
+            let scroll = visual.read(|cx| cx.global::<Assistant>().panels[&owner].scroll.clone());
+            assert!(
+                scroll.max_offset().y > px(0.),
+                "long transcript must scroll"
+            );
+        }
+
+        visual.update(|_, cx| {
+            cx.global_mut::<Assistant>()
+                .panels
+                .get_mut(&owner)
+                .unwrap()
+                .error = Some(long);
+            cx.refresh_windows();
+        });
+        assert_visible(&mut visual);
+        let error = visual.debug_bounds("assistant-composer-error").unwrap();
+        assert!(error.bottom() <= px(600.), "{error:?}");
+        assert!(
+            error.size.height < px(200.),
+            "unbounded composer error: {error:?}"
+        );
+    }
+
+    #[gpui::test]
     fn retry_is_available_only_for_the_latest_failed_question_without_images(
         cx: &mut TestAppContext,
     ) {
