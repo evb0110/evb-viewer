@@ -528,7 +528,11 @@ mod draft_receipts {
         cx.read(|cx| {
             let doc = shared.read(cx);
             assert_eq!(doc.generation, saved_generation);
-            assert_eq!(doc.published_path(), Some(target.as_path()));
+            // Windows temp folders are spelled `RUNNER~1`; the app gives the full name.
+            let named = crate::application::grant::Grant::acquire(target.clone())
+                .unwrap()
+                .path;
+            assert_eq!(doc.published_path(), Some(named.as_path()));
             assert!(!doc.requires_save_as);
         });
         assert_eq!(

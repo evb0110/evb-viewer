@@ -9824,6 +9824,13 @@ fn crash_after_combine_before_first_checkpoint_restores_the_pdf_for_save_as() {
     assert!(!name.exists(), "recovery must not publish the document");
 }
 
+/// The name the app gives a file: Windows temp folders are spelled `RUNNER~1`.
+fn full_name(path: &Path) -> PathBuf {
+    crate::application::grant::Grant::acquire(path.to_owned())
+        .unwrap()
+        .path
+}
+
 /// A generated file whose proposed filename exists on disk owns only its private revision.
 #[gpui::test]
 fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_destination(
@@ -9872,7 +9879,7 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
     cx.update(|cx| {
         shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap());
         let doc = shared.read(cx);
-        assert_eq!(doc.published_path(), Some(target.as_path()));
+        assert_eq!(doc.published_path(), Some(full_name(&target).as_path()));
         assert!(!doc.requires_save_as);
         assert!(doc.shows(&Grant::acquire(target.clone()).unwrap()));
         assert!(!doc.shows(&outside_grant));
@@ -9904,7 +9911,7 @@ fn signed_published_document_keeps_its_disk_grant(cx: &mut gpui::TestAppContext)
         let doc = document::recovered(source.clone(), edits, notes, cx);
         let doc = doc.read(cx);
         assert!(doc.requires_save_as);
-        assert_eq!(doc.published_path(), Some(source.as_path()));
+        assert_eq!(doc.published_path(), Some(full_name(&source).as_path()));
         assert!(doc.shows(&Grant::acquire(source).unwrap()));
     });
 }
@@ -9959,7 +9966,7 @@ fn generated_checkpoint_claims_the_published_destination_if_save_as_won_before_c
             let restored = claim(&checkpoints).unwrap();
             assert_eq!(restored.claim.documents(), 1);
             let tab = &restored.claim.windows[0].workspace.tabs[0];
-            assert_eq!(tab.source_ref.as_deref(), target.to_str());
+            assert_eq!(tab.source_ref.as_deref(), full_name(&target).to_str());
             assert_eq!(tab.file_name.as_deref(), Some("Published.pdf"));
             assert_ne!(tab.requires_save_as_on_first_save, Some(true));
             assert!(restored.recovered.is_empty());
@@ -10150,7 +10157,7 @@ fn stale_generated_checkpoint_after_save_as_names_the_real_file_even_when_restor
         .as_ref()
         .unwrap()[0];
     assert_eq!(notice.file_name.as_deref(), Some("Published.pdf"));
-    assert_eq!(notice.source_ref.as_deref(), target.to_str());
+    assert_eq!(notice.source_ref.as_deref(), full_name(&target).to_str());
 }
 
 /// If a source disappears before the first draft write, that write makes a destinationless copy.
