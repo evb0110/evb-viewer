@@ -2641,6 +2641,8 @@ export default {
             finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',
             pictureKept: 'Das Dokument wurde geändert. Ihr Bild wurde beibehalten.',
             documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
+            historyBusy: 'Das Dokument ist gerade beschäftigt. Versuchen Sie es gleich noch einmal.',
+            historyAfterSave: 'Diese Änderung kann nach dem Speichern nicht rückgängig gemacht oder wiederholt werden.',
             bookmarkDepth: 'Durch diese Änderung hätte die Lesezeichenstruktur mehr als {limit} Ebenen.',
             update: 'Diese Anmerkung konnte nicht aktualisiert werden.',
             history: 'Diese Änderung konnte nicht rückgängig gemacht oder wiederholt werden.',

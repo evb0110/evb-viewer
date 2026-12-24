@@ -2608,6 +2608,8 @@ export default {
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
             pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
+            historyBusy: 'Het document is bezig. Probeer het zo opnieuw.',
+            historyAfterSave: 'Deze wijziging kan na het opslaan niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
             bookmarkDepth: 'Door deze wijziging zou de bladwijzerstructuur dieper worden dan {limit} niveaus.',
             update: 'Deze annotatie kon niet worden bijgewerkt.',
             history: 'Deze wijziging kon niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',

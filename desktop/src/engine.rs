@@ -65,6 +65,8 @@ pub enum UserReason {
     FinishPageOperation,
     PictureKept,
     DocumentNotEditable,
+    HistoryBusy,
+    HistoryAfterSave,
     SaveReadingAnnotations,
     SaveApplyingOcr,
     BookmarkDepth(usize),

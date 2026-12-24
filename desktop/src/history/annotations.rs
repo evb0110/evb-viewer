@@ -900,6 +900,11 @@ impl AnnotationStore {
         frontier
     }
 
+    /// Whether a Save froze a frontier that has not settled.
+    pub fn saving(&self) -> bool {
+        !self.frontiers.is_empty()
+    }
+
     /// Takes over the running Saves of `current`, the store this one replaces. A change prepared
     /// before a Save froze its revisions does not know that Save, which must still settle here.
     pub fn keep_saves_of(&mut self, current: &Self) {

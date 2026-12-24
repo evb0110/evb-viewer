@@ -2612,6 +2612,8 @@ export default {
             finishPageOperation: 'Termine a operação de páginas antes de colocar uma imagem.',
             pictureKept: 'O documento foi alterado. A sua imagem foi conservada.',
             documentNotEditable: 'Não é possível editar o documento neste momento.',
+            historyBusy: 'O documento está ocupado. Tente novamente dentro de momentos.',
+            historyAfterSave: 'Esta alteração não pode ser anulada nem refeita depois de guardar.',
             bookmarkDepth: 'Esta alteração faria com que o índice tivesse mais de {limit} níveis.',
             update: 'Não foi possível alterar esta anotação.',
             history: 'Não foi possível anular ou refazer esta alteração.',

@@ -95,6 +95,8 @@ impl NoticeText {
             UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
             UserReason::PictureKept => Self::Key("errors.annotation.pictureKept"),
             UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
+            UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
+            UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
             UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
@@ -508,6 +510,8 @@ mod tests {
             UserReason::FinishPageOperation,
             UserReason::PictureKept,
             UserReason::DocumentNotEditable,
+            UserReason::HistoryBusy,
+            UserReason::HistoryAfterSave,
             UserReason::SaveReadingAnnotations,
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),

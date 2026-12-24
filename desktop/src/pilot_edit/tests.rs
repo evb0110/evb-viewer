@@ -2262,3 +2262,65 @@ fn cr2_reducing_imported_outline_cannot_undo_to_unsaveable_depth() {
     assert!(!edits.dirty());
     assert!(!edits.can_redo());
 }
+
+/// An adopted result over a small file: one undoable file entry, without the engine.
+fn with_file_entry(root: &std::path::Path) -> PilotEdit {
+    let path = root.join("source.pdf");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    let revision = engine::file_revision(&path).unwrap();
+    let mut edits = PilotEdit::new(path, Some(Store::open(&root.join("store")).unwrap()));
+    edits.import(Vec::new(), &revision).unwrap();
+    let basis = edits.ocr_basis().unwrap();
+    let candidate = root.join("candidate.pdf");
+    std::fs::write(&candidate, [ORIGINAL, b"% searchable\n"].concat()).unwrap();
+    let adopted = edits
+        .adopt_ocr(
+            &basis,
+            &revision,
+            &candidate,
+            &NoteDrafts::default(),
+            &|| false,
+        )
+        .unwrap();
+    edits.ocr_adopted(adopted);
+    edits
+}
+
+#[test]
+fn undo_of_a_file_change_waits_for_a_worker_and_can_be_tried_again() {
+    use crate::history::ledger::Direction;
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    let document = edits.document.clone();
+    let held = document.directory.lock().unwrap();
+    assert_eq!(edits.step(Direction::Undo, false).unwrap_err().code, "busy");
+    assert!(edits.can_undo());
+    drop(held);
+    assert!(edits.step(Direction::Undo, false).unwrap());
+    assert!(edits.can_redo() && !edits.dirty());
+}
+
+#[test]
+fn undo_without_its_revision_is_refused_and_keeps_the_timeline() {
+    use crate::history::ledger::Direction;
+    let root = tempfile::tempdir().unwrap();
+    let mut edits = with_file_entry(root.path());
+    edits
+        .document
+        .directory
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .retain(&[])
+        .unwrap();
+    let (bytes, generation) = (edits.bytes(), edits.generation());
+    for _ in 0..2 {
+        assert_eq!(
+            edits.step(Direction::Undo, false).unwrap_err().code,
+            "history-revision"
+        );
+    }
+    assert!(edits.can_undo() && !edits.can_redo());
+    assert_eq!((edits.bytes(), edits.generation()), (bytes, generation));
+}

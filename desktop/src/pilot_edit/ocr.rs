@@ -9,7 +9,7 @@
 //! revision in the same commit.
 use super::{Error, NoteDrafts, PilotEdit, ensure_directory, recovery, store_error};
 use crate::{
-    engine,
+    engine::{self, UserReason},
     history::{
         document::FileCheckpoint,
         ledger::{Direction, Outcome},
@@ -41,6 +41,19 @@ pub struct OcrBasis {
     /// Keeps the working revision's file while the run reads it.
     #[allow(dead_code, reason = "held, never read")]
     pub lease: Option<ReadLease>,
+}
+
+fn busy() -> Error {
+    Error::new("busy", "The document is being saved or changed.")
+        .with_reason(UserReason::HistoryBusy)
+}
+
+fn unavailable() -> Error {
+    Error::new(
+        "history-revision",
+        "The document's version on the other side of this change is not available.",
+    )
+    .with_reason(UserReason::HistoryAfterSave)
 }
 
 impl PilotEdit {
@@ -185,10 +198,13 @@ impl PilotEdit {
     }
 
     /// One Undo or Redo. A file entry makes its revision current in the store, without a copy, while
-    /// the bytes are still the ones it left. Otherwise (a Save or another program changed them since)
-    /// it finds no work and leaves the timeline; nothing is written. A Save holding the directory makes
-    /// it wait for the next try.
+    /// the bytes are still the ones it left. Otherwise it is refused with its reason and stays on the
+    /// timeline, so nothing older is undone in its place. `busy` can be tried again: a worker holds the
+    /// document, or its result is not in this history yet.
     pub fn step(&mut self, direction: Direction, note_open: bool) -> Result<bool, Error> {
+        if self.paging {
+            return Err(busy());
+        }
         if !self.history.bookmark_step_allowed(direction) {
             return Err(Error::new(
                 "bookmark-depth",
@@ -197,7 +213,7 @@ impl PilotEdit {
                     crate::history::metadata::MAX_BOOKMARK_DEPTH
                 ),
             )
-            .with_reason(crate::engine::UserReason::BookmarkDepth(
+            .with_reason(UserReason::BookmarkDepth(
                 crate::history::metadata::MAX_BOOKMARK_DEPTH,
             )));
         }
@@ -205,25 +221,36 @@ impl PilotEdit {
         let kept = self.history.file_revisions();
         let mut restored = None;
         let mut moved = None;
-        let mut blocked = false;
+        let mut refused = None;
+        let saving = self.history.annotations().saving();
+        let settled = self.history_revision;
         let mut file = |checkpoint: &FileCheckpoint, direction: Direction| {
+            let mut refuse = |error| {
+                refused = Some(error);
+                Outcome::Failed
+            };
             if note_open {
-                blocked = true;
-                return Outcome::Failed;
+                return refuse(
+                    Error::new("note", "Finish or cancel the note being written first.")
+                        .with_reason(UserReason::FinishNote),
+                );
             }
-            let Ok(mut slot) = slot.directory.try_lock() else {
-                return Outcome::Failed;
+            let (false, Ok(mut slot)) = (saving, slot.directory.try_lock()) else {
+                return refuse(busy());
             };
             let Some(document) = slot.as_mut() else {
-                return Outcome::NoWork;
+                return refuse(unavailable());
             };
             let (from, to) = match direction {
                 Direction::Undo => (checkpoint.after, checkpoint.before),
                 Direction::Redo => (checkpoint.before, checkpoint.after),
             };
             let current = document.state().current.map(|current| current.id);
-            if current.unwrap_or(1) != from {
-                return Outcome::NoWork;
+            if current.unwrap_or(1) != settled {
+                return refuse(busy());
+            }
+            if settled != from {
+                return refuse(unavailable());
             }
             match document.restore(current, to) {
                 Ok(RestoreResult::Committed(_)) => {
@@ -243,8 +270,8 @@ impl PilotEdit {
                     });
                     Outcome::Done
                 }
-                Ok(RestoreResult::Stale { .. } | RestoreResult::Conflict) => Outcome::NoWork,
-                Err(_) => Outcome::Failed,
+                Ok(RestoreResult::Stale { .. } | RestoreResult::Conflict) => refuse(unavailable()),
+                Err(error) => refuse(store_error(error)),
             }
         };
         let changed = Arc::make_mut(&mut self.history).step_with(direction, &mut file);
@@ -254,11 +281,8 @@ impl PilotEdit {
             self.bytes += 1;
             self.moved = moved.map(|change| (self.bytes, change));
         }
-        if blocked {
-            return Err(
-                Error::new("note", "Finish or cancel the note being written first.")
-                    .with_reason(crate::engine::UserReason::FinishNote),
-            );
+        if let Some(error) = refused {
+            return Err(error);
         }
         self.generation += u64::from(changed);
         Ok(changed)

@@ -2604,6 +2604,8 @@ export default {
             finishPageOperation: 'Completa l’operazione sulle pagine prima di posizionare un’immagine.',
             pictureKept: 'Il documento è cambiato. La tua immagine è stata conservata.',
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
+            historyBusy: 'Il documento è occupato. Riprova tra un momento.',
+            historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',
             bookmarkDepth: 'Questa modifica porterebbe la struttura dei segnalibri oltre {limit} livelli.',
             update: 'Impossibile aggiornare questa annotazione.',
             history: 'Impossibile annullare o ripetere questa modifica.',
