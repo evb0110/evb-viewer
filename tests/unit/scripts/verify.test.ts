@@ -278,7 +278,11 @@ describe('verify CLI and plan selection', () => {
             mergeBase: 'abc1234',
         });
         expect(fullRustPlan.checks.find((step) => step.name === 'lint:rust')?.args).toEqual(['run', 'lint:rust']);
-        expect(fullRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(['scripts/test-rust.mjs']);
+        expect(fullRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual([
+            'scripts/test-rust.mjs',
+            '--cargo-profile',
+            'test-fast',
+        ]);
 
         const docsOnlyPlan = verifyModule.buildVerifyPlan({
             env: {},

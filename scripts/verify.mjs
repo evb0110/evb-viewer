@@ -520,7 +520,7 @@ export function buildVerifyPlan({
                 checks.push({
                     name: 'test:rust',
                     command: 'node',
-                    args: ['scripts/test-rust.mjs', ...crateFilters],
+                    args: ['scripts/test-rust.mjs', '--cargo-profile', 'test-fast', ...crateFilters],
                     group: rustGroup,
                 });
             }
