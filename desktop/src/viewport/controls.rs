@@ -310,6 +310,15 @@ impl Controls {
         self.picker
     }
 
+    /// The question whether to keep the changes is open, or its answer is being carried out.
+    pub(super) fn deciding_close(&self) -> bool {
+        self.closing.is_some()
+            || self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| matches!(dialog.panel, Panel::ConfirmClose { .. }))
+    }
+
     /// The kind of the open dialog, as the diagnostic log names it (M23).
     pub(super) fn dialog_kind(&self) -> Option<&'static str> {
         Some(match &self.dialog.as_ref()?.panel {

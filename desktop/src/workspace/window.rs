@@ -817,12 +817,12 @@ impl WorkspaceWindow {
     }
 
     fn sync_chrome(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.active_viewer().cloned();
+        let active = self.active_viewer();
         let left = self.chrome.viewer(cx).filter(|left| {
             // A moving tab exists twice under one id until its destination answers. If only one copy
             // shared the note, the two would contradict each other without end. The snapshot
             // carries the note. A closed tab's note was dealt with when it closed.
-            Some(left) != active.as_ref()
+            Some(left) != active
                 && self
                     .tabs
                     .iter()
@@ -831,7 +831,12 @@ impl WorkspaceWindow {
         if let Some(left) = left {
             left.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
         }
-        self.chrome.bind(active, window, cx);
+        self.bind_chrome(window, cx);
+    }
+
+    /// Shows the active view's tools without treating the last one as left by the reader.
+    fn bind_chrome(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chrome.bind(self.active_viewer().cloned(), window, cx);
     }
 
     #[cfg(test)]
@@ -3369,7 +3374,9 @@ impl WorkspaceWindow {
             if decision != Decision::Ready {
                 if decision == Decision::Prompted {
                     self.model.activate(&tab);
-                    self.sync_chrome(window, cx);
+                    // Closing asks about each note itself. A note the reader just chose to discard
+                    // must not reach another view because the next question is shown.
+                    self.bind_chrome(window, cx);
                     self.reconcile_tab_lifecycle(cx);
                     cx.notify();
                 }

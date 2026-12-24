@@ -1223,6 +1223,7 @@ impl Viewer {
             .is_some_and(|shared| shared.read(cx).views() > 1);
         if shared
             && !self.editor.busy()
+            && !self.controls.deciding_close()
             && self.has_unsaved_note(cx)
             && !self.note_waits_for_pages(cx)
         {

@@ -223,7 +223,15 @@ impl Viewer {
         let draft = self.editor.draft.as_mut()?;
         let field = &draft.field;
         if draft.blur.is_none() {
-            draft.blur = Some(cx.on_blur(&field.focus_handle(cx), window, Self::leave_label));
+            draft.blur = Some(
+                cx.on_blur(&field.focus_handle(cx), window, |viewer, window, cx| {
+                    // A tab starting its move to another window drops the focus. Nothing took it, and
+                    // the move already carries this text.
+                    if window.focused(cx).is_some() {
+                        viewer.leave_label(window, cx);
+                    }
+                }),
+            );
         }
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;

@@ -299,6 +299,142 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The move carries a text label as it was when it began. The source must not write it too.
+#[gpui::test]
+fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("moving-label");
+    let (sender, _writes) = mpsc::channel();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+        let (seed, shared) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = source
+        .update(cx, |w, window, _| {
+            // Only the window in front hears that its focus is gone.
+            window.activate_window();
+            w.active_viewer().unwrap().clone()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    source
+        .update(cx, |workspace, window, cx| {
+            let focused = window.is_action_available(&field::CommitNote, cx);
+            assert!(focused, "the label is being typed in");
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+        })
+        .unwrap();
+    let writing = cx.read(|cx| !viewer.read(cx).accepts_input());
+    assert!(!writing, "the source writes the label it is giving away");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(workspaces(cx).len(), 2);
+        let viewer = viewer.read(cx);
+        assert_eq!(viewer.note_draft(cx).unwrap().text, "Label text");
+        assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Closing a window asks about one tab after the other. Showing the next question must not hand a
+/// note the reader just discarded to another view of its document.
+#[gpui::test]
+fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("close-discarded-note");
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let (first, shared) = noted_tab(&root.join("first.pdf"), "Throw me away", false, cx);
+        let (second, _) = noted_tab(&root.join("second.pdf"), "Asked next", false, cx);
+        window::open(options, vec![first, second], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewers: Vec<_> = handle
+        .update(cx, |w, window, cx| {
+            let tabs = w.agent_tabs().1;
+            let first = tabs[0].0.clone();
+            let viewers = tabs.iter().map(|tab| tab.3.clone()).collect();
+            assert!(w.activate_tab(&first, window, cx));
+            viewers
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // A view in another window shows this document too.
+    cx.update(|cx| shared.update(cx, |shared, _| shared.attach()));
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let written = |view: &gpui::VisualTestContext| {
+        view.read(|cx| shared.read(cx).edits.as_ref().unwrap().live().count())
+    };
+    let asked = |view: &gpui::VisualTestContext, tab: usize| {
+        view.read(|cx| viewers[tab].read(cx).dialog_kind() == Some("confirm-close"))
+    };
+    assert!(!view.simulate_close());
+    view.run_until_parked();
+    assert!(asked(&view, 0));
+    // The window loses the focus while the question is open.
+    view.update(|window, cx| {
+        viewers[0].update(cx, |viewer, cx| viewer.share_open_note(window, cx));
+    });
+    view.run_until_parked();
+    assert_eq!(written(&view), 0, "shared while the question was open");
+    view.update(|window, cx| window.draw(cx).clear(cx));
+    let discard = view.debug_bounds("dialog-button-2").unwrap();
+    view.simulate_click(discard.center(), gpui::Modifiers::default());
+    view.run_until_parked();
+    assert!(asked(&view, 1), "the next tab is asked about");
+    assert_eq!(
+        written(&view),
+        0,
+        "the discarded note reached the other view"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A tab of `path` with an unfinished sticky note, or a text label, holding `text`.
+fn noted_tab(
+    path: &std::path::Path,
+    text: &str,
+    label: bool,
+    cx: &mut gpui::App,
+) -> (Seed, gpui::Entity<SharedDocument>) {
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    std::fs::write(path, b"%PDF-1.4\n").unwrap();
+    let opened = cx
+        .global::<Session>()
+        .readers
+        .inert_pdf(path.to_owned(), page);
+    let revision = crate::engine::file_revision(path).unwrap();
+    let mut edits = PilotEdit::new(path.to_owned(), None);
+    edits.import(vec![], &revision).unwrap();
+    let shared = cx.new(|cx| SharedDocument::new(path.to_owned(), revision, Some(edits), cx));
+    let mut note = if label {
+        crate::pilot_edit::NoteDraft::new(0, page, [60., 600., 260., 660.], 14.)
+    } else {
+        crate::pilot_edit::NoteDraft::sticky(0, page, [30., 150.], "#ffd400")
+    }
+    .unwrap();
+    note.text = text.into();
+    let mut seed = Seed::opened(Ok(opened));
+    seed.tab.shared = Some(shared.clone());
+    seed.tab.note = Some(note);
+    (seed, shared)
+}
+
 /// The combined output reached the store, but the reader could not acquire its first grant.
 #[gpui::test]
 fn held_combined_pdf_keeps_its_name_save_as_and_close_prompt(cx: &mut gpui::TestAppContext) {
