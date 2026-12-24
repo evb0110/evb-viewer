@@ -228,45 +228,51 @@ mod tests {
         let items: Vec<(usize, bool)> =
             vec![(0, false), (1, true), (2, false), (3, false), (4, false)];
 
-        run_ordered_batch(
-            items,
-            4,
-            100,
-            |(idx, ready)| -> Result<_, String> {
-                if ready {
-                    Ok(BatchStep::Ready(format!("ready-{idx}")))
-                } else {
-                    Ok(BatchStep::Work {
-                        input: idx,
-                        weight: 25,
-                    })
-                }
-            },
-            |idx, in_parallel| -> Result<_, String> {
-                assert!(in_parallel, "light batch should run in parallel");
-                let (lock, cv) = &*gate;
-                let mut state = lock.lock().unwrap();
-                state.0 += 1;
-                state.1 = state.1.max(state.0);
-                cv.notify_all();
-                if state.1 < 2 {
-                    let _ = cv
-                        .wait_timeout_while(state, Duration::from_secs(2), |s| s.1 < 2)
-                        .unwrap();
-                } else {
-                    drop(state);
-                }
-                lock.lock().unwrap().0 -= 1;
-                Ok(format!("work-{idx}"))
-            },
-            |out| {
-                match out {
-                    BatchOutput::Worked(s) | BatchOutput::Ready(s) => finished.push(s),
-                }
-                Ok(())
-            },
-        )
-        .unwrap();
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| {
+                run_ordered_batch(
+                    items,
+                    4,
+                    100,
+                    |(idx, ready)| -> Result<_, String> {
+                        if ready {
+                            Ok(BatchStep::Ready(format!("ready-{idx}")))
+                        } else {
+                            Ok(BatchStep::Work {
+                                input: idx,
+                                weight: 25,
+                            })
+                        }
+                    },
+                    |idx, in_parallel| -> Result<_, String> {
+                        assert!(in_parallel, "light batch should run in parallel");
+                        let (lock, cv) = &*gate;
+                        let mut state = lock.lock().unwrap();
+                        state.0 += 1;
+                        state.1 = state.1.max(state.0);
+                        cv.notify_all();
+                        if state.1 < 2 {
+                            let _ = cv
+                                .wait_timeout_while(state, Duration::from_secs(2), |s| s.1 < 2)
+                                .unwrap();
+                        } else {
+                            drop(state);
+                        }
+                        lock.lock().unwrap().0 -= 1;
+                        Ok(format!("work-{idx}"))
+                    },
+                    |out| {
+                        match out {
+                            BatchOutput::Worked(s) | BatchOutput::Ready(s) => finished.push(s),
+                        }
+                        Ok(())
+                    },
+                )
+            })
+            .unwrap();
 
         let peak = gate.0.lock().unwrap().1;
         assert!(peak >= 2, "expected light items to overlap, peak={peak}");
