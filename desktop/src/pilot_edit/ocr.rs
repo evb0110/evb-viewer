@@ -172,6 +172,7 @@ impl PilotEdit {
     pub fn ocr_adopted(&mut self, adopted: Adopted) {
         Arc::make_mut(&mut self.history).record_file(adopted.before, adopted.after);
         self.unpublished = true;
+        self.history_revision = adopted.after;
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::SameOrder));
@@ -214,7 +215,7 @@ impl PilotEdit {
             match document.restore(current, to) {
                 Ok(RestoreResult::Committed(_)) => {
                     let _ = document.retain(&kept.iter().copied().collect::<Vec<_>>());
-                    restored = Some(document.snapshot().needs_publication());
+                    restored = Some((to, document.snapshot().needs_publication()));
                     // M18: the views follow the pages back, or forward again. File entries without
                     // a page map (OCR, Text Review Apply) keep the page order intact.
                     moved = Some(match checkpoint.pages.as_ref() {
@@ -234,7 +235,8 @@ impl PilotEdit {
             }
         };
         let changed = Arc::make_mut(&mut self.history).step_with(direction, &mut file);
-        if let Some(unpublished) = restored {
+        if let Some((revision, unpublished)) = restored {
+            self.history_revision = revision;
             self.unpublished = unpublished;
             self.bytes += 1;
             self.moved = moved.map(|change| (self.bytes, change));

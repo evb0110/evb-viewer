@@ -179,7 +179,11 @@ impl SharedDocument {
     }
 
     /// The working bytes are a new revision a file entry undoes: every view reads them again.
-    fn bytes_committed(&mut self, adopted: crate::pilot_edit::Adopted, cx: &mut Context<Self>) {
+    pub(super) fn bytes_committed(
+        &mut self,
+        adopted: crate::pilot_edit::Adopted,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(edits) = &mut self.edits {
             edits.ocr_adopted(adopted);
             self.working = edits.working().map(Arc::new);

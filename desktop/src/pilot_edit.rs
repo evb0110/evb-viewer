@@ -563,6 +563,8 @@ pub struct PilotEdit {
     baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
+    /// The store revision this history belongs to (1 for the originally opened bytes).
+    history_revision: u64,
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
     /// How the change that made `bytes` current affected page order.
@@ -639,6 +641,8 @@ enum Outcome {
 
 pub struct SaveDone {
     pending: PendingSave,
+    /// The bytes the settled history will describe, if the save committed work.
+    history_revision: Option<u64>,
     outcome: Outcome,
     result: Result<Saved, Error>,
     /// Pairs of `(destination, kept_path)` produced by this save or by settling a prior interrupted
@@ -959,6 +963,10 @@ impl NoteDraft {
 /// Compositions belong to the stable tab, including through a transfer.
 pub type NoteDrafts = std::collections::BTreeMap<String, NoteDraft>;
 
+fn history_revision(directory: &DocumentDirectory) -> u64 {
+    directory.snapshot().current.as_ref().map_or(1, |r| r.id)
+}
+
 fn ensure_directory<'a>(
     slot: &'a mut Option<DocumentDirectory>,
     document: &Slot,
@@ -1048,6 +1056,7 @@ impl PilotEdit {
             kept: 0,
             baseline: Baseline::Fresh,
             bytes: 0,
+            history_revision: 1,
             paging: false,
             moved: None,
             untitled: Arc::from("Untitled Bookmark"),
@@ -1287,6 +1296,7 @@ impl PilotEdit {
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
         }
+        edits.history_revision = history_revision(&directory);
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
     }
@@ -2303,6 +2313,11 @@ impl PilotEdit {
             return Ok(None);
         }
         let document = ensure_directory(slot, &self.document, &self.source, revision)?;
+        // A page or OCR worker may have committed new bytes before the UI
+        // has settled its history. Keep the drafts from that transaction.
+        if history_revision(document) != self.history_revision {
+            return Err(Error::new("drafts", "the document changed"));
+        }
         if document.snapshot().drafts.is_none() && !pending {
             return Ok(named(slot));
         }
@@ -2436,6 +2451,9 @@ impl PilotEdit {
         Arc::make_mut(&mut self.history)
             .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
+        if let Some(revision) = done.history_revision {
+            self.history_revision = revision;
+        }
         match done.outcome {
             Outcome::Published(_) => self.unpublished = false,
             Outcome::Working(_) => self.unpublished = true,
@@ -2605,6 +2623,7 @@ impl SaveTicket {
         if fake_publish {
             return SaveDone {
                 pending,
+                history_revision: None,
                 outcome: Outcome::Published(Vec::new()),
                 result: Ok(Saved::Done),
                 kept_originals: Vec::new(),
@@ -2615,6 +2634,7 @@ impl SaveTicket {
         {
             return SaveDone {
                 pending,
+                history_revision: None,
                 outcome: Outcome::Unwritten,
                 result: Err(store_error(error)),
                 kept_originals: Vec::new(),
@@ -2651,8 +2671,13 @@ impl SaveTicket {
                 error
             }
         });
+        let history_revision = match outcome {
+            Outcome::Published(_) | Outcome::Working(_) => slot.as_ref().map(history_revision),
+            Outcome::Unwritten => None,
+        };
         SaveDone {
             pending,
+            history_revision,
             outcome,
             result,
             kept_originals,

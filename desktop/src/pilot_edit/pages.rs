@@ -306,6 +306,7 @@ impl PilotEdit {
             )
             .map_err(|error| Error::new("history", error))?;
         self.unpublished = true;
+        self.history_revision = after;
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));

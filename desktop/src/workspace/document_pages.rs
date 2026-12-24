@@ -281,6 +281,12 @@ mod draft_receipts {
 
     impl QueuedDraft {
         fn run(self) -> Receipt {
+            let receipt = self.run_attempt();
+            assert!(receipt.result.is_ok());
+            receipt
+        }
+
+        fn run_attempt(self) -> Receipt {
             let Self {
                 edits,
                 revision,
@@ -290,7 +296,6 @@ mod draft_receipts {
             // The actual draft writer runs to completion; only its app-thread reply is held.
             let (result, projection) =
                 edits.store_drafts_with_projection(&revision, &wanted.1, &permit);
-            assert!(result.is_ok());
             Receipt {
                 permit,
                 wanted,
@@ -536,6 +541,82 @@ mod draft_receipts {
             crate::whiteboard::build_blank_pdf(2)
         );
     }
+
+    #[gpui::test]
+    fn queued_draft_cannot_clear_or_replace_the_record_committed_by_ocr(cx: &mut TestAppContext) {
+        use crate::store::manifest::{DOCUMENTS_DIR, MANIFEST_NAME, decode_bytes};
+        for old_dirty in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let shared = open_generated(root.path(), cx);
+            let (folder, basis, revision) = cx.read(|cx| {
+                let doc = shared.read(cx);
+                (
+                    root.path()
+                        .join("store")
+                        .join(DOCUMENTS_DIR)
+                        .join(doc.directory().unwrap()),
+                    doc.edits.as_ref().unwrap().ocr_basis().unwrap(),
+                    doc.revision.clone(),
+                )
+            });
+            let record = || {
+                let manifest =
+                    decode_bytes(&std::fs::read(folder.join(MANIFEST_NAME)).unwrap()).unwrap();
+                manifest
+                    .drafts
+                    .map(|name| (std::fs::read(folder.join(&name)).unwrap(), name))
+            };
+            let edit = |text: &str, cx: &mut TestAppContext| {
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = text.into();
+                cx.update(|cx| {
+                    shared.update(cx, |doc, _| {
+                        doc.edits.as_mut().unwrap().accept_sticky(note).unwrap()
+                    })
+                });
+            };
+            if old_dirty {
+                edit("While OCR runs", cx);
+                deliver(&shared, write_receipt(&shared, cx), cx);
+                assert!(String::from_utf8_lossy(&record().unwrap().0).contains("While OCR runs"));
+            }
+            let queued = queue_draft(&shared, cx);
+            edit("At adoption", cx);
+            let candidate = root.path().join("Recognized.pdf");
+            let mut bytes = crate::whiteboard::build_blank_pdf(2);
+            bytes.extend_from_slice(b"\n% replacement revision\n");
+            std::fs::write(&candidate, bytes).unwrap();
+            let latest = cx.read(|cx| shared.read(cx).edits.clone().unwrap());
+            let adopted = latest
+                .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+                .unwrap();
+            let committed = record().unwrap();
+            assert!(String::from_utf8_lossy(&committed.0).contains("At adoption"));
+
+            // The old permit is still live. The disk already holds the new bytes; the UI does not.
+            edit("Typed before settlement", cx);
+            let mut flush = cx.update(|cx| shared.update(cx, |doc, cx| doc.flush_drafts(cx)));
+            assert_eq!(flush.try_recv().unwrap(), None);
+            let receipt = queued.run_attempt();
+            assert_eq!(
+                record(),
+                Some(committed),
+                "stale draft changed the OCR commit"
+            );
+            assert!(
+                receipt.result.is_err(),
+                "a skipped write must not confirm a shutdown flush"
+            );
+            deliver(&shared, receipt, cx);
+            assert_eq!(flush.try_recv().unwrap(), Some(false));
+            cx.update(|cx| shared.update(cx, |doc, cx| doc.bytes_committed(adopted, cx)));
+            deliver(&shared, write_receipt(&shared, cx), cx);
+            assert!(
+                String::from_utf8_lossy(&record().unwrap().0).contains("Typed before settlement")
+            );
+        }
+    }
+
     /// The OCR adoption uses the same real store and changes its file revision. Its
     /// resulting history crosses the shared document's common generation fence.
     #[gpui::test]
