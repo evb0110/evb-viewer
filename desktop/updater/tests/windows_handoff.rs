@@ -1406,3 +1406,52 @@ fn first_timeout_with_missing_app_keeps_setup_and_notifies_without_retry() {
             .ends_with(&installer_name())
     );
 }
+
+#[test]
+fn successful_setup_with_missing_executable_notifies_without_retry() {
+    for after_retry in [false, true] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+        if after_retry {
+            platform
+                .attempts
+                .borrow_mut()
+                .push(Attempt::new(InstallerExit::Code(2), None));
+        }
+        platform
+            .attempts
+            .borrow_mut()
+            .push(Attempt::new(InstallerExit::Code(0), None));
+        fixture.run(&platform, &FakeSelector::new(UNENROLLED));
+        let attempts = if after_retry { 2 } else { 1 };
+        assert_eq!(platform.installer_args.borrow().len(), attempts);
+        assert!(platform.launches.borrow().is_empty());
+        let result = fixture.result();
+        assert_eq!(result["outcome"], "recovery-required");
+        assert_eq!(result["attempts"], attempts);
+        assert_eq!(result["code"], 0);
+        assert!(
+            result["installer"]
+                .as_str()
+                .unwrap()
+                .ends_with(&installer_name())
+        );
+    }
+    for code in [3010, 1641] {
+        let fixture = Fixture::new();
+        let platform = FakePlatform::new();
+        platform
+            .attempts
+            .borrow_mut()
+            .push(Attempt::new(InstallerExit::Code(code), None));
+        assert_eq!(
+            fixture.run(&platform, &FakeSelector::new(UNENROLLED)),
+            Outcome::RebootRequired {
+                version: VERSION.to_owned(),
+                code
+            }
+        );
+        assert_eq!(platform.installer_args.borrow().len(), 1);
+        assert!(platform.launches.borrow().is_empty());
+    }
+}
