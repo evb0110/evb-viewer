@@ -241,3 +241,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(path).unwrap_or_default(), generated);
     }
 }
+
+#[test]
+fn cr2_desktop_save_request_keeps_sixty_four_level_payload_raw() {
+    use serde_json::json;
+    let mut items = Vec::new();
+    for level in (0..64).rev() {
+        items = vec![json!({"title":format!("Level {level}"),"pageIndex":0,"items":items})];
+    }
+    let payload = json!({"bookmarks":{"totalPages":1,"untitledLabel":"Untitled","items":items},"modifiedAt":"D:20261224000000Z"});
+    let request = json!({"inputs":["book.pdf"],"scratch":"scratch","cores":1,"memoryMb":128,
+        "job":{"kind":"pdf-operation","options":{"operation":"saveMutations","payload":payload}}});
+    let bytes = serde_json::to_vec(&request).unwrap();
+    let parsed: Request = serde_json::from_slice(&bytes).unwrap();
+    let Job::PdfOperation(opts) = parsed.job else {
+        panic!("wrong job")
+    };
+    let raw = opts.payload.unwrap();
+    assert_eq!(raw.get(), serde_json::to_string(&payload).unwrap());
+}

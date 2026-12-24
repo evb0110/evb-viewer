@@ -427,8 +427,10 @@ impl DocumentDirectory {
         }
         self.leases.retire(keep, Vec::new());
         if let Some(drafts) = &self.manifest.drafts {
-            serde_json::from_slice::<serde::de::IgnoredAny>(&fs::read(self.dir.join(drafts))?)
-                .map_err(unreadable_drafts)?;
+            crate::bounded_json::from_slice::<serde::de::IgnoredAny>(&fs::read(
+                self.dir.join(drafts),
+            )?)
+            .map_err(unreadable_drafts)?;
         }
         // 3. Settle a publish that was under way.
         self.resolve_pending()
@@ -451,7 +453,7 @@ impl DocumentDirectory {
         let Some(name) = &self.manifest.drafts else {
             return Ok(None);
         };
-        serde_json::from_slice(&fs::read(self.dir.join(name))?)
+        crate::bounded_json::from_slice(&fs::read(self.dir.join(name))?)
             .map(Some)
             .map_err(unreadable_drafts)
     }

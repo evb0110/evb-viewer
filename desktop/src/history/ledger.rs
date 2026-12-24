@@ -200,6 +200,18 @@ impl<C> Ledger<C> {
         self.entries.get(self.applied).map(|entry| entry.source)
     }
 
+    /// Read the next command without acquiring a ticket or moving the cursor.
+    pub(super) fn next_command(&self, direction: Direction) -> Option<&C> {
+        if self.executing {
+            return None;
+        }
+        let index = match direction {
+            Direction::Undo => self.applied.checked_sub(1)?,
+            Direction::Redo => self.applied,
+        };
+        self.entries.get(index).map(|entry| &entry.command)
+    }
+
     /// Starts an Undo. `None` when there is nothing to undo or another inverse is running.
     pub fn begin_undo(&mut self) -> Option<(Ticket, &C)> {
         let index = self.applied.checked_sub(1)?;

@@ -189,6 +189,15 @@ impl PilotEdit {
     /// it finds no work and leaves the timeline; nothing is written. A Save holding the directory makes
     /// it wait for the next try.
     pub fn step(&mut self, direction: Direction, note_open: bool) -> Result<bool, Error> {
+        if !self.history.bookmark_step_allowed(direction) {
+            return Err(Error::new(
+                "bookmark-depth",
+                format!(
+                    "Undo or Redo would recreate a bookmark tree deeper than {} levels",
+                    crate::history::metadata::MAX_BOOKMARK_DEPTH
+                ),
+            ));
+        }
         let slot = self.document.clone();
         let kept = self.history.file_revisions();
         let mut restored = None;

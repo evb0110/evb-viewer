@@ -43,6 +43,15 @@ impl PilotEdit {
         if !self.editable() {
             return Err(Error::new("busy", "The document cannot be edited now"));
         }
+        if !self.history.metadata().bookmark_target_allowed(&next) {
+            return Err(Error::new(
+                "bookmark-depth",
+                format!(
+                    "Bookmark edits require no more than {} levels",
+                    crate::history::metadata::MAX_BOOKMARK_DEPTH
+                ),
+            ));
+        }
         let changed = Arc::make_mut(&mut self.history).set_metadata(next);
         self.generation += u64::from(changed);
         Ok(changed)

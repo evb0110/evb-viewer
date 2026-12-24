@@ -13,6 +13,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+/// The pinned native bookmark mutation admission limit (levels, root = 1).
+pub(crate) const MAX_BOOKMARK_DEPTH: usize = 64;
+
+pub(crate) fn bookmark_depth(items: &[Value]) -> usize {
+    let mut peak = 0;
+    let mut pending = vec![(items, 1_usize)];
+    while let Some((items, level)) = pending.pop() {
+        if items.is_empty() {
+            continue;
+        }
+        peak = peak.max(level);
+        for item in items {
+            if let Some(children) = item["items"].as_array() {
+                pending.push((children.as_slice(), level + 1));
+            }
+        }
+    }
+    peak
+}
+
 /// One `/PageLabels` range: from one-based `start_page` on, `prefix` and numbers from `start_number` in
 /// `style` (`D`, `R`, `r`, `A`, `a`, or none for the prefix alone).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,9 +375,17 @@ impl MetadataStore {
         }
     }
 
-    /// Makes `next` current; `None` when nothing changes.
+    /// A changed bookmark tree must be writable by the native engine.
+    /// A deeper existing tree may stay untouched or be reduced. Do not
+    /// reintroduce an unsaveable tree during or after a reduction Save.
+    pub(crate) fn bookmark_target_allowed(&self, next: &Metadata) -> bool {
+        next.bookmarks == self.current.bookmarks
+            || next.bookmarks.as_deref().map_or(0, bookmark_depth) <= MAX_BOOKMARK_DEPTH
+    }
+
+    /// Makes `next` current; `None` when nothing changes or the target cannot be published.
     pub fn set(&mut self, next: Metadata) -> Option<MetadataCommand> {
-        if *self.current == next {
+        if *self.current == next || !self.bookmark_target_allowed(&next) {
             return None;
         }
         let after = Arc::new(next);
