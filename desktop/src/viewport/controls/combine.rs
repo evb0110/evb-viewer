@@ -64,6 +64,15 @@ struct CombineNotice {
     error_id: Option<String>,
 }
 
+/// The row geometry measured by the actual list layout, not a window height breakpoint.
+#[derive(Clone, Copy, PartialEq)]
+struct ListMeasureKey {
+    pane_width: f32,
+    scale: f32,
+    device_scale: f32,
+    rows: [Option<u64>; 2],
+}
+
 pub(in crate::viewport) struct CombinePage {
     files: Vec<CombineFile>,
     next_id: u64,
@@ -83,6 +92,7 @@ pub(in crate::viewport) struct CombinePage {
     notice: Option<CombineNotice>,
     next_notice_seq: u64,
     scroll: ScrollHandle,
+    list_floor: Option<(ListMeasureKey, gpui::Pixels)>,
 }
 
 impl Drop for CombinePage {
@@ -139,6 +149,7 @@ impl CombinePage {
             notice: None,
             next_notice_seq: 0,
             scroll: ScrollHandle::new(),
+            list_floor: None,
         }
     }
 
@@ -752,7 +763,6 @@ impl Viewer {
         // Match `CombinePdfPage.vue` `@container (max-width: 991px)` and `@container (max-width: 520px)`.
         let wide_split = layout.main_width >= 992.0;
         let narrow_header = layout.main_width <= COMBINE_NARROW_WIDTH;
-        let fill_height = layout.side_rail || !narrow_header;
         let has_files = !page.files.is_empty();
         let locked = page.is_busy();
         let running = page.is_running();
@@ -906,6 +916,7 @@ impl Viewer {
             })
             .when(has_files && wide_split, |d| {
                 d.flex_none()
+                    .self_start()
                     .flex_col()
                     .items_center()
                     .justify_center()
@@ -940,7 +951,7 @@ impl Viewer {
         let mut body = div()
             .id("combine-page")
             .flex()
-            .when(fill_height, |d| d.flex_1().min_h_0())
+            .flex_auto()
             .min_w_0()
             .w_full()
             .gap(px(tokens::START_MAIN_GAP * scale))
@@ -951,7 +962,7 @@ impl Viewer {
                     .max_w(px(720.0 * scale))
                     .mx_auto()
             })
-            .when(has_files && wide_split, |d| d.flex_row().items_start())
+            .when(has_files && wide_split, |d| d.flex_row().items_stretch())
             .when(has_files && !wide_split, |d| d.flex_col().items_stretch())
             .child(drop_zone);
 
@@ -1097,17 +1108,31 @@ impl Viewer {
             let move_down_label = t("combinePdf.moveDown");
             let remove_label = t("combinePdf.removeFile");
             let row_inset = px(15.0 * scale);
+            let measure = ListMeasureKey {
+                pane_width,
+                scale,
+                device_scale: window.scale_factor(),
+                rows: std::array::from_fn(|i| page.files.get(i).map(|file| file.id)),
+            };
+            let floor = page
+                .list_floor
+                .filter(|(key, _)| *key == measure)
+                .map(|(_, h)| h);
+            let bleed = ui::focus_ring_bleed(scale);
+            let measured_rows = file_count.min(2);
+            let list_entity = cx.entity();
             let mut list = div()
                 .id("combine-file-list")
                 .debug_selector(|| "combine-file-list".into())
                 .role(Role::List)
                 .flex()
                 .flex_col()
-                .when(fill_height, |d| d.flex_1().min_h_0())
-                .when(!fill_height, |d| {
-                    d.max_h(window.viewport_size().height * 0.5)
-                })
-                .py(ui::focus_ring_bleed(scale))
+                // Before measuring the current layout, let the list use its
+                // natural height inside the scrolling page. After measuring it,
+                // the preferred/minimum height includes two full rows.
+                .when_some(floor, |d, height| d.flex_auto().h(height).min_h(height))
+                .when(floor.is_none(), |d| d.flex_none())
+                .py(bleed)
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
 
@@ -1545,13 +1570,33 @@ impl Viewer {
                 );
 
             let workbench = div()
+                .on_children_prepainted(move |_, _, cx| {
+                    // The list's ScrollHandle owns the prepainted row bounds.
+                    // Read them after its layout, rather than guessing a height.
+                    list_entity.update(cx, |viewer, cx| {
+                        let Some(page) = viewer.controls.combine_page.as_mut() else {
+                            return;
+                        };
+                        let Some(height) =
+                            (0..measured_rows).try_fold(bleed * 2.0, |height, index| {
+                                page.scroll
+                                    .bounds_for_item(index)
+                                    .map(|row| height + row.size.height)
+                            })
+                        else {
+                            return;
+                        };
+                        if page.list_floor != Some((measure, height)) {
+                            page.list_floor = Some((measure, height));
+                            cx.notify();
+                        }
+                    });
+                })
                 .id("combine-workbench")
                 .debug_selector(|| "combine-workbench".into())
                 .flex()
                 .flex_col()
-                .when(fill_height, |d| d.flex_1().min_h_0().overflow_hidden())
-                .when(wide_split, |d| d.h_full())
-                .when(!fill_height, |d| d.flex_none())
+                .flex_auto()
                 .min_w_0()
                 .bg(app_bg)
                 .on_mouse_up(
@@ -1597,7 +1642,7 @@ impl Viewer {
             .id("combine-main")
             .flex()
             .flex_col()
-            .when(fill_height, |d| d.flex_1().min_h_0())
+            .flex_auto()
             .min_w_0()
             .gap(px(tokens::SPACE_7XL * scale))
             .child(body)

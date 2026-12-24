@@ -402,9 +402,6 @@ fn mount_with_state(
         .as_ref()
         .and_then(|(key, _)| assistant.chats.as_ref().and_then(|c| c.get(key)));
     let instance_id = runtime::selected_for(&owner, cx).unwrap_or_default();
-    let has_messages = conversation.is_some_and(|c| {
-        !c.messages.is_empty() || !c.work_items.is_empty() || !c.queued().is_empty() || c.busy()
-    });
     let conversation_status = conversation.map(|c| c.status.clone());
     let secret_rows: Vec<AnyElement> = assistant
         .secrets
@@ -433,8 +430,8 @@ fn mount_with_state(
 
     let presets_disabled =
         !has_document || selected_instance(&owner, cx).is_none_or(|inst| !inst.enabled);
-    let empty_presets = (has_document && !has_messages)
-        .then(|| composer::render_presets(target.clone(), presets_disabled, theme, cx));
+    let presets =
+        has_document.then(|| composer::render_presets(target.clone(), presets_disabled, theme, cx));
 
     let messages = timeline::render_timeline(
         &owner,
@@ -444,7 +441,7 @@ fn mount_with_state(
         state.file_name.as_deref(),
         &scroll,
         panel_copied,
-        empty_presets,
+        presets,
         &strings,
         theme,
         window,
@@ -481,7 +478,6 @@ fn mount_with_state(
         &owner,
         target,
         has_document,
-        has_messages,
         conversation_status.as_ref(),
         field,
         popover_entity,

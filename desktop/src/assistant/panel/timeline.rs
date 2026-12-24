@@ -474,7 +474,7 @@ pub(super) fn render_timeline(
     file_name: Option<&str>,
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
-    empty_presets: Option<AnyElement>,
+    presets: Option<AnyElement>,
     strings: &Strings,
     theme: Theme,
     window: &mut Window,
@@ -538,7 +538,7 @@ pub(super) fn render_timeline(
         conversation,
         scroll,
         panel_copied,
-        empty_presets,
+        presets,
         &timeline_state,
         strings,
         theme,
@@ -555,7 +555,7 @@ fn render_timeline_contents(
     conversation: Option<&Conversation>,
     scroll: &ScrollHandle,
     panel_copied: Option<CopiedTarget>,
-    empty_presets: Option<AnyElement>,
+    presets: Option<AnyElement>,
     timeline_state: &Entity<TimelineState>,
     strings: &Strings,
     theme: Theme,
@@ -638,9 +638,14 @@ fn render_timeline_contents(
                         .whitespace_normal()
                         .child(body),
                 )
-                .when_some(empty_presets, |el, presets| el.child(presets)),
+                .when_some(presets, |el, presets| el.child(presets)),
         );
     } else if let Some(conversation) = conversation {
+        // Suggestions scroll away before the latest conversation. They never reserve
+        // space beside the fixed composer.
+        if let Some(presets) = presets {
+            content = content.child(div().flex_none().pb(px(tokens::SPACE_9XL)).child(presets));
+        }
         let rows = build_timeline_rows(conversation);
         let active_turn_first_row = conversation
             .busy()
