@@ -438,7 +438,6 @@ fn startup_report_toast(
     report: &updates::StartupReport,
     running: Option<&ReleaseTag>,
 ) -> Option<UpdateToastKind> {
-    let _ = running;
     let handoff_failure = match &report.previous_handoff {
         Some(PreviousHandoff::Windows {
             outcome,
@@ -460,6 +459,23 @@ fn startup_report_toast(
         .legacy
         .as_ref()
         .filter(|legacy| !legacy.installation_applied)
+        .filter(|legacy| {
+            use evb_updater::health::{STARTUP_FAILURE_THRESHOLD, normalize_version};
+            let marker = &legacy.marker;
+            let newer = running
+                .zip(ReleaseTag::parse_version(normalize_version(
+                    &marker.pending_version,
+                )))
+                .is_some_and(|(running, pending)| running > &pending);
+            let hidden = newer || marker.startup_attempts > f64::from(STARTUP_FAILURE_THRESHOLD);
+            if hidden {
+                crate::app_log::info(&format!(
+                    "historical update marker: requested {}, running {}, startup attempt {}",
+                    marker.pending_version, APP_VERSION, marker.startup_attempts
+                ));
+            }
+            !hidden
+        })
         .map(|legacy| {
             (
                 Some(legacy.marker.pending_version.clone()),
