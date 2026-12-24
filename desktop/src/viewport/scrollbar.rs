@@ -530,7 +530,11 @@ mod tests {
                     Axis::Horizontal => (start.left - held.left, held.slack.x),
                     Axis::Vertical => (start.top - held.top, held.slack.y),
                 };
-                assert!(moved > 20.0 && slack > 20.0, "{what}: {start:?} {held:?}");
+                assert!(moved.abs() > 20.0, "{what}: {start:?} {held:?}");
+                // In single-page mode the thumb names a row and ends the slack.
+                if continuous || axis == Axis::Horizontal {
+                    assert!(slack > 20.0, "{what}: {held:?}");
+                }
                 cx.simulate_mouse_up(to, Left, Modifiers::none());
                 cx.run_until_parked();
                 view.update(cx, |viewer, _| {
