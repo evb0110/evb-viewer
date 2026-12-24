@@ -32,6 +32,7 @@ use crate::{
         self,
         catalog::Command,
         commands::{self, Action, Origin},
+        placement::{MIN_WINDOW_SIZE, Placement},
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
@@ -50,8 +51,8 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, ClickEvent, Context, Entity, EntityId,
     FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollHandle, Styled, Subscription,
-    Window, WindowBounds, WindowHandle, WindowId, WindowOptions, canvas, div, point, prelude::*,
-    px, relative, size, svg,
+    Window, WindowHandle, WindowId, WindowOptions, canvas, div, point, prelude::*, px, relative,
+    size, svg,
 };
 use serde_json::json;
 use std::{
@@ -228,15 +229,25 @@ fn workspace(root: &ui::Root) -> Entity<WorkspaceWindow> {
 
 /// Opens a workspace window whose root wraps the view `build` makes.
 fn open_window(
+    placement: Option<Placement>,
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow + 'static,
+    build: impl FnOnce(Placement, &mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow
+    + 'static,
 ) -> gpui::Task<gpui::Result<WindowHandle<ui::Root>>> {
     // The `systemTitleBar` setting chooses how a window is built when it opens.
     let frame = Frame::chosen(cx);
-    cx.open_window(window_options(frame, cx), move |window, cx| {
+    let (display_id, bounds) =
+        Placement::opening(placement, cx.global::<session::Session>().size, cx);
+    let initial = Placement::initial(bounds, display_id, cx);
+    let options = window_options(frame, display_id, bounds);
+    let activate = !options.show;
+    cx.open_window(options, move |window, cx| {
+        if activate {
+            window.activate_window();
+        }
         let workspace = cx.new(|cx| WorkspaceWindow {
             frame,
-            ..build(window, cx)
+            ..build(initial, window, cx)
         });
         cx.new(|cx| ui::root(workspace, window, cx))
     })
@@ -432,17 +443,14 @@ pub struct WorkspaceWindow {
     maximized_pane: Option<String>,
     menu_snapshot: MenuSnapshot,
     frame_rendered: bool,
-    ready: Option<oneshot::Sender<()>>,
+    placement: Placement,
+    _bounds: Subscription,
     _activation: Option<Subscription>,
     _split_menu_chosen: Subscription,
     _split_menu_closed: Subscription,
     _menu_keys: Subscription,
     _restore_focus: Subscription,
 }
-
-/// Minimum logical window size that keeps the collapsed desktop toolbar (`ToolbarLayout::for_width(480)`),
-/// status bar, and Linux CSD inset free of clipping or overlap.
-const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
 
 /// Scrolls an overflowing horizontal tab list from either horizontal or vertical
 /// wheel deltas; returns `true` when the strip overflows and handled the wheel.
@@ -504,16 +512,18 @@ fn lower_strip_height(window: &Window, cx: &App) -> Pixels {
     window.pixel_snap(px((chrome::ROW * scale).round()))
 }
 
-fn window_options(frame: Frame, cx: &App) -> WindowOptions {
-    let (width, height) = cx.global::<session::Session>().size;
+fn window_options(
+    frame: Frame,
+    display_id: Option<gpui::DisplayId>,
+    bounds: gpui::WindowBounds,
+) -> WindowOptions {
     frame.window_options(
         crate::version::product_name().into(),
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(width), px(height)),
-                cx,
-            ))),
+            display_id,
+            // GPUI Windows can stage zoom before the first activation.
+            show: !(cfg!(windows) && matches!(bounds, gpui::WindowBounds::Maximized(_))),
+            window_bounds: Some(bounds),
             window_min_size: Some(size(px(MIN_WINDOW_SIZE.0), px(MIN_WINDOW_SIZE.1))),
             ..Default::default()
         },
@@ -526,8 +536,22 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
     if session::quit_ended(cx) {
         return;
     }
-    let task = open_window(cx, |window, cx| {
-        WorkspaceWindow::new(options, Model::new(), seeds, ready, None, window, cx)
+    let placement = match session::front(cx) {
+        Some(source) => source
+            .read(cx)
+            .ok()
+            .map(|w| w.placement.clone())
+            .or_else(|| cx.global::<Settings>().placement())
+            .map(Placement::cascade),
+        None => cx.global::<Settings>().placement(),
+    };
+    let task = open_window(placement, cx, |initial, window, cx| {
+        let workspace =
+            WorkspaceWindow::new(options, Model::new(), seeds, initial, None, window, cx);
+        if let Some(ready) = ready {
+            let _ = ready.send(());
+        }
+        workspace
     });
     cx.spawn(async move |cx| {
         if let Err(error) = task.await {
@@ -587,12 +611,17 @@ pub fn open_restored(
         }
     }
     let notices = workspace.not_reopened.clone().unwrap_or_default();
-    let task = open_window(cx, |window, cx| {
-        let mut workspace = WorkspaceWindow::new(options, model, seeds, None, Some(id), window, cx);
-        workspace.not_reopened(notices, cx);
-        workspace.write_checkpoint_now(cx);
-        workspace
-    });
+    let task = open_window(
+        workspace.native_placement.clone(),
+        cx,
+        |initial, window, cx| {
+            let mut workspace =
+                WorkspaceWindow::new(options, model, seeds, initial, Some(id), window, cx);
+            workspace.not_reopened(notices, cx);
+            workspace.write_checkpoint_now(cx);
+            workspace
+        },
+    );
     // Do not route a file association until the restored windows are
     // addressable. A slow document inside one does not delay other files.
     let (ready, mapped) = oneshot::channel();
@@ -611,7 +640,7 @@ impl WorkspaceWindow {
         options: Options,
         model: Model,
         seeds: Vec<Seed>,
-        ready: Option<oneshot::Sender<()>>,
+        placement: Placement,
         id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -624,6 +653,7 @@ impl WorkspaceWindow {
         });
         let activation = cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
+                workspace.record_placement(window, cx);
                 ui::motion::follow_system(cx);
                 let settings_shown = workspace.has_visible_settings_page(cx);
                 crate::default_app::refresh_on_activation(settings_shown, cx);
@@ -699,7 +729,8 @@ impl WorkspaceWindow {
             maximized_pane: None,
             menu_snapshot: MenuSnapshot::default(),
             frame_rendered: false,
-            ready,
+            placement,
+            _bounds: cx.observe_window_bounds(window, Self::record_placement),
             _activation: Some(activation),
             _split_menu_chosen,
             _split_menu_closed,
@@ -727,6 +758,7 @@ impl WorkspaceWindow {
                 workspace.focus_active(window, cx);
             }),
         };
+        Settings::remember_placement(&workspace.placement, cx);
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
             if let Some((key, name)) = &seed.notice {
@@ -776,9 +808,6 @@ impl WorkspaceWindow {
         workspace.sync_chrome(window, cx);
         session::set_front(window.window_handle(), cx);
         workspace.sync_menus(window, cx);
-        if let Some(ready) = workspace.ready.take() {
-            let _ = ready.send(());
-        }
         cx.defer(shell::menus);
         workspace
     }
@@ -3510,17 +3539,18 @@ impl WorkspaceWindow {
             toasts: Some(carryover),
         };
         let tab = tab.to_owned();
+        let placement = Some(self.placement.clone().cascade());
         cx.spawn(async move |_, cx| {
             let destination = match target {
                 Target::NewWindow => {
                     let task = cx.update(|cx| {
                         let options = cx.global::<session::Session>().options.clone();
-                        open_window(cx, move |window, cx| {
+                        open_window(placement, cx, move |initial, window, cx| {
                             let mut workspace = WorkspaceWindow::new(
                                 options,
                                 Model::new(),
                                 Vec::new(),
-                                None,
+                                initial,
                                 None,
                                 window,
                                 cx,
@@ -3768,6 +3798,22 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn record_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(placement) = Placement::capture(window, &self.placement, cx) else {
+            return;
+        };
+        if window.is_window_active()
+            || session::front(cx)
+                .is_some_and(|w| w.window_id() == window.window_handle().window_id())
+        {
+            Settings::remember_placement(&placement, cx);
+        }
+        if self.placement != placement {
+            self.placement = placement;
+            self.schedule_checkpoint(cx);
+        }
+    }
+
     fn schedule_checkpoint(&mut self, cx: &mut Context<Self>) {
         self.checkpoint_due = true;
         if self.checkpoint_scheduled {
@@ -3822,6 +3868,7 @@ impl WorkspaceWindow {
         Stored {
             directories,
             workspace: Workspace {
+                native_placement: Some(self.placement.clone()),
                 version: 1,
                 captured_at: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -5416,7 +5463,7 @@ mod tests {
                 options,
                 model,
                 vec![seed],
-                None,
+                Placement::initial(window.window_bounds(), None, cx),
                 Some(new_id("window")),
                 window,
                 cx,

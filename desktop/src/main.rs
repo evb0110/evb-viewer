@@ -211,7 +211,7 @@ fn main() {
             .and_then(|mib| mib.parse::<u64>().ok())
             .map(|mib| mib << 20),
     };
-    let mut window_size = (1000.0, 800.0);
+    let mut window_size = None;
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut paths = Vec::new();
     let mut reader_teardown = None;
@@ -256,7 +256,7 @@ fn main() {
             }
             Some("--size") => {
                 if let Some((w, h)) = value().as_deref().and_then(|v| v.split_once('x')) {
-                    window_size = (w.parse().unwrap_or(1000.0), h.parse().unwrap_or(800.0));
+                    window_size = w.parse().ok().zip(h.parse().ok());
                 }
             }
             Some("--") => {

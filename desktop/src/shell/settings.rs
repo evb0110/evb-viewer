@@ -842,6 +842,7 @@ pub struct Settings {
     // coalesced into a single follow-up against the resulting bytes.
     pub saving: bool,
     pending: bool,
+    pending_placement: Option<super::placement::Placement>,
     proposed: Option<Proposed>,
     /// Waiters awaiting every pending edit (including those queued during a flush) to settle (W26).
     waiters: Vec<oneshot::Sender<bool>>,
@@ -1029,6 +1030,7 @@ impl Settings {
             writable,
             saving: false,
             pending: false,
+            pending_placement: None,
             proposed: None,
             waiters: Vec::new(),
         }
@@ -1058,6 +1060,7 @@ impl Settings {
             let _ = tx.send(true);
             return rx;
         }
+        Self::flush_placement(cx);
         Self::flush(cx);
         let store = cx.global_mut::<Self>();
         if !store.saving && !store.pending && store.proposed.is_none() {
@@ -1334,6 +1337,44 @@ impl Settings {
             super::menus(cx);
         }
         cx.refresh_windows();
+    }
+
+    pub fn placement(&self) -> Option<super::placement::Placement> {
+        self.pending_placement
+            .clone()
+            .or_else(|| super::placement::Placement::decode(&self.data["nativeWindowPlacement"]))
+    }
+
+    pub fn remember_placement(placement: &super::placement::Placement, cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if !store.can_persist() || store.placement().as_ref() == Some(placement) {
+            return;
+        }
+        // A previous write finishing during a drag must not trigger a write per step.
+        let schedule = store.pending_placement.replace(placement.clone()).is_none();
+        if !store.waiters.is_empty() {
+            // Include a resize during the final write in the drain's follow-up.
+            Self::flush_placement(cx);
+        } else if schedule {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                cx.update(|cx| {
+                    Self::flush_placement(cx);
+                    Self::flush(cx);
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn flush_placement(cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if let Some(placement) = store.pending_placement.take() {
+            store.data["nativeWindowPlacement"] = serde_json::json!(placement);
+            store.pending = true;
+        }
     }
 
     pub fn flush(cx: &mut App) {

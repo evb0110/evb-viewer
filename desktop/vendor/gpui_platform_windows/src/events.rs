@@ -368,6 +368,11 @@ impl WindowsWindowInner {
     }
 
     fn handle_move_msg(self: &Rc<Self>, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        // WM_MOVE can precede the deferred visibility report. A minimized
+        // window's parking position is not a change to its restore frame.
+        if unsafe { IsIconic(handle) }.as_bool() {
+            return Some(0);
+        }
         let origin = logical_point(
             lparam.signed_loword() as f32,
             lparam.signed_hiword() as f32,
@@ -385,8 +390,6 @@ impl WindowsWindowInner {
         {
             // center of the window may have moved to another monitor
             let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL) };
-            // minimize the window can trigger this event too, in this case,
-            // monitor is invalid, we do nothing.
             if !monitor.is_invalid() && self.state.display.get().handle != monitor {
                 // we will get the same monitor if we only have one
                 self.set_display(WindowsDisplay::new(

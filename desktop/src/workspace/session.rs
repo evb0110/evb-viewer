@@ -272,7 +272,7 @@ pub struct Session {
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
     pub options: Options,
-    pub size: (f32, f32),
+    pub size: Option<(f32, f32)>,
 }
 
 impl Global for Session {}
@@ -283,9 +283,14 @@ pub fn install(
     store: Option<Store>,
     recent: Recent,
     options: Options,
-    size: (f32, f32),
+    size: impl Into<Option<(f32, f32)>>,
     cx: &mut App,
 ) {
+    let size = size.into().or_else(|| {
+        profile
+            .is_none()
+            .then_some(crate::shell::placement::DEFAULT_SIZE)
+    });
     let writer = store
         .as_ref()
         .filter(|_| profile.is_some())
@@ -569,6 +574,12 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
         .collect::<Vec<_>>();
+    // A native resize may precede its bounds notification. Sample before draining settings.
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.record_placement(window, cx)
+        });
+    }
     let settings = crate::shell::settings::Settings::drain(cx);
     cx.spawn(async move |cx| {
         let mut written = true;

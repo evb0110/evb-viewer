@@ -51,6 +51,11 @@ exactly as the panel confirmed it. The panel's allowed content type comes from t
 name's extension, so AppKit adds a missing extension before its own replace question. A
 suggested name without an extension sets no type. `save_panel_tests` covers the type choice.
 
+**Window placement (EVB Viewer).** Convert display-local top-left bounds to
+an AppKit frame and apply it before showing the window. This preserves the
+outer height with a system title bar and the vertical offset on other screens.
+The inverse conversion is covered by `placement_round_trips_on_offset_screens`.
+
 Run the vendored tests from `desktop/` with
 `cargo test --locked -p evb-desktop -p gpui_platform_macos --lib -- termination_tests menu_action_tests save_panel_tests`.
 Remove each patch, and the local notice entry with the last one, when the

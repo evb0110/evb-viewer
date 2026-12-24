@@ -7,7 +7,10 @@ This is the source, normalized Cargo manifest and Apache 2.0 license from
 `Cargo.toml` adds the local `evb-pointer` dependency shared with the viewer.
 Its `picker` gives `prompt_for_paths` a title and the file types to list.
 
-`src/events.rs` carries three patches.
+`src/events.rs` carries four patches.
+
+**Window placement.** Ignore `WM_MOVE` for a minimized window before its
+deferred visibility notification can reach bounds observers.
 
 **Tablet input.** Dispatch pen contact and hover from `WM_POINTER*` with
 the current tool, barrel button and coalesced positions in logical client

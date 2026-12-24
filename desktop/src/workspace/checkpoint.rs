@@ -107,6 +107,12 @@ pub struct NotReopened {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
+    #[serde(
+        default,
+        deserialize_with = "crate::shell::placement::Placement::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub native_placement: Option<crate::shell::placement::Placement>,
     pub version: u8,
     pub captured_at: i64,
     pub active_pane_id: Option<String>,
@@ -630,6 +636,7 @@ fn plan(
             windows.push(Stored {
                 directories: BTreeMap::new(),
                 workspace: Workspace {
+                    native_placement: None,
                     version: 1,
                     captured_at: 0,
                     active_pane_id: Some(pane.clone()),
@@ -691,6 +698,7 @@ mod tests {
                 .filter_map(|(tab, dir, _)| Some((tab.to_string(), (*dir)?.to_string())))
                 .collect(),
             workspace: Workspace {
+                native_placement: None,
                 version: 1,
                 captured_at,
                 active_pane_id: Some(pane.clone()),
@@ -741,6 +749,34 @@ mod tests {
             source_ref: None,
         }]);
         assert!(!claim(&stored).starts_without_a_visible_document());
+    }
+
+    #[test]
+    fn placement_is_optional_and_damage_does_not_discard_tabs() {
+        let old = window(5, &[("tab-a", Some("doc-1"), None)]);
+        let mut value: Value = serde_json::from_slice(&old.encode()).unwrap();
+        assert!(
+            value["layout"]["checkpoint"]
+                .get("nativePlacement")
+                .is_none()
+        );
+        let valid = json!({"display":"screen","mode":"maximized",
+            "bounds":{"origin":{"x":-800,"y":44},"size":{"width":780,"height":600}}});
+        value["layout"]["checkpoint"]["nativePlacement"] = valid.clone();
+        let decode = |v: &Value| {
+            Stored::decode(&serde_json::to_vec(v).unwrap())
+                .unwrap()
+                .unwrap()
+        };
+        let stored = decode(&value);
+        assert!(stored.workspace.native_placement.is_some());
+        assert_eq!(Stored::decode(&stored.encode()).unwrap().unwrap(), stored);
+        let mut absurd = valid;
+        absurd["bounds"]["origin"]["x"] = json!(1e80);
+        for broken in [Value::Null, json!("bad"), json!({"mode":"unknown"}), absurd] {
+            value["layout"]["checkpoint"]["nativePlacement"] = broken;
+            assert_eq!(decode(&value), old);
+        }
     }
 
     #[test]
