@@ -629,6 +629,7 @@ mod tests {
                 places: Vec::new(),
                 pages: Vec::new(),
                 images: Vec::new(),
+                keys: Vec::new(),
             };
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
