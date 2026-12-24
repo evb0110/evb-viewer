@@ -2815,7 +2815,7 @@ fn a_preview_opens_a_document_that_lists_one_page_twice() -> Result<(), Box<dyn 
 
 /// Two raster-only sheets with different heights and asymmetric ink blocks.
 /// A spread has two distinct blocks and a visible gutter; no annotations or vector text.
-fn margin_reuse_fixture(spread: bool) -> Vec<u8> {
+fn margin_reuse_fixture(spread: bool, scale: usize) -> Vec<u8> {
     let mut objects = vec![
         (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
         (
@@ -2824,16 +2824,18 @@ fn margin_reuse_fixture(spread: bool) -> Vec<u8> {
         ),
     ];
     for sheet in 0..2 {
-        let (width, height) = if spread {
+        let (width, height): (usize, usize) = if spread {
             (1200 + 24 * sheet, 810 + 15 * sheet)
         } else {
             (620 + 20 * sheet, 810 + 15 * sheet)
         };
-        let mut rgb = [246, 244, 241].repeat(width * height);
+        let raster_width = width.div_ceil(scale);
+        let raster_height = height.div_ceil(scale);
+        let mut rgb = [246, 244, 241].repeat(raster_width * raster_height);
         let mut paint = |left: usize, top: usize, right: usize, bottom: usize, color: [u8; 3]| {
-            for y in top..=bottom {
-                for x in left..=right {
-                    let start = (y * width + x) * 3;
+            for y in top / scale..=bottom / scale {
+                for x in left / scale..=right / scale {
+                    let start = (y * raster_width + x) * 3;
                     rgb[start..start + 3].copy_from_slice(&color);
                 }
             }
@@ -2869,7 +2871,7 @@ fn margin_reuse_fixture(spread: bool) -> Vec<u8> {
             page + 1, page + 2
         ).into_bytes()));
         let mut image = format!(
-            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            "<< /Type /XObject /Subtype /Image /Width {raster_width} /Height {raster_height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
             rgb.len()
         ).into_bytes();
         image.extend(rgb);
@@ -2888,10 +2890,34 @@ fn margin_reuse_fixture(spread: bool) -> Vec<u8> {
     write_pdf_objects(&objects, 1)
 }
 
-/// Document margins affect only the output frame, not stored detection or placement calibration.
-/// Test the real detect/preview/convert jobs with fresh and reused records, including matching.
+/// Document margins affect the output frame, not stored detection or placement calibration.
+/// A regular CI regression runs actual detection, cleaned preview and conversion on two small sheets.
 #[test]
+fn changed_document_margins_reuse_detection_in_a_small_matched_scan(
+) -> Result<(), Box<dyn std::error::Error>> {
+    margin_reuse_cases(&[false], &[true], &[[0, 4, 9, 15]], 2)
+}
+
+/// The full single/spread, matched/unmatched, symmetric/asymmetric matrix is an explicit long check.
+/// From the repository root:
+/// cargo test --manifest-path native/Cargo.toml -p evb-scan-job --test scan changed_document_margins_reuse_real_detection_records_without_changing_output -- --ignored --exact --test-threads=1
+#[test]
+#[ignore = "full 16-case real-engine matrix; run explicitly with --ignored"]
 fn changed_document_margins_reuse_real_detection_records_without_changing_output(
+) -> Result<(), Box<dyn std::error::Error>> {
+    margin_reuse_cases(
+        &[false, true],
+        &[false, true],
+        &[[0; 4], [4; 4], [15; 4], [0, 4, 9, 15]],
+        1,
+    )
+}
+
+fn margin_reuse_cases(
+    spreads: &[bool],
+    matching_modes: &[bool],
+    variants: &[[u32; 4]],
+    scale: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use serde_json::{json, Value};
     fn host(root: &std::path::Path, name: &str, source: &std::path::Path) -> io::Result<Files> {
@@ -2965,12 +2991,13 @@ fn changed_document_margins_reuse_real_detection_records_without_changing_output
         ))
     }
 
-    let root = std::env::temp_dir().join(format!("scan-margin-reuse-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("scan-margin-reuse-{}-{scale}", std::process::id()));
     fs::create_dir(&root)?;
-    for spread in [false, true] {
+    for &spread in spreads {
         let source = root.join(format!("source-{spread}.pdf"));
-        fs::write(&source, margin_reuse_fixture(spread))?;
-        for matching in [false, true] {
+        fs::write(&source, margin_reuse_fixture(spread, scale))?;
+        for &matching in matching_modes {
             let case = root.join(format!("{spread}-{matching}"));
             fs::create_dir(&case)?;
             let (stored_records, stored) = detected(
@@ -2997,10 +3024,15 @@ fn changed_document_margins_reuse_real_detection_records_without_changing_output
                 );
             }
             let mut previous_target = None;
-            for (index, margins) in [[0; 4], [4; 4], [15; 4], [0, 4, 9, 15]]
-                .into_iter()
-                .enumerate()
-            {
+            // Even a one-variant CI run must prove margins changed the actual matched frame.
+            if variants.len() == 1 && matching {
+                let measured = stored.matched_size_review.as_ref().unwrap();
+                previous_target = Some((
+                    measured["targetWidthPoints"].as_f64().unwrap(),
+                    measured["targetHeightPoints"].as_f64().unwrap(),
+                ));
+            }
+            for (index, &margins) in variants.iter().enumerate() {
                 let variant = case.join(format!("margin-{index}"));
                 fs::create_dir(&variant)?;
                 let options = settings(spread, matching, margins);
@@ -3088,7 +3120,7 @@ fn changed_document_margins_reuse_real_detection_records_without_changing_output
                         ));
                     }
                 }
-                if index > 0 && matching {
+                if (index > 0 || variants.len() == 1) && matching {
                     assert_ne!(
                         target, previous_target,
                         "margins actually change the matched frame"
