@@ -394,6 +394,12 @@ impl Rendered {
         } else {
             (original.width(), original.height())
         };
+        let old_options =
+            serde_json::from_str::<crate::scan::settings::Options>(&key.settings).ok();
+        let old_margins = old_options
+            .as_ref()
+            .map(|o| o.page(key.page).margins_mm.unwrap_or(o.margins_mm));
+        let old_matched = old_options.as_ref().is_some_and(|o| o.match_page_size);
         let outputs = outputs
             .into_iter()
             .filter_map(|output| {
@@ -421,6 +427,12 @@ impl Rendered {
                     content,
                     canvas_content,
                     fold_clip,
+                    margin_geometry: super::overlays::MarginGeometry::from_metadata(
+                        &output.metadata,
+                        placement,
+                        old_margins,
+                        old_matched,
+                    ),
                 })
             })
             .collect();
@@ -1790,6 +1802,7 @@ impl Viewer {
         &self,
         theme: &Theme,
         crop_focus: Option<Half>,
+        window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity();
@@ -2098,6 +2111,7 @@ impl Viewer {
                     image: Arc<RenderImage>,
                     canvas_content: Area,
                     crop_outline_content: Area,
+                    margin_guide: Option<(Area, Area)>,
                     fold_clip: (f64, f64),
                     detail_tile: Option<(Area, Arc<RenderImage>)>,
                     show_placement_anchors: bool,
@@ -2113,6 +2127,27 @@ impl Viewer {
                     Vec::with_capacity(ordered_outputs.len());
                 let mut labels: Vec<String> = Vec::with_capacity(ordered_outputs.len());
 
+                let (margin_focused, live) = self
+                    .scan
+                    .controls_ui
+                    .as_ref()
+                    .map(|ui| {
+                        ui.margin_feedback(
+                            window,
+                            cx,
+                            &options,
+                            page,
+                            (
+                                self.scan_scope_pages().contains(&page),
+                                self.scan.settings_tab,
+                                self.scan.margins_linked,
+                            ),
+                        )
+                    })
+                    .unwrap_or((false, None));
+                let fresh =
+                    live.is_none() && shown.key.settings == options.engine_settings().to_string();
+                let resolved = live.unwrap_or(own.margins_mm.unwrap_or(options.margins_mm));
                 for output in ordered_outputs {
                     let half = output.half;
                     canvas_sizes.push(output.canvas_size);
@@ -2163,9 +2198,13 @@ impl Viewer {
                             self.scan.drag.as_ref(),
                         ),
                         fold_clip: output.fold_clip,
+                        margin_guide: output.margin_geometry.map(|m| {
+                            m.guide(output.canvas_content, output.fold_clip, resolved, fresh)
+                        }),
                         detail_tile,
                         show_placement_anchors: show_placement_anchors && !dragging_crop_this_half,
-                        crop_focused: crop_focus == Some(half) || dragging_crop_this_half,
+                        crop_focused: (crop_focus == Some(half) && self.scan_focused(window))
+                            || dragging_crop_this_half,
                         active_alignment,
                     });
                 }
@@ -2176,7 +2215,11 @@ impl Viewer {
                     && options.crop
                     && !options.preserve_original_quality
                     && !self.scan.zone_editing;
-                let margin_guide = self.scan.margin_boundary_visible;
+                let (show_content_boxes, margin_guide) = super::overlays::cleaned_overlay_flags(
+                    show_content_boxes,
+                    self.scan.drag.is_none()
+                        && (self.scan.margin_boundary_visible || margin_focused),
+                );
                 let cutter_dragging = self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved);
                 let cutter_sign =
                     if options.reading_order == ReadingOrder::Rtl && shown.outputs.len() > 1 {
@@ -2310,8 +2353,7 @@ impl Viewer {
                                     paint_cleaned_overlays(
                                         window,
                                         fitted_half,
-                                        item.canvas_content,
-                                        margin_guide,
+                                        item.margin_guide.filter(|_| margin_guide),
                                         item.show_placement_anchors,
                                         item.active_alignment,
                                         overlay_colors,

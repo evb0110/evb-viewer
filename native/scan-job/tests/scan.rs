@@ -2812,3 +2812,324 @@ fn a_preview_opens_a_document_that_lists_one_page_twice() -> Result<(), Box<dyn 
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+/// Two raster-only sheets with different heights and asymmetric ink blocks.
+/// A spread has two distinct blocks and a visible gutter; no annotations or vector text.
+fn margin_reuse_fixture(spread: bool, scale: usize) -> Vec<u8> {
+    let mut objects = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (
+            2,
+            b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>".to_vec(),
+        ),
+    ];
+    for sheet in 0..2 {
+        let (width, height): (usize, usize) = if spread {
+            (1200 + 24 * sheet, 810 + 15 * sheet)
+        } else {
+            (620 + 20 * sheet, 810 + 15 * sheet)
+        };
+        let raster_width = width.div_ceil(scale);
+        let raster_height = height.div_ceil(scale);
+        let mut rgb = [246, 244, 241].repeat(raster_width * raster_height);
+        let mut paint = |left: usize, top: usize, right: usize, bottom: usize, color: [u8; 3]| {
+            for y in top / scale..=bottom / scale {
+                for x in left / scale..=right / scale {
+                    let start = (y * raster_width + x) * 3;
+                    rgb[start..start + 3].copy_from_slice(&color);
+                }
+            }
+        };
+        let block_starts = if spread { &[65, 680][..] } else { &[65][..] };
+        for (side, &left) in block_starts.iter().enumerate() {
+            let top = 90 + 18 * sheet + side * 23;
+            for line in 0..17 - sheet {
+                let y = top + line * 27;
+                for word in 0..7 {
+                    let x = left + word * 60;
+                    let run = 25 + (word * 7 + line * 5 + side * 3) % 24;
+                    for i in 0..4 {
+                        paint(
+                            x + i * 5,
+                            y + i % 2,
+                            x + i * 5 + 2,
+                            y + 12 + i % 3,
+                            [18, 17, 15],
+                        );
+                    }
+                    paint(x + 2, y + 10, x + run, y + 12, [25, 24, 22]);
+                }
+            }
+        }
+        if spread {
+            paint(width / 2 - 7, 5, width / 2 + 6, height - 6, [125, 121, 116]);
+        }
+        let page = 3 + sheet as u32 * 3;
+        let (wp, hp) = (width as f64 * 72. / 150., height as f64 * 72. / 150.);
+        objects.push((page, format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {wp:.4} {hp:.4}] /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
+            page + 1, page + 2
+        ).into_bytes()));
+        let mut image = format!(
+            "<< /Type /XObject /Subtype /Image /Width {raster_width} /Height {raster_height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            rgb.len()
+        ).into_bytes();
+        image.extend(rgb);
+        image.extend(b"\nendstream");
+        objects.push((page + 1, image));
+        let content = format!("q {wp:.4} 0 0 {hp:.4} 0 0 cm /Im0 Do Q\n");
+        objects.push((
+            page + 2,
+            format!(
+                "<< /Length {} >>\nstream\n{content}endstream",
+                content.len()
+            )
+            .into_bytes(),
+        ));
+    }
+    write_pdf_objects(&objects, 1)
+}
+
+/// Document margins affect the output frame, not stored detection or placement calibration.
+/// A regular CI regression runs actual detection, cleaned preview and conversion on two small sheets.
+#[test]
+fn changed_document_margins_reuse_detection_in_a_small_matched_scan(
+) -> Result<(), Box<dyn std::error::Error>> {
+    margin_reuse_cases(&[false], &[true], &[[0, 4, 9, 15]], 2)
+}
+
+/// The full single/spread, matched/unmatched, symmetric/asymmetric matrix is an explicit long check.
+/// From the repository root:
+/// cargo test --manifest-path native/Cargo.toml -p evb-scan-job --test scan changed_document_margins_reuse_real_detection_records_without_changing_output -- --ignored --exact --test-threads=1
+#[test]
+#[ignore = "full 16-case real-engine matrix; run explicitly with --ignored"]
+fn changed_document_margins_reuse_real_detection_records_without_changing_output(
+) -> Result<(), Box<dyn std::error::Error>> {
+    margin_reuse_cases(
+        &[false, true],
+        &[false, true],
+        &[[0; 4], [4; 4], [15; 4], [0, 4, 9, 15]],
+        1,
+    )
+}
+
+fn margin_reuse_cases(
+    spreads: &[bool],
+    matching_modes: &[bool],
+    variants: &[[u32; 4]],
+    scale: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{json, Value};
+    fn host(root: &std::path::Path, name: &str, source: &std::path::Path) -> io::Result<Files> {
+        let dir = root.join(name);
+        fs::create_dir(&dir)?;
+        Ok(Files {
+            dir,
+            src: source.to_owned(),
+        })
+    }
+    fn settings(spread: bool, matching: bool, margins: [u32; 4]) -> Value {
+        let [left, top, right, bottom] = margins;
+        json!({
+            "preserveOriginalQuality": false,
+            "layoutMode": if spread { "force-two-page" } else { "force-single" },
+            "outputMode": "auto", "binarization": "auto", "normalizeIllumination": true,
+            "thickness": 0, "crop": true, "matchPageSize": matching, "pageAlignment": "ink",
+            "marginsMm": {"leftMm": left, "topMm": top, "rightMm": right, "bottomMm": bottom},
+            "despeckleLevel": "normal", "autoDewarp": false, "readingOrder": "ltr",
+            "skipBlankPages": false, "pageOverrides": {},
+        })
+    }
+    fn omit_id(mut bytes: Vec<u8>) -> Vec<u8> {
+        // PDF assembly generates a fresh trailer ID; nothing else may differ.
+        while let Some(start) = bytes.windows(5).rposition(|b| b == b"/ID[<") {
+            let end = bytes[start..].iter().position(|b| *b == b']').unwrap() + start;
+            bytes.drain(start..=end);
+        }
+        bytes
+    }
+    fn detected(
+        root: &std::path::Path,
+        name: &str,
+        source: &std::path::Path,
+        settings: Value,
+    ) -> Result<(Vec<u8>, Report), Box<dyn std::error::Error>> {
+        let host = host(root, name, source)?;
+        let report = detect(&host, &DetectOptions { settings })?;
+        Ok((host.scratch("output")?.unwrap(), report))
+    }
+    fn rendered(
+        root: &std::path::Path,
+        name: &str,
+        source: &std::path::Path,
+        settings: Value,
+        records: &[u8],
+        detection: &Report,
+        preview: Option<u32>,
+    ) -> Result<(Vec<u8>, Value), Box<dyn std::error::Error>> {
+        let host = host(root, name, source)?;
+        fs::write(host.dir.join("records"), records)?;
+        let report = convert(
+            &host,
+            &ConvertOptions {
+                settings,
+                detection: Some(true),
+                review: Some(json!({
+                    "layoutDetectionComplete": true,
+                    "placementAnchorSummary": detection.placement_anchor_summary,
+                })),
+                preview,
+                // This is the actual default Next preview DPI, not an artificial cap.
+                preview_stage: preview.map(|_| PreviewStage::Cleaned),
+                diagnostics: preview.is_none().then_some(true),
+                ..Default::default()
+            },
+        )?;
+        Ok((
+            host.scratch("output")?.unwrap(),
+            serde_json::to_value(report)?,
+        ))
+    }
+
+    let root =
+        std::env::temp_dir().join(format!("scan-margin-reuse-{}-{scale}", std::process::id()));
+    fs::create_dir(&root)?;
+    for &spread in spreads {
+        let source = root.join(format!("source-{spread}.pdf"));
+        fs::write(&source, margin_reuse_fixture(spread, scale))?;
+        for &matching in matching_modes {
+            let case = root.join(format!("{spread}-{matching}"));
+            fs::create_dir(&case)?;
+            let (stored_records, stored) = detected(
+                &case,
+                "detect-stored",
+                &source,
+                settings(spread, matching, [9; 4]),
+            )?;
+            assert_eq!(stored.page_count, 2);
+            for sheet in 0..2 {
+                let offset = |i: usize| {
+                    u64::from_le_bytes(stored_records[i * 8..i * 8 + 8].try_into().unwrap())
+                        as usize
+                };
+                let record: Value =
+                    serde_json::from_slice(&stored_records[offset(sheet)..offset(sheet + 1)])?;
+                assert_eq!(
+                    record["classification"],
+                    if spread {
+                        "two-page-spread"
+                    } else {
+                        "single-uncut-page"
+                    }
+                );
+            }
+            let mut previous_target = None;
+            // Even a one-variant CI run must prove margins changed the actual matched frame.
+            if variants.len() == 1 && matching {
+                let measured = stored.matched_size_review.as_ref().unwrap();
+                previous_target = Some((
+                    measured["targetWidthPoints"].as_f64().unwrap(),
+                    measured["targetHeightPoints"].as_f64().unwrap(),
+                ));
+            }
+            for (index, &margins) in variants.iter().enumerate() {
+                let variant = case.join(format!("margin-{index}"));
+                fs::create_dir(&variant)?;
+                let options = settings(spread, matching, margins);
+                let (fresh_records, fresh) =
+                    detected(&variant, "detect-fresh", &source, options.clone())?;
+                assert_eq!(
+                    fresh_records, stored_records,
+                    "{spread}/{matching}/{margins:?}: detect records"
+                );
+                assert_eq!(
+                    fresh.placement_anchor_summary,
+                    stored.placement_anchor_summary
+                );
+                let (new_pdf, new_report) = rendered(
+                    &variant,
+                    "convert-fresh",
+                    &source,
+                    options.clone(),
+                    &fresh_records,
+                    &fresh,
+                    None,
+                )?;
+                let (old_pdf, old_report) = rendered(
+                    &variant,
+                    "convert-stored",
+                    &source,
+                    options.clone(),
+                    &stored_records,
+                    &stored,
+                    None,
+                )?;
+                assert_eq!(
+                    new_report, old_report,
+                    "{spread}/{matching}/{margins:?}: conversion geometry"
+                );
+                let output_count = if spread { 4 } else { 2 };
+                assert_eq!(
+                    new_report["outputMappings"].as_array().unwrap().len(),
+                    output_count
+                );
+                assert_eq!(
+                    omit_id(new_pdf),
+                    omit_id(old_pdf),
+                    "{spread}/{matching}/{margins:?}: PDF streams and dimensions"
+                );
+
+                let mut target = None;
+                for page in 1..=2 {
+                    let (new_preview, new_metadata) = rendered(
+                        &variant,
+                        &format!("preview-{page}-fresh"),
+                        &source,
+                        options.clone(),
+                        &fresh_records,
+                        &fresh,
+                        Some(page),
+                    )?;
+                    let (old_preview, old_metadata) = rendered(
+                        &variant,
+                        &format!("preview-{page}-stored"),
+                        &source,
+                        options.clone(),
+                        &stored_records,
+                        &stored,
+                        Some(page),
+                    )?;
+                    assert_eq!(
+                        new_metadata, old_metadata,
+                        "{spread}/{matching}/{margins:?}: preview geometry and matched review"
+                    );
+                    assert_eq!(
+                        new_preview, old_preview,
+                        "{spread}/{matching}/{margins:?}: preview pixels"
+                    );
+                    assert_eq!(
+                        new_metadata["preview"]["outputs"].as_array().unwrap().len(),
+                        if spread { 2 } else { 1 }
+                    );
+                    let review = &new_metadata["matchedSizeReview"];
+                    assert_eq!(review.is_object(), matching);
+                    if matching {
+                        target = Some((
+                            review["targetWidthPoints"].as_f64().unwrap(),
+                            review["targetHeightPoints"].as_f64().unwrap(),
+                        ));
+                    }
+                }
+                if (index > 0 || variants.len() == 1) && matching {
+                    assert_ne!(
+                        target, previous_target,
+                        "margins actually change the matched frame"
+                    );
+                }
+                previous_target = target;
+            }
+        }
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
