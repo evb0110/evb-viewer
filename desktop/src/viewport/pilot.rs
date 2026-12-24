@@ -358,15 +358,21 @@ impl Viewer {
                 } else {
                     "blank"
                 };
-                pages.push(
-                    json!({"page":page.page,"rect":[x+left,y+top,width,height],"state":state}),
-                );
+                // The size of the sharpest picture shown, against the page's own size now.
+                let drawn = keys
+                    .iter()
+                    .filter(|key| key.page as usize == page.page)
+                    .map(|key| f64::from(key.raster.0.max(key.raster.1)))
+                    .fold(0.0, f64::max)
+                    / f64::from(width.max(height));
+                pages.push(json!({"page":page.page,"rect":[x+left,y+top,width,height],
+                    "state":state,"drawn":drawn}));
             }
         }
         let size = window.viewport_size();
         let (adapter, software) = adapter(window);
         pilot.send(json!({
-            "event":"paint","at":at,"input":pilot.input,
+            "event":"paint","at":at,"input":pilot.input,"prepareMs":self.last_prepare_ms,
             "shell":self.focus.is_focused(window),"first":first,"failed":matches!(self.status, Status::Failed(_)),
             "displayServer":display_server(cx),
             "backend":*BACKEND.lock().unwrap(),
