@@ -483,6 +483,28 @@ impl Claim {
             .filter(|tab| tab.has_document())
             .count()
     }
+
+    /// Everything can come back and every pane has the Start page in front, so a painted
+    /// Start page shows a working start. A document in front has to paint its own page.
+    pub fn starts_without_a_visible_document(&self) -> bool {
+        self.unreadable.is_empty()
+            && self.windows.iter().all(|stored| {
+                let workspace = &stored.workspace;
+                let shows_document = |id: &String| {
+                    stored.directories.contains_key(id)
+                        || workspace
+                            .tabs
+                            .iter()
+                            .any(|tab| tab.tab_id == *id && tab.has_document())
+                };
+                workspace.not_reopened.as_ref().is_none_or(Vec::is_empty)
+                    && !workspace
+                        .panes
+                        .iter()
+                        .filter_map(|pane| pane.active_tab_id.as_ref())
+                        .any(shows_document)
+            })
+    }
 }
 
 /// Plans the windows to restore. `unsaved` tells whether a directory holds unsaved work.
@@ -693,6 +715,32 @@ mod tests {
                 restoring: false,
             },
         }
+    }
+
+    #[test]
+    fn only_a_document_in_front_has_to_paint_after_an_update() {
+        let mut stored = window(5, &[("start", None, None), ("book", Some("doc-1"), None)]);
+        stored.workspace.tabs[0] = TabState::blank("start".into(), None);
+        let claim = |stored: &Stored| Claim {
+            windows: vec![stored.clone()],
+            ..Claim::default()
+        };
+        assert!(claim(&stored).starts_without_a_visible_document());
+        let unreadable = Claim {
+            unreadable: vec!["window-x.json".into()],
+            ..claim(&stored)
+        };
+        assert!(!unreadable.starts_without_a_visible_document());
+
+        let mut in_front = stored.clone();
+        in_front.workspace.panes[0].active_tab_id = Some("book".into());
+        assert!(!claim(&in_front).starts_without_a_visible_document());
+
+        stored.workspace.not_reopened = Some(vec![NotReopened {
+            file_name: Some("lost.pdf".into()),
+            source_ref: None,
+        }]);
+        assert!(!claim(&stored).starts_without_a_visible_document());
     }
 
     #[test]

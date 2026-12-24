@@ -1743,16 +1743,7 @@ pub async fn start(
             .spawn(async move { claim(&checkpoints).map(|restore| (restore, checkpoints)) });
         match task.await {
             Ok((mut restore, checkpoints)) => {
-                empty_start &= restore.claim.unreadable.is_empty()
-                    && restore.claim.documents() == 0
-                    && restore.claim.windows.iter().all(|stored| {
-                        stored.directories.is_empty()
-                            && stored
-                                .workspace
-                                .not_reopened
-                                .as_ref()
-                                .is_none_or(Vec::is_empty)
-                    });
+                empty_start &= restore.claim.starts_without_a_visible_document();
                 if !restore.claim.unreadable.is_empty() {
                     session_restore_issue = true;
                     let count = restore.claim.unreadable.len();
