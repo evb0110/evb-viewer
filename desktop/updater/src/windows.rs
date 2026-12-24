@@ -710,7 +710,16 @@ impl Launcher<'_> {
         let app = install_dir.join(APP_EXECUTABLE);
         let code = match exit {
             Ok(InstallerExit::Code(0) | InstallerExit::UntrackedCode(0)) => {
-                return Outcome::Installed { version };
+                return if image_missing(&app) {
+                    recovery(
+                        Some(0),
+                        1,
+                        "setup succeeded but the app executable is missing".into(),
+                        true,
+                    )
+                } else {
+                    Outcome::Installed { version }
+                };
             }
             Ok(
                 InstallerExit::Code(code @ (3010 | 1641))
@@ -781,7 +790,16 @@ impl Launcher<'_> {
             .run_installer(&installer, &args, install_dir, self.timeouts)
         {
             Ok(InstallerExit::Code(0) | InstallerExit::UntrackedCode(0)) => {
-                Outcome::Installed { version }
+                if image_missing(&app) {
+                    recovery(
+                        Some(0),
+                        2,
+                        "setup retry succeeded but the app executable is missing".into(),
+                        true,
+                    )
+                } else {
+                    Outcome::Installed { version }
+                }
             }
             Ok(
                 InstallerExit::Code(code @ (3010 | 1641))
