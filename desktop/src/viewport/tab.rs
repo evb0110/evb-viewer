@@ -834,8 +834,9 @@ impl Viewer {
     }
 
     pub fn unsaved(&self, cx: &gpui::App) -> bool {
+        // A pending picture request reserves its page and blocks close/transfer via
+        // editor.busy(), but is not yet an edit (and must not paint a dirty tab).
         self.editor.image.is_some()
-            || self.editor.picture_pending()
             || self.has_unsaved_note(cx)
             || self.has_typed_value(cx)
             || self.shared().is_some_and(|shared| shared.read(cx).dirty())

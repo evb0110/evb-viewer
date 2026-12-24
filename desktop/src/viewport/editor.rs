@@ -200,7 +200,7 @@ enum BusyKind {
     Saving,
     /// Finishing a text label on a worker.
     Other,
-    /// The system dialog of Save As is open.
+    /// A system file dialog is open (Save As or Insert Image).
     Picker,
 }
 
@@ -405,6 +405,13 @@ impl Editor {
 
     pub(super) fn picking(&self) -> bool {
         self.busy == Some(BusyKind::Picker)
+    }
+
+    /// The picture lease still blocks commands after the picker closes; only
+    /// the existing picker state suppresses the visual busy delay.
+    pub(super) fn set_picture_picker(&mut self, picking: bool) {
+        debug_assert!(self.picture_pending());
+        self.busy = picking.then_some(BusyKind::Picker);
     }
 
     #[cfg(test)]

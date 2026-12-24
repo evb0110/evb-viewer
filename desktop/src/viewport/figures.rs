@@ -541,6 +541,7 @@ impl Viewer {
     fn begin_picture(
         &mut self,
         target: Option<(usize, [f64; 2])>,
+        picking: bool,
         cx: &mut Context<Self>,
     ) -> Option<PictureRequest> {
         if self.editor.busy() || !self.can_annotate() || !self.finish_image(true, cx) {
@@ -572,12 +573,27 @@ impl Viewer {
         };
         self.editor.picture_lease = Some(lease);
         self.editor.picture_left = false;
+        self.editor.set_picture_picker(picking);
         self.sync_loading_delays(cx);
         cx.notify();
         Some(request)
     }
 
+    /// A native choice begins decoder work only if this request still owns its lease.
+    fn begin_picture_decode(&mut self, request: &PictureRequest, cx: &mut Context<Self>) -> bool {
+        if !request.is_current(self) {
+            return false;
+        }
+        self.editor.set_picture_picker(false);
+        self.sync_loading_delays(cx);
+        cx.notify();
+        true
+    }
+
     fn clear_picture(&mut self, cx: &mut Context<Self>) {
+        if self.editor.picture_pending() && self.editor.picking() {
+            self.editor.set_picture_picker(false);
+        }
         self.editor.image = None;
         self.editor.picture_left = false;
         let released = self.editor.picture_lease.take().is_some();
@@ -598,12 +614,7 @@ impl Viewer {
     ) {
         // Cancel or a different document releases the old lease. A same-order Save or
         // OCR reopen keeps the lease: its new per-view reader ID is immaterial.
-        if !self
-            .editor
-            .picture_lease
-            .as_ref()
-            .is_some_and(|lease| std::sync::Weak::ptr_eq(&Arc::downgrade(lease), &request.lease))
-        {
+        if !request.is_current(self) {
             return;
         }
         if !self
@@ -649,7 +660,7 @@ impl Viewer {
 
     #[cfg(test)]
     pub(super) fn place_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        if let Some(request) = self.begin_picture(None, cx) {
+        if let Some(request) = self.begin_picture(None, false, cx) {
             self.complete_picture(request, Some(crate::pilot_edit::prepare_image(&bytes)), cx);
         }
     }
@@ -710,18 +721,26 @@ impl Viewer {
         target: Option<(usize, [f64; 2])>,
         cx: &mut Context<Self>,
     ) {
-        let Some(request) = self.begin_picture(target, cx) else {
+        let Some(request) = self.begin_picture(target, true, cx) else {
             return;
         };
         let paths = crate::shell::picker::Files::Image.pick(cx);
         cx.spawn(async move |this, cx| {
             let result = match paths.await {
                 Ok(Ok(Some(paths))) => match paths.into_iter().next() {
-                    Some(path) => Some(
-                        cx.background_executor()
-                            .spawn(async move { crate::pilot_edit::read_image(&path) })
-                            .await,
-                    ),
+                    Some(path) => {
+                        if !this
+                            .update(cx, |viewer, cx| viewer.begin_picture_decode(&request, cx))
+                            .unwrap_or(false)
+                        {
+                            return;
+                        }
+                        Some(
+                            cx.background_executor()
+                                .spawn(async move { crate::pilot_edit::read_image(&path) })
+                                .await,
+                        )
+                    }
                     None => None,
                 },
                 _ => None,
@@ -770,7 +789,7 @@ impl Viewer {
         let Some(bytes) = image else {
             return false;
         };
-        let Some(request) = self.begin_picture(target, cx) else {
+        let Some(request) = self.begin_picture(target, false, cx) else {
             return false;
         };
         cx.spawn(async move |this, cx| {
@@ -795,6 +814,16 @@ struct PictureRequest {
     at: Option<[f64; 2]>,
 }
 
+impl PictureRequest {
+    fn is_current(&self, viewer: &Viewer) -> bool {
+        viewer
+            .editor
+            .picture_lease
+            .as_ref()
+            .is_some_and(|lease| std::sync::Weak::ptr_eq(&Arc::downgrade(lease), &self.lease))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,6 +840,41 @@ mod tests {
             )
             .unwrap();
         bytes
+    }
+
+    #[gpui::test]
+    fn picture_picker_does_not_spend_decoder_reveal_grace(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("picture-picker-grace", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.status = crate::viewport::Status::Open;
+                let before = viewer.visual_focus_state(window, cx);
+                let request = viewer.begin_picture(None, true, cx).unwrap();
+                assert!(viewer.editor.picking());
+                assert!(viewer.focus_state(window, cx).busy);
+                assert!(!viewer.unsaved(cx), "a pending file choice is not an edit");
+                assert!(viewer.is_eviction_protected(cx));
+                assert!(!viewer.accepts_input());
+                viewer.force_busy_elapsed_for_test(Duration::from_secs(1));
+                assert!(viewer.visual_focus_state(window, cx) == before);
+                // The existing owner clears the elapsed clock while the picker is open.
+                viewer.sync_loading_delays(cx);
+                assert!(viewer.begin_picture_decode(&request, cx));
+                assert!(!viewer.editor.picking());
+                assert!(viewer.focus_state(window, cx).busy);
+                assert!(viewer.visual_focus_state(window, cx) == before);
+                viewer.force_busy_elapsed_for_test(Duration::from_secs(1));
+                assert!(viewer.visual_focus_state(window, cx).busy);
+                assert!(viewer.finish_image(false, cx));
+                assert!(!viewer.editor.busy());
+                assert!(viewer.visual_focus_state(window, cx) == before);
+                assert!(
+                    !viewer.begin_picture_decode(&request, cx),
+                    "cancelled choice is stale"
+                );
+            });
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

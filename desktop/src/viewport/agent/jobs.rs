@@ -756,6 +756,7 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     fn object(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
