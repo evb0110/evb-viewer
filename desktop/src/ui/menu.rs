@@ -906,7 +906,6 @@ struct RichMenuPanel<T: 'static> {
     owner: gpui::WeakEntity<Menu<T>>,
     submenu: Option<OpenSubmenu>,
     submenu_bounds: Rc<std::cell::RefCell<std::collections::HashMap<usize, Bounds<Pixels>>>>,
-    _chosen: Subscription,
 }
 
 impl<T: Clone + 'static> RichMenuPanel<T> {
@@ -1133,7 +1132,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                     && !sw.disabled
                 {
                     let value = sw.value.clone();
-                    self.choose_and_close(value, window, cx);
+                    self.choose_and_keep(value, cx);
                 }
             }
             RichFocus::BookmarkToggle { entry, toggle } => {
@@ -1143,7 +1142,7 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                     && !t.disabled
                 {
                     let value = t.value.clone();
-                    self.choose_and_close(value, window, cx);
+                    self.choose_and_keep(value, cx);
                 }
             }
             RichFocus::BookmarkSwatch { entry, swatch } => {
@@ -1153,12 +1152,19 @@ impl<T: Clone + 'static> RichMenuPanel<T> {
                     && !sw.disabled
                 {
                     let value = sw.value.clone();
-                    self.choose_and_close(value, window, cx);
+                    self.choose_and_keep(value, cx);
                 }
             }
         }
     }
 
+    /// A control that sets a property (Bold, Italic, a colour) applies and stays, so the next one
+    /// can follow. Its owner shows the new state with [`Menu::update_entries`].
+    fn choose_and_keep(&self, value: T, cx: &mut Context<Self>) {
+        let _ = self.owner.update(cx, |_, cx| cx.emit(MenuChosen(value)));
+    }
+
+    /// A command applies and closes the menu.
     fn choose_and_close(&self, value: T, window: &mut Window, cx: &mut Context<Self>) {
         let _ = self.owner.update(cx, |menu, cx| {
             cx.emit(MenuChosen(value));
@@ -1499,9 +1505,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.choose_and_close(value.clone(), window, cx);
+                                    this.choose_and_keep(value.clone(), cx);
                                 }))
                             })
                             .child(fill_el);
@@ -1612,9 +1618,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.choose_and_close(value.clone(), window, cx);
+                                    this.choose_and_keep(value.clone(), cx);
                                 }))
                             })
                             .child(
@@ -1689,9 +1695,9 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
                                 cx.stop_propagation();
                             })
                             .when(!disabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.choose_and_close(value.clone(), window, cx);
+                                    this.choose_and_keep(value.clone(), cx);
                                 }))
                             })
                             .when(rgb.is_none(), |el| {
@@ -2155,6 +2161,28 @@ impl<T: Clone + 'static> Menu<T> {
         )
     }
 
+    /// Changes what an open menu with inline controls shows. The menu keeps its place, scroll
+    /// position and keyboard focus. Not for use inside the panel's own update.
+    pub(crate) fn update_entries(
+        &mut self,
+        change: impl FnOnce(&mut Vec<MenuEntry<T>>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Open {
+            content: OpenContent::Rich { panel, .. },
+            ..
+        }) = &self.open
+        else {
+            return;
+        };
+        panel.update(cx, |panel, cx| {
+            change(&mut panel.entries);
+            cx.notify();
+        });
+        self.values.clear();
+        collect(&panel.read(cx).entries, &mut self.values);
+    }
+
     /// The values of the open menu's enabled rows, submenus included, in reading order.
     pub fn values(&self) -> &[T] {
         &self.values
@@ -2183,18 +2211,9 @@ impl<T: Clone + 'static> Menu<T> {
         let label = label.into();
         let focus = cx.focus_handle();
         let panel_focus = focus.clone();
-        let owner_entity = cx.entity();
         let search_field = super::SearchField::new("", search.placeholder.clone(), cx);
         let search_focus = search_field.read(cx).field().focus_handle(cx);
         let panel = cx.new(|cx| {
-            let chosen = cx.subscribe_in(
-                &owner_entity,
-                window,
-                |this: &mut RichMenuPanel<T>, menu, _: &MenuChosen<T>, window, cx| {
-                    this.submenu = None;
-                    menu.update(cx, |m, cx| m.close(window, cx));
-                },
-            );
             let sub = cx.subscribe(
                 &search_field,
                 |panel: &mut RichMenuPanel<T>, _, event: &super::SearchChanged, cx| {
@@ -2240,7 +2259,6 @@ impl<T: Clone + 'static> Menu<T> {
                 owner: this,
                 submenu: None,
                 submenu_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
-                _chosen: chosen,
             }
         });
         window.focus(&search_focus, cx);
@@ -2363,32 +2381,18 @@ impl<T: Clone + 'static> Menu<T> {
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             let panel_focus = focus.clone();
-            let owner_entity = cx.entity();
-            let panel = cx.new(|cx| {
-                let chosen = cx.subscribe_in(
-                    &owner_entity,
-                    window,
-                    |this: &mut RichMenuPanel<T>, menu, _: &MenuChosen<T>, window, cx| {
-                        this.submenu = None;
-                        menu.update(cx, |m, cx| m.close(window, cx));
-                    },
-                );
-                RichMenuPanel {
-                    label,
-                    entries,
-                    search: None,
-                    min_width,
-                    scroll: (toolbar || pdf_context).then(ScrollHandle::new),
-                    layout,
-                    highlighted: None,
-                    focus: panel_focus,
-                    owner: this,
-                    submenu: None,
-                    submenu_bounds: Rc::new(std::cell::RefCell::new(
-                        std::collections::HashMap::new(),
-                    )),
-                    _chosen: chosen,
-                }
+            let panel = cx.new(|_| RichMenuPanel {
+                label,
+                entries,
+                search: None,
+                min_width,
+                scroll: (toolbar || pdf_context).then(ScrollHandle::new),
+                layout,
+                highlighted: None,
+                focus: panel_focus,
+                owner: this,
+                submenu: None,
+                submenu_bounds: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
             });
             self.open = Some(Open {
                 _shown: Shown::menu(window, cx),
