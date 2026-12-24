@@ -1100,20 +1100,6 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
         let field = view.read(cx).editor.draft.as_ref().unwrap().field.clone();
         field.update(cx, |f, cx| f.select_range_for_test(5, 5, window, cx));
     });
-    cx.simulate_input(" there");
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-z"
-    } else {
-        "ctrl-z"
-    });
-    cx.run_until_parked();
-    cx.read(|cx| {
-        assert_eq!(
-            view.read(cx).note_draft(cx).unwrap().text,
-            "Hello",
-            "one Undo after Save returns to the saved text"
-        );
-    });
     cx.simulate_input(" world");
     cx.run_until_parked();
     cx.read(|cx| {
@@ -1144,6 +1130,22 @@ fn save_keeps_open_note_open_preserves_caret_marks_later_typing_unsaved_and_uses
                 .unwrap()
                 .fields["contents"],
             "Hello world"
+        );
+    });
+
+    // Typing goes on where the Save left it, and one Undo returns to what was saved.
+    cx.simulate_input(" there");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            view.read(cx).note_draft(cx).unwrap().text,
+            "Hello world",
+            "one Undo after Save returns to the saved text"
         );
     });
 
