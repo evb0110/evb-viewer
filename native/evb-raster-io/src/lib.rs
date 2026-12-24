@@ -14,6 +14,7 @@ use thiserror::Error;
 use unfilter::{filter_up_row, unfilter};
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const METERS_PER_INCH: f64 = 0.0254;
+const MAX_EXIF_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PassthroughLimits {
     pub max_pixels: u64,
@@ -64,6 +65,7 @@ pub struct CompressedPng {
     /// Concatenated original IDAT bytes; never decoded or re-encoded.
     pub idat: Vec<u8>,
     pub icc_profile: Option<Vec<u8>>,
+    pub exif_metadata: Option<Vec<u8>>,
     pub transparency: Option<PngTransparencyKey>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,6 +82,7 @@ pub struct PngMetadata {
     pub color_type: PngColorType,
     pub density: Option<PngDensity>,
     pub icc_profile: Option<Vec<u8>>,
+    pub exif_metadata: Option<Vec<u8>>,
     pub transparency: Option<PngTransparencyKey>,
 }
 
@@ -168,6 +171,7 @@ pub fn read_png_passthrough<R: Read>(
         density: parsed.density,
         idat: parsed.idat,
         icc_profile: parsed.icc_profile,
+        exif_metadata: parsed.exif_metadata,
         transparency: parsed.transparency,
     })
 }
@@ -202,6 +206,7 @@ pub fn read_png_passthrough_or_metadata<R: Read>(
                 density: parsed.density,
                 idat: parsed.idat,
                 icc_profile: parsed.icc_profile,
+                exif_metadata: parsed.exif_metadata,
                 transparency: parsed.transparency,
             }));
         }
@@ -1805,6 +1810,7 @@ struct WalkedPng {
     density: Option<PngDensity>,
     idat: Vec<u8>,
     icc_profile: Option<Vec<u8>>,
+    exif_metadata: Option<Vec<u8>>,
     palette: Option<Vec<u8>>,
     /// Raw tRNS chunk, kept so the png crate expands keys at source depth.
     trns: Option<Vec<u8>>,
@@ -1819,6 +1825,7 @@ impl WalkedPng {
             color_type: self.header.color_type,
             density: self.density,
             icc_profile: self.icc_profile,
+            exif_metadata: self.exif_metadata,
             transparency: self.transparency,
         }
     }
@@ -1848,6 +1855,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
     let mut idat = Vec::new();
     let mut idat_len = 0usize;
     let mut icc_profile = None;
+    let mut exif_metadata = None;
     let mut palette = None;
     let mut trns = None;
     let mut indexed_transparency_seen = false;
@@ -1909,6 +1917,20 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
                 transparency = parse_transparency_key(parsed_header, &data)?;
                 trns = Some(data);
+            }
+            b"eXIf"
+                if length <= MAX_EXIF_BYTES
+                    && exif_metadata.is_none()
+                    && matches!(
+                        mode,
+                        WalkMode::Passthrough(_)
+                            | WalkMode::Metadata(_)
+                            | WalkMode::PassthroughOrMetadata(_)
+                    ) =>
+            {
+                let mut data = vec![0; length];
+                read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
+                exif_metadata = Some(data);
             }
             b"iCCP"
                 if matches!(
@@ -2042,6 +2064,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                     density: None,
                     idat,
                     icc_profile: None,
+                    exif_metadata: None,
                     palette: None,
                     trns: None,
                     transparency: None,
@@ -2058,6 +2081,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 density,
                 idat,
                 icc_profile,
+                exif_metadata,
                 palette,
                 trns,
                 transparency,

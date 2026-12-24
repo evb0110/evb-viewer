@@ -109,6 +109,15 @@ pub fn write_images(
                         let (page, rotation) =
                             image::read_oriented_jpeg_page(data, max_pixels, None, name)?;
                         Ok(vec![(page, rotation)])
+                    } else if name_has_extension(name, &["png"]) {
+                        let (page, rotation) =
+                            image::read_oriented_png_page(&data, max_pixels, None)?;
+                        Ok(vec![(page, rotation)])
+                    } else if name_has_extension(name, &["webp"]) {
+                        let (page, rotation) = image::read_oriented_decoded_raster_page(
+                            "webp", &data, max_pixels, None,
+                        )?;
+                        Ok(vec![(page, rotation)])
                     } else if name_has_extension(name, &["tif", "tiff"]) {
                         let mut pages = Vec::new();
                         tiff_io::visit_tiff_pdf_pages_from_reader(

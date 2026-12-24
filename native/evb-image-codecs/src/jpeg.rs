@@ -266,6 +266,11 @@ struct ExifMetadata {
     dpi: Option<(u32, u32)>,
 }
 
+/// Reads EXIF orientation from an IFD0 payload (with or without the JPEG prefix).
+pub fn exif_orientation(payload: &[u8]) -> u16 {
+    exif_metadata(payload).map_or(1, |metadata| metadata.orientation)
+}
+
 // APP1 may hold XMP instead. Read only IFD0 and never follow Exif subdirectory offsets.
 fn exif_metadata(payload: &[u8]) -> Option<ExifMetadata> {
     let tiff = payload.strip_prefix(b"Exif\0\0").unwrap_or(payload);

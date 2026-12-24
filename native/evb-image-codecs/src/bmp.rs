@@ -620,6 +620,7 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         height: header.height,
         rgb,
         dpi: header.dpi,
+        orientation: 1,
         icc_profile,
     })
 }

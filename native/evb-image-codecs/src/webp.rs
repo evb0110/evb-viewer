@@ -8,6 +8,7 @@ use image_webp::WebPDecoder;
 use crate::{assert_pixel_limit, composite_rgba_in_place_over_white, DecodedRaster, Result};
 
 const MAX_WEBP_ICC_PROFILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EXIF_BYTES: usize = 64 * 1024;
 
 /// Reads WebP dimensions without decoding pixel data.
 pub fn read_webp_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
@@ -37,6 +38,18 @@ pub fn decode_webp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         Err(image_webp::DecodingError::MemoryLimitExceeded) => None,
         Err(error) => return Err(format!("Invalid WebP ICC profile: {error}").into()),
     };
+
+    // EXIF is optional metadata; an unreadable or excessive chunk must not
+    // prevent an otherwise valid image from opening.
+    decoder.set_memory_limit(MAX_EXIF_BYTES);
+    // SAFETY(bounds): The decoder bounds the metadata allocation by MAX_EXIF_BYTES.
+    #[allow(clippy::disallowed_methods)]
+    let orientation = decoder
+        .exif_metadata()
+        .ok()
+        .flatten()
+        .as_deref()
+        .map_or(1, crate::jpeg::exif_orientation);
 
     let has_alpha = decoder.has_alpha();
     let output_size = decoder
@@ -82,6 +95,7 @@ pub fn decode_webp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         height,
         rgb,
         dpi: None,
+        orientation,
         icc_profile,
     })
 }
