@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 /// Stable's quiet gap is only a fallback for devices without a phase signal.
 const QUIET: Duration = Duration::from_millis(200);
 const ZOOM_TAIL: Duration = Duration::from_millis(1400);
+/// Momentum slower than this, in pixels a millisecond, turns no more pages:
+/// a calm swipe is one page. A flick coasts at 3 and more.
+const FAST_MOMENTUM: f64 = 1.5;
 
 /// Chromium sends 120 logical pixels per notch on X11 and Wayland, and
 /// 100 on Windows at the default three lines. Keep the OS line count and
@@ -43,7 +46,13 @@ pub(super) struct Stream {
     coasting: bool,
     fenced: bool,
     zoom: Option<Instant>,
-    flip: Option<Flip>,
+    /// Whether the gesture under way has turned a page, and the travel since.
+    turned: bool,
+    travel: f64,
+    sample: Option<Instant>,
+    speed: Option<f64>,
+    /// This gesture's momentum has slowed: it turns nothing more.
+    slowed: bool,
 }
 
 impl Stream {
@@ -62,7 +71,7 @@ impl Stream {
     pub(super) fn zoom(&mut self, now: Instant) {
         self.last = Some(now);
         self.zoom = Some(now);
-        self.flip = None;
+        self.turned = false;
         self.fenced = false;
     }
 
@@ -111,7 +120,22 @@ impl Stream {
             && (started || self.coasting || reversed || (self.contact.is_none() && quiet));
         if fresh {
             self.fenced = false;
-            self.flip = None;
+            self.turned = false;
+            self.speed = None;
+            self.slowed = false;
+        }
+        let elapsed = self
+            .sample
+            .replace(now)
+            .map_or(16., |at| now.duration_since(at).as_secs_f64() * 1000.);
+        if momentum {
+            // Smoothed, so that one late packet does not end a fast run.
+            let rate = delta.1.abs() / elapsed.max(8.);
+            let speed = self
+                .speed
+                .map_or(rate, |speed| rate + (speed - rate) * (-elapsed / 50.).exp());
+            self.speed = Some(speed);
+            self.slowed |= speed < FAST_MOMENTUM;
         }
         self.last = Some(now);
         self.delta = delta;
@@ -132,83 +156,34 @@ impl Stream {
         true
     }
 
-    pub(super) fn turn(&mut self, now: Instant, dy: f64, discrete: bool) -> bool {
-        if self.coasting {
+    /// Vertical travel of the packet just accepted, for the turns after the first.
+    pub(super) fn travel(&mut self, dy: f64) {
+        if self.turned && !(self.coasting && self.slowed) {
+            self.travel += dy.abs();
+        }
+    }
+
+    /// Whether to turn now, at a row `height` tall. The first turn of a gesture
+    /// is immediate; each further one costs that much travel, as scrolling past
+    /// the row would. A wheel notch is always one turn.
+    pub(super) fn turn(&mut self, height: f64, discrete: bool) -> bool {
+        if self.coasting && self.slowed {
             return false;
         }
-        if let Some(flip) = &mut self.flip {
-            flip.driven(now, dy.abs(), discrete)
+        if !self.turned || discrete {
+            self.turned = true;
+            self.travel = 0.;
+        } else if self.travel >= height {
+            self.travel -= height;
         } else {
-            self.flip = Some(Flip::first(now));
-            true
+            return false;
         }
+        true
     }
 
     /// Whether the gesture under way has turned a page.
     pub(super) fn turned(&self) -> bool {
-        self.flip.is_some()
-    }
-
-    pub(super) fn interior(&mut self) {
-        self.flip = None;
-    }
-}
-
-/// Stable's createWheelFlipGate. Hold the first turn, then admit repeated
-/// steps while the smoothed velocity stays close to its recent peak.
-struct Flip {
-    first: Instant,
-    last: Instant,
-    sample: Instant,
-    speed: f64,
-    peak: f64,
-    travel: f64,
-}
-
-impl Flip {
-    fn first(now: Instant) -> Self {
-        Self {
-            first: now,
-            last: now,
-            sample: now,
-            speed: 0.,
-            peak: 0.,
-            travel: 0.,
-        }
-    }
-
-    fn driven(&mut self, now: Instant, dy: f64, discrete: bool) -> bool {
-        const STEP: f64 = 100.;
-        let elapsed = (now.duration_since(self.sample).as_secs_f64() * 1000.).max(4.);
-        self.sample = now;
-        let holding = now.duration_since(self.first) < Duration::from_millis(250);
-        let rate = dy / elapsed;
-        let kept = (-elapsed / 50.).exp();
-        self.speed = if self.speed == 0. {
-            rate
-        } else {
-            rate + (self.speed - rate) * kept
-        };
-        let driven = self.speed >= self.peak * 0.9;
-        if !holding {
-            self.peak = self.speed + (self.peak - self.speed) * (-elapsed / 150.).exp();
-        }
-        self.peak = self.peak.max(self.speed);
-        if driven {
-            self.travel += if discrete { STEP } else { dy };
-        } else {
-            self.travel *= kept;
-        }
-        if holding
-            || !driven
-            || self.travel < STEP
-            || now.duration_since(self.last) < Duration::from_millis(40)
-        {
-            return false;
-        }
-        self.last = now;
-        self.travel = 0.;
-        true
+        self.turned
     }
 }
 
@@ -501,6 +476,8 @@ mod tests {
     fn page_turns_match_the_stable_wheel_traces() {
         // Recorded at 7c7a15f337 from createWheelFlipGate. Each sample
         // contains time in ms, vertical pixels, optional momentum and line mode.
+        // Calm swipes turn as Stable does. Next differs where input is long or
+        // strong: the turns are those of fitted rows 800 pixels tall.
         #[derive(serde::Deserialize)]
         struct Trace {
             name: String,
@@ -517,10 +494,11 @@ mod tests {
                 let now = start + Duration::from_millis(sample[0] as u64);
                 let dy = sample[1] as f64;
                 let momentum = sample.get(2) == Some(&1);
-                if stream.observe(TouchPhase::Moved, momentum, (0., dy), false, now)
-                    && stream.turn(now, dy, sample.get(3) == Some(&1))
-                {
-                    turns.push(sample[0]);
+                if stream.observe(TouchPhase::Moved, momentum, (0., dy), false, now) {
+                    stream.travel(dy);
+                    if stream.turn(800., sample.get(3) == Some(&1)) {
+                        turns.push(sample[0]);
+                    }
                 }
             }
             assert_eq!(turns, trace.turns, "{}", trace.name);
@@ -617,5 +595,162 @@ mod tests {
         stream.fence();
         assert!(!stream.observe(TouchPhase::Started, false, (0., 0.), false, now));
         assert!(stream.observe(TouchPhase::Moved, false, (0., 3.), false, now));
+    }
+
+    const BOUNDS: [f32; 2] = [1200., 800.];
+
+    fn paged(
+        viewer: &mut super::super::Viewer,
+        pages: usize,
+        zoom: super::super::Zoom,
+        cx: &mut gpui::Context<super::super::Viewer>,
+    ) {
+        let doc = viewer.document.as_mut().unwrap();
+        doc.pages = vec![super::super::tab::tests::PAGE; pages];
+        doc.pages_generation = doc.pages_generation.wrapping_add(1);
+        viewer.continuous = false;
+        viewer.zoom = zoom;
+        let size = gpui::size(px(BOUNDS[0]), px(BOUNDS[1]));
+        viewer.prepare(gpui::Bounds::new(Default::default(), size), 1.0, false, cx);
+        viewer.jump(1);
+    }
+
+    /// One packet as the viewport hears it; `dy` is positive toward the end.
+    fn drive(
+        viewer: &mut super::super::Viewer,
+        phase: TouchPhase,
+        momentum: bool,
+        at: Instant,
+        dy: f64,
+    ) {
+        if viewer.wheel.observe(phase, momentum, (0., dy), false, at) {
+            viewer.scroll_delta(0., dy, Some((at, false)));
+        }
+    }
+
+    /// Fingers down for four packets, then AppKit-like decaying momentum.
+    /// Returns the time of the last turn made and of the first slow packet.
+    fn swipe(viewer: &mut super::super::Viewer, start: Instant, mut dy: f64) -> (Option<u64>, u64) {
+        use TouchPhase::{Moved, Started};
+        let (mut turned, mut slow, mut ms) = (None, 0, 0);
+        for step in 0..4 {
+            let phase = if step == 0 { Started } else { Moved };
+            drive(viewer, phase, false, start + Duration::from_millis(ms), dy);
+            ms += 16;
+        }
+        while dy >= 1. {
+            let page = viewer.page;
+            drive(viewer, Moved, true, start + Duration::from_millis(ms), dy);
+            if viewer.page != page {
+                turned = Some(ms);
+            }
+            if slow == 0 && dy / 16. < FAST_MOMENTUM {
+                slow = ms;
+            }
+            dy *= 0.96;
+            ms += 16;
+        }
+        (turned, slow)
+    }
+
+    #[gpui::test]
+    fn a_strong_swipe_turns_as_many_pages_as_it_would_scroll(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            paged(viewer, 120, super::super::Zoom::FitHeight, cx);
+            let height = viewer.row_height();
+            let start = Instant::now();
+            let (turned, slow) = swipe(viewer, start, 160.);
+            // Travel after the first turn: three contact packets and the fast momentum.
+            let mut travel = 3. * 160.;
+            let mut dy = 160.;
+            while dy / 16. >= FAST_MOMENTUM {
+                travel += dy;
+                dy *= 0.96;
+            }
+            let expected = 1 + (travel / height) as usize;
+            assert!(expected >= 4, "{expected}");
+            let got = viewer.page - 1;
+            assert!(got.abs_diff(expected) <= 1, "{got} for {expected}");
+            assert!(turned.unwrap() <= slow + 64, "{turned:?} after {slow}");
+
+            // A calm swipe is one page, whatever its momentum adds up to.
+            viewer.jump(1);
+            swipe(viewer, start + Duration::from_secs(10), 22.);
+            assert_eq!(viewer.page, 2);
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_contact_or_reversal_starts_over(cx: &mut gpui::TestAppContext) {
+        use TouchPhase::{Moved, Started};
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            paged(viewer, 120, super::super::Zoom::FitHeight, cx);
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            drive(viewer, Started, false, at(0), 100.);
+            for ms in 1..20 {
+                drive(viewer, Moved, true, at(ms * 16), 100.);
+            }
+            let flung = viewer.page;
+            assert!(flung > 2);
+            // Fingers land: one turn at once, then travel is counted anew.
+            drive(viewer, Started, false, at(330), 20.);
+            assert_eq!(viewer.page, flung + 1);
+            drive(viewer, Moved, false, at(346), 100.);
+            assert_eq!(viewer.page, flung + 1);
+            drive(viewer, Moved, false, at(362), -20.);
+            assert_eq!(viewer.page, flung);
+        });
+    }
+
+    #[gpui::test]
+    fn a_tall_page_is_read_through_and_only_a_fast_fling_leaves_it(cx: &mut gpui::TestAppContext) {
+        use TouchPhase::{Moved, Started};
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            paged(viewer, 120, super::super::Zoom::Manual(2.), cx);
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            drive(viewer, Started, false, at(0), 10.);
+            for ms in 1..200 {
+                drive(viewer, Moved, true, at(ms * 16), 20.);
+            }
+            let max = viewer.row_height() - 800.;
+            assert_eq!(viewer.page, 1, "slow momentum stops at the edge");
+            assert!(viewer.scroll.top > max, "{}", viewer.scroll.top);
+            viewer.jump(1);
+            drive(viewer, Started, false, at(5000), 10.);
+            for ms in 1..60 {
+                drive(viewer, Moved, true, at(5000 + ms * 16), 120.);
+            }
+            assert!(viewer.page > 2, "page {}", viewer.page);
+        });
+    }
+
+    #[gpui::test]
+    fn every_quick_notch_is_one_row(cx: &mut gpui::TestAppContext) {
+        use TouchPhase::Moved;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            paged(viewer, 120, super::super::Zoom::FitHeight, cx);
+            let start = Instant::now();
+            let notch = |viewer: &mut super::super::Viewer, ms, dy| {
+                let at = start + Duration::from_millis(ms);
+                assert!(viewer.wheel.observe(Moved, false, (0., dy), false, at));
+                viewer.scroll_delta(0., dy, Some((at, true)));
+            };
+            notch(viewer, 0, 120.);
+            assert_eq!(viewer.page, 2);
+            for step in 1..10 {
+                notch(viewer, step * 30, 120.);
+            }
+            assert_eq!(viewer.page, 11);
+            notch(viewer, 1000, -120.);
+            assert_eq!(viewer.page, 10);
+
+            viewer.view_mode = crate::layout::ViewMode::Facing;
+            viewer.jump(1);
+            notch(viewer, 2000, 120.);
+            notch(viewer, 2030, 120.);
+            assert_eq!(viewer.page, 5);
+        });
     }
 }

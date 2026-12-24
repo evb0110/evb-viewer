@@ -1,6 +1,7 @@
 //! Scrollbars overlay the pane without changing page layout.
 use super::{Drag, Viewer};
 use crate::{
+    layout::Geometry,
     shell::{settings::Settings, theme::Theme},
     ui::tokens,
 };
@@ -72,16 +73,72 @@ impl Bar {
 }
 
 impl Viewer {
+    /// Where the view is in single-page mode, as (rows passed, rows): the rows
+    /// before the one shown and how far down inside it.
+    pub(super) fn row_position(&self, geometry: &Geometry) -> (f64, f64) {
+        let total = self.pages().len();
+        (
+            self.view_mode.row_index(self.page, total) as f64
+                + self.scroll.top / geometry.content_height.max(1.0),
+            self.view_mode.row_count(total) as f64,
+        )
+    }
+
+    /// Moves the view to `offset` of the vertical bar. In single-page mode the
+    /// bar stands for every row, each as long as the one shown.
+    fn scroll_bar_to(&mut self, offset: f64, from: f64) {
+        if self.continuous {
+            self.scroll_by(0.0, offset - from);
+            return;
+        }
+        let Some(geometry) = &self.geometry else {
+            return;
+        };
+        let total = self.pages().len();
+        let rows = self.view_mode.row_count(total);
+        let at = offset / geometry.content_height.max(1.0);
+        // Between the foot of one row and the head of the next, the nearer wins.
+        let gap = geometry.viewport_height / geometry.content_height.max(1.0);
+        let row = ((at + gap / 2.0).floor().max(0.0) as usize).min(rows.saturating_sub(1));
+        self.wheel.fence();
+        self.editor.note_tooltip.dismiss_on_viewport_change();
+        self.cancel_reveal();
+        let changed = row != self.view_mode.row_index(self.page, total);
+        if changed {
+            self.scroll_dir.1 = if offset > from { 1 } else { -1 };
+            self.entry.clear();
+            self.position_page(self.view_mode.row_start(row));
+        }
+        let geometry = self.layout(self.viewport, self.scale_factor);
+        let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
+        let top = ((at - row as f64) * geometry.content_height).clamp(0.0, max_top);
+        if (top - self.scroll.top).abs() > 0.5 {
+            self.scroll.top = top;
+            self.resize_anchor = None;
+            self.rested = false;
+            // Within one row the reader moved on; a new row keeps its hold.
+            if !changed {
+                self.clear_page_turn_hold();
+            }
+        }
+    }
+
     fn scrollbar(&self, axis: Axis) -> Option<Bar> {
         let g = self.geometry.as_ref()?;
         let vertical_range = g.content_height - g.viewport_height;
         match axis {
-            Axis::Vertical => Bar::new(
-                g.viewport_height,
-                g.viewport_height,
-                vertical_range,
-                self.scroll.top,
-            ),
+            Axis::Vertical => {
+                let (range, offset) = if self.continuous {
+                    (vertical_range, self.scroll.top)
+                } else {
+                    let (at, rows) = self.row_position(g);
+                    (
+                        rows * g.content_height - g.viewport_height,
+                        at * g.content_height,
+                    )
+                };
+                Bar::new(g.viewport_height, g.viewport_height, range, offset)
+            }
             Axis::Horizontal => {
                 let (min, max) = g.visible_horizontal_bounds(self.scroll.top, None);
                 let track = if vertical_range > 0.0 && g.viewport_height > MIN_THUMB {
@@ -124,7 +181,10 @@ impl Viewer {
             self.drag = Some(Drag::Thumb(axis, along - bar.top));
         } else {
             match axis {
-                Axis::Vertical => self.scroll_by(0.0, delta),
+                Axis::Vertical => {
+                    let to = (bar.offset + delta).clamp(0.0, bar.range);
+                    self.scroll_bar_to(to, bar.offset);
+                }
                 Axis::Horizontal => self.scroll_by(delta, 0.0),
             }
         }
@@ -137,10 +197,10 @@ impl Viewer {
                 Axis::Vertical => (position.y, self.origin.1),
                 Axis::Horizontal => (position.x, self.origin.0),
             };
-            let delta = bar.scroll_at(f64::from(f32::from(position) - origin), grab) - bar.offset;
+            let to = bar.scroll_at(f64::from(f32::from(position) - origin), grab);
             match axis {
-                Axis::Vertical => self.scroll_by(0.0, delta),
-                Axis::Horizontal => self.scroll_by(delta, 0.0),
+                Axis::Vertical => self.scroll_bar_to(to, bar.offset),
+                Axis::Horizontal => self.scroll_by(to - bar.offset, 0.0),
             }
         }
     }
@@ -426,6 +486,71 @@ mod tests {
                     "locale {code} missing placeholders in scanCleanup.preview.page: {template}"
                 );
             }
+        });
+    }
+
+    #[gpui::test]
+    fn single_page_bar_stands_for_the_whole_document(cx: &mut gpui::TestAppContext) {
+        use crate::layout::ViewMode;
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+            let mut set = |viewer: &mut Viewer, pages, mode, zoom| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![super::super::tab::tests::PAGE; pages];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.continuous = false;
+                viewer.view_mode = mode;
+                viewer.zoom = zoom;
+                viewer.prepare(bounds, 1.0, false, cx);
+                viewer.jump(1);
+            };
+            let fit = super::super::Zoom::FitHeight;
+            let tall = super::super::Zoom::Manual(2.);
+
+            set(viewer, 1, ViewMode::Single, fit);
+            assert!(viewer.scrollbar(Axis::Vertical).is_none());
+
+            for (mode, rows, middle) in [(ViewMode::Single, 100, 51), (ViewMode::Facing, 50, 51)] {
+                set(viewer, 100, mode, fit);
+                let bar = viewer.scrollbar(Axis::Vertical).unwrap();
+                assert_eq!((bar.offset, bar.top), (0., 0.));
+                // Drag the thumb to the middle, the end and back.
+                assert!(viewer.scrollbar_down(point(px(1195.), px(2.))));
+                let Some(Drag::Thumb(axis, grab)) = viewer.drag else {
+                    panic!("expected a thumb drag");
+                };
+                let height = viewer.scrollbar(axis).unwrap().length;
+                let half = (800. - height) / 2. + grab + 1.;
+                viewer.drag_thumb(point(px(1195.), px(half as f32)), axis, grab);
+                assert_eq!(viewer.page, middle, "{mode:?}");
+                viewer.drag_thumb(point(px(1195.), px(900.)), axis, grab);
+                assert_eq!(viewer.page, viewer.view_mode.row_start(rows - 1));
+                let bar = viewer.scrollbar(axis).unwrap();
+                assert!((bar.top + bar.length - bar.track).abs() < 1., "{mode:?}");
+                viewer.drag_thumb(point(px(1195.), px(0.)), axis, grab);
+                assert_eq!(viewer.page, 1);
+                viewer.drag = None;
+                // A press below the thumb goes one row on.
+                assert!(viewer.scrollbar_down(point(px(1195.), px(700.))));
+                assert_eq!(viewer.page, viewer.view_mode.row_start(1));
+            }
+
+            // A tall page: the bar says how far down it the view is.
+            set(viewer, 4, ViewMode::Single, tall);
+            viewer.jump(3);
+            viewer.scroll_by(0., 200.);
+            let row = viewer.row_height() + 2. * crate::layout::GUTTER;
+            let bar = viewer.scrollbar(Axis::Vertical).unwrap();
+            assert!(
+                (bar.offset - (2. * row + 200.)).abs() < 1.,
+                "{}",
+                bar.offset
+            );
+            viewer.scroll_bar_to(bar.offset + 100., bar.offset);
+            assert_eq!(viewer.page, 3);
+            assert!((viewer.scroll.top - 300.).abs() < 1.);
+            set(viewer, 1, ViewMode::Single, tall);
+            assert!(viewer.scrollbar(Axis::Vertical).is_some());
         });
     }
 }
