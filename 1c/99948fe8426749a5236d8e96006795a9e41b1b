@@ -1,0 +1,9 @@
+.husky/pre-commit
+  ai_agent 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1c99948fe8426749a5236d8e96006795a9e41b1b",
+  "prompts": {}
+}
