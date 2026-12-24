@@ -2959,9 +2959,28 @@ pub(super) mod tests {
             assert_eq!(copy_toast.lifetime, ToastLifetime::Default);
             assert_eq!(copy_toast.title.as_ref(), text(cx, "errors.runtime.copied"));
             let first_id = copy_toast.id.clone();
+            let first_revision = copy_toast.revision;
 
-            // Dismissing clears the toast; copying Paragraph emits a fresh toast with a new id.
-            if let Some(on_dismiss) = copy_toast.on_dismiss.clone() {
+            // Copy again while the success is visible; same animation/card key,
+            // fresh revision and callback. The previous callback is stale.
+            view.update(cx, |viewer, cx| viewer.review_copy(CopyMode::Paragraph, cx));
+            let repeated = view.read(cx).review_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(repeated.id, first_id);
+            assert!(repeated.revision.is_some());
+            assert_ne!(repeated.revision, first_revision);
+            if let Some(old_dismiss) = copy_toast.on_dismiss.clone() {
+                old_dismiss(window, cx);
+            }
+            assert_eq!(
+                view.read(cx)
+                    .review_toast("tab-1", &view, cx)
+                    .unwrap()
+                    .revision,
+                repeated.revision
+            );
+
+            // Dismissing clears it; the next copy must be a distinct event.
+            if let Some(on_dismiss) = repeated.on_dismiss.clone() {
                 on_dismiss(window, cx);
             }
             assert!(
@@ -2979,7 +2998,8 @@ pub(super) mod tests {
                 .iter()
                 .find(|t| t.id.starts_with("review-toast-tab-1-"))
                 .expect("expected second copy toast");
-            assert_ne!(second_toast.id, first_id);
+            assert_eq!(second_toast.id, first_id);
+            assert_ne!(second_toast.revision, repeated.revision);
         });
 
         let _ = fs::remove_dir_all(dir);

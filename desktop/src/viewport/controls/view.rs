@@ -4910,6 +4910,24 @@ mod tests {
                 "toast must never sit above an open Updates modal"
             );
 
+            // A second Current receipt while the first is visible preserves the
+            // card key but refreshes lifetime through a new revision.
+            test_support::emit_toast(
+                UpdateToastKind::UpToDate(UpToDateStatus::Current {
+                    version: evb_updater::APP_VERSION.to_owned(),
+                }),
+                cx,
+            );
+            let repeated = Viewer::update_toast(false, cx).unwrap();
+            assert_eq!(repeated.id, up_to_date.id);
+            assert!(repeated.revision.is_some());
+            assert_ne!(repeated.revision, up_to_date.revision);
+            (up_to_date.on_dismiss.unwrap())(window, cx);
+            assert_eq!(
+                Viewer::update_toast(false, cx).unwrap().revision,
+                repeated.revision
+            );
+
             // 1b. UpToDate (OlderPublished after withdrawal): Info tone, names latest published, not running.
             test_support::emit_toast(
                 UpdateToastKind::UpToDate(UpToDateStatus::OlderPublished {

@@ -35,6 +35,128 @@ pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
 }
 
 #[gpui::test]
+fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        panel,
+        providers::{Driver, Instance},
+        runtime::{self, Assistant, Catalog},
+    };
+    use crate::shell::settings::PreferenceEdit;
+    use gpui::EntityInputHandler;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("document.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
+        assert!(runtime::enabled(cx));
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(480.), gpui::px(320.)));
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(Vec::new());
+            assistant.selected = None;
+            assistant.instances_error = Some(
+                "The selected provider could not connect. Check its configuration and try again. "
+                    .repeat(6),
+            );
+            cx.refresh_windows();
+        })
+        .unwrap();
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let status = visual.debug_bounds("status-bar").expect("status bar");
+    let input = visual
+        .debug_bounds("assistant-composer-input")
+        .expect("input");
+    let send = visual.debug_bounds("assistant-send").expect("Send");
+    assert!(
+        input.bottom() <= status.top() + gpui::px(1.),
+        "input {input:?} overlaps status {status:?}"
+    );
+    assert!(
+        send.bottom() <= status.top() + gpui::px(1.),
+        "Send {send:?} overlaps status {status:?}"
+    );
+    assert!(input.size.height > gpui::px(0.) && send.size.height > gpui::px(0.));
+    let check_button = |window: &gpui::Window, cx: &App, key: &str, disabled: bool| {
+        let label = cx.global::<Settings>().active.strings.text(key);
+        let nodes = crate::ui::a11y_nodes(window);
+        let node = nodes
+            .values()
+            .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label)
+            .expect("Send accessibility node");
+        assert_eq!(node["disabled"] == true, disabled, "{node:?}");
+    };
+    visual.update(|window, cx| check_button(window, cx, "assistant.instanceMissing", true));
+
+    // Same real view, now a ready synthetic provider: empty input is disabled;
+    // a draft is enabled, not just an aria label change. No provider is launched.
+    visual.update(|window, cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![Instance {
+            id: "test-provider".into(),
+            driver: Driver::Codex,
+            display_name: "Test provider".into(),
+            accent_color: None,
+            enabled: true,
+            binary_path: None,
+            home_path: None,
+            shadow_home_path: None,
+            launch_args: None,
+            launch_args_secret: false,
+            launch_args_blob: false,
+            environment: vec![],
+            custom_models: vec![],
+            hidden_models: vec![],
+            customized: true,
+        }]);
+        assistant.selected = Some("test-provider".into());
+        assistant
+            .catalogs
+            .insert("test-provider".into(), Catalog::Ready(Vec::new()));
+        for panel in assistant.panels.values_mut() {
+            panel.instance = None;
+        }
+        cx.refresh_windows();
+        window.draw(cx).clear(cx);
+        check_button(window, cx, "assistant.emptyDraft", true);
+        let field = cx
+            .global::<Assistant>()
+            .panels
+            .values()
+            .find(|p| p.open)
+            .unwrap()
+            .field
+            .clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "a draft", window, cx)
+        });
+        window.draw(cx).clear(cx);
+        check_button(window, cx, "assistant.send", false);
+    });
+}
+
+#[gpui::test]
 fn update_health_waits_for_a_painted_start_without_a_document_request(
     cx: &mut gpui::TestAppContext,
 ) {
