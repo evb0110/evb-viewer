@@ -140,7 +140,7 @@ impl Viewer {
             .map_or(0, |e| e.generation());
         let path = shared.map(|s| s.destination());
         AgentTab {
-            file_name: Some(self.title(cx)).filter(|t| !t.is_empty()),
+            file_name: Some(self.shown_title(cx)).filter(|t| !t.is_empty()),
             djvu: path.as_deref().is_some_and(crate::djvu::is_djvu),
             path,
             opening: matches!(self.status, Status::Opening),

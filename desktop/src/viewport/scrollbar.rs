@@ -1,7 +1,7 @@
 //! Scrollbars overlay the pane without changing page layout.
 use super::{Drag, Viewer};
 use crate::{
-    layout::Geometry,
+    layout::{AxisRange, Geometry, Scroll},
     shell::{settings::Settings, theme::Theme},
     ui::tokens,
 };
@@ -74,12 +74,14 @@ impl Bar {
 
 impl Viewer {
     /// Where the view is in single-page mode, as (rows passed, rows): the rows
-    /// before the one shown and how far down inside it.
+    /// before the one shown and how far down inside it. Slack a zoom left is
+    /// outside every row, so it does not move the position.
     pub(super) fn row_position(&self, geometry: &Geometry) -> (f64, f64) {
         let total = self.pages().len();
+        let max_top = (geometry.content_height - geometry.viewport_height).max(0.0);
         (
             self.view_mode.row_index(self.page, total) as f64
-                + self.scroll.top / geometry.content_height.max(1.0),
+                + self.scroll.top.clamp(0.0, max_top) / geometry.content_height.max(1.0),
             self.view_mode.row_count(total) as f64,
         )
     }
@@ -114,6 +116,7 @@ impl Viewer {
         let top = ((at - row as f64) * geometry.content_height).clamp(0.0, max_top);
         if (top - self.scroll.top).abs() > 0.5 {
             self.scroll.top = top;
+            self.scroll.slack.y = 0.0;
             self.resize_anchor = None;
             self.rested = false;
             // Within one row the reader moved on; a new row keeps its hold.
@@ -125,28 +128,38 @@ impl Viewer {
 
     fn scrollbar(&self, axis: Axis) -> Option<Bar> {
         let g = self.geometry.as_ref()?;
-        let vertical_range = g.content_height - g.viewport_height;
+        let range = |along: Axis, range: AxisRange, position: f64, slack: f64| {
+            // A held thumb keeps the range it was taken in, so it stays under the pointer.
+            let held = matches!(self.drag, Some(Drag::Thumb(axis, _)) if axis == along);
+            range.widened(if held || slack == 0.0 {
+                slack
+            } else {
+                range.excess(position)
+            })
+        };
+        let Scroll { left, top, slack } = self.scroll;
+        let (first, last) = range(Axis::Vertical, g.vertical_range(), top, slack.y);
+        // In single-page mode the bar stands for every row instead.
+        let (range_y, offset_y) = if self.continuous {
+            (last - first, top - first)
+        } else {
+            let (at, rows) = self.row_position(g);
+            (
+                rows * g.content_height - g.viewport_height,
+                at * g.content_height,
+            )
+        };
         match axis {
-            Axis::Vertical => {
-                let (range, offset) = if self.continuous {
-                    (vertical_range, self.scroll.top)
-                } else {
-                    let (at, rows) = self.row_position(g);
-                    (
-                        rows * g.content_height - g.viewport_height,
-                        at * g.content_height,
-                    )
-                };
-                Bar::new(g.viewport_height, g.viewport_height, range, offset)
-            }
+            Axis::Vertical => Bar::new(g.viewport_height, g.viewport_height, range_y, offset_y),
             Axis::Horizontal => {
-                let (min, max) = g.visible_horizontal_bounds(self.scroll.top, None);
-                let track = if vertical_range > 0.0 && g.viewport_height > MIN_THUMB {
+                let across = g.horizontal_range(top, None);
+                let (min, max) = range(Axis::Horizontal, across, left, slack.x);
+                let track = if range_y > 0.0 && g.viewport_height > MIN_THUMB {
                     g.viewport_width - f64::from(WIDTH)
                 } else {
                     g.viewport_width
                 };
-                Bar::new(g.viewport_width, track, max - min, self.scroll.left - min)
+                Bar::new(g.viewport_width, track, max - min, left - min)
             }
         }
     }
@@ -178,6 +191,10 @@ impl Viewer {
         };
         let delta = bar.page_delta(along);
         if delta == 0.0 {
+            // What a zoom left unused is not part of the range it is taken in.
+            if let Some(geometry) = &self.geometry {
+                self.scroll = geometry.scrolled(self.scroll, 0.0, 0.0);
+            }
             self.drag = Some(Drag::Thumb(axis, along - bar.top));
         } else {
             match axis {
@@ -198,9 +215,19 @@ impl Viewer {
                 Axis::Horizontal => (position.x, self.origin.0),
             };
             let to = bar.scroll_at(f64::from(f32::from(position) - origin), grab);
+            let held = self.scroll.slack;
             match axis {
-                Axis::Vertical => self.scroll_bar_to(to, bar.offset),
-                Axis::Horizontal => self.scroll_by(to - bar.offset, 0.0),
+                Axis::Vertical => {
+                    self.scroll_bar_to(to, bar.offset);
+                    // In single-page mode the thumb names a row: the drag ends any slack.
+                    if self.continuous {
+                        self.scroll.slack.y = held.y;
+                    }
+                }
+                Axis::Horizontal => {
+                    self.scroll_by(to - bar.offset, 0.0);
+                    self.scroll.slack.x = held.x;
+                }
             }
         }
     }
@@ -419,6 +446,41 @@ mod tests {
         });
     }
 
+    /// A zoom around a point can leave a narrow page off centre: the thumb
+    /// moves it back evenly, and past the centre there is nothing.
+    #[gpui::test]
+    fn a_thumb_uses_up_the_slack_a_zoom_left(cx: &mut gpui::TestAppContext) {
+        super::super::tab::tests::with_reader(cx, |viewer, _, cx| {
+            use super::super::Zoom::Manual;
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(700.)));
+            viewer.zoom = Manual(0.3);
+            viewer.prepare(bounds, 1.0, false, cx);
+            let page = viewer.geometry.as_ref().unwrap().page_rects[0];
+            let edge = page.left + page.width - viewer.scroll.left;
+            viewer.zoom_to(Manual(1.2), (edge, 40.0));
+            viewer.prepare(bounds, 1.0, false, cx);
+            let start = viewer.scroll;
+            assert!(start.slack.x > 100.0);
+            let bar = viewer.scrollbar(Axis::Horizontal).unwrap();
+            let x = (bar.top + bar.length / 2.0) as f32;
+            assert!(viewer.scrollbar_down(point(px(x), px(695.))));
+            let Some(Drag::Thumb(axis, grab)) = viewer.drag else {
+                panic!("expected a thumb drag");
+            };
+            for _ in 0..5 {
+                viewer.drag_thumb(point(px(x - 20.0), px(695.)), axis, grab);
+                viewer.prepare(bounds, 1.0, false, cx);
+            }
+            let step = 20.0 * bar.range / (bar.track - bar.length);
+            assert!((start.left - viewer.scroll.left - step).abs() < 0.5);
+            viewer.drag_thumb(point(px(-500.), px(695.)), axis, grab);
+            viewer.drag = None;
+            viewer.prepare(bounds, 1.0, false, cx);
+            assert!(viewer.scroll.left.abs() < 1e-6);
+            assert!(viewer.scrollbar(Axis::Horizontal).is_none());
+        });
+    }
+
     #[gpui::test]
     fn scrollbar_page_bubble_tracks_live_drag_page_localized_and_hides_on_release(
         cx: &mut gpui::TestAppContext,
@@ -552,5 +614,93 @@ mod tests {
             set(viewer, 1, ViewMode::Single, tall);
             assert!(viewer.scrollbar(Axis::Vertical).is_some());
         });
+    }
+
+    /// A zoom near the foot of a short page leaves the view past the page's
+    /// range. The thumb still names the page: dragging it up and down again
+    /// stays there, and every page turn drops the slack.
+    #[gpui::test]
+    fn single_page_thumb_ignores_the_slack_a_zoom_left(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, ScrollDelta, ScrollEvent};
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("thumb-slack", cx);
+        let zoom_at_the_foot = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.zoom = super::super::Zoom::Manual(0.5);
+                    viewer.jump(3);
+                    let geometry = viewer.layout(viewer.viewport, viewer.scale_factor);
+                    let page = geometry.rows[0].rect;
+                    let at = (viewer.viewport.0 / 2., page.bottom() - 5.);
+                    viewer.zoom_to(super::super::Zoom::Manual(0.8), at);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.scroll.slack.y > 0. && viewer.scroll.top > 0.);
+            });
+        };
+        // The thumb's middle, and how far one row is along the track.
+        let thumb = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let bar = viewer.scrollbar(Axis::Vertical).unwrap();
+                let row = viewer.geometry.as_ref().unwrap().content_height;
+                assert!((bar.offset - (viewer.page - 1) as f64 * row).abs() < 1.);
+                let x = viewer.origin.0 + viewer.viewport.0 as f32 - WIDTH / 2.;
+                let y = viewer.origin.1 + (bar.top + bar.length / 2.) as f32;
+                let step = (row * (bar.track - bar.length) / bar.range) as f32;
+                (point(px(x), px(y)), step)
+            })
+        };
+        let at = |cx: &mut gpui::VisualTestContext| {
+            cx.read(|cx| (view.read(cx).page, view.read(cx).scroll))
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![
+                    PageBox {
+                        view_box: [0., 0., 800., 300.],
+                        rotation: 0,
+                        user_unit: 1.,
+                    };
+                    6
+                ];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                viewer.continuous = false;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+
+        zoom_at_the_foot(cx);
+        let (grab, step) = thumb(cx);
+        cx.simulate_event(ScrollEvent {
+            position: grab - point(px(200.), px(0.)),
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let (page, scroll) = at(cx);
+        assert_eq!((page, scroll.slack.y, scroll.top), (4, 0., 0.));
+        thumb(cx);
+
+        zoom_at_the_foot(cx);
+        let (grab, _) = thumb(cx);
+        cx.simulate_mouse_down(grab, Left, Modifiers::none());
+        for dy in [-3., 3., 4., 2., 5.] {
+            cx.simulate_mouse_move(grab + point(px(0.), px(dy)), Left, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(at(cx).0, 3, "after a move by {dy}");
+        }
+        cx.simulate_mouse_move(grab + point(px(0.), px(step)), Left, Modifiers::none());
+        cx.run_until_parked();
+        let (page, scroll) = at(cx);
+        assert_eq!((page, scroll.slack.y, scroll.top), (4, 0., 0.));
+        thumb(cx);
+        cx.simulate_mouse_up(grab, Left, Modifiers::none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
