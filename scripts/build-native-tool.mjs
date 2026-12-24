@@ -237,7 +237,7 @@ export function storeCachedNativeTool({ cacheDir, cacheKey, plan, sha256Hex }) {
     // a newly written `.bin` without its companion `.sha256` file.
     if (writeLocalCacheFileAtomic(shaPath, `${sha256Hex}\n`) && writeLocalCacheFileAtomic(binPath, bytes)) {
         pruneLocalCacheDirectory(toolCacheDir, {
-            keepCount: 3,
+            keepCount: 8,
             relatedExtensions: ['.sha256'],
             suffix: '.bin',
         });
