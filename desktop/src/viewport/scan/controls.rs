@@ -25,10 +25,10 @@ use crate::{
     },
     ui::{
         Badge, BadgeTone, BadgeVariant, CaretSide, Checkbox, CheckboxState, Disclosure, IconButton,
-        Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, NumberCommitted, NumberField,
-        NumberFieldConfig, Popover, PopoverAlign, PopoverSide, SegmentOption, SegmentedControl,
-        Select, SelectChanged, SelectOption, Slider, SliderChanged, SliderRange, SliderReleased,
-        menu_layer, number_field, popover, select, slider, tokens,
+        Menu, MenuAnchor, MenuChosen, MenuEntry, MenuItem, NumberChanged, NumberCommitted,
+        NumberField, NumberFieldConfig, Popover, PopoverAlign, PopoverSide, SegmentOption,
+        SegmentedControl, Select, SelectChanged, SelectOption, Slider, SliderChanged, SliderRange,
+        SliderReleased, menu_layer, number_field, popover, select, slider, tokens,
     },
 };
 use gpui::{
@@ -203,6 +203,84 @@ struct ControlsHandles {
 }
 
 impl ScanControlsUi {
+    pub(super) fn margin_feedback(
+        &self,
+        window: &Window,
+        cx: &App,
+        options: &Options,
+        page: u32,
+        context: (bool, SettingsTab, bool),
+    ) -> (bool, Option<Margins>) {
+        use gpui::Focusable as _;
+        let (scope_contains, tab, linked) = context;
+        let (mut m, linked_field, linked_old, fields, olds) = match tab {
+            SettingsTab::Document => (
+                options.margins_mm,
+                &self.doc_margin_linked,
+                self.synced_doc_margin_linked,
+                [
+                    (&self.doc_margin_top, Side::Top),
+                    (&self.doc_margin_bottom, Side::Bottom),
+                    (&self.doc_margin_left, Side::Left),
+                    (&self.doc_margin_right, Side::Right),
+                ],
+                self.synced_doc_margin_sides.map(Some),
+            ),
+            SettingsTab::Page => (
+                options.page(page).margins_mm.unwrap_or(options.margins_mm),
+                &self.page_margin_linked,
+                self.synced_page_margin_linked,
+                [
+                    (&self.page_margin_top, Side::Top),
+                    (&self.page_margin_bottom, Side::Bottom),
+                    (&self.page_margin_left, Side::Left),
+                    (&self.page_margin_right, Side::Right),
+                ],
+                self.synced_page_margin_sides,
+            ),
+        };
+        let focused = |f: &Entity<NumberField>| f.read(cx).focus_handle(cx).is_focused(window);
+        let live = |f: &Entity<NumberField>, old: Option<f64>| {
+            focused(f)
+                .then(|| f.read(cx).value())
+                .flatten()
+                .filter(|v| Some(*v) != old)
+        };
+        let active = if linked {
+            focused(linked_field)
+        } else {
+            fields.iter().any(|(f, _)| focused(f))
+        };
+        let proposed = (|| {
+            if tab == SettingsTab::Page && !scope_contains {
+                return None;
+            }
+            if linked {
+                m = Margins::all(live(linked_field, linked_old)?);
+            } else {
+                let (side, value) = fields
+                    .into_iter()
+                    .zip(olds)
+                    .find_map(|((f, side), old)| live(f, old).map(|v| (side, v)))?;
+                set_margin_side(&mut m, side, value);
+            }
+            let m = m.clamped();
+            if tab == SettingsTab::Document {
+                let mut proposed = options.clone();
+                proposed.set_document_margins(m);
+                Some(
+                    proposed
+                        .page(page)
+                        .margins_mm
+                        .unwrap_or(proposed.margins_mm),
+                )
+            } else {
+                Some(m)
+            }
+        })();
+        (active, proposed)
+    }
+
     fn handles(&self) -> ControlsHandles {
         ControlsHandles {
             scroll: self.scroll.clone(),
@@ -1754,6 +1832,20 @@ impl Viewer {
                 ));
             }
 
+            for field in [
+                &doc_margin_linked,
+                &doc_margin_top,
+                &doc_margin_bottom,
+                &doc_margin_left,
+                &doc_margin_right,
+                &page_margin_linked,
+                &page_margin_top,
+                &page_margin_bottom,
+                &page_margin_left,
+                &page_margin_right,
+            ] {
+                subs.push(cx.subscribe(field, |_, _, _: &NumberChanged, cx| cx.notify()));
+            }
             let ui = ScanControlsUi {
                 scroll: ScrollHandle::new(),
                 doc_output,
@@ -2178,6 +2270,7 @@ impl Viewer {
     fn scan_set_margins_linked(&mut self, linked: bool, cx: &mut Context<Self>) {
         self.scan_commit_active_numbers(cx);
         self.scan.margins_linked = linked;
+        self.scan.margin_boundary_visible = false;
         if linked {
             let options = self.scan_options(cx);
             match self.scan.settings_tab {
@@ -2375,6 +2468,7 @@ impl Viewer {
                         if viewer.scan.settings_tab != next {
                             viewer.scan_commit_active_numbers(cx);
                             viewer.scan.settings_tab = next;
+                            viewer.scan.margin_boundary_visible = false;
                             cx.notify();
                         }
                     });
