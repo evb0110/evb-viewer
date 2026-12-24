@@ -420,6 +420,16 @@ fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
             assert!(note.read(cx).focus_handle(cx).is_focused(window));
         })
         .unwrap();
+    // The close of one window is no business of the other.
+    let mut other = gpui::VisualTestContext::from_window(asked.window(), cx);
+    assert!(!other.simulate_close());
+    other.run_until_parked();
+    view.simulate_click(
+        gpui::point(gpui::px(500.), gpui::px(500.)),
+        Default::default(),
+    );
+    view.run_until_parked();
+    assert!(asking(&view)[1 - first]);
     std::fs::remove_dir_all(root).unwrap();
 }
 

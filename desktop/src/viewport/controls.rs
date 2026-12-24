@@ -496,12 +496,8 @@ impl Viewer {
         self.restart_state(cx) == RestartState::Ready
     }
 
-    /// The reader works elsewhere while this view asks about closing the window or the app, or saves
-    /// for it. The close ends as if they had chosen Cancel. A Save already running finishes.
+    /// The reader works elsewhere while this view asks about a close, or saves for it. The close ends as if they had chosen Cancel. A Save already running finishes.
     pub(crate) fn call_off_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.controls.deciding_close(), None | Some(Scope::Tab)) {
-            return;
-        }
         if let Some((scope, _)) = self.controls.closing.take() {
             cx.emit(super::TabEvent::Cancelled(scope));
             return;

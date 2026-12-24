@@ -953,7 +953,7 @@ impl WorkspaceWindow {
         // A new tab is already the active one here, so compare with the tab that asks.
         let asks = |viewer: &Entity<Viewer>| viewer.read(cx).deciding_close().is_some();
         if !self.tabs.get(tab).is_some_and(asks) {
-            session::call_off_close(cx);
+            session::call_off_close(window, cx);
         }
         if self.model.active_tab().map(String::as_str) != Some(tab)
             && let Some(prev) = self.active_viewer().cloned()
@@ -3241,9 +3241,19 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(super) fn call_off_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `here`: the reader works in this very window, not in another one.
+    pub(super) fn call_off_close(
+        &mut self,
+        here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for viewer in self.tabs.values() {
-            viewer.update(cx, |viewer, cx| viewer.call_off_close(window, cx));
+            viewer.update(cx, |viewer, cx| match viewer.deciding_close() {
+                Some(Scope::Quit | Scope::UpdateRestart) => viewer.call_off_close(window, cx),
+                Some(Scope::Window) if here => viewer.call_off_close(window, cx),
+                Some(Scope::Window | Scope::Tab) | None => {}
+            });
         }
     }
 
@@ -3431,7 +3441,7 @@ impl WorkspaceWindow {
         if matches!(target, Target::Window(handle) if handle.window_id() == source.window_id()) {
             return;
         }
-        session::call_off_close(cx);
+        session::call_off_close(window, cx);
         let attempt = Rc::new(());
         let pending = Rc::downgrade(&attempt);
         self.outgoing.insert(tab.to_owned(), attempt);

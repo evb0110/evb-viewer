@@ -621,13 +621,14 @@ pub(crate) fn discards_note(tab: &str, note: &crate::pilot_edit::NoteDraft, cx: 
         .any(|answers| answers.covers_note(tab, note))
 }
 
-/// The reader goes to work elsewhere while a window, a quit or an update restart asks what to keep.
-/// Its answers were about documents they now use again, so the close is called off.
-pub(crate) fn call_off_close(cx: &mut App) {
-    cx.defer(|cx| {
+/// The reader works in `window` while it, a quit or an update restart asks what to keep. The
+/// answers were about documents they now use again, so that close is called off.
+pub(crate) fn call_off_close(window: &Window, cx: &mut App) {
+    let here = window.window_handle().window_id();
+    cx.defer(move |cx| {
         for handle in workspaces(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
-                workspace.call_off_close(window, cx);
+                workspace.call_off_close(handle.window_id() == here, window, cx);
             });
         }
     });
