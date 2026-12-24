@@ -3551,6 +3551,243 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         .unwrap()
     }
 
+    fn edit_number(source: &[u8], index: usize) -> Result<Vec<u8>> {
+        let payload = serde_json::json!({"ocrCorrection": {
+            "pageIndex": 0, "words": [{"index": index, "before": "12", "after": "13"}],
+        }});
+        let mutations = read_native_mutations_bytes(payload.to_string().as_bytes())?;
+        let mut saved = source.to_vec();
+        append_native_mutations_to_source(
+            source,
+            source.len() as u64,
+            &mutations,
+            "D:20261213000000Z",
+            |bytes| {
+                saved.extend_from_slice(bytes);
+                Ok(bytes.to_vec())
+            },
+        )?;
+        Ok(saved)
+    }
+
+    #[test]
+    fn correction_preserves_artwork_before_or_after_the_ocr_layer() {
+        let base = write_layers(&blank_target_pdf(1), &[(1, word_layer("12"))]);
+        for behind in [false, true] {
+            let mut doc = Document::load_mem(&base).unwrap();
+            let page = doc.get_pages()[&1];
+            let mut ids = doc.get_page_contents(page);
+            let pattern = b"q 0 1 0 rg 2 2 4 4 re f Q";
+            let art = doc.add_object(Stream::new(Dictionary::new(), pattern.to_vec()));
+            let art_index = if behind { 0 } else { ids.len() };
+            ids.insert(art_index, art);
+            doc.get_object_mut(page)
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .set(
+                    "Contents",
+                    Object::Array(ids.into_iter().map(Object::Reference).collect()),
+                );
+            let mut input = Vec::new();
+            doc.save_to(&mut input).unwrap();
+            let saved = edit_number(&input, 0).unwrap();
+            assert_eq!(visibility_lines(&saved, &[1])[0][0].1, "13");
+            let edited = Document::load_mem(&saved).unwrap();
+            let contents = edited.get_page_contents(page);
+            assert_eq!(contents[art_index], art);
+            assert_eq!(
+                edited.get_object(art).unwrap().as_stream().unwrap().content,
+                pattern
+            );
+        }
+    }
+
+    #[test]
+    fn correction_still_accepts_the_first_ocr_layer_beside_oversized_artwork() {
+        use std::io;
+
+        struct SparsePage {
+            prefix: Vec<u8>,
+            tail_offset: u64,
+            tail: Vec<u8>,
+        }
+        impl SparsePage {
+            fn len(&self) -> u64 {
+                self.tail_offset + self.tail.len() as u64
+            }
+        }
+        impl ByteSource for SparsePage {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+                let end = offset + buffer.len() as u64;
+                if end > self.len() {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                assert!(buffer.len() <= 4 * 1024 * 1024);
+                buffer.fill(b' ');
+                for (start, data) in [(0, &self.prefix), (self.tail_offset, &self.tail)] {
+                    let lo = offset.max(start);
+                    let hi = end.min(start + data.len() as u64);
+                    if lo < hi {
+                        buffer[(lo - offset) as usize..(hi - offset) as usize]
+                            .copy_from_slice(&data[(lo - start) as usize..(hi - start) as usize]);
+                    }
+                }
+                Ok(())
+            }
+            fn copy_range(
+                &self,
+                mut offset: u64,
+                mut len: u64,
+                output: &mut impl Write,
+            ) -> io::Result<()> {
+                let mut buffer = [0; 4096];
+                while len > 0 {
+                    let count = len.min(buffer.len() as u64) as usize;
+                    self.read_at(offset, &mut buffer[..count])?;
+                    output.write_all(&buffer[..count])?;
+                    offset += count as u64;
+                    len -= count as u64;
+                }
+                Ok(())
+            }
+        }
+        let try_edit = |source: &SparsePage, before: &str, after: &str| -> Result<Vec<u8>> {
+            let payload = serde_json::json!({"ocrCorrection": {
+                "pageIndex": 0, "words": [{"index": 0, "before": before, "after": after}],
+            }});
+            let mutations = read_native_mutations_bytes(payload.to_string().as_bytes())?;
+            let mut revision = Vec::new();
+            append_native_mutations_to_source(
+                source,
+                source.len(),
+                &mutations,
+                "D:20261213000000Z",
+                |bytes| {
+                    revision.extend_from_slice(bytes);
+                    Ok(revision.clone())
+                },
+            )?;
+            Ok(revision)
+        };
+
+        let base = write_layers(&blank_target_pdf(1), &[(1, word_layer("12"))]);
+        for artwork_first in [false, true] {
+            let doc = Document::load_mem(&base).unwrap();
+            let page = doc.get_pages()[&1];
+            let artwork = (doc.max_id + 1, 0);
+            let mut ids = doc.get_page_contents(page);
+            ids.insert(if artwork_first { 0 } else { ids.len() }, artwork);
+            let mut page_dict = doc.get_dictionary(page).unwrap().clone();
+            page_dict.set(
+                "Contents",
+                Object::Array(ids.into_iter().map(Object::Reference).collect()),
+            );
+
+            // Real incremental PDF syntax, with a virtual uncompressed content
+            // stream containing one rectangle followed by whitespace.
+            let mut prefix = base.clone();
+            prefix.push(b'\n');
+            let page_offset = prefix.len() as u64;
+            writeln!(prefix, "{} {} obj", page.0, page.1).unwrap();
+            lopdf::Writer::write_object(&mut prefix, &Object::Dictionary(page_dict)).unwrap();
+            prefix.extend_from_slice(b"\nendobj\n");
+            let artwork_offset = prefix.len() as u64;
+            let stream_length = MAX_OCR_CONTENT_STREAM_BYTES + 1;
+            writeln!(
+                prefix,
+                "{} {} obj\n<< /Length {} >>\nstream",
+                artwork.0, artwork.1, stream_length
+            )
+            .unwrap();
+            let stream_start = prefix.len() as u64;
+            prefix.extend_from_slice(b"q 0 1 0 rg 2 2 4 4 re f Q\n");
+            let tail_offset = stream_start + stream_length as u64;
+            let mut tail = b"\nendstream\nendobj\n".to_vec();
+            let xref = tail_offset + tail.len() as u64;
+            let root = doc.trailer.get(b"Root").unwrap();
+            writeln!(
+                tail,
+                "xref\n{} 1\n{page_offset:010} {:05} n \n{} 1\n{artwork_offset:010} 00000 n \ntrailer\n<< /Size {} /Prev {} /Root ",
+                page.0, page.1, artwork.0, artwork.0 + 1, doc.xref_start
+            ).unwrap();
+            lopdf::Writer::write_object(&mut tail, root).unwrap();
+            writeln!(tail, " >>\nstartxref\n{xref}\n%%EOF").unwrap();
+            let mut source = SparsePage {
+                prefix,
+                tail_offset,
+                tail,
+            };
+
+            if artwork_first {
+                // An unseen earlier stream does not prove a unique nonzero target.
+                assert!(try_edit(&source, "12", "13").is_err());
+            } else {
+                let revision = try_edit(&source, "12", "13").unwrap();
+                source.tail.extend_from_slice(&revision);
+                assert!(try_edit(&source, "12", "13").is_err());
+                assert!(try_edit(&source, "13", "14").is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn correction_does_not_admit_a_nonfirst_layer_beside_unreadable_content() {
+        let base = write_layers(&blank_target_pdf(1), &[(1, word_layer("12"))]);
+        for unreadable_first in [false, true] {
+            let mut doc = Document::load_mem(&base).unwrap();
+            let page = doc.get_pages()[&1];
+            let mut ids = doc.get_page_contents(page);
+            let mut unreadable = Stream::new(
+                dictionary! {"Filter" => "UnknownDecode"},
+                b"q 0 1 0 rg 2 2 4 4 re f Q".to_vec(),
+            );
+            unreadable.allows_compression = false;
+            let id = doc.add_object(unreadable);
+            ids.insert(if unreadable_first { 0 } else { ids.len() }, id);
+            doc.get_object_mut(page)
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .set(
+                    "Contents",
+                    Object::Array(ids.into_iter().map(Object::Reference).collect()),
+                );
+            let mut input = Vec::new();
+            doc.save_to(&mut input).unwrap();
+            let result = edit_number(&input, 0);
+            if unreadable_first {
+                assert!(result.unwrap_err().to_string().contains("unique OCR layer"));
+            } else {
+                // This was already supported when the dedicated layer was first.
+                let saved = result.unwrap();
+                assert!(edit_number(&saved, 0).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_correction_of_ambiguous_duplicate_ocr_layer() {
+        let base = write_layers(&blank_target_pdf(1), &[(1, word_layer("12"))]);
+        let mut doc = Document::load_mem(&base).unwrap();
+        let page = doc.get_pages()[&1];
+        let mut ids = doc.get_page_contents(page);
+        let duplicate =
+            doc.add_object(doc.get_object(ids[0]).unwrap().as_stream().unwrap().clone());
+        ids.push(duplicate);
+        doc.get_object_mut(page)
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set(
+                "Contents",
+                Object::Array(ids.into_iter().map(Object::Reference).collect()),
+            );
+        let mut input = Vec::new();
+        doc.save_to(&mut input).unwrap();
+        assert!(edit_number(&input, 0).is_err());
+    }
+
     #[test]
     fn corrects_ocr_words_in_place_without_changing_other_pages() {
         for (before, after) in [("Misred", "Misread"), ("ܟܕ", "ܕܝܢ")] {

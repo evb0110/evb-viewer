@@ -381,12 +381,34 @@ fn is_near_axis_aligned_unit_quad(ctm: PdfMatrix, raw_bbox: PdfRect) -> bool {
         && quad_area >= MIN_IMAGE_BBOX_FILL_RATIO * bbox_area
 }
 
-fn push_image_rect(rects: &mut Vec<PdfRect>, rect: PdfRect) {
-    // Keep a conservative lower bound once the rectangle budget is full rather
-    // than merging into a bounding box that would credit unpainted space.
-    if rects.len() < MAX_IMAGE_COVERAGE_RECTS {
-        rects.push(rect);
+fn push_image_rect(rects: &mut Vec<PdfRect>, mut rect: PdfRect) {
+    // Preserve the hard evidence budget and its conservative lower bound.
+    if rects.len() >= MAX_IMAGE_COVERAGE_RECTS {
+        return;
     }
+    // Tiles sharing an entire edge, or overlapping along the same span, have
+    // an exact rectangular union. Merge only if both extend the union; repeated
+    // or contained rectangles do not replenish the evidence budget.
+    let joins =
+        |a1, a2, b1, b2| (a1 < b1 && b1 <= a2 && a2 < b2) || (b1 < a1 && a1 <= b2 && b2 < a2);
+    while let Some(index) = rects.iter().rposition(|other| {
+        let side_by_side = rect.y1 == other.y1
+            && rect.y2 == other.y2
+            && joins(rect.x1, rect.x2, other.x1, other.x2);
+        let stacked = rect.x1 == other.x1
+            && rect.x2 == other.x2
+            && joins(rect.y1, rect.y2, other.y1, other.y2);
+        side_by_side || stacked
+    }) {
+        let other = rects.swap_remove(index);
+        rect = PdfRect {
+            x1: rect.x1.min(other.x1),
+            y1: rect.y1.min(other.y1),
+            x2: rect.x2.max(other.x2),
+            y2: rect.y2.max(other.y2),
+        };
+    }
+    rects.push(rect);
 }
 
 /// What on a page hides text drawn before it. A scanned page from some
@@ -2115,6 +2137,100 @@ mod tests {
     }
 
     #[test]
+    fn coverage_of_a_contiguous_scan_does_not_depend_on_its_tile_count_or_axis_order() {
+        for (nx, ny) in [(1, 1), (16, 16), (24, 32)] {
+            for column_major in [false, true] {
+                let mut content = String::from("BT /F1 8 Tf 5 5 Td (Page 7) Tj ET\n");
+                for i in 0..nx * ny {
+                    let (x, y) = if column_major {
+                        (i / ny, i % ny)
+                    } else {
+                        (i % nx, i / nx)
+                    };
+                    let (w, h) = (768 / nx, 128 / ny);
+                    content.push_str(&format!("q {w} 0 0 {h} {} {} cm /Im Do Q\n", x * w, y * h));
+                }
+                let result = inspect_single_page(
+                    (768., 128.),
+                    0,
+                    vec![content.into_bytes()],
+                    vec![(b"Im", image_stream(3072 / nx, 512 / ny, false))],
+                );
+                assert_eq!(result.image_coverage, 1., "{nx} by {ny} tiles");
+            }
+        }
+    }
+
+    #[test]
+    fn tile_coalescing_neither_fills_gaps_nor_overcounts_overlap() {
+        let page_coverage = |content: Vec<u8>| {
+            inspect_single_page(
+                (512., 100.),
+                0,
+                vec![content],
+                vec![(b"Im", image_stream(1000, 1000, false))],
+            )
+            .image_coverage
+        };
+        let mut strips = String::new();
+        for x in 0..511 {
+            strips.push_str(&format!("q 2 0 0 100 {x} 0 cm /Im Do Q\n"));
+        }
+        assert_eq!(page_coverage(strips.into_bytes()), 1.);
+        let mut gaps = String::new();
+        for x in 0..256 {
+            gaps.push_str(&format!("q 1 0 0 100 {} 0 cm /Im Do Q\n", x * 2));
+        }
+        assert_eq!(page_coverage(gaps.into_bytes()), 0.5);
+    }
+
+    #[test]
+    fn small_straight_polygon_clips_bound_thumbnail_coverage() {
+        const DRAW: &str = "100 0 0 100 0 0 cm /Im Do Q BT /F1 12 Tf 30 60 Td (Native words) Tj ET";
+        for (clip, max_coverage) in [
+            ("0 0 10 10 re W n", 0.01),
+            ("0 0 m 10 0 l 10 10 l 0 10 l h W n", 0.01),
+            ("0 0 m 10 0 l 0 10 l h W* n", 0.01),
+            ("0 0 5 5 re 5 5 m 10 5 l 10 10 l h W n", 0.01),
+            ("0 0 m 100 0 l 100 100 l 0 100 l h W n", 1.0),
+        ] {
+            let result = inspect_single_page(
+                (100., 100.),
+                0,
+                vec![format!("q {clip} {DRAW}").into_bytes()],
+                vec![(b"Im", image_stream(900, 900, false))],
+            );
+            assert!(result.painted_text);
+            assert_eq!(result.image_coverage, max_coverage, "{clip}");
+        }
+        let split = inspect_single_page(
+            (100., 100.),
+            0,
+            vec![
+                b"q 0 0 m 10 0 l".to_vec(),
+                format!("10 10 l 0 10 l h W n {DRAW}").into_bytes(),
+            ],
+            vec![(b"Im", image_stream(900, 900, false))],
+        );
+        assert_eq!(split.image_coverage, 0.01);
+        let transformed = inspect_single_page(
+            (100.,100.), 0,
+            vec![b"q 1 0 0 1 50 20 cm 0 0 m 10 0 l 10 10 l 0 10 l h W n 100 0 0 100 -50 -20 cm /Im Do Q".to_vec()],
+            vec![(b"Im", image_stream(900,900,false))],
+        );
+        assert_eq!(transformed.image_coverage, 0.01);
+        // A curve still has unresolved bounds. Do not pretend only its
+        // straight portion defines the clip or understate a genuine scan.
+        let curve = inspect_single_page(
+            (100., 100.),
+            0,
+            vec![format!("q 0 0 m 10 0 l 10 100 100 10 100 100 c h W n {DRAW}").into_bytes()],
+            vec![(b"Im", image_stream(900, 900, false))],
+        );
+        assert_eq!(curve.image_coverage, 1.);
+    }
+
+    #[test]
     fn excludes_optional_sheared_disjoint_form_clip_and_budget_overflow_inflation() {
         // Rectangle budget overflow keeps a conservative lower bound instead of unioning across unpainted space.
         let mut overflow_ops = String::new();
@@ -2282,9 +2398,9 @@ mod tests {
             0.10,
         );
 
-        // Non-rectangular path after `re` clears pending_rect so clip does not narrow to 10x10.
+        // The compound path spans the page, not just its first 10x10 rectangle.
         assert_exact_cov(
-            "non-rect path invalidates pending re",
+            "compound path extends past first rectangle",
             b"q 0 0 10 10 re 0 0 m 100 0 l 100 100 l h W n 100 0 0 100 0 0 cm /Im Do Q",
             1.00,
         );

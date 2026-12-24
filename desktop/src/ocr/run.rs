@@ -60,6 +60,7 @@ impl Diagnostic {
             "OCR_PREPROCESSING_FAILED" => "ocr.diagnostic.preprocessingFailed",
             "OCR_PREPROCESSING_GEOMETRY_CHANGED" => "ocr.diagnostic.preprocessingGeometryChanged",
             "OCR_SOURCE_DPI_LIMITED" => "ocr.diagnostic.sourceDpiLimited",
+            "OCR_RASTER_DPI_LIMITED" => "ocr.diagnostic.rasterDpiLimited",
             "OCR_EXISTING_TEXT_SKIPPED" => "ocr.diagnostic.existingTextSkipped",
             "OCR_EARLY_PRINT_UNAVAILABLE" => "ocr.diagnostic.earlyPrintUnavailable",
             "OCR_NO_TEXT_RECOGNIZED" => "ocr.diagnostic.noTextRecognized",
@@ -504,6 +505,25 @@ mod tests {
             .map(|page| page["pageNumber"].as_u64().unwrap())
             .collect();
         assert_eq!(listed, [2, 3, 7]);
+    }
+
+    #[test]
+    fn raster_limit_diagnostic_is_not_reported_as_source_resolution() {
+        let outline = Outline::from_report(&json!({
+            "diagnostics": [
+                {"code": "OCR_SOURCE_DPI_LIMITED", "severity": "info", "message": "", "pageNumber": 1},
+                {"code": "OCR_RASTER_DPI_LIMITED", "severity": "warning", "message": "", "pageNumber": 2},
+            ]
+        }));
+        assert_eq!(
+            outline.diagnostics[0].key(),
+            Some("ocr.diagnostic.sourceDpiLimited")
+        );
+        assert_eq!(
+            outline.diagnostics[1].key(),
+            Some("ocr.diagnostic.rasterDpiLimited")
+        );
+        assert!(!outline.diagnostics[1].info);
     }
 
     #[test]

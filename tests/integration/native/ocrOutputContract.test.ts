@@ -135,6 +135,52 @@ describe('scanned text OCR assembly', () => {
         expect(await assertOcrPdfSemanticOutput(output, SCANNED_TEXT)).toContain('lantern');
     });
 
+    it('recognizes a scan below a printable FreeText note without adding a second copy of the note', async () => {
+        const fixture = (name: string) => join('tests', 'fixtures', 'ocr-note-scan', `${name}.pdf`);
+        const input = fixture('scanned-with-note');
+        const textOf = (path: string) => execFileSync(resolveExternalPdfOracle('pdftotext'), ['-raw', path, '-'], { encoding: 'utf8' });
+        const render = (path: string) => execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-singlefile', path]);
+        const check = async (output: string) => {
+            const text = textOf(output);
+            expect(text).toContain('Quartz county atlas');
+            expect(text).toContain('Shelf two');
+            expect(text.split('Reviewed note')).toHaveLength(2);
+            const doc = await PDFDocument.load(await readFile(output));
+            expect(doc.getPage(0).node.Annots()?.size()).toBe(1);
+            expect(render(output).equals(render(input))).toBe(true);
+        };
+        expect(textOf(input).trim()).toBe('Reviewed note');
+        for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
+            const result = await runOcrEnginePdf(input, [1], `note-${policy}`, { supersessionPolicy: policy });
+            expect(result.report.outcome, policy).toBe('written');
+            expect(result.output).not.toBeNull();
+            await check(result.output!);
+            const repeated = await runOcrEnginePdf(result.output!, [1], `note-repeat-${policy}`, { supersessionPolicy: policy });
+            if (policy === 'missing-only') {
+                expect(repeated.report.outcome).toBe('no-pages-to-process');
+                expect(repeated.output).toBeNull();
+            } else {
+                expect(repeated.report.outcome).toBe('written');
+                expect(repeated.output).not.toBeNull();
+                await check(repeated.output!);
+            }
+            for (const name of ['note-without-image', 'native-with-note']) {
+                const skipped = await runOcrEnginePdf(fixture(name), [1], `${name}-${policy}`, { supersessionPolicy: policy });
+                expect(skipped.report.outcome, name).toBe('no-pages-to-process');
+                expect(skipped.output).toBeNull();
+            }
+            if (policy !== 'replace-all') {
+                const foreign = await runOcrEnginePdf(fixture('scan-with-foreign-text'), [1], `note-foreign-${policy}`, { supersessionPolicy: policy });
+                expect(foreign.report.outcome).toBe('no-pages-to-process');
+                expect(foreign.output).toBeNull();
+            }
+        }
+        const ordinary = await runOcrEnginePdf(fixture('plain-scan'), [1], 'note-plain-control', { supersessionPolicy: 'missing-only' });
+        expect(ordinary.report.outcome).toBe('written');
+        expect(ordinary.output).not.toBeNull();
+        expect(textOf(ordinary.output!).trim()).toBe('Quartz county atlas\nShelf two');
+    });
+
     it('replaces undecodable foreign hidden text under missing-only without changing the scan', async () => {
         const scan = await PDFDocument.load(await readFile(scanPath));
         await addUnsupportedText(scan.getPage(0), true);
@@ -362,6 +408,19 @@ describe('hybrid OCR assembly', () => {
         expect(repeated.report.errors).toEqual([]);
         expect(repeated.output).not.toBeNull();
         await assertExpectedCounts(repeated.output!);
+    });
+
+    it('writes the same searchable scanned text for one image or hundreds of tiles', async () => {
+        for (const n of [1, 256, 768]) {
+            const input = join('tests', 'fixtures', 'ocr-tiled-scan', `tiles-${n}.pdf`);
+            const result = await runOcrEnginePdf(input, [1], `tiled-${n}`, { supersessionPolicy: 'missing-only' });
+            expect(result.report.outcome, `${n} tiles`).toBe('written');
+            expect(result.output).not.toBeNull();
+            const text = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-raw', result.output!, '-'], { encoding: 'utf8' });
+            expect(text.trim()).toBe('Directory archive ledger\nDocument series and volume in the regional archive catalogue');
+            const render = (path: string) => execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-singlefile', path]);
+            expect(render(result.output!).equals(render(input))).toBe(true);
+        }
     });
 
     it('skips already searchable hybrid pages under missing-only without rewriting the PDF', async () => {

@@ -225,6 +225,8 @@ pub enum OcrDiagnosticCode {
     PreprocessingGeometryChanged,
     #[serde(rename = "OCR_SOURCE_DPI_LIMITED")]
     SourceDpiLimited,
+    #[serde(rename = "OCR_RASTER_DPI_LIMITED")]
+    RasterDpiLimited,
     #[serde(rename = "OCR_EXISTING_TEXT_SKIPPED")]
     ExistingTextSkipped,
     #[serde(rename = "OCR_EARLY_PRINT_UNAVAILABLE")]
@@ -452,10 +454,13 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
         let mut page_errors: BTreeMap<usize, String> = BTreeMap::new();
 
         let prepare_page = |pdf: &mut OcrPdfSession<'_, _>, page: &PolicyPageRequest| {
-            let requested_page_dpi = policy_raster::page_dpi(
-                extraction_dpi,
-                source_dpi_by_page.get(&page.page_number).copied(),
-            );
+            let source_dpi = source_dpi_by_page.get(&page.page_number).copied();
+            let extraction_dpi = if source_dpi.is_none() {
+                policy_raster::extraction_dpi(options.render_dpi.map(f64::from))
+            } else {
+                extraction_dpi
+            };
+            let requested_page_dpi = policy_raster::page_dpi(extraction_dpi, source_dpi);
             let mut init_diags = Vec::new();
             if requested_page_dpi < extraction_dpi {
                 init_diags.push(OcrDiagnostic {
@@ -463,14 +468,14 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     severity: OcrDiagnosticSeverity::Info,
                     page_number: Some(page.page_number),
                     message: format!(
-                        "Used {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
+                        "Initial render used {requested_page_dpi} DPI instead of {extraction_dpi} DPI to avoid upscaling the embedded page image"
                     ),
                 });
             }
             let page_dpi = match pdf.bounded_page_dpi(page.page_number, requested_page_dpi) {
                 Ok(Some(bounded)) if bounded < requested_page_dpi => {
                     init_diags.push(OcrDiagnostic {
-                        code: OcrDiagnosticCode::SourceDpiLimited,
+                        code: OcrDiagnosticCode::RasterDpiLimited,
                         severity: OcrDiagnosticSeverity::Warning,
                         page_number: Some(page.page_number),
                         message: format!(
@@ -490,7 +495,7 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
 
         let mut finish_outcome = |ord_idx: usize,
                                   page: &PolicyPageRequest,
-                                  init_diags: Vec<OcrDiagnostic>,
+                                  mut init_diags: Vec<OcrDiagnostic>,
                                   result: std::result::Result<PageCpuOutcome, String>,
                                   pdf: &mut OcrPdfSession<'_, _>,
                                   page_threads: &PageThreads,
@@ -517,6 +522,14 @@ pub fn run(host: &impl Host, options: &OcrOptions) -> Result<OcrReport> {
                     }) => {
                         current = match pdf.prepare_page_raster(page.page_number, lifted_dpi) {
                             Ok(prepared) => page_threads.run(|threads| {
+                                for diagnostic in &mut init_diags {
+                                    if diagnostic.code == OcrDiagnosticCode::SourceDpiLimited {
+                                        diagnostic.message = format!(
+                                            "{}; reread at {lifted_dpi} DPI to improve recognition of small text",
+                                            diagnostic.message
+                                        );
+                                    }
+                                }
                                 recognize_page_cpu(
                                     page,
                                     prepared,
@@ -1054,38 +1067,86 @@ fn run_existing_text_selection(
     diagnostics: &mut MessageCollector<OcrDiagnostic>,
 ) -> Result<Vec<PolicyPageRequest>> {
     let page_numbers: Vec<u32> = requested.iter().map(|p| p.page_number).collect();
-    let visibility_map: HashMap<u32, Visibility> = match pdf.inspect_text_visibility(&page_numbers)
-    {
-        Ok(pages) => pages
-            .into_iter()
-            .map(|p: PageVisibility| {
-                (
-                    p.page_number,
-                    Visibility {
-                        evb_ocr_layer: p.evb_ocr_layer,
-                        painted_text: p.painted_text,
-                        hidden_text: p.hidden_text,
-                        uncertain: p.uncertain,
-                        unsupported: p.unsupported,
-                        image_coverage: p.image_coverage,
-                        bitonal_image_coverage: p.bitonal_image_coverage,
-                    },
-                )
-            })
-            .collect(),
-        Err(error) => {
-            warnings.push(format!(
-                "OCR text visibility inspection failed; using conservative defaults: {error}"
-            ));
-            HashMap::new()
-        }
-    };
+    let mut visibility_map: HashMap<u32, Visibility> =
+        match pdf.inspect_text_visibility(&page_numbers) {
+            Ok(pages) => pages
+                .into_iter()
+                .map(|p: PageVisibility| {
+                    (
+                        p.page_number,
+                        Visibility {
+                            evb_ocr_layer: p.evb_ocr_layer,
+                            painted_text: p.painted_text,
+                            hidden_text: p.hidden_text,
+                            uncertain: p.uncertain,
+                            unsupported: p.unsupported,
+                            image_coverage: p.image_coverage,
+                            bitonal_image_coverage: p.bitonal_image_coverage,
+                        },
+                    )
+                })
+                .collect(),
+            Err(error) => {
+                warnings.push(format!(
+                    "OCR text visibility inspection failed; using conservative defaults: {error}"
+                ));
+                HashMap::new()
+            }
+        };
 
-    let texts = pdf.probe_page_texts(&page_numbers).unwrap_or_default();
+    let mut texts = pdf.probe_page_texts(&page_numbers).unwrap_or_default();
+
+    // A readable note is not a searchable scan body. Only probe the body
+    // separately when no painted or foreign body text was found and there is
+    // substantial image coverage. A repeat of an already searchable page
+    // still follows its existing supersession policy.
+    let note_candidates: Vec<u32> = requested
+        .iter()
+        .filter_map(|page| {
+            let n = page.page_number;
+            let vis = visibility_map.get(&n)?;
+            let text = texts.get(&n)?;
+            (!text.trim().is_empty()
+                && !vis.painted_text
+                && !vis.hidden_text
+                && vis.uncertain.is_none()
+                && vis.unsupported.is_none()
+                && vis.scan_with_painted_text(0)
+                && (!vis.evb_ocr_layer
+                    || selection::classify(text, vis, &page.languages).should_ocr(
+                        supersession_policy,
+                        vis,
+                        text,
+                        &page.languages,
+                    )))
+            .then_some(n)
+        })
+        .collect();
+    let mut note_pages = HashSet::new();
+    if !note_candidates.is_empty() {
+        for (n, body) in pdf
+            .probe_page_body_texts(&note_candidates)
+            .unwrap_or_default()
+        {
+            let Some(vis) = visibility_map.get_mut(&n) else {
+                continue;
+            };
+            if (!vis.evb_ocr_layer && !body.trim().is_empty()) || texts.get(&n) == Some(&body) {
+                continue;
+            }
+            // Treat known painted notes as deduplication evidence, not as
+            // evidence that the scanned body is already searchable.
+            vis.painted_text = true;
+            texts.insert(n, body);
+            note_pages.insert(n);
+        }
+    }
 
     // Probe painted-text suppression boxes only for candidate hybrid pages.
     let mut fresh_hybrid = Vec::new();
     let mut repeat_hybrid = Vec::new();
+    let mut fresh_notes = Vec::new();
+    let mut repeat_notes = Vec::new();
     for page in &requested {
         let Some(vis) = visibility_map.get(&page.page_number) else {
             continue;
@@ -1104,29 +1165,44 @@ fn run_existing_text_selection(
         ) {
             continue;
         }
-        if vis.evb_ocr_layer {
-            repeat_hybrid.push(page.page_number);
-        } else {
-            fresh_hybrid.push(page.page_number);
+        let list = match (vis.evb_ocr_layer, note_pages.contains(&page.page_number)) {
+            (true, true) => &mut repeat_notes,
+            (true, false) => &mut repeat_hybrid,
+            (false, true) => &mut fresh_notes,
+            (false, false) => &mut fresh_hybrid,
+        };
+        list.push(page.page_number);
+    }
+
+    let mut text_boxes = HashMap::new();
+    for (pages, annotations) in [(&fresh_hybrid, false), (&fresh_notes, true)] {
+        if !pages.is_empty() {
+            if let Ok(boxes) = pdf.probe_painted_text_boxes(None, pages, annotations) {
+                // An annotation-only page requires positive painted geometry.
+                text_boxes.extend(
+                    boxes
+                        .into_iter()
+                        .filter(|(_, boxes)| !annotations || !boxes.is_empty()),
+                );
+            }
         }
     }
 
-    let mut text_boxes = if fresh_hybrid.is_empty() {
-        HashMap::new()
-    } else {
-        pdf.probe_painted_text_boxes(None, &fresh_hybrid)
-            .unwrap_or_default()
-    };
-
-    if !repeat_hybrid.is_empty() {
-        if let Ok(increment) =
-            pdf.strip_evb_ocr_increment(&repeat_hybrid, strip_hidden_mode(supersession_policy))
-        {
-            if !increment.is_empty() {
-                if let Ok(repeat_boxes) =
-                    pdf.probe_painted_text_boxes(Some(&increment), &repeat_hybrid)
-                {
-                    text_boxes.extend(repeat_boxes);
+    for (pages, annotations) in [(&repeat_hybrid, false), (&repeat_notes, true)] {
+        if !pages.is_empty() {
+            if let Ok(increment) =
+                pdf.strip_evb_ocr_increment(pages, strip_hidden_mode(supersession_policy))
+            {
+                if !increment.is_empty() {
+                    if let Ok(boxes) =
+                        pdf.probe_painted_text_boxes(Some(&increment), pages, annotations)
+                    {
+                        text_boxes.extend(
+                            boxes
+                                .into_iter()
+                                .filter(|(_, boxes)| !annotations || !boxes.is_empty()),
+                        );
+                    }
                 }
             }
         }
@@ -1303,11 +1379,28 @@ fn restore_checkpoint(host: &impl Host, page_number: u32) -> Result<Option<OcrCh
     let Some(bytes) = host.scratch(&checkpoint_name(page_number))? else {
         return Ok(None);
     };
-    let Ok(checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
+    let Ok(mut checkpoint) = serde_json::from_slice::<OcrCheckpoint>(&bytes) else {
         return Ok(None);
     };
     if checkpoint.version != CHECKPOINT_VERSION || checkpoint.page_number != page_number {
         return Ok(None);
+    }
+    // Prior version-one checkpoints used a source-DPI warning for the raster
+    // budget. The real source-DPI limit has always been informational.
+    for diagnostic in &mut checkpoint.diagnostics {
+        if diagnostic.code == OcrDiagnosticCode::SourceDpiLimited
+            && diagnostic.severity == OcrDiagnosticSeverity::Warning
+        {
+            diagnostic.code = OcrDiagnosticCode::RasterDpiLimited;
+        } else if diagnostic.code == OcrDiagnosticCode::SourceDpiLimited
+            && diagnostic.severity == OcrDiagnosticSeverity::Info
+        {
+            // Old checkpoints do not record whether the first render was
+            // followed by an upsample. Do not claim it was the final DPI.
+            if let Some(rest) = diagnostic.message.strip_prefix("Used ") {
+                diagnostic.message = format!("Initial render used {rest}");
+            }
+        }
     }
     Ok(Some(checkpoint))
 }

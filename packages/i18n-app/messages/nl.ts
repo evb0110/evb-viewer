@@ -1273,7 +1273,8 @@ export default {
                 'Pagina {page} lijkt een oude druk, maar de modellen voor oude drukken waren niet beschikbaar, dus de lange s (ſ), de æ en ligaturen kunnen verkeerd gelezen worden.',
             preprocessingGeometryChanged:
                 'Pagina {page}: scan opschonen heeft de paginageometrie gewijzigd; de oorspronkelijke afbeelding is gebruikt.',
-            sourceDpiLimited: 'Pagina {page}: de bronresolutie beperkte de effectieve OCR-DPI.',
+            sourceDpiLimited: 'Pagina {page}: de bronresolutie beperkte de aanvankelijke OCR-DPI.',
+            rasterDpiLimited: 'Pagina {page}: de maximale grootte van het OCR-raster heeft de effectieve DPI verlaagd.',
             existingTextSkipped: 'Pagina {page}: bestaande tekst is behouden.',
             noTextRecognized: 'Pagina {page}: er is geen tekst herkend; de pagina is niet gewijzigd.',
         },

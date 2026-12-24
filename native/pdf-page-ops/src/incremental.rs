@@ -381,7 +381,31 @@ pub(crate) fn open_mutation_base<S: ByteSource>(
     let (source, mut incremental) = SourcePdf::open_mutation_append_base(source, len, mutations)?;
     let streams = &source as StructuralSource;
     if let Some(edit) = &mutations.ocr_correction {
-        let (_, stream_id) = crate::ocr_layer::correction::target(&incremental, edit)?;
+        let (_, _, stream_id) =
+            crate::ocr_layer::correction::target(&incremental, edit, |id, first_is_layer| {
+                // Preserve the existing ability to correct slot zero beside unrelated
+                // oversized content. The indexed loader records the validated raw
+                // extent in Length. Do not suppress errors reading an admitted stream.
+                if first_is_layer
+                    && incremental.unavailable_base_streams.contains(&id)
+                    && incremental
+                        .object(id)?
+                        .as_stream()?
+                        .dict
+                        .get(b"Length")
+                        .and_then(Object::as_i64)
+                        .is_ok_and(|length| length > MAX_OCR_CONTENT_STREAM_BYTES as i64)
+                {
+                    return Ok(None);
+                }
+                let bytes = read_content_stream(&incremental, Some(streams), id)?;
+                if bytes.is_none() && !first_is_layer {
+                    return Err(
+                        "Cannot identify a unique OCR layer among unreadable page content".into(),
+                    );
+                }
+                Ok(bytes)
+            })?;
         incremental.materialize_base_stream(streams, stream_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
     }
     materialize_stamp_recovery_sources(

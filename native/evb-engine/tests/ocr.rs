@@ -354,6 +354,47 @@ fn ocr_validation_refusals() {
 }
 
 #[test]
+fn ocr_skips_native_text_with_a_small_clipped_picture_but_not_a_full_scan() {
+    for (name, expected) in [
+        ("rect", OcrOutcome::NoPagesToProcess),
+        ("path", OcrOutcome::NoPagesToProcess),
+        ("triangle", OcrOutcome::NoPagesToProcess),
+        ("compound-small", OcrOutcome::NoPagesToProcess),
+        ("compound-full", OcrOutcome::Selected),
+        ("polygon-full", OcrOutcome::Selected),
+    ] {
+        let pdf = read_fixture(&format!("tests/fixtures/ocr-clipped-image/{name}.pdf"));
+        for policy in [
+            OcrSupersessionPolicy::MissingOnly,
+            OcrSupersessionPolicy::ReplaceEvb,
+            OcrSupersessionPolicy::ReplaceAll,
+        ] {
+            let host = MemoryHost::new(vec![pdf.clone()], 1);
+            let report = run(
+                &host,
+                &OcrOptions {
+                    pages: OcrPageSelection::All {
+                        page_count: Some(1),
+                        languages: vec!["eng".into()],
+                    },
+                    models: vec![],
+                    render_dpi: None,
+                    quality_profile: None,
+                    preprocessing_mode: None,
+                    page_segmentation_mode: None,
+                    supersession_policy: Some(policy),
+                    replace_all_acknowledged: Some(true),
+                    select_only: Some(true),
+                },
+            )
+            .unwrap();
+            assert_eq!(report.outcome, expected, "{name}, {policy:?}");
+            assert!(host.output().is_none());
+        }
+    }
+}
+
+#[test]
 fn ocr_select_only_native_vs_scan() {
     // Native text PDF: all pages kept under missing-only, no models needed.
     let native_pdf = read_fixture("tests/fixtures/electron/generated-text.pdf");
@@ -440,6 +481,35 @@ fn ocr_select_only_native_vs_scan() {
         vec!["ita_old", "fra", "lat_dictionary"]
     );
     assert!(scan_host.output().is_none());
+}
+
+#[test]
+fn ocr_selects_scans_even_when_the_same_image_has_more_than_256_tiles() {
+    for n in [1, 256, 768] {
+        let pdf = read_fixture(&format!("tests/fixtures/ocr-tiled-scan/tiles-{n}.pdf"));
+        let host = MemoryHost::new(vec![pdf], 1);
+        let report = run(
+            &host,
+            &OcrOptions {
+                pages: OcrPageSelection::All {
+                    page_count: Some(1),
+                    languages: vec!["eng".into()],
+                },
+                models: vec![],
+                render_dpi: None,
+                quality_profile: None,
+                preprocessing_mode: None,
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: Some(true),
+            },
+        )
+        .unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Selected, "{n} tiles");
+        assert_eq!(report.needed_models, vec!["eng"]);
+        assert!(host.output().is_none());
+    }
 }
 
 #[test]
@@ -946,4 +1016,327 @@ fn ocr_admits_new_pages_under_a_lowered_worker_limit() {
             "admitted a page beside {in_flight} running pages under a one-worker limit: {progress:?}"
         );
     }
+}
+
+#[test]
+fn ocr_vector_page_quality_is_independent_of_selected_scan_pages() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("English OCR model not available");
+        return;
+    };
+    let pdf = read_fixture("tests/fixtures/ocr-resolution/vector-and-low-dpi.pdf");
+    let run_case = |pages, render_dpi| {
+        let host = MemoryHost::new(vec![pdf.clone(), eng.clone()], 1);
+        let report = run(
+            &host,
+            &OcrOptions {
+                pages,
+                models: vec!["eng".into()],
+                render_dpi,
+                quality_profile: Some(OcrQualityProfile::Balanced),
+                preprocessing_mode: Some(OcrPreprocessingMode::Off),
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Written);
+        let saved = MemoryHost::new(vec![host.output().unwrap()], 1);
+        let mut session = OcrPdfSession::open(&saved).unwrap();
+        session.probe_page_texts(&[1, 2]).unwrap()
+    };
+    let current = run_case(
+        OcrPageSelection::Pages {
+            pages: vec![OcrPageRequest {
+                page_number: 1,
+                languages: vec!["eng".into()],
+            }],
+        },
+        None,
+    );
+    let all = || OcrPageSelection::All {
+        page_count: None,
+        languages: vec!["eng".into()],
+    };
+    let explicit = run_case(all(), Some(300));
+    assert!(current[&1].contains("QF 247"));
+    assert!(current[&1].contains("86753"));
+    assert_eq!(explicit[&1], current[&1]);
+    let automatic = run_case(all(), None);
+    assert_eq!(automatic[&1], current[&1]);
+    assert!(automatic[&2].contains("Directory page"));
+}
+
+#[test]
+fn ocr_raster_budget_and_source_resolution_have_distinct_diagnostics() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("English OCR model not available");
+        return;
+    };
+    let run_case = |name: &str, render_dpi| {
+        let host = MemoryHost::new(
+            vec![
+                read_fixture(&format!("tests/fixtures/ocr-resolution/{name}.pdf")),
+                eng.clone(),
+            ],
+            1,
+        );
+        let options = OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec!["eng".into()],
+            render_dpi,
+            quality_profile: Some(OcrQualityProfile::Balanced),
+            preprocessing_mode: Some(OcrPreprocessingMode::Off),
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        };
+        let report = run(&host, &options).unwrap();
+        assert!(host.scratch_bytes("page-1.json").is_some());
+        let resumed = run(
+            &host,
+            &OcrOptions {
+                models: vec![],
+                ..options
+            },
+        )
+        .unwrap();
+        assert_eq!(resumed.outcome, report.outcome);
+        assert_eq!(resumed.diagnostics, report.diagnostics);
+        report
+    };
+    let ordinary = run_case("vector-within-raster-limit", None);
+    assert!(ordinary.diagnostics.iter().all(|d| !matches!(
+        d.code,
+        OcrDiagnosticCode::RasterDpiLimited | OcrDiagnosticCode::SourceDpiLimited
+    )));
+    let wide = run_case("vector-raster-limit", None);
+    let explicit_wide = run_case("vector-raster-limit", Some(300));
+    assert_eq!(wide.diagnostics, explicit_wide.diagnostics);
+    assert!(wide
+        .diagnostics
+        .iter()
+        .any(|d| d.code == OcrDiagnosticCode::RasterDpiLimited
+            && d.severity == OcrDiagnosticSeverity::Warning
+            && d.page_number == Some(1)));
+    assert!(wide
+        .diagnostics
+        .iter()
+        .all(|d| d.code != OcrDiagnosticCode::SourceDpiLimited));
+    let low_dpi = run_case("tiny-full-page-scan", None);
+    assert_eq!(low_dpi.outcome, OcrOutcome::Written);
+    assert!(low_dpi
+        .diagnostics
+        .iter()
+        .any(|d| d.code == OcrDiagnosticCode::SourceDpiLimited
+            && d.severity == OcrDiagnosticSeverity::Info));
+    assert!(low_dpi
+        .diagnostics
+        .iter()
+        .all(|d| d.code != OcrDiagnosticCode::RasterDpiLimited));
+    let explicit_scan = run_case("tiny-full-page-scan", Some(300));
+    assert_eq!(explicit_scan.outcome, OcrOutcome::Written);
+    assert!(explicit_scan.diagnostics.iter().all(|d| !matches!(
+        d.code,
+        OcrDiagnosticCode::RasterDpiLimited | OcrDiagnosticCode::SourceDpiLimited
+    )));
+}
+
+#[test]
+fn legacy_ocr_checkpoints_restore_the_correct_dpi_limit_reason_without_rereading() {
+    let restore = |pdf: &str, checkpoint: &str| {
+        let host = MemoryHost::new(
+            vec![read_fixture(&format!(
+                "tests/fixtures/ocr-resolution/{pdf}.pdf"
+            ))],
+            1,
+        );
+        let bytes = read_fixture(&format!("tests/fixtures/ocr-resolution/{checkpoint}.json"));
+        host.set_scratch("page-1.json", bytes.clone());
+        // No recognizer model is available, so a successful result must use
+        // the checkpoint emitted by the preceding engine.
+        let report = run(
+            &host,
+            &OcrOptions {
+                pages: OcrPageSelection::All {
+                    page_count: None,
+                    languages: vec!["eng".into()],
+                },
+                models: vec![],
+                render_dpi: None,
+                quality_profile: Some(OcrQualityProfile::Balanced),
+                preprocessing_mode: Some(OcrPreprocessingMode::Off),
+                page_segmentation_mode: None,
+                supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+                replace_all_acknowledged: None,
+                select_only: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(host.scratch_bytes("page-1.json").unwrap(), bytes);
+        (report, host.output())
+    };
+    let (budget, output) = restore(
+        "vector-raster-limit",
+        "legacy-vector-raster-limit-checkpoint",
+    );
+    assert!(output.is_none());
+    assert_eq!(budget.outcome, OcrOutcome::NoTextRecognized);
+    assert!(budget.errors.is_empty());
+    assert_eq!(
+        budget.diagnostics[0].code,
+        OcrDiagnosticCode::RasterDpiLimited
+    );
+    assert_eq!(
+        budget.diagnostics[0].severity,
+        OcrDiagnosticSeverity::Warning
+    );
+    assert_eq!(budget.diagnostics[0].page_number, Some(1));
+    assert_eq!(
+        budget.diagnostics[1].code,
+        OcrDiagnosticCode::NoTextRecognized
+    );
+    let (source, output) = restore("tiny-full-page-scan", "legacy-source-limit-checkpoint");
+    assert_eq!(source.outcome, OcrOutcome::Written);
+    assert!(source.errors.is_empty());
+    assert_eq!(
+        source.diagnostics[0].code,
+        OcrDiagnosticCode::SourceDpiLimited
+    );
+    assert_eq!(source.diagnostics[0].severity, OcrDiagnosticSeverity::Info);
+    let saved = MemoryHost::new(vec![output.unwrap()], 1);
+    let mut session = OcrPdfSession::open(&saved).unwrap();
+    assert!(session.probe_page_texts(&[1]).unwrap()[&1].contains("LAMP"));
+}
+
+#[test]
+fn ocr_reports_initial_source_cap_and_actual_upsample_reread() {
+    let Some(eng) = read_model("eng") else {
+        eprintln!("English OCR model not available");
+        return;
+    };
+    let run_case = |name: &str| {
+        let host = MemoryHost::new(
+            vec![
+                read_fixture(&format!("tests/fixtures/ocr-resolution/{name}.pdf")),
+                eng.clone(),
+            ],
+            1,
+        );
+        let options = OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec!["eng".into()],
+            render_dpi: None,
+            quality_profile: Some(OcrQualityProfile::Balanced),
+            preprocessing_mode: Some(OcrPreprocessingMode::Off),
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        };
+        let report = run(&host, &options).unwrap();
+        assert_eq!(report.outcome, OcrOutcome::Written);
+        let checkpoint: OcrCheckpoint =
+            serde_json::from_slice(&host.scratch_bytes("page-1.json").unwrap()).unwrap();
+        let saved = MemoryHost::new(vec![host.output().unwrap()], 1);
+        let mut session = OcrPdfSession::open(&saved).unwrap();
+        let texts = session.probe_page_texts(&[1, 2]).unwrap();
+        let resumed = run(
+            &host,
+            &OcrOptions {
+                models: vec![],
+                ..options
+            },
+        )
+        .unwrap();
+        assert_eq!(resumed.diagnostics, report.diagnostics);
+        assert_eq!(resumed.outcome, report.outcome);
+        (checkpoint, report, texts)
+    };
+    let (no_reread, report, texts) = run_case("low-dpi-no-reread");
+    assert_eq!(no_reread.layer.unwrap().raster_width_px, 540.0);
+    assert_eq!(
+        report.diagnostics[0].code,
+        OcrDiagnosticCode::SourceDpiLimited
+    );
+    assert!(report.diagnostics[0]
+        .message
+        .starts_with("Initial render used 72 DPI instead of 144 DPI"));
+    assert!(!report.diagnostics[0].message.contains("reread at"));
+    assert!(texts[&1].contains("Directory page"));
+    let (reread, report, texts) = run_case("low-dpi-reread");
+    assert_eq!(reread.layer.unwrap().raster_width_px, 1500.0);
+    assert_eq!(
+        report.diagnostics[0].code,
+        OcrDiagnosticCode::SourceDpiLimited
+    );
+    assert!(report.diagnostics[0]
+        .message
+        .starts_with("Initial render used 72 DPI instead of 144 DPI"));
+    assert!(report.diagnostics[0].message.contains("reread at 200 DPI"));
+    assert!(texts[&1].contains("Morning light enters a quiet chamber"));
+    assert!(texts[&1].contains("Letters and figures describe ordinary goods"));
+    assert!(texts[&1].contains("Several printed words form the last line"));
+    assert!(texts[&2].contains("Directory page"));
+}
+
+#[test]
+fn legacy_ocr_reread_checkpoint_describes_the_first_render_as_initial() {
+    let host = MemoryHost::new(
+        vec![read_fixture(
+            "tests/fixtures/ocr-resolution/low-dpi-reread.pdf",
+        )],
+        1,
+    );
+    for page in [1, 2] {
+        host.set_scratch(
+            &format!("page-{page}.json"),
+            read_fixture(&format!(
+                "tests/fixtures/ocr-resolution/legacy-reread-page-{page}.json"
+            )),
+        );
+    }
+    let original = host.scratch_bytes("page-1.json").unwrap();
+    let report = run(
+        &host,
+        &OcrOptions {
+            pages: OcrPageSelection::All {
+                page_count: None,
+                languages: vec!["eng".into()],
+            },
+            models: vec![],
+            render_dpi: None,
+            quality_profile: Some(OcrQualityProfile::Balanced),
+            preprocessing_mode: Some(OcrPreprocessingMode::Off),
+            page_segmentation_mode: None,
+            supersession_policy: Some(OcrSupersessionPolicy::MissingOnly),
+            replace_all_acknowledged: None,
+            select_only: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.outcome, OcrOutcome::Written);
+    assert_eq!(report.recognized_pages, 2);
+    assert_eq!(
+        report.diagnostics[0].code,
+        OcrDiagnosticCode::SourceDpiLimited
+    );
+    assert!(report.diagnostics[0]
+        .message
+        .starts_with("Initial render used 72 DPI instead of 144 DPI"));
+    assert!(!report.diagnostics[0].message.contains("reread at"));
+    assert_eq!(host.scratch_bytes("page-1.json").unwrap(), original);
+    let saved = MemoryHost::new(vec![host.output().unwrap()], 1);
+    let mut session = OcrPdfSession::open(&saved).unwrap();
+    assert!(session.probe_page_texts(&[1]).unwrap()[&1]
+        .contains("Morning light enters a quiet chamber"));
 }
