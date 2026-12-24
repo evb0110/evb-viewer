@@ -530,6 +530,7 @@ impl Viewer {
             .aria_label(label.clone())
             .size_full()
             .overflow_hidden()
+            .cursor_default()
             .flex()
             .items_center()
             .justify_center()
@@ -541,9 +542,7 @@ impl Viewer {
             .text_color(theme.muted)
             .bg(theme.canvas)
             .when(enabled, |el| {
-                el.keyboard_control(theme)
-                    .hover(|s| s.bg(theme.hover))
-                    .cursor_pointer()
+                el.keyboard_control(theme).hover(|s| s.bg(theme.hover))
             })
             .when(!enabled, |el| {
                 el.opacity(0.45)

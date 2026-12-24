@@ -2082,7 +2082,10 @@ mod tests {
             for (view, width) in [(a, 350.), (b, 800.)] {
                 view.update(cx, |viewer, cx| {
                     viewer.continuous = true;
-                    let area = Bounds::new(point(px(0.), px(0.)), gpui::size(px(width), px(500.)));
+                    let area = gpui::Bounds::new(
+                        gpui::point(px(0.), px(0.)),
+                        gpui::size(px(width), px(500.)),
+                    );
                     for scale in [0.3, 1.0, 4.0] {
                         viewer.zoom = super::super::Zoom::Manual(scale);
                         viewer.set_owner(ordinary.clone());
