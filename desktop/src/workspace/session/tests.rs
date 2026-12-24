@@ -348,21 +348,31 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
 
 #[gpui::test]
 fn closing_a_window_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
-    discarded_note_stays_private(false, cx);
+    discarded_note_stays_private(false, false, cx);
+}
+
+#[gpui::test]
+fn closing_a_window_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(false, true, cx);
 }
 
 #[gpui::test]
 fn quitting_keeps_a_discarded_note_from_linked_views(cx: &mut gpui::TestAppContext) {
-    discarded_note_stays_private(true, cx);
+    discarded_note_stays_private(true, false, cx);
+}
+
+#[gpui::test]
+fn quitting_keeps_a_discarded_text_box_from_linked_views(cx: &mut gpui::TestAppContext) {
+    discarded_note_stays_private(true, true, cx);
 }
 
 /// Closing asks about one tab after the other. Neither the next question nor a look at the tabs
 /// meanwhile may hand a note the reader just discarded to another view of its document.
-fn discarded_note_stays_private(quitting: bool, cx: &mut gpui::TestAppContext) {
-    let root = crate::store::testing::scratch(&format!("close-discarded-note-{quitting}"));
+fn discarded_note_stays_private(quitting: bool, label: bool, cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch(&format!("close-discarded-{quitting}-{label}"));
     let shared = cx.update(|cx| {
         let options = test_session(cx);
-        let (first, shared) = noted_tab(&root.join("first.pdf"), "Throw me away", false, cx);
+        let (first, shared) = noted_tab(&root.join("first.pdf"), "Throw me away", label, cx);
         let (second, _) = noted_tab(&root.join("second.pdf"), "Asked next", false, cx);
         window::open(options, vec![first, second], None, cx);
         shared
@@ -381,8 +391,12 @@ fn discarded_note_stays_private(quitting: bool, cx: &mut gpui::TestAppContext) {
     // A view in another window shows this document too.
     cx.update(|cx| shared.update(cx, |shared, _| shared.attach()));
     let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    // Writing a text box needs the engine. Without one here, the refusal shows that it was tried.
     let written = |view: &gpui::VisualTestContext| {
-        view.read(|cx| shared.read(cx).edits.as_ref().unwrap().live().count())
+        view.read(|cx| {
+            let written = shared.read(cx).edits.as_ref().unwrap().live().count();
+            written + usize::from(viewers[0].read(cx).has_editor_feedback_for_test())
+        })
     };
     let asked = |view: &gpui::VisualTestContext, tab: usize| {
         view.read(|cx| viewers[tab].read(cx).dialog_kind() == Some("confirm-close"))
@@ -397,12 +411,17 @@ fn discarded_note_stays_private(quitting: bool, cx: &mut gpui::TestAppContext) {
             view.run_until_parked();
         }
     };
-    if quitting {
-        view.update(|_, cx| quit(cx));
-    } else {
-        assert!(!view.simulate_close());
-    }
+    let close = |view: &mut gpui::VisualTestContext| {
+        if quitting {
+            view.update(|_, cx| quit(cx));
+        } else {
+            assert!(!view.simulate_close());
+        }
+        view.run_until_parked();
+    };
+    view.update(|window, _| window.activate_window());
     view.run_until_parked();
+    close(&mut view);
     assert!(asked(&view, 0));
     // The window loses the focus while the question is open.
     view.update(|window, cx| {
@@ -422,6 +441,10 @@ fn discarded_note_stays_private(quitting: bool, cx: &mut gpui::TestAppContext) {
     );
     look_at_both(&mut view);
     assert_eq!(written(&view), 0, "shared by a look at the discarded tab");
+    close(&mut view);
+    assert!(asked(&view, 1), "the open question stays");
+    look_at_both(&mut view);
+    assert_eq!(written(&view), 0, "a second request forgot the answer");
     // Cancel ends the attempt and its answers. The note is an ordinary open note again.
     view.update(|window, cx| window.draw(cx).clear(cx));
     let cancel = view.debug_bounds("dialog-button-0").unwrap();

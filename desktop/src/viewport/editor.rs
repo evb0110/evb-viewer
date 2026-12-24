@@ -1208,12 +1208,17 @@ impl Viewer {
             .is_some_and(|shared| shared.read(cx).views() > 1);
         if shared
             && !self.editor.busy()
-            && !self.controls.deciding_close()
+            && self.controls.deciding_close().is_none()
             && self.has_unsaved_note(cx)
             && !self.note_waits_for_pages(cx)
         {
             self.finish_note(FinishNote::Share, window, cx);
         }
+    }
+
+    /// The close whose question is open here, or whose answer is being carried out.
+    pub(crate) fn deciding_close(&self) -> Option<crate::workspace::close::Scope> {
+        self.controls.deciding_close()
     }
 
     pub(super) fn cancel_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1255,6 +1260,15 @@ impl Viewer {
             if matches!(intent, FinishNote::Then(_)) {
                 self.settle_close(false, cx);
             }
+            return;
+        }
+        // Discarded in a close that is still asking about other tabs: it waits here for the end of
+        // that close. Only a command the reader gives may still write it.
+        if matches!(intent, FinishNote::Leave | FinishNote::Share)
+            && self.unsaved_note_draft(cx).is_some_and(|note| {
+                crate::workspace::session::discards_note(&self.tab.id, &note, cx)
+            })
+        {
             return;
         }
         let keep_open = matches!(intent, FinishNote::KeepOpenThen(_) | FinishNote::Share);
@@ -1489,6 +1503,11 @@ impl Viewer {
                 super::TabEvent::Cancelled(scope)
             });
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_editor_feedback_for_test(&self) -> bool {
+        !self.editor.notice_json().is_null()
     }
 
     #[cfg(test)]

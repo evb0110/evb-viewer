@@ -311,12 +311,14 @@ impl Controls {
     }
 
     /// The question whether to keep the changes is open, or its answer is being carried out.
-    pub(super) fn deciding_close(&self) -> bool {
-        self.closing.is_some()
-            || self
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| matches!(dialog.panel, Panel::ConfirmClose { .. }))
+    pub(super) fn deciding_close(&self) -> Option<Scope> {
+        if let Some((scope, _)) = &self.closing {
+            return Some(*scope);
+        }
+        match self.dialog.as_ref()?.panel {
+            Panel::ConfirmClose { scope, .. } => Some(scope),
+            _ => None,
+        }
     }
 
     /// The kind of the open dialog, as the diagnostic log names it (M23).
@@ -917,8 +919,8 @@ impl Viewer {
             return Decision::Ready;
         }
         // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
-        // Keep the caller's pending close state (`Session.quitting`, window
-        // `close_answers`, `Session.restarting`) alive while the save runs, so
+        // Keep the caller's pending close state (`Session.quitting`,
+        // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_whiteboard(cx) && changes.document.is_some() && changes.note.is_none() {

@@ -29,7 +29,7 @@ use crate::{
     viewport::{Opened, Options},
 };
 use futures::channel::oneshot;
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity};
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -264,6 +264,8 @@ pub struct Session {
     pub(crate) viewer_log: Option<Rc<Trace>>,
     quitting: Option<Quitting>,
     restarting: Option<Restarting>,
+    /// Windows still asking which changes to keep before they close, with the answers so far.
+    closing: std::collections::HashMap<WindowId, Confirmations>,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -315,6 +317,7 @@ pub fn install(
         log,
         viewer_log,
         quitting: None,
+        closing: Default::default(),
         restarting: None,
         closed_tabs: Vec::new(),
         front: None,
@@ -589,13 +592,32 @@ pub fn unsaved(cx: &App) -> bool {
     documents(cx).any(|document| document.read(cx).unsaved())
 }
 
-/// Whether a quit or an update restart still under way was told to discard this note.
+/// The answers of the close `window` is asking about.
+pub(super) fn close_answers<'a>(window: &Window, cx: &'a mut App) -> &'a mut Confirmations {
+    let closing = &mut cx.global_mut::<Session>().closing;
+    closing
+        .entry(window.window_handle().window_id())
+        .or_default()
+}
+
+pub(super) fn take_close_answers(window: &Window, cx: &mut App) -> Confirmations {
+    let closing = &mut cx.global_mut::<Session>().closing;
+    closing
+        .remove(&window.window_handle().window_id())
+        .unwrap_or_default()
+}
+
+/// Whether the reader chose to discard this note in a close, quit or update restart that is still
+/// asking about something else.
 pub(crate) fn discards_note(tab: &str, note: &crate::pilot_edit::NoteDraft, cx: &App) -> bool {
-    let session = cx.global::<Session>();
+    let Some(session) = cx.try_global::<Session>() else {
+        return false;
+    };
     let quit = session.quitting.as_ref().map(|quit| &quit.answers);
     let restart = session.restarting.as_ref().map(|restart| &restart.answers);
     quit.into_iter()
         .chain(restart)
+        .chain(session.closing.values())
         .any(|answers| answers.covers_note(tab, note))
 }
 

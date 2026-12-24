@@ -374,7 +374,6 @@ pub struct WorkspaceWindow {
     activation_order: Vec<String>,
     subscriptions: HashMap<String, Vec<Subscription>>,
     options: Options,
-    close_answers: Confirmations,
     /// Tabs one command still has to close; the first is asking about unsaved work.
     closing_tabs: VecDeque<String>,
     checkpoint_due: bool,
@@ -618,10 +617,8 @@ impl WorkspaceWindow {
                 // re-entrant borrow and falls back to the no-document menu set.
                 workspace.sync_menus(window, cx);
                 cx.defer(shell::menus);
-            } else if let Some(tab) = workspace.model.active_tab()
-                && workspace.active_viewer().is_some()
-            {
-                workspace.share_note_of(tab, window, cx);
+            } else if let Some(viewer) = workspace.active_viewer().cloned() {
+                viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
             }
         });
         let restored = !model.tabs().is_empty();
@@ -650,7 +647,6 @@ impl WorkspaceWindow {
             activation_order: Vec::new(),
             subscriptions: HashMap::new(),
             options,
-            close_answers: Confirmations::default(),
             closing_tabs: VecDeque::new(),
             checkpoint_due: false,
             checkpoint_scheduled: false,
@@ -825,24 +821,12 @@ impl WorkspaceWindow {
         // carries the note. A closed tab's note was dealt with when it closed.
         let left = self.chrome.viewer(cx).filter(|left| Some(left) != active);
         let left = left.and_then(|left| self.tabs.iter().find(|(_, viewer)| **viewer == left));
-        if let Some((tab, _)) = left
+        if let Some((tab, left)) = left
             && !self.moving(tab)
         {
-            self.share_note_of(tab, window, cx);
+            left.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
         }
         self.bind_chrome(window, cx);
-    }
-
-    /// The reader leaves `tab`: its open note joins the shared history, unless they chose to discard
-    /// it in a close that is still asking about other tabs.
-    fn share_note_of(&self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let viewer = &self.tabs[tab];
-        let discarded = viewer.read(cx).unsaved_note_draft(cx).is_some_and(|note| {
-            self.close_answers.covers_note(tab, &note) || session::discards_note(tab, &note, cx)
-        });
-        if !discarded {
-            viewer.update(cx, |viewer, cx| viewer.share_open_note(window, cx));
-        }
     }
 
     /// Shows the active view's tools without treating the last one as left by the reader.
@@ -2297,7 +2281,7 @@ impl WorkspaceWindow {
                     }
                 }
                 Scope::Window => {
-                    self.close_answers.record(changes);
+                    session::close_answers(window, cx).record(changes);
                     if self.try_close(window, cx) {
                         window.remove_window();
                     }
@@ -2308,7 +2292,9 @@ impl WorkspaceWindow {
             TabEvent::Cancelled(scope) => match scope {
                 Scope::Quit => session::cancel_quit(cx),
                 Scope::UpdateRestart => session::cancel_update_restart(cx),
-                Scope::Window => self.close_answers = Confirmations::default(),
+                Scope::Window => {
+                    session::take_close_answers(window, cx);
+                }
                 Scope::Tab => self.close_answered(tab, window, cx),
             },
             TabEvent::Ready { ok } => {
@@ -3342,17 +3328,23 @@ impl WorkspaceWindow {
         if session::is_quitting(cx) {
             return false;
         }
-        let answers = std::mem::take(&mut self.close_answers);
+        let answers = session::take_close_answers(window, cx);
         match self.prepare_close(Scope::Window, &answers, window, cx) {
             Decision::Ready => {
                 self.finish_close(cx);
                 true
             }
-            Decision::Prompted => {
-                self.close_answers = answers;
+            Decision::Prompted | Decision::Blocked => {
+                // Closing again while a question is open changes nothing: its answer still counts.
+                let asking = self
+                    .tabs
+                    .values()
+                    .any(|viewer| viewer.read(cx).deciding_close() == Some(Scope::Window));
+                if asking {
+                    *session::close_answers(window, cx) = answers;
+                }
                 false
             }
-            Decision::Blocked => false,
         }
     }
 
