@@ -1095,7 +1095,7 @@ fn label_write_accepts_a_saved_box_that_was_read_back_from_the_file() {
         fs::copy(&doc.source, path).unwrap();
     });
     let mut rect = super::kinds::bounds(&read).unwrap();
-    rect.left += 0.001;
+    rect.left += 0.000_005;
     other
         .edits
         .update(

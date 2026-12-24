@@ -100,7 +100,7 @@ impl Rect {
             self.height - other.height,
         ]
         .iter()
-        .all(|difference| difference.abs() < 1e-5)
+        .all(|difference| difference.abs() < 1e-6)
     }
 
     pub(crate) fn valid(&self) -> bool {
