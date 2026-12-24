@@ -478,7 +478,7 @@ impl Viewer {
 
     pub(crate) fn open_task_manager_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        self.close_zoom_popover(super::FocusReturn::None, window, cx);
+        self.commit_inline_editors(window, cx);
         self.controls.settings_page = None;
         self.controls.combine_page = None;
         if self.controls.task_manager_page.is_none() {
@@ -1067,7 +1067,7 @@ impl Viewer {
                             .when(enabled, |b| {
                                 b.hover(move |st| {
                                     if is_restart {
-                                        st.bg(theme.hover).border_color(theme.primary)
+                                        st.bg(theme.row_action_hover).border_color(theme.primary)
                                     } else {
                                         st.bg(danger_bg)
                                             .border_color(theme.error)

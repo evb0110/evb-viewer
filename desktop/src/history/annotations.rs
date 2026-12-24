@@ -217,6 +217,23 @@ pub struct AnnotationCommand {
     pub bytes: u64,
 }
 
+impl AnnotationCommand {
+    /// Folds a single-entity follow-up edit for `id` into this command,
+    /// preserving the original `before` snapshot so repeated Saves stay one Undo step.
+    pub(super) fn coalesce_single(&mut self, id: &str, next: &Self) -> bool {
+        if self.changes.len() != 1
+            || self.changes[0].id != id
+            || next.changes.len() != 1
+            || next.changes[0].id != id
+        {
+            return false;
+        }
+        self.changes[0].after = next.changes[0].after.clone();
+        self.bytes = estimate_changes(&self.changes);
+        true
+    }
+}
+
 /// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
 #[derive(Debug)]
 pub struct Frontier {
@@ -602,17 +619,25 @@ impl AnnotationStore {
         self.saved.retain(|id, _| self.entities.contains_key(id));
     }
 
+    /// A deleted annotation still waiting for its Save comes back under its id, bound to its object.
     pub fn create(&mut self, mut entity: Entity) -> Result<AnnotationCommand, Error> {
-        if self.entities.contains_key(entity.id()) {
+        let deleted = self.entities.get(entity.id()).cloned();
+        if deleted.as_ref().is_some_and(|live| !live.deleted) {
             return Err(Error::Duplicate(entity.id().to_owned()));
         }
         if entity.revision != 0 || entity.persisted_revision != -1 {
             return Err(Error::NotNew);
         }
         entity.detach_image_data();
+        if let Some(deleted) = &deleted {
+            entity.revision = deleted.revision + 1;
+            entity = self
+                .rebase(Some(entity), Some(deleted))
+                .expect("a snapshot stays one");
+        }
         Ok(self.commit(vec![Change {
             id: entity.id().to_owned(),
-            before: None,
+            before: deleted,
             after: Some(entity),
         }]))
     }
@@ -899,6 +924,15 @@ impl AnnotationStore {
         self.frontiers.insert(self.next_frontier, saved);
         self.next_frontier += 1;
         frontier
+    }
+
+    /// Takes over the running Saves of `current`, the store this one replaces. A change prepared
+    /// before a Save froze its revisions does not know that Save, which must still settle here.
+    pub fn keep_saves_of(&mut self, current: &Self) {
+        for (key, saved) in &current.frontiers {
+            self.frontiers.entry(*key).or_insert_with(|| saved.clone());
+        }
+        self.next_frontier = self.next_frontier.max(current.next_frontier);
     }
 
     /// The writer refused this save before it produced any working bytes.

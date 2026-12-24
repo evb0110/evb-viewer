@@ -26,6 +26,8 @@ pub struct TileRequest {
     /// The tiles of this view still to be requested, `[x, y, width, height]`
     /// from this tile's corner. The engine may draw them all at once.
     pub view: Option<[i32; 4]>,
+    /// On white, as pages are painted. Otherwise what nothing covers stays clear.
+    pub opaque: bool,
     pub slice: Value,
 }
 
@@ -172,7 +174,7 @@ impl Session {
             matrix: tile.matrix,
             width: tile.width,
             height: tile.height,
-            opaque: true,
+            opaque: tile.opaque,
             preview: tile.preview,
             view: tile.view,
             slice: tile.slice,
@@ -206,8 +208,7 @@ impl Session {
             matrix: tile.matrix,
             width: tile.width,
             height: tile.height,
-            // The viewport paints pages on white.
-            opaque: true,
+            opaque: tile.opaque,
             preview: tile.preview,
             view: tile.view,
             slice: tile.slice,

@@ -64,6 +64,9 @@ pub struct Theme {
     pub selected: Hsla,
     /// `--app-chrome-hover`: a hovered control.
     pub hover: Hsla,
+    /// A hovered control inside a highlighted row (Stable's
+    /// `--app-start-row-action-hover-bg`: 86/14 light, 80/20 dark).
+    pub row_action_hover: Hsla,
     /// `--app-chrome-subtle-hover`: a hovered control on the tab strip.
     pub subtle_hover: Hsla,
     /// `--app-tab-hover-bg`: a hovered tab that is not shown.
@@ -111,6 +114,8 @@ pub struct NoteTheme {
     pub marker: Hsla,
     pub pin_bg: Hsla,
     pub pin_fg: Hsla,
+    pub pin_selected_bg: Hsla,
+    pub pin_selected_border: Hsla,
 }
 
 /// `color-mix(in srgb, a, b t)`: Stable mixes these tab colours in OKLab; at
@@ -144,6 +149,11 @@ impl Theme {
             primary: color(tokens.primary),
             selected: color(tokens.toolbar_control_active_bg),
             hover: color(tokens.chrome_hover),
+            row_action_hover: if dark {
+                mix(tokens.bg, tokens.text, 0.20)
+            } else {
+                mix(tokens.bg, tokens.text, 0.14)
+            },
             subtle_hover: color(tokens.chrome_subtle_hover),
             tab_hover: if dark {
                 mix(tokens.tabbar_bg, tokens.text, 0.07)
@@ -212,6 +222,8 @@ impl Theme {
             marker: color(accent),
             pin_bg: mix(tokens.bg, accent, 0.20),
             pin_fg: mix(tokens.text, accent, 0.58),
+            pin_selected_bg: mix(tokens.bg, accent, 0.30),
+            pin_selected_border: mix(tokens.border, accent, 0.75),
         }
     }
 }
@@ -236,6 +248,12 @@ mod tests {
         assert_eq!(dark.selected, hex(0x363b3cff));
         assert_eq!(light.hover, hex(0xeeede8ff));
         assert_eq!(dark.hover, hex(0x343533ff));
+        assert_ne!(light.row_action_hover, light.hover);
+        assert_ne!(light.row_action_hover, light.selected);
+        assert_ne!(dark.row_action_hover, dark.hover);
+        assert_ne!(dark.row_action_hover, dark.selected);
+        assert_eq!(light.row_action_hover, hex(0xdfdedcff));
+        assert_eq!(dark.row_action_hover, hex(0x4e4e4cff));
         assert_eq!(light.muted, hex(0x64625dff));
         assert_eq!(light.tab_bar, hex(0xeeede8ff));
         assert_eq!(dark.tab_bar, hex(0x171816ff));
@@ -284,5 +302,9 @@ mod tests {
         assert_ne!(light.border, blue.border);
         assert_ne!(light.pin_bg, blue.pin_bg);
         assert_ne!(light.pin_fg, blue.pin_fg);
+        assert_ne!(light.pin_selected_bg, blue.pin_selected_bg);
+        assert_ne!(light.pin_selected_border, blue.pin_selected_border);
+        assert_ne!(light.pin_selected_bg, light.pin_bg);
+        assert_ne!(light.pin_selected_border, light.border);
     }
 }

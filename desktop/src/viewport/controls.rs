@@ -23,8 +23,8 @@ use crate::{
     },
 };
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions,
-    Subscription, Window, prelude::*,
+    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Subscription,
+    Window, prelude::*,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -310,6 +310,17 @@ impl Controls {
         self.picker
     }
 
+    /// The question whether to keep the changes is open, or its answer is being carried out.
+    pub(super) fn deciding_close(&self) -> Option<Scope> {
+        if let Some((scope, _)) = &self.closing {
+            return Some(*scope);
+        }
+        match self.dialog.as_ref()?.panel {
+            Panel::ConfirmClose { scope, .. } => Some(scope),
+            _ => None,
+        }
+    }
+
     /// The kind of the open dialog, as the diagnostic log names it (M23).
     pub(super) fn dialog_kind(&self) -> Option<&'static str> {
         Some(match &self.dialog.as_ref()?.panel {
@@ -358,6 +369,12 @@ impl Controls {
         self.menu
             .as_ref()
             .is_some_and(|(menu, _)| menu.read(cx).is_open())
+    }
+
+    pub(super) fn menu_search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|(menu, _)| menu.read(cx).search_focused(window, cx))
     }
 
     pub(super) fn mark_menu_stale(&mut self) {
@@ -477,6 +494,21 @@ impl Viewer {
 
     pub(crate) fn can_restart(&self, cx: &App) -> bool {
         self.restart_state(cx) == RestartState::Ready
+    }
+
+    /// The reader works elsewhere while this view asks about a close, or saves for it. The close ends as if they had chosen Cancel. A Save already running finishes.
+    pub(crate) fn call_off_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((scope, _)) = self.controls.closing.take() {
+            cx.emit(super::TabEvent::Cancelled(scope));
+            return;
+        }
+        let focused = window.focused(cx);
+        self.dismiss(window, cx);
+        // The keyboard stays where the reader put it. If that was in the question, the window finds
+        // the focus lost and gives it back to the shown tab.
+        if let Some(focused) = focused {
+            window.focus(&focused, cx);
+        }
     }
 
     /// Dismisses an update-restart confirmation dialog when the restart is
@@ -760,8 +792,14 @@ impl Viewer {
             redo: edits.is_some_and(PilotEdit::can_redo),
             composition: if self.review_typing(window, cx) {
                 Some(Composition::Review)
+            } else if self
+                .editor
+                .draft_focus(cx)
+                .is_some_and(|focus| focus.is_focused(window))
+            {
+                Some(Composition::Note)
             } else {
-                self.editor.composing().then_some(Composition::Note)
+                None
             },
             review: self.review_open(),
             scan: self.scan_open(),
@@ -851,6 +889,7 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Decision {
+        self.commit_inline_editors(window, cx);
         if self
             .controls
             .closing
@@ -895,8 +934,8 @@ impl Viewer {
             return Decision::Ready;
         }
         // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
-        // Keep the caller's pending close state (`Session.quitting`, window
-        // `close_answers`, `Session.restarting`) alive while the save runs, so
+        // Keep the caller's pending close state (`Session.quitting`,
+        // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
         if self.is_whiteboard(cx) && changes.document.is_some() && changes.note.is_none() {
@@ -1275,37 +1314,66 @@ impl Viewer {
         if entries.is_empty() {
             return;
         }
-        self.close_page_editor(FocusReturn::None, window, cx);
-        self.close_zoom_popover(FocusReturn::None, window, cx);
+        let menu = self.menu_to_open(&label, &entries, None, window, cx);
+        menu.update(cx, |menu, cx| {
+            menu.open(label, entries, anchor, layout, window, cx)
+        });
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_searchable_menu(
+        &mut self,
+        label: String,
+        entries: Vec<ui::MenuEntry<Choice>>,
+        search: ui::MenuSearch<Choice>,
+        anchor: ui::MenuAnchor,
+        min_width: f32,
+        trigger: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = self.menu_to_open(&label, &entries, Some(trigger), window, cx);
+        menu.update(cx, |menu, cx| {
+            menu.open_searchable(label, entries, search, anchor, min_width, window, cx)
+        });
+        cx.notify();
+    }
+
+    /// The one menu of this view, ready to be filled: open editors are committed and the
+    /// focus to give back is remembered.
+    fn menu_to_open(
+        &mut self,
+        label: &str,
+        entries: &[ui::MenuEntry<Choice>],
+        trigger: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ui::Menu<Choice>> {
+        self.commit_inline_editors(window, cx);
         self.controls.menu_stale = false;
-        self.controls.menu_trigger = None;
+        self.controls.menu_trigger = trigger;
         if !self.controls.menu_open(cx) {
             self.controls.menu_focus = window.focused(cx);
         }
         // The menu's commands in reading order, for lanes that walk it with the keyboard.
         let mut values = Vec::new();
-        ui::menu::collect(&entries, &mut values);
+        ui::menu::collect(entries, &mut values);
         self.record(json!({"event": "menu", "label": label,
             "commands": values.iter().map(Choice::name).collect::<Vec<_>>()}));
-        let menu = match &self.controls.menu {
-            Some((menu, _)) => menu.clone(),
-            None => {
-                let menu = ui::Menu::new(cx);
-                let chosen = cx.subscribe_in(
-                    &menu,
-                    window,
-                    |viewer, _, ui::MenuChosen(choice): &ui::MenuChosen<Choice>, window, cx| {
-                        viewer.chosen(choice.clone(), window, cx)
-                    },
-                );
-                self.controls.menu = Some((menu.clone(), chosen));
-                menu
-            }
-        };
-        menu.update(cx, |menu, cx| {
-            menu.open(label, entries, anchor, layout, window, cx)
-        });
-        cx.notify();
+        if let Some((menu, _)) = &self.controls.menu {
+            return menu.clone();
+        }
+        let menu = ui::Menu::new(cx);
+        let chosen = cx.subscribe_in(
+            &menu,
+            window,
+            |viewer, _, ui::MenuChosen(choice): &ui::MenuChosen<Choice>, window, cx| {
+                viewer.chosen(choice.clone(), window, cx)
+            },
+        );
+        self.controls.menu = Some((menu.clone(), chosen));
+        menu
     }
 
     pub(super) fn chosen(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
@@ -1371,10 +1439,13 @@ impl Viewer {
     }
 
     fn show_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        // A dialog takes over from an open menu or inline toolbar editor.
+        // A dialog takes over from an open menu or inline editor after committing it.
+        self.commit_inline_editors(window, cx);
         self.close_menu(window, cx);
-        self.close_page_editor(FocusReturn::None, window, cx);
-        self.close_zoom_popover(FocusReturn::None, window, cx);
+        // Another dialog in place of the question whether to close leaves that close unanswered.
+        if self.controls.deciding_close().is_some() && self.controls.closing.is_none() {
+            self.dismiss(window, cx);
+        }
         if matches!(panel, Panel::Updates { .. }) {
             update::clear_offer_toast(cx);
         }
@@ -1486,7 +1557,7 @@ impl Viewer {
             return;
         }
         self.close_menu(window, cx);
-        self.close_zoom_popover(FocusReturn::None, window, cx);
+        self.commit_zoom_popover(FocusReturn::None, window, cx);
         self.wheel.fence();
         self.entry.clear();
         if let Some(editor) = &self.controls.page_editor {
@@ -1567,16 +1638,6 @@ impl Viewer {
         }
     }
 
-    /// Closes the inline page editor without committing (for document/page-set transitions).
-    pub(super) fn close_page_editor(
-        &mut self,
-        return_focus: FocusReturn,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.cancel_page_editor(return_focus, window, cx);
-    }
-
     /// Commits on blur or outside click without stealing focus back to the page button.
     pub(super) fn blur_page_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_page_editor(FocusReturn::None, window, cx);
@@ -1603,7 +1664,7 @@ impl Viewer {
     /// Toggles the anchored zoom popover (`PdfZoomDropdown.vue`).
     pub(super) fn toggle_zoom_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controls.zoom_popover.is_some() {
-            self.close_zoom_popover(FocusReturn::Page, window, cx);
+            self.commit_zoom_popover(FocusReturn::Page, window, cx);
         } else {
             self.open_zoom_popover(window, cx);
         }
@@ -1622,7 +1683,7 @@ impl Viewer {
             return;
         }
         self.close_menu(window, cx);
-        self.close_page_editor(FocusReturn::None, window, cx);
+        self.commit_inline_editors(window, cx);
         let scale = cx.global::<Settings>().active.scale();
         let label = text(cx, "zoom.custom");
         let percent = self.zoom_percent().to_string();
@@ -1634,12 +1695,12 @@ impl Viewer {
         });
         let popover_focus = cx.focus_handle();
         let blur = cx.on_focus_out(&popover_focus, window, |viewer, _, window, cx| {
-            viewer.close_zoom_popover(FocusReturn::None, window, cx);
+            viewer.commit_zoom_popover(FocusReturn::None, window, cx);
         });
         let viewer = cx.entity().downgrade();
         let shown = ui::menu::Shown::popover(window, cx, move |window, cx| {
             let _ = viewer.update(cx, |viewer, cx| {
-                viewer.close_zoom_popover(FocusReturn::Page, window, cx)
+                viewer.commit_zoom_popover(FocusReturn::Page, window, cx)
             });
         });
         self.controls.zoom_popover = Some(ZoomPopover {
@@ -1652,6 +1713,85 @@ impl Viewer {
         });
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Commits a valid edited custom zoom value on blur or leave, keeping the
+    /// current zoom unchanged when empty, invalid, or untouched, then closes.
+    pub(super) fn commit_zoom_popover(
+        &mut self,
+        return_focus: FocusReturn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(popover) = self.controls.zoom_popover.as_ref() else {
+            return;
+        };
+        if popover.field.read(cx).is_composing() {
+            return;
+        }
+        let parsed = popover.field.read(cx).entry().and_then(|raw| {
+            let trimmed = raw.trim();
+            if trimmed == popover.synced_percent {
+                return None;
+            }
+            ui::parse_localized_number(trimmed, Some("%")).filter(|v| *v > 0.0)
+        });
+        if let Some(percent) = parsed {
+            let clamped = crate::layout::clamp_manual_zoom(percent / 100.0);
+            let centre = self.centre();
+            self.zoom_to(Zoom::Manual(clamped), centre);
+        }
+        self.close_zoom_popover(return_focus, window, cx);
+    }
+
+    /// Single owner for committing every active inline editor, applied before it
+    /// returns (never through a queued event: Save reads the edits next), when focus or
+    /// UI context leaves it (click elsewhere, Tab, panel/tab/mode switch,
+    /// starting a command, Save, or closing). Escape cancels; empty/invalid
+    /// values keep the previous value; open notes/labels keep their own lifecycle.
+    pub(crate) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_inline_editors_except(false, window, cx);
+    }
+
+    /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
+    pub(super) fn has_typed_value(&self, cx: &App) -> bool {
+        self.has_typed_style(cx)
+            || self.tab.sidebar.as_ref().is_some_and(|sidebar| {
+                sidebar
+                    .outline
+                    .rename
+                    .as_ref()
+                    .is_some_and(|rename| rename.changed(cx))
+                    || sidebar
+                        .numbering
+                        .as_ref()
+                        .is_some_and(|numbering| numbering.opening_field().read(cx).typed(cx))
+            })
+    }
+
+    fn commit_inline_editors_except(
+        &mut self,
+        keep_page_editor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_rename_on_leave(window, cx);
+        if !keep_page_editor {
+            self.commit_page_editor(FocusReturn::None, window, cx);
+        }
+        self.commit_zoom_popover(FocusReturn::None, window, cx);
+        self.commit_style_inline_editors(window, cx);
+        if let Some(page) = self
+            .tab
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.numbering.as_ref())
+            .and_then(|numbering| numbering.commit_inline(cx))
+        {
+            self.set_opening_page(Some(page), cx);
+        }
+        self.commit_settings_inline_editors(window, cx);
+        self.scan_commit_active_numbers(cx);
     }
 
     pub(super) fn close_zoom_popover(
@@ -1723,7 +1863,7 @@ impl Viewer {
                 || self.controls.task_manager_page.is_some()
                 || self.scan_open()
             {
-                self.close_page_editor(FocusReturn::None, window, cx);
+                self.commit_page_editor(FocusReturn::None, window, cx);
             } else {
                 self.sync_page_editor_text(Some(window), cx);
             }
@@ -1734,7 +1874,7 @@ impl Viewer {
                 || self.controls.task_manager_page.is_some()
                 || self.scan_open()
             {
-                self.close_zoom_popover(FocusReturn::None, window, cx);
+                self.commit_zoom_popover(FocusReturn::None, window, cx);
             } else {
                 let percent = self.zoom_percent().to_string();
                 if let Some(popover) = &mut self.controls.zoom_popover
@@ -1767,19 +1907,7 @@ impl Viewer {
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let previous = window.focused(cx);
         self.controls.picker = true;
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(
-                cx.global::<Settings>()
-                    .active
-                    .strings
-                    .text("toolbar.openPdf")
-                    .to_owned()
-                    .into(),
-            ),
-        });
+        let response = shell::picker::Files::Open.pick(cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = response.await;
             let _ = this.update_in(cx, |viewer, window, cx| {
@@ -2054,6 +2182,11 @@ impl Viewer {
         if !update::accepting(cx) && !matches!(action, Reader(Settings)) {
             return;
         }
+        self.commit_inline_editors_except(
+            matches!(action, Reader(PageNavigation) | PreviousPage | NextPage),
+            window,
+            cx,
+        );
         let mut focus = self.focus_state(window, cx);
         // A page menu can outlive the view's edit projection. Let the
         // document refuse these captured targets before starting a write.
@@ -2259,9 +2392,15 @@ impl Viewer {
                 self.paste_image(cx);
             }
             Reader(Undo | Redo) => self.history(action == Reader(Redo), cx),
-            Reader(Save) => self.save_guarded(protected::Saving::Save, window, cx),
-            Reader(SaveAs) => self.save_guarded(protected::Saving::SaveAs, window, cx),
-            RepairAndSave => self.save_guarded(protected::Saving::Repair, window, cx),
+            Reader(Save) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
+                viewer.save_guarded(protected::Saving::Save, window, cx);
+            }),
+            Reader(SaveAs) => self.keep_note_open_then(window, cx, |viewer, window, cx| {
+                viewer.save_guarded(protected::Saving::SaveAs, window, cx);
+            }),
+            RepairAndSave => self.keep_note_open_then(window, cx, |viewer, window, cx| {
+                viewer.save_guarded(protected::Saving::Repair, window, cx);
+            }),
             Edit => {
                 if !focus.sidebar {
                     self.toggle_sidebar(window, cx);

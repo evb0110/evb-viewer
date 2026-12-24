@@ -34,7 +34,7 @@ pub(crate) fn external_url(raw: &str) -> Option<url::Url> {
 /// ligatures and omit annotation appearances from the underlying page text.
 pub fn text_query(page: u32) -> Value {
     json!({
-        "kind": "text", "pageNumber": page,
+        "kind": "text", "pageNumber": page, "includeGlyphlessFonts": true,
         "options": {
             "includeMarkedContent": true, "disableNormalization": true,
             "textBox": "view", "omitUnmappedText": true, "includeCharMetrics": true
@@ -96,6 +96,8 @@ enum Direction {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Style {
+    #[serde(default)]
+    glyphless_font: bool,
     ascent: Option<f64>,
     descent: Option<f64>,
     #[serde(default)]
@@ -172,6 +174,7 @@ impl Inventory {
         let mut marked = HashMap::new();
         let mut open: Vec<(Option<String>, usize)> = Vec::new();
         let fallback = Style::default();
+        let bands = geometry::ocr_bands(&content.items, &content.styles);
         for (index, entry) in content.items.into_iter().enumerate() {
             let item = match entry {
                 Entry::Item(item) => item,
@@ -192,7 +195,13 @@ impl Inventory {
                 .and_then(|name| content.styles.get(name))
                 .unwrap_or(&fallback);
             if !item.str.is_empty() {
-                runs.push(Run::new(index, text.len(), &item, style));
+                runs.push(Run::new(
+                    index,
+                    text.len(),
+                    &item,
+                    style,
+                    bands.get(index).copied().flatten(),
+                ));
                 text.push_str(&item.str);
             }
             if item.has_eol {

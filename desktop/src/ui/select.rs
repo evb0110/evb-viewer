@@ -552,89 +552,13 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
             let release_out_entity = self.entity.clone();
 
             let mut list = div()
-                .id((self.id.clone(), "listbox"))
-                .debug_selector(|| "select-listbox".into())
-                .role(Role::ListBox)
-                .aria_label(self.label)
-                .track_focus(&list_focus)
-                .occlude()
+                .id((self.id.clone(), "listbox-scroll"))
                 .flex()
                 .flex_col()
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .p(px(SPACE_SM * scale))
-                .gap(px((2. * scale).round()))
-                .rounded(px(CONTROL_RADIUS + 1.))
-                .bg(theme.overlay)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_md()
-                .on_mouse_down_out(move |event, window, cx| {
-                    // Clicking the trigger itself while open is handled by the
-                    // trigger's press toggle; closing here would cause a
-                    // close-then-reopen double activation.
-                    if dismiss_trigger_bounds.get().contains(&event.position) {
-                        return;
-                    }
-                    dismiss_entity.update(cx, |this, cx| this.close(false, window, cx));
-                })
-                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                    release_entity.update(cx, |this, _| this.pressed_at = None);
-                })
-                // The opening press dragged off and let go elsewhere picks nothing.
-                .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
-                    release_out_entity.update(cx, |this, cx| {
-                        let click = this.ends_opening_click(event.position);
-                        if this.pressed_at.take().is_some() && !click {
-                            this.close(true, window, cx);
-                        }
-                    });
-                })
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    match event.keystroke.key.as_str() {
-                        "down" => {
-                            cx.stop_propagation();
-                            list_key_entity.update(cx, |this, cx| this.step(1, cx));
-                        }
-                        "up" => {
-                            cx.stop_propagation();
-                            list_key_entity.update(cx, |this, cx| this.step(-1, cx));
-                        }
-                        "home" => {
-                            cx.stop_propagation();
-                            list_key_entity.update(cx, |this, cx| {
-                                if let Some(first) = this.first_enabled() {
-                                    this.highlighted = Some(first);
-                                    this.scroll.scroll_to_item(first);
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        "end" => {
-                            cx.stop_propagation();
-                            list_key_entity.update(cx, |this, cx| {
-                                if let Some(last) = this.last_enabled() {
-                                    this.highlighted = Some(last);
-                                    this.scroll.scroll_to_item(last);
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        "enter" | "space" => {
-                            cx.stop_propagation();
-                            list_key_entity.update(cx, |this, cx| {
-                                if let Some(ix) = this.highlighted {
-                                    this.choose_index(ix, window, cx);
-                                }
-                            });
-                        }
-                        "escape" | "tab" => {
-                            cx.stop_propagation();
-                            list_key_entity.update(cx, |this, cx| this.close(true, window, cx));
-                        }
-                        _ => {}
-                    }
-                });
+                .gap(px((2. * scale).round()));
 
             for (ix, opt) in options.iter().enumerate() {
                 let is_selected = selected_val.as_ref() == Some(&opt.value);
@@ -740,6 +664,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                 list = list.child(row);
             }
 
+            let panel_id = self.id.clone();
+            let panel_label = self.label;
             wrapper = wrapper.child(
                 deferred(
                     canvas(
@@ -755,13 +681,97 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                             let max_height =
                                 (viewport.height - frame.top - frame.bottom - margin * 2.)
                                     .max(px(0.));
-                            let list = list
+                            // Keep the 1 px outer border outside the scrolling container so a
+                            // list that fits never scrolls by a 2 px border sliver.
+                            let inner_max_h =
+                                (px(SELECT_CONTENT_MAX_HEIGHT * scale).min(max_height) - px(2.))
+                                    .max(px(0.));
+                            let surface = div()
+                                .id((panel_id, "listbox"))
+                                .debug_selector(|| "select-listbox".into())
+                                .role(Role::ListBox)
+                                .aria_label(panel_label)
+                                .track_focus(&list_focus)
+                                .occlude()
+                                .flex()
+                                .flex_col()
                                 .min_w(popup_width.min(max_width))
                                 .max_w(max_width)
-                                .max_h(px(SELECT_CONTENT_MAX_HEIGHT * scale).min(max_height));
-                            let mut list =
-                                super::motion::menu_in(list, "select-in").into_any_element();
-                            let measured = list.layout_as_root(
+                                .rounded(px(CONTROL_RADIUS + 1.))
+                                .bg(theme.overlay)
+                                .border_1()
+                                .border_color(theme.border)
+                                .shadow_md()
+                                .on_mouse_down_out(move |event, window, cx| {
+                                    if dismiss_trigger_bounds.get().contains(&event.position) {
+                                        return;
+                                    }
+                                    dismiss_entity
+                                        .update(cx, |this, cx| this.close(false, window, cx));
+                                })
+                                .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                                    release_entity.update(cx, |this, _| this.pressed_at = None);
+                                })
+                                .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+                                    release_out_entity.update(cx, |this, cx| {
+                                        let click = this.ends_opening_click(event.position);
+                                        if this.pressed_at.take().is_some() && !click {
+                                            this.close(true, window, cx);
+                                        }
+                                    });
+                                })
+                                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                                    match event.keystroke.key.as_str() {
+                                        "down" => {
+                                            cx.stop_propagation();
+                                            list_key_entity.update(cx, |this, cx| this.step(1, cx));
+                                        }
+                                        "up" => {
+                                            cx.stop_propagation();
+                                            list_key_entity
+                                                .update(cx, |this, cx| this.step(-1, cx));
+                                        }
+                                        "home" => {
+                                            cx.stop_propagation();
+                                            list_key_entity.update(cx, |this, cx| {
+                                                if let Some(first) = this.first_enabled() {
+                                                    this.highlighted = Some(first);
+                                                    this.scroll.scroll_to_item(first);
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                        "end" => {
+                                            cx.stop_propagation();
+                                            list_key_entity.update(cx, |this, cx| {
+                                                if let Some(last) = this.last_enabled() {
+                                                    this.highlighted = Some(last);
+                                                    this.scroll.scroll_to_item(last);
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                        "enter" | "space" => {
+                                            cx.stop_propagation();
+                                            list_key_entity.update(cx, |this, cx| {
+                                                if let Some(ix) = this.highlighted {
+                                                    this.choose_index(ix, window, cx);
+                                                }
+                                            });
+                                        }
+                                        "escape" | "tab" => {
+                                            cx.stop_propagation();
+                                            list_key_entity.update(cx, |this, cx| {
+                                                this.close(true, window, cx)
+                                            });
+                                        }
+                                        _ => {}
+                                    }
+                                })
+                                .child(list.max_h(inner_max_h));
+                            let mut surface =
+                                super::motion::menu_in(surface, "select-in").into_any_element();
+                            let measured = surface.layout_as_root(
                                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                                 window,
                                 cx,
@@ -787,8 +797,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SelectElement<T> {
                                     (bottom - margin - measured.height).max(frame.top + margin),
                                 );
                             }
-                            list.prepaint_at(point(x, y), window, cx);
-                            list
+                            surface.prepaint_at(point(x, y), window, cx);
+                            surface
                         },
                         |_, mut list, window, cx| list.paint(window, cx),
                     )
@@ -1506,6 +1516,53 @@ mod tests {
         assert_eq!(
             select_entity.read_with(&cx, |s, _| *s.selected().unwrap()),
             "accurate"
+        );
+    }
+
+    #[gpui::test]
+    fn select_popup_has_no_sliver_scroll_when_options_fit(cx: &mut TestAppContext) {
+        struct FitHarness {
+            select: Entity<Select<&'static str>>,
+        }
+        impl Render for FitHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(24.)).size_full().child(select(
+                    &self.select,
+                    "fit-select",
+                    "Quality",
+                    cx,
+                ))
+            }
+        }
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+        });
+        let select_entity = cx.update(|cx| {
+            Select::new(
+                vec![
+                    SelectOption::new("low", "Low"),
+                    SelectOption::new("med", "Medium"),
+                    SelectOption::new("high", "High"),
+                ],
+                Some("med"),
+                cx,
+            )
+        });
+        let select_for_view = select_entity.clone();
+        let handle = cx.open_window(size(px(500.), px(500.)), move |_, _| FitHarness {
+            select: select_for_view,
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        cx.update(|window, cx| {
+            select_entity.update(cx, |s, cx| s.open(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let max_y = select_entity.read_with(&cx, |s, _| s.scroll.max_offset().y);
+        assert_eq!(
+            max_y,
+            px(0.),
+            "select popup whose options fit must not scroll by a sliver: {max_y:?}"
         );
     }
 

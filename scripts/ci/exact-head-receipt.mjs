@@ -34,6 +34,7 @@ const DESKTOP_ISOLATION_FORBIDDEN_PREFIXES = Object.freeze([
 const DESKTOP_ISOLATION_FORBIDDEN_EXACT = new Set([
     'packages/i18n-app/locales.ts',
     'packages/contracts/readerCommands.ts',
+    'packages/contracts/text_markup_stroke.rs',
     'electron/features/agent/t3ModelManifest.json',
     'package.json',
     'pnpm-lock.yaml',

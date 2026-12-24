@@ -422,7 +422,7 @@ impl SharedDocument {
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
-    pub fn set_edits(&mut self, tab: &str, edits: PilotEdit, cx: &mut Context<Self>) {
+    pub fn set_edits(&mut self, tab: &str, mut edits: PilotEdit, cx: &mut Context<Self>) {
         // Editing waits while a page operation runs; its result replaces the live state.
         if self.paging {
             session::log(
@@ -442,6 +442,11 @@ impl SharedDocument {
                 self.moved(edits.moved(), edits.moved_checkpoint());
             }
         }
+        if self.saving
+            && let Some(current) = &self.edits
+        {
+            edits.keep_saves_of(current);
+        }
         self.edits = Some(edits);
         self.persist_drafts(cx);
         cx.notify();
@@ -456,8 +461,7 @@ impl SharedDocument {
     }
 
     fn note_is_unsaved(&self, note: &NoteDraft) -> bool {
-        let saved = self.edits.as_ref().and_then(|edits| edits.get(note.id()));
-        note.has_unsaved_changes(saved)
+        note.has_local_changes()
     }
 
     /// A view can only change its own composition. An idle linked view,

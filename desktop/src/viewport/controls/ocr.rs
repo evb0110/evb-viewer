@@ -1716,7 +1716,9 @@ impl Viewer {
                                     .rounded(pad(tokens::CONTROL_RADIUS))
                                     .text_size(pad(tokens::TEXT_SIZE_KICKER))
                                     .text_color(theme.muted)
-                                    .hover(move |s| s.bg(theme.hover).text_color(theme.strong))
+                                    .hover(move |s| {
+                                        s.bg(theme.row_action_hover).text_color(theme.strong)
+                                    })
                                     .when(promote_selected, |s| {
                                         s.aria_active_descendant().shadow(inset_focus_ring(
                                             theme.primary,
@@ -1749,7 +1751,7 @@ impl Viewer {
                                     .size(pad(tokens::SPACE_17XL))
                                     .icon_size(pad(tokens::ICON_SIZE_SM))
                                     .icon_color(theme.muted)
-                                    .hover_bg(theme.hover)
+                                    .hover_bg(theme.row_action_hover)
                                     .hover_fg(theme.strong)
                                     .on_click(move |_, window, cx| {
                                         entity.update(cx, |viewer, cx| {
@@ -2087,6 +2089,27 @@ impl Viewer {
                 if warn {
                     toast = toast.action(details);
                 }
+                let generation = session.generation;
+                let dismiss_doc = document.downgrade();
+                let expire_doc = document.downgrade();
+                toast = toast
+                    .revision(generation)
+                    .on_dismiss(move |_, cx| {
+                        let _ = dismiss_doc.update(cx, |document, cx| {
+                            if document.ocr.generation == generation {
+                                document.ocr.unseen = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .on_expire(move |cx| {
+                        let _ = expire_doc.update(cx, |document, cx| {
+                            if document.ocr.generation == generation {
+                                document.ocr.unseen = false;
+                                cx.notify();
+                            }
+                        });
+                    });
                 Some(toast)
             }
             _ => None,

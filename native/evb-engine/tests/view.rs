@@ -316,6 +316,49 @@ fn saved_24mp_png_reopens_with_its_opacity_on_both_desktop_tile_paths() {
         }),
     );
     assert_eq!(job.as_ref(), Some(pixels));
+
+    // A view that moves the photo paints it itself, from the photo's own pixels.
+    let file = fs::read(&saved).unwrap();
+    let find = |from: usize, what: &[u8]| {
+        let found = file[from..].windows(what.len()).position(|at| at == what);
+        from + found.unwrap()
+    };
+    let photo = {
+        let mut from = 0;
+        loop {
+            let width = find(from, b"/Width 6000");
+            let start = file[..width]
+                .windows(4)
+                .rposition(|at| at == b" obj")
+                .unwrap();
+            let end = find(width, b"stream");
+            if file[start..end].windows(6).any(|at| at == b"/SMask") {
+                let line = file[..start].rsplit(|byte| *byte == b'\n').next().unwrap();
+                let id = std::str::from_utf8(line).unwrap();
+                break id.split_once(' ').unwrap().0.parse::<u32>().unwrap();
+            }
+            from = end;
+        }
+    };
+    let object = json!({"num": photo, "gen": 0});
+    let stamp = json!({"intent": "none", "stamp": object});
+    let replies = view(&[
+        open(&saved, "saved"),
+        json!({"read": {"generation": 1, "operation": "readViewerData",
+            "payload": {"kind": "stampSize", "pageNumber": 1, "ref": object}}})
+        .to_string(),
+        json!({"render": {"generation": 2, "page": 1, "matrix": [0.1, 0, 0, -0.1, 0, 400],
+            "width": 600, "height": 400, "opaque": false, "slice": stamp}})
+        .to_string(),
+    ]);
+    let size = &replies[1].header["data"];
+    assert_eq!(
+        *size,
+        json!({"kind": "stampSize", "width": 6000, "height": 4000})
+    );
+    assert_eq!(replies[2].header["type"], "tile", "{}", replies[2].header);
+    let middle = 4 * (200 * 600 + 300);
+    assert_eq!(replies[2].payload[middle..middle + 4], [255, 0, 0, 128]);
 }
 
 #[test]

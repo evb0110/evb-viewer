@@ -30,6 +30,7 @@ fn small(generation: u64) -> TileRequest {
         height: 512,
         preview: false,
         view: None,
+        opaque: true,
         slice: json!({"intent": "display"}),
     }
 }
@@ -44,6 +45,7 @@ fn large(generation: u64) -> TileRequest {
         height: 4096,
         preview: false,
         view: None,
+        opaque: true,
         slice: json!({"intent": "display"}),
     }
 }

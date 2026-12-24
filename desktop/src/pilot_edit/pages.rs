@@ -316,6 +316,26 @@ impl PilotEdit {
             },
         })
     }
+
+    #[cfg(test)]
+    pub fn apply_pages_for_test(&mut self, map: PageMap, parsed: Vec<Entity>) {
+        let map = Arc::new(map);
+        let after = self.bytes + 2;
+        let key = Arc::make_mut(&mut self.history)
+            .record_pages(
+                self.bytes + 1,
+                after,
+                (*map).clone(),
+                parsed,
+                Default::default(),
+                Some(format!("r{after}")),
+            )
+            .unwrap();
+        self.unpublished = true;
+        self.generation += 1;
+        self.bytes += 1;
+        self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
+    }
 }
 
 impl Removal {
@@ -607,6 +627,7 @@ impl PageTicket {
             insertion.as_ref().map(|(_, path, _)| path.as_path()),
         )?;
         let mut on_progress = on_progress;
+        let stopped = || cancelled.load(Ordering::Relaxed);
         let batch_count = batched_jobs.len() as u64;
         let mut current = base.clone();
         let mut step_scratch = None;
@@ -617,7 +638,7 @@ impl PageTicket {
                 .collect();
             let scratch = Scratch::create()?;
             let result =
-                engine::run_cancellable(&inputs, &scratch, step, cancelled, |done, total| {
+                engine::run_cancellable(&inputs, &scratch, step, &stopped, |done, total| {
                     if batch_count == 1 || total == 0 {
                         on_progress(done, total);
                     } else {

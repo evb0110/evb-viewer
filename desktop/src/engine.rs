@@ -192,16 +192,15 @@ pub fn run(inputs: &[&Path], scratch: &Scratch, job: Value) -> Result<Outcome, E
 }
 
 /// Runs one durable job through `evb-engine run`, reporting progress and killing
-/// the engine promptly when `cancelled` becomes `true`.
+/// the engine promptly when `stopped` answers `true`.
 pub fn run_cancellable(
     inputs: &[&Path],
     scratch: &Scratch,
     job: Value,
-    cancelled: &std::sync::atomic::AtomicBool,
+    stopped: &dyn Fn() -> bool,
     mut on_progress: impl FnMut(u32, u32),
 ) -> Result<Outcome, Error> {
-    use std::sync::atomic::Ordering;
-    if cancelled.load(Ordering::Relaxed) {
+    if stopped() {
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
@@ -209,7 +208,7 @@ pub fn run_cancellable(
         let _ = sender.send(event);
     })?;
     let result = loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if stopped() {
             let _ = process.kill();
             return Err(Error::new("cancelled", "Cancelled"));
         }

@@ -1998,3 +1998,177 @@ fn review_paragraph_quads_handles_format_chars_syriac_and_ligature_fallback() {
     let ligature_quads = ligature.review_paragraph_quads(&[], "office");
     assert_eq!(ligature_quads, ligature.select(0, 4).unwrap().quads);
 }
+
+#[test]
+fn shared_glyphless_rows_cover_descenders_without_moving_other_fonts() {
+    let item = |s: &str, x: f64, y: f64| {
+        json!({
+            "str": s, "dir":"ltr", "transform":[24.,0.,0.,24.,x,y],
+            "width": 12., "height":24., "fontName":"f", "hasEOL":false
+        })
+    };
+    let reply = |family: &str, widths: Value, rows: Vec<Value>| {
+        json!({
+            "kind":"text", "content":{"styles":{"f":{"fontFamily":family, "glyphlessFont":family=="monospace" && widths.get("g")==Some(&json!(500)),
+            "ascent":1., "descent":-0.001, "charWidths":widths}}, "items":rows}
+        })
+    };
+    let pairs = || vec![item("g", 10., 100.), item("y", 22., 100.)];
+    let widths = json!({"g":500, "y":500});
+    let page = Inventory::from_data(reply("monospace", widths.clone(), pairs())).unwrap();
+    // Both EVB and Tesseract use the same font. The stored cap top is 124;
+    // a descender six points below the shared baseline belongs to this line.
+    assert_eq!(page.hit([11., 94.]), Some(0));
+    assert_eq!(page.hit([11., 125.]), None);
+    assert_eq!(
+        page.select(0, 1).unwrap().quads,
+        [[10., 124., 22., 124., 10., 92., 22., 92.]]
+    );
+    let hit = Occurrence {
+        page_match_index: 0,
+        start_offset: 0,
+        end_offset: 1,
+    };
+    assert_eq!(
+        page.occurrence(&hit).unwrap().quads,
+        page.select(0, 1).unwrap().quads
+    );
+    // A line of a scan that lies a little askew is one line too.
+    let mut askew = pairs();
+    askew[0]["transform"] = json!([24., 0.24, -0.24, 24., 10., 100.]);
+    askew[1]["transform"] = json!([24., 0.24, -0.24, 24., 22., 100.12]);
+    let askew = Inventory::from_data(reply("monospace", widths.clone(), askew)).unwrap();
+    assert_eq!(askew.hit([11., 94.]), Some(0));
+    assert_eq!(askew.hit([24., 94.]), Some(1));
+    // Tesseract also writes it as upright words that step along the baseline.
+    let mut stepped = pairs();
+    stepped[1]["transform"] = json!([24., 0., 0., 24., 22., 99.8]);
+    stepped.insert(1, item(" ", 21., 100.));
+    let stepped = Inventory::from_data(reply("monospace", widths.clone(), stepped)).unwrap();
+    assert_eq!(stepped.hit([11., 94.]), Some(0));
+    // Words fitted one by one keep their own boxes.
+    let mut fitted = pairs();
+    fitted[1]["transform"] = json!([24., 0., 0., 24., 22., 98.]);
+    let fitted = Inventory::from_data(reply("monospace", widths.clone(), fitted)).unwrap();
+    assert_eq!(fitted.hit([11., 94.]), None);
+    for (dir, transform, height, first_quad) in [
+        (
+            "ltr",
+            [0., 24., -24., 0., 10., 100.],
+            24.,
+            [-14., 100., -14., 112., 18., 100., 18., 112.],
+        ),
+        (
+            "ttb",
+            [24., 0., 0., 24., 10., 100.],
+            24.,
+            [22., 100., 22., 76., -2., 100., -2., 76.],
+        ),
+    ] {
+        let mut runs = pairs();
+        for run in &mut runs {
+            run["dir"] = json!(dir);
+            run["transform"] = json!(transform);
+            run["height"] = json!(height);
+        }
+        let turned = Inventory::from_data(reply("monospace", widths.clone(), runs)).unwrap();
+        for (a, b) in turned.select(0, 1).unwrap().quads[0].iter().zip(first_quad) {
+            assert!((a - b).abs() < 1e-9, "{dir}: {a} != {b}");
+        }
+    }
+    for (family, advances) in [
+        ("serif", widths.clone()),
+        ("monospace", json!({"g":590,"y":550})),
+    ] {
+        let ordinary = Inventory::from_data(reply(family, advances, pairs())).unwrap();
+        assert_eq!(ordinary.hit([11., 94.]), None);
+        assert_eq!(ordinary.select(0, 1).unwrap().quads[0][5], 99.976);
+    }
+    let mut painted_mono = reply("monospace", widths.clone(), pairs());
+    painted_mono["content"]["styles"]["f"]
+        .as_object_mut()
+        .unwrap()
+        .remove("glyphlessFont");
+    let painted_mono = Inventory::from_data(painted_mono).unwrap();
+    assert_eq!(
+        painted_mono.hit([11., 94.]),
+        None,
+        "visible embedded monospace can report exactly the same widths and descriptor"
+    );
+    let mut mixed = reply("monospace", widths.clone(), pairs());
+    let mut note = item("1", 21., 108.);
+    note["fontName"] = json!("note");
+    mixed["content"]["items"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, note);
+    let mut broken = mixed.clone();
+    broken["content"]["items"][1]["hasEOL"] = json!(true);
+    let broken = Inventory::from_data(broken).unwrap();
+    assert_eq!(
+        broken.select(0, 1).unwrap().quads[0][5],
+        99.976,
+        "a line break after painted text ends the row"
+    );
+    let mixed = Inventory::from_data(mixed).unwrap();
+    assert_eq!(mixed.select(0, 1).unwrap().quads[0][5], 92.);
+    assert_eq!(
+        mixed.select(1, 2).unwrap().quads[0][5],
+        103.2,
+        "painted footnote must keep its own depth"
+    );
+    // No shared baseline on an isolated, individually fitted glyph.
+    let single = Inventory::from_data(reply(
+        "monospace",
+        widths.clone(),
+        vec![item("g", 10., 100.)],
+    ))
+    .unwrap();
+    assert_eq!(single.hit([11., 94.]), None);
+
+    // A leaning block beside the line does not lie under it.
+    let mut beside = pairs();
+    for (word, along) in [("g", 0.), ("y", 12.)] {
+        let (sin, cos) = (-5_f64).to_radians().sin_cos();
+        let mut run = item(word, 0., 0.);
+        run["transform"] = json!([
+            24. * cos,
+            24. * sin,
+            -24. * sin,
+            24. * cos,
+            37. + along * cos,
+            75. + along * sin
+        ]);
+        beside.push(run);
+    }
+    let beside = Inventory::from_data(reply("monospace", widths.clone(), beside)).unwrap();
+    assert_eq!(beside.hit([11., 94.]), Some(0));
+
+    // Lines that step down: the lower one starts under the last word, where the two are closest.
+    let falling = vec![
+        item("g", 10., 100.),
+        item("y", 110., 97.5),
+        item("g", 110., 71.5),
+        item("y", 210., 69.),
+    ];
+    let falling = Inventory::from_data(reply("monospace", widths.clone(), falling)).unwrap();
+    let bottom = falling.select(1, 2).unwrap().quads[0][5];
+    assert!(
+        (95.5..97.).contains(&bottom),
+        "the selection reaches {bottom}, into the letters of the line below"
+    );
+
+    let mut tight = pairs();
+    tight.extend([item("g", 10., 75.), item("y", 22., 75.)]);
+    let tight = Inventory::from_data(reply("monospace", widths, tight)).unwrap();
+    assert_eq!(
+        tight.hit([11., 99.25]),
+        None,
+        "the gap between neighboring rows must remain clear"
+    );
+    assert_eq!(
+        tight.select(2, 3).unwrap().quads[0][1],
+        99.,
+        "a tight neighbor must retain its accent top"
+    );
+}

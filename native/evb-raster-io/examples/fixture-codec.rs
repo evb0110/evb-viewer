@@ -690,6 +690,24 @@ fn decode_tiff_op(payload: &[u8]) -> Result<Vec<u8>, String> {
         let color_type = decoder
             .colortype()
             .map_err(|error| format!("TIFF color type failed: {error}"))?;
+        // tiff 0.11 identifies BlackIsZero gray with straight alpha as multiband.
+        let color_type = if matches!(
+            color_type,
+            TiffColorType::Multiband {
+                bit_depth: 8,
+                num_samples: 2
+            }
+        ) && tag_u16(&mut decoder, Tag::PhotometricInterpretation) == Some(1)
+            && tag_u16_vec(&mut decoder, Tag::ExtraSamples) == [2]
+            && tag_u16_vec(&mut decoder, Tag::BitsPerSample) == [8, 8]
+            && tag_u16_vec(&mut decoder, Tag::SampleFormat)
+                .iter()
+                .all(|&f| f == 1)
+        {
+            TiffColorType::GrayA(8)
+        } else {
+            color_type
+        };
         if !matches!(
             color_type,
             TiffColorType::Gray(1 | 2 | 4 | 8 | 16)

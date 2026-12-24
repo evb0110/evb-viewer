@@ -808,6 +808,24 @@ impl Field {
     }
 
     #[cfg(test)]
+    pub(crate) fn select_range_for_test(
+        &mut self,
+        anchor: usize,
+        head: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.anchor = anchor.min(self.text.len());
+        self.set_caret(
+            head.min(self.text.len()),
+            Affinity::Downstream,
+            true,
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -1375,6 +1393,11 @@ impl Field {
         window.prevent_default();
         cx.stop_propagation();
         self.paste_primary_at(event.position, window, cx);
+    }
+
+    /// Later typing starts its own undo step: one Undo then returns to the text as it is now.
+    pub(crate) fn end_undo_step(&mut self) {
+        self.typing = false;
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {

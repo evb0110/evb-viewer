@@ -14,7 +14,7 @@ use crate::{
     },
     ui,
 };
-use gpui::{Context, Modifiers, PathPromptOptions};
+use gpui::{Context, Modifiers, Window};
 use serde_json::json;
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
@@ -109,10 +109,6 @@ impl Selection {
 pub(super) struct Targets {
     pub pages: Vec<u32>,
     pub generation: u64,
-}
-
-fn text(cx: &gpui::App, key: &'static str) -> String {
-    cx.global::<Settings>().active.strings.text(key).to_owned()
 }
 
 impl Viewer {
@@ -254,6 +250,12 @@ impl Viewer {
     /// result where its pages went.
     pub(super) fn run_page_op(&mut self, op: PageOp, generation: u64, cx: &mut Context<Self>) {
         if self.editor.blocked() {
+            return;
+        }
+        // Callers finish an open note first. One opened since then still names its page by number.
+        if self.editor.composing() {
+            let error = Error::new("busy", "pageOps.operationInProgress");
+            self.page_op_failed(op.name(), &error, cx);
             return;
         }
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
@@ -402,12 +404,20 @@ impl Viewer {
     }
 
     /// A drag in the page list dropped the targets before original page `insert_at` (zero-based).
-    pub(super) fn drop_pages(&mut self, targets: Targets, insert_at: u32, cx: &mut Context<Self>) {
+    pub(super) fn drop_pages(
+        &mut self,
+        targets: Targets,
+        insert_at: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Targets { pages, generation } = targets;
         let unchanged = PageMap::move_pages(self.pages().len() as u32, &pages, insert_at)
             .is_ok_and(|map| map == PageMap::identity(self.pages().len() as u32));
         if !unchanged {
-            self.run_page_op(PageOp::Move { pages, insert_at }, generation, cx);
+            self.after_note(window, cx, move |viewer, _, cx| {
+                viewer.run_page_op(PageOp::Move { pages, insert_at }, generation, cx);
+            });
         }
     }
 
@@ -444,6 +454,7 @@ impl Viewer {
         after: u32,
         sources: Vec<std::path::PathBuf>,
         generation: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.editor.blocked()
@@ -454,7 +465,9 @@ impl Viewer {
         {
             return false;
         }
-        self.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+        self.after_note(window, cx, move |viewer, _, cx| {
+            viewer.run_page_op(PageOp::Insert { after, sources }, generation, cx);
+        });
         true
     }
 
@@ -541,21 +554,8 @@ impl Viewer {
         if self.editor.blocked() {
             return;
         }
-        let prompt = text(
-            cx,
-            if before {
-                "pageOps.insertBefore"
-            } else {
-                "pageOps.insertAfter"
-            },
-        );
-        let response = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
-            multiple: true,
-            prompt: Some(prompt.into()),
-        });
+        // PDFs, DjVu and images, made into one PDF first when they are not a single PDF (3b).
+        let response = crate::shell::picker::Files::InsertPages { before }.pick(cx);
         self.controls.set_picker(true);
         let id = self.document.as_ref().map(|doc| doc.id);
         cx.spawn(async move |this, cx| {

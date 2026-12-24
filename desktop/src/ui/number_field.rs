@@ -205,6 +205,7 @@ pub struct NumberField {
     /// `ClickEvent` does not double-step (while AT-SPI synthetic clicks still step).
     consumed_click: Option<bool>,
     hold_task: Option<Task<()>>,
+    blur: Option<(gpui::WindowId, Subscription)>,
     _observe: Subscription,
 }
 
@@ -279,9 +280,25 @@ impl NumberField {
                 active_stepper: None,
                 consumed_click: None,
                 hold_task: None,
+                blur: None,
                 _observe: observe,
             }
         })
+    }
+
+    fn ensure_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let window_id = window.window_handle().window_id();
+        if self.blur.as_ref().is_some_and(|(id, _)| *id == window_id) {
+            return;
+        }
+        let focus = self.field.focus_handle(cx);
+        let sub = cx.on_blur(&focus, window, |this: &mut Self, window, cx| {
+            let field = this.field.read(cx);
+            if !field.is_disabled() && !field.is_composing() {
+                this.commit(window, cx);
+            }
+        });
+        self.blur = Some((window_id, sub));
     }
 
     pub fn field(&self) -> &Entity<Field> {
@@ -497,6 +514,29 @@ impl NumberField {
         self.commit_with(None, cx, false)
     }
 
+    /// The value the text stands for. Text that is no number stands for the committed one.
+    fn entered(&self, raw: &str) -> Option<f64> {
+        if raw.trim().is_empty() {
+            return if self.config.allow_empty {
+                None
+            } else {
+                self.committed
+            };
+        }
+        parse_localized_number(raw, self.unit_suffix.as_deref())
+            .map(|parsed| self.config.clamp_and_round(parsed))
+            .or(self.committed)
+    }
+
+    /// Whether the text holds a number that is not committed yet.
+    pub fn typed(&self, cx: &App) -> bool {
+        let field = self.field.read(cx);
+        !field.is_composing()
+            && self
+                .entered(field.text())
+                .is_some_and(|value| self.committed != Some(value))
+    }
+
     fn commit_with(
         &mut self,
         window: Option<&mut Window>,
@@ -504,17 +544,7 @@ impl NumberField {
         emit: bool,
     ) -> Option<Option<f64>> {
         let raw = self.field.read(cx).text().to_owned();
-        let next = if raw.trim().is_empty() {
-            if self.config.allow_empty {
-                None
-            } else {
-                self.committed
-            }
-        } else if let Some(parsed) = parse_localized_number(&raw, self.unit_suffix.as_deref()) {
-            Some(self.config.clamp_and_round(parsed))
-        } else {
-            self.committed
-        };
+        let next = self.entered(&raw);
         let sep = active_decimal_separator(cx);
         let formatted = next
             .map(|v| format_localized_number(v, self.config.effective_precision(), sep))
@@ -716,21 +746,10 @@ impl RenderOnce for NumberFieldElement {
         let focused = !self.disabled && field_focus.is_focused(window);
         let is_empty = field.read(cx).text().is_empty();
 
-        // Track focus transitions to commit on blur.
-        let was_focused = window.use_keyed_state((self.id.clone(), "blur-track"), cx, |_, _| false);
-        let prev_focused = *was_focused.read(cx);
-        if prev_focused != focused {
-            was_focused.update(cx, |flag, _| *flag = focused);
-            if prev_focused && !focused && !self.disabled {
-                let commit_entity = self.entity.clone();
-                let window_handle = window.window_handle();
-                cx.defer(move |cx| {
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        commit_entity.update(cx, |this, cx| this.commit(window, cx));
-                    });
-                });
-            }
-        }
+        // Subscribe directly to blur so leaving the field (click elsewhere, Tab,
+        // panel/tab switch, or unmounting the control while focused) always commits.
+        self.entity
+            .update(cx, |this, cx| this.ensure_blur(window, cx));
 
         if suffix_changed {
             let suffix = self.unit_suffix.as_ref().map(|s| s.to_string());
@@ -791,6 +810,8 @@ impl RenderOnce for NumberFieldElement {
         let cancel_entity = self.entity.clone();
         let disabled = self.disabled;
         let click_focus = field_focus.clone();
+        let press_focus = field_focus.clone();
+        let press_entity = self.entity.clone();
 
         let make_step_btn = |suffix: &'static str,
                              icon: &'static str,
@@ -923,6 +944,15 @@ impl RenderOnce for NumberFieldElement {
             .on_click(move |_, window, cx| {
                 if !disabled {
                     window.focus(&click_focus, cx);
+                }
+            })
+            // A press beside the field leaves it, also where nothing there takes the focus.
+            .on_mouse_down_out(move |_, window, cx| {
+                if !disabled
+                    && press_focus.is_focused(window)
+                    && !press_entity.read(cx).field().read(cx).is_composing()
+                {
+                    press_entity.update(cx, |this, cx| this.commit(window, cx));
                 }
             })
             .capture_action(move |_: &crate::field::Up, window, cx| {
