@@ -312,6 +312,15 @@ fn bilevel_tiff_frames_keep_their_pixels_polarity_and_orientation() {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn the_largest_exported_one_bit_page_combines_again() {
+    // `EXPORT_STRIP_MAX_PIXELS` of the engine's image export.
+    assert!(
+        frame_pixel_limit(TiffColorType::Gray(1), crate::DEFAULT_MAX_IMAGE_PIXELS) >= 256_000_000
+    );
+}
+
 #[test]
 fn bilevel_tiff_frames_become_bilevel_pdf_pages_at_their_resolution() {
     let frames = fs::read(format!("{BILEVEL_FIXTURES}/g4-2frames.tif")).unwrap();

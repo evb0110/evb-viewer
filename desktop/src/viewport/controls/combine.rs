@@ -127,11 +127,16 @@ fn is_image_path(path: &Path) -> bool {
 }
 
 impl CombinePage {
+    #[cfg(test)]
+    pub(super) fn list_overflow(&self) -> gpui::Pixels {
+        self.scroll.max_offset().y
+    }
+
     pub(in crate::viewport) fn new() -> Self {
         Self {
             files: Vec::new(),
             next_id: 1,
-            match_widths: false,
+            match_widths: true,
             running: None,
             pending: None,
             saving_pending: false,
@@ -1113,9 +1118,8 @@ impl Viewer {
                 .role(Role::List)
                 .flex()
                 .flex_col()
-                .flex_auto()
-                .h(floor)
-                .min_h(floor)
+                .flex_1()
+                .min_h_0()
                 .py(bleed)
                 .overflow_y_scroll()
                 .track_scroll(&page.scroll);
@@ -1617,7 +1621,17 @@ impl Viewer {
                 .child(ui::nested_vertical_wheel(
                     "combine-list-wheel",
                     &page.scroll,
-                    list.vertical_scrollbar(&page.scroll),
+                    // The bar sits beside the list: as its child it would add the
+                    // list's padding to the content and always show.
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_auto()
+                        .h(floor)
+                        .min_h(floor)
+                        .child(list)
+                        .vertical_scrollbar(&page.scroll),
                 ))
                 .children(progress_el)
                 .child(options_el)

@@ -943,7 +943,15 @@ impl Viewer {
             );
 
         let shell = if page_scrolls || active == StartRailSection::Combine {
-            shell.overflow_y_scrollbar().into_any_element()
+            // The scroll area spans the pane: wrapping the shell itself would drop
+            // its auto margins and pin the page to the left edge.
+            div()
+                .flex()
+                .justify_center()
+                .w_full()
+                .child(shell.h_auto())
+                .overflow_y_scrollbar()
+                .into_any_element()
         } else {
             shell.into_any_element()
         };
@@ -2540,6 +2548,40 @@ mod tests {
             (f32::from(rail.top()) - (top + 32. + tokens::SPACE_10XL)).abs() < 1.,
             "{rail:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Switching between the start pages must not move the page sideways, whichever of them scrolls.
+    #[gpui::test]
+    fn wide_start_pages_share_one_centered_column(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("start-center", cx);
+        let file = dir.join("one.pdf");
+        std::fs::write(&file, b"%PDF-1.4\n").unwrap();
+        cx.simulate_scale_factor_change(2.0);
+        cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
+        open_on_empty_tab(&view, cx);
+        let settings = cx.debug_bounds("start-rail").unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(vec![file], cx);
+            });
+        });
+        cx.run_until_parked();
+        let combine = cx.debug_bounds("start-rail").unwrap();
+        assert_eq!(combine.left(), settings.left());
+        assert!(
+            combine.left() > px((1800. - START_SHELL_MAX_WIDTH) / 2.),
+            "{combine:?}"
+        );
+        let workbench = cx.debug_bounds("combine-workbench").unwrap();
+        let (left, right) = (combine.left(), px(1800.) - workbench.right());
+        assert!((left - right).abs() < px(1.), "{left:?} {right:?}");
+        // One file fits, so its list has nothing to scroll.
+        view.read_with(cx, |viewer, _| {
+            let page = viewer.controls.combine_page.as_ref().unwrap();
+            assert_eq!(page.list_overflow(), px(0.));
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

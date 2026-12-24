@@ -595,7 +595,7 @@ describe('mounted Combine PDF page state machine', () => {
 
             const toggle = host.querySelector('input[role="switch"]') as HTMLInputElement;
             expect(toggle).not.toBeNull();
-            expect(toggle.checked).toBe(false);
+            expect(toggle.checked).toBe(true);
             expect(toggle.disabled).toBe(false);
 
             const findCombineButton = () =>
@@ -609,7 +609,7 @@ describe('mounted Combine PDF page state machine', () => {
             findCombineButton().click();
             await flushUpdates();
             expect(toggle.disabled).toBe(true);
-            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.not.objectContaining({ matchImagePageWidths: true }));
+            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.objectContaining({ matchImagePageWidths: true }));
 
             firstCombine.resolve({
                 kind: 'pdf',
@@ -624,7 +624,7 @@ describe('mounted Combine PDF page state machine', () => {
             expect(toggle.disabled).toBe(false);
             expect(mocks.cleanupFile).not.toHaveBeenCalled();
 
-            toggle.checked = true;
+            toggle.checked = false;
             toggle.dispatchEvent(new Event('change'));
             await flushUpdates();
 
@@ -635,7 +635,7 @@ describe('mounted Combine PDF page state machine', () => {
             findCombineButton().click();
             await flushUpdates();
             expect(mocks.combinePdfFiles).toHaveBeenCalledTimes(2);
-            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.objectContaining({ matchImagePageWidths: true }));
+            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.not.objectContaining({ matchImagePageWidths: true }));
 
             secondCombine.resolve({
                 kind: 'pdf',

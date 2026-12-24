@@ -67,7 +67,27 @@ fn picture_resolution(
         {
             Some(mixed_dpi)
         }
-        _ => sampled_scan_dpi,
+        _ => evidence
+            .bilevel_scan_dpi
+            // Fax-like scans keep the established floor, finer ones all their pixels.
+            .map(|scan| {
+                scan.max(sampled_scan_dpi.map_or(DEFAULT_EXPORT_DPI, |s| s.min(DEFAULT_EXPORT_DPI)))
+            })
+            .or(sampled_scan_dpi),
+    }
+}
+
+/// A 1-bit scan on an oversized page box loses nothing at its own resolution,
+/// so the raster limit only counts when it falls below that.
+fn keep_scan_pixels(
+    evidence: Option<ExportPageDpi>,
+    (dpi, limit): (u32, Option<ExportDpiLimit>),
+) -> (u32, Option<ExportDpiLimit>) {
+    match evidence.and_then(|e| e.bilevel_scan_dpi) {
+        Some(scan) if limit.is_some() && scan <= u64::from(dpi) => {
+            (dpi.min(export_requested_dpi(Some(scan))), None)
+        }
+        _ => (dpi, limit),
     }
 }
 
@@ -434,12 +454,15 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             let requested = picture_resolution(detected, evidence, || {
                 export_page_is_mixed(job_source(host, 0), len, page).unwrap_or(false)
             });
-            let (dpi, limit) = resolution_for_pages(
-                requested,
-                &[geometry[&page].physical_points()],
-                MAX_EDGE,
-                max_pixels,
-            )?;
+            let (dpi, limit) = keep_scan_pixels(
+                evidence,
+                resolution_for_pages(
+                    requested,
+                    &[geometry[&page].physical_points()],
+                    MAX_EDGE,
+                    max_pixels,
+                )?,
+            );
             resolutions.insert(page, dpi);
             if let Some(limit) = limit {
                 if let Some(report) = &mut clamped {
@@ -511,7 +534,10 @@ fn recorded_resolution() {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod print_tests {
-    use super::{resolution_for_pages, ExportDpiLimit, EXPORT_STRIP_MAX_PIXELS, MAX_EDGE};
+    use super::{
+        keep_scan_pixels, picture_resolution, resolution_for_pages, ExportDpiLimit,
+        ExportPageCoverage, ExportPageDpi, EXPORT_STRIP_MAX_PIXELS, MAX_EDGE,
+    };
     use evb_raster_io::{decode_png, DecodeLimits};
     use serde_json::{json, Value};
     use std::fs;
@@ -698,6 +724,53 @@ mod print_tests {
         for n in [1, 2, 3] {
             assert_eq!(png_size(&png_pages(&pdf, &[n], true)[0]), (1530, 1980));
         }
+    }
+
+    fn inline_stencil(side: u32) -> String {
+        format!(
+            "q 72 0 0 72 0 0 cm BI /W {side} /H {side} /BPC 1 /IM true ID\n{} EI Q",
+            "A".repeat((side.div_ceil(8) * side) as usize),
+        )
+    }
+
+    #[test]
+    fn a_one_bit_scan_keeps_all_its_pixels() {
+        let (fine, fax) = (inline_stencil(400), inline_stencil(200));
+        let dict = "/MediaBox [0 0 72 72]";
+        let pdf = build_raw_pdf("", &[(dict, &fine), (dict, &fax), (dict, "")]);
+        let pages = png_pages(&pdf, &[1, 2, 3], false);
+        assert_eq!(png_size(&pages[0]), (400, 400));
+        // Coarse scans keep the established resolution, and so do empty pages.
+        assert_eq!(png_size(&pages[1]), (300, 300));
+        assert_eq!(png_size(&pages[2]), (300, 300));
+    }
+
+    #[test]
+    fn an_oversized_one_bit_scan_is_neither_enlarged_nor_reported_as_reduced() {
+        let evidence = |scan| {
+            Some(ExportPageDpi {
+                source_dpi: None,
+                picture_dpi: None,
+                bilevel_scan_dpi: scan,
+                coverage: ExportPageCoverage::ScanOrUnknown,
+            })
+        };
+        // 4956 x 7040 pixels on a page of as many points: 72 DPI.
+        let at = |scan| {
+            let requested = picture_resolution(None, evidence(scan), || false);
+            let limited = resolution_for_pages(
+                requested,
+                &[(4956.0, 7040.0)],
+                MAX_EDGE,
+                EXPORT_STRIP_MAX_PIXELS,
+            );
+            keep_scan_pixels(evidence(scan), limited.unwrap())
+        };
+        assert_eq!(at(Some(72)), (72, None));
+        // A scan finer than the limit really loses pixels, and any other page may.
+        let (dpi, limit) = at(Some(400));
+        assert!(dpi < 400 && limit.is_some());
+        assert!(at(None).1.is_some());
     }
 
     #[test]

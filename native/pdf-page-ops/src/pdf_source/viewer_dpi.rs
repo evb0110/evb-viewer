@@ -195,6 +195,8 @@ pub enum ExportPageCoverage {
 pub struct ExportPageDpi {
     pub source_dpi: Option<u64>,
     pub picture_dpi: Option<u64>,
+    /// Finest 1-bit picture or stencil that alone covers the page.
+    pub bilevel_scan_dpi: Option<u64>,
     pub coverage: ExportPageCoverage,
 }
 
@@ -207,6 +209,8 @@ fn export_dpi_evidence(inspected: &SourceDpiPageInspection, view: PdfRect) -> Ex
     let page_area = view.width() * view.height();
     let mut possible_area = 0.0;
     let mut picture_dpi = source_dpi;
+    let full_page = page_area * FULL_PAGE_EDGE_FRACTION.powi(2);
+    let mut bilevel_scan_dpi = None;
     let mut measurable = page_area.is_finite() && page_area > 0.0;
     for image in uses
         .iter()
@@ -229,21 +233,23 @@ fn export_dpi_evidence(inspected: &SourceDpiPageInspection, view: PdfRect) -> Ex
         }
         let area = placed_area.min(crop_area);
         possible_area += area;
-        if area > 0.0 && image.kind == "image" {
-            if let Some(dpi) = image_source_dpi(
+        if area > 0.0 {
+            let dpi = image_source_dpi(
                 image.width_px,
                 image.height_px,
                 image.placement,
                 inspected.user_unit,
-            ) {
-                picture_dpi = Some(picture_dpi.map_or(dpi, |old| old.max(dpi)));
+            );
+            if image.kind == "image" {
+                picture_dpi = picture_dpi.max(dpi);
+            }
+            if area >= full_page && (image.kind == "stencil" || image.bits_per_component == 1) {
+                bilevel_scan_dpi = bilevel_scan_dpi.max(dpi);
             }
         }
     }
     let coverage = if uses.is_empty()
-        || (source_dpi.is_some()
-            && measurable
-            && possible_area < page_area * FULL_PAGE_EDGE_FRACTION.powi(2))
+        || (source_dpi.is_some() && measurable && possible_area < full_page)
     {
         ExportPageCoverage::Mixed
     } else if source_dpi.is_some() && inspected.coverage_complex && inspected.single_external_image
@@ -257,6 +263,7 @@ fn export_dpi_evidence(inspected: &SourceDpiPageInspection, view: PdfRect) -> Ex
     ExportPageDpi {
         source_dpi,
         picture_dpi,
+        bilevel_scan_dpi,
         coverage,
     }
 }
