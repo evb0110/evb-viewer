@@ -2497,6 +2497,7 @@ pub(super) mod tests {
             idle_preview_in_flight: None,
             _preview_init_task: None,
             _preview_warm_task: None,
+            base_retry_task: None,
             labels: PageLabels::default(),
         });
         viewer
@@ -3306,6 +3307,7 @@ pub(super) mod tests {
                     idle_preview_in_flight: None,
                     _preview_init_task: None,
                     _preview_warm_task: None,
+                    base_retry_task: None,
                     labels: PageLabels::default(),
                 });
                 viewer

@@ -2145,8 +2145,10 @@ impl Viewer {
                         )
                     })
                     .unwrap_or((false, None));
-                let fresh =
-                    live.is_none() && shown.key.settings == options.engine_settings().to_string();
+                let fresh = live.is_none() && {
+                    let current = options.engine_settings().to_string();
+                    shown.key.settings == current
+                };
                 let resolved = live.unwrap_or(own.margins_mm.unwrap_or(options.margins_mm));
                 for output in ordered_outputs {
                     let half = output.half;
