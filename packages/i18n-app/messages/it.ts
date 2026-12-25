@@ -1977,6 +1977,14 @@ export default {
         outlineMenu: 'Azioni segnalibro',
         annotationMenu: 'Azioni annotazione',
         deleteAnnotation: 'Elimina annotazione',
+        deleteAnnotations: plural({
+            one: 'Elimina {count} annotazione',
+            other: 'Elimina {count} annotazioni',
+        }),
+        annotationsSelected: plural({
+            one: '{count} annotazione',
+            other: '{count} annotazioni',
+        }),
         deleteImage: 'Elimina immagine',
         deleteStickyNote: 'Elimina nota adesiva',
         deleteHighlight: 'Elimina evidenziazione',

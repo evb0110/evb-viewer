@@ -1980,6 +1980,14 @@ export default {
         outlineMenu: 'Ações do marcador',
         annotationMenu: 'Ações da anotação',
         deleteAnnotation: 'Eliminar anotação',
+        deleteAnnotations: plural({
+            one: 'Eliminar {count} anotação',
+            other: 'Eliminar {count} anotações',
+        }),
+        annotationsSelected: plural({
+            one: '{count} anotação',
+            other: '{count} anotações',
+        }),
         deleteImage: 'Eliminar imagem',
         deleteStickyNote: 'Eliminar nota adesiva',
         deleteHighlight: 'Eliminar realce',

@@ -1223,9 +1223,14 @@ impl Viewer {
         !self.has_unsaved_note(cx)
     }
 
-    /// Escape cancels an inline label. The floating note window keeps changed text.
+    /// Escape closes the text box or the note window and keeps what was written there. A text box
+    /// left without text closes as it was before.
     pub(super) fn escape_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.editing_label().is_some() {
+        let emptied = self
+            .editor
+            .note_draft(cx)
+            .is_some_and(|note| !note.sticky_note() && note.text.trim().is_empty());
+        if emptied {
             self.cancel_note(window, cx);
         } else {
             self.finish_note(FinishNote::Leave, window, cx);

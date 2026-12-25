@@ -2019,6 +2019,18 @@ export default {
         outlineMenu: 'Действия с закладкой',
         annotationMenu: 'Действия с аннотацией',
         deleteAnnotation: 'Удалить аннотацию',
+        deleteAnnotations: plural({
+            one: 'Удалить {count} аннотацию',
+            few: 'Удалить {count} аннотации',
+            many: 'Удалить {count} аннотаций',
+            other: 'Удалить {count} аннотации',
+        }),
+        annotationsSelected: plural({
+            one: '{count} аннотация',
+            few: '{count} аннотации',
+            many: '{count} аннотаций',
+            other: '{count} аннотации',
+        }),
         deleteImage: 'Удалить изображение',
         deleteStickyNote: 'Удалить заметку',
         deleteHighlight: 'Удалить выделение',

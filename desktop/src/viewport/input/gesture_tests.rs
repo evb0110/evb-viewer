@@ -1209,6 +1209,10 @@ fn reopen_label(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn drop_label(view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.cancel_note(window, cx)));
+}
+
 fn drag_label(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
     cx.simulate_mouse_down(from, Left, Modifiers::none());
     cx.simulate_mouse_move(to, Left, Modifiers::none());
@@ -1265,7 +1269,7 @@ fn label_grips_move_and_resize_without_leaving_the_field(cx: &mut gpui::TestAppC
             "delete"
         );
     });
-    cx.simulate_keystrokes("escape");
+    drop_label(&view, cx);
     cx.run_until_parked();
     assert!(cx.debug_bounds("label-move").is_none());
     clean(&view, cx);
@@ -1310,7 +1314,7 @@ fn label_grips_follow_a_new_field_on_all_eight_edges_and_corners(cx: &mut gpui::
         assert_eq!(label(cx).text, "New");
     }
     clean(&view, cx);
-    cx.simulate_keystrokes("escape");
+    drop_label(&view, cx);
     cx.run_until_parked();
     assert!(cx.debug_bounds("label-editor").is_none());
     let _ = fs::remove_dir_all(dir);
@@ -1359,7 +1363,6 @@ fn inline_label_replaces_only_the_edited_appearance_until_escape(cx: &mut gpui::
         assert_eq!(slice["edits"]["entries"][0]["action"], "delete");
         assert_eq!(slice["edits"]["entries"][0]["id"], "42R");
     });
-    cx.simulate_input(" draft");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(cx.debug_bounds("label-editor").is_none());
@@ -1415,7 +1418,7 @@ fn closing_the_tab_asks_before_committing_an_inline_label(cx: &mut gpui::TestApp
         assert_eq!(viewer.dialog_kind(), None);
         assert_eq!(viewer.note_draft(cx).unwrap().text, "Still editing");
     });
-    cx.simulate_keystrokes("escape");
+    drop_label(&view, cx);
     cx.run_until_parked();
     assert!(!cx.read(|cx| view.read(cx).editor.composing()));
     clean(&view, cx);
@@ -1507,27 +1510,163 @@ fn empty_inline_label_submit_keeps_focus_and_shows_write_note_notice(
     let _ = fs::remove_dir_all(dir);
 }
 
+/// Places a new label on page 1 and types `text`.
+fn type_label(view: &Entity<Viewer>, cx: &mut VisualTestContext, text: &str) {
+    cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
+    cx.run_until_parked();
+    cx.simulate_click(at(view, cx, 0.2, 0.15), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).editor.composing()));
+    cx.simulate_input(text);
+}
+
 #[gpui::test]
-fn inline_label_escape_discards_text_and_an_empty_click_away_closes_without_history(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (dir, view, cx) = editable_tab("inline-label-cancel", cx);
-    for typed in [false, true] {
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.arm(Tool::Text, cx)));
-        cx.run_until_parked();
-        cx.simulate_click(at(&view, cx, 0.2, 0.15), Modifiers::none());
-        cx.run_until_parked();
-        assert!(cx.read(|cx| view.read(cx).editor.composing()));
-        if typed {
-            cx.simulate_input("never commit this");
-            cx.simulate_keystrokes("escape");
-        } else {
-            cx.simulate_click(at(&view, cx, 0.8, 0.22), Modifiers::none());
-        }
+fn an_empty_inline_label_closes_without_history(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = editable_tab("inline-label-empty", cx);
+    for typed in ["", "  "] {
+        type_label(&view, cx, typed);
+        cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(!cx.read(|cx| view.read(cx).editor.composing()));
         clean(&view, cx);
     }
+    type_label(&view, cx, "");
+    cx.simulate_click(at(&view, cx, 0.8, 0.22), Modifiers::none());
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| view.read(cx).editor.composing()));
+    clean(&view, cx);
+
+    // A saved label emptied in its box is as it was after Escape.
+    reopen_label(&view, cx);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a backspace"
+    } else {
+        "ctrl-a backspace"
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| view.read(cx).note_draft(cx).unwrap().text), "");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        assert!(!viewer.editor.composing());
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        assert_eq!(edits.get("caption").unwrap().fields["text"], "Original");
+    });
+    clean(&view, cx);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Escape goes to the writer. With no engine beside the test binary it refuses, and a refused
+/// label stays open with its text; with one the text is on the page.
+#[gpui::test]
+fn escape_never_drops_the_text_of_an_inline_label(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let (dir, view, cx) = editable_tab("inline-label-escape", cx);
+    type_label(&view, cx, "Keep this");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = view.read(cx);
+        let (_, edits) = viewer.edit_snapshot().unwrap();
+        let text = match viewer.note_draft(cx) {
+            Some(open) => open.text,
+            None => edits.live().next().unwrap().fields["text"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        };
+        assert_eq!(text, "Keep this");
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+#[ignore = "requires the matching evb-engine beside the test executable"]
+fn one_undo_removes_a_label_finished_with_escape(cx: &mut gpui::TestAppContext) {
+    cx.executor().allow_parking();
+    let (dir, view, cx) = editable_tab("inline-label-escape-undo", cx);
+    type_label(&view, cx, "Keep this");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            assert!(!viewer.editor.composing());
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+            viewer.history(false, cx);
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.live().count(), 0);
+            assert!(!edits.can_undo());
+        })
+    });
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_right_click_on_one_of_several_selected_annotations_is_about_all_of_them(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::viewport::context_menu::CanvasChoice;
+    let (dir, view, cx) = editable_tab("menu-selection", cx);
+    let [p, q] = group(&view, cx);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let select_both = |cx: &mut VisualTestContext| {
+        cx.simulate_click(p, Modifiers::none());
+        cx.simulate_click(q, shift);
+        cx.run_until_parked();
+    };
+    let open = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(p, gpui::MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(p, gpui::MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+    };
+    select_both(cx);
+    open(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            assert_eq!(viewer.editor.selected.len(), 2);
+            let names = viewer.controls.choices(cx);
+            assert!(!names.contains(&"open-popup-note"));
+            assert!(!names.contains(&"copy-annotation-text"));
+            let generation = viewer.shown_generation();
+            viewer.run_canvas_choice(
+                CanvasChoice::SetAnnotationColor {
+                    id: ID.into(),
+                    color: "#22c55e",
+                    generation,
+                },
+                window,
+                cx,
+            );
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            assert_eq!(edits.get(ID).unwrap().fields["strokeColor"], "#22c55e");
+            assert_eq!(edits.get("pin").unwrap().fields["color"], "#22c55e");
+            assert!(edits.undo() && !edits.dirty());
+            viewer.commit_edits(edits, cx);
+            viewer.run_canvas_choice(
+                CanvasChoice::DeleteAnnotation {
+                    id: ID.into(),
+                    generation,
+                },
+                window,
+                cx,
+            );
+            viewer.close_menu(window, cx);
+            let (_, edits) = viewer.edit_snapshot().unwrap();
+            assert!(edits.get(ID).is_none() && edits.get("pin").is_none());
+            assert!(edits.get("marked").is_some());
+            viewer.history(false, cx);
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 3);
+            viewer.editor.select(Some("pin".into()));
+        })
+    });
+    cx.run_until_parked();
+    // An annotation outside the selection is still taken alone.
+    open(cx);
+    cx.read(|cx| assert_eq!(view.read(cx).editor.selected, [ID]));
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -1603,7 +1742,7 @@ fn style_button(view: &Entity<Viewer>, cx: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
-fn inline_label_style_keeps_the_draft_focused_and_escape_discards_every_change(
+fn inline_label_style_keeps_the_draft_focused_and_changes_nothing_before_it_is_finished(
     cx: &mut gpui::TestAppContext,
 ) {
     let (dir, view, cx) = editable_tab("label-style-cancel", cx);
@@ -1634,7 +1773,7 @@ fn inline_label_style_keeps_the_draft_focused_and_escape_discards_every_change(
         assert_eq!(viewer.current_color(cx), Some("#a1b2c3"));
         assert_eq!(viewer.style_controls(cx).unwrap().steppers[0].1.value, 21.);
     });
-    cx.simulate_keystrokes("escape");
+    drop_label(&view, cx);
     cx.run_until_parked();
     assert!(cx.read(|cx| view.read(cx).note_draft(cx).is_none()));
     clean(&view, cx);
@@ -1662,7 +1801,7 @@ fn inline_label_style_resizes_a_new_label_without_changing_the_text_tool(
     let after = cx.debug_bounds("label-editor").unwrap();
     assert!(after.size.height > before.size.height && after.size.width > before.size.width);
     cx.read(|cx| assert_eq!(cx.global::<Settings>().active.annotation_styles, defaults));
-    cx.simulate_keystrokes("escape");
+    drop_label(&view, cx);
     cx.run_until_parked();
     clean(&view, cx);
     let _ = fs::remove_dir_all(dir);
