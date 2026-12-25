@@ -1467,6 +1467,8 @@ export default {
         redo: 'Opnieuw',
         selectAll: 'Alles selecteren',
         find: 'Zoeken...',
+        findNext: 'Volgende zoeken',
+        findPrevious: 'Vorige zoeken',
         copy: 'Kopiëren',
         cut: 'Knippen',
         paste: 'Plakken',

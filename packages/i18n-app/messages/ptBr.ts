@@ -1468,6 +1468,8 @@ export default {
         redo: 'Refazer',
         selectAll: 'Selecionar tudo',
         find: 'Localizar...',
+        findNext: 'Localizar próxima',
+        findPrevious: 'Localizar anterior',
         copy: 'Copiar',
         cut: 'Recortar',
         paste: 'Colar',

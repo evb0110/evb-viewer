@@ -793,6 +793,8 @@ impl Viewer {
             editable: !kept && self.editable(),
             can_annotate: !kept && self.can_annotate(),
             has_selection: document.is_some_and(|doc| doc.text.has_selection()),
+            has_matches: document.is_some()
+                && self.found().is_some_and(|found| !found.results.is_empty()),
             has_path: !kept && self.saved_path(cx).is_some(),
             annotation: self.editor.selected().is_some(),
             tool: self.editor.tool.map(super::editor::Tool::action),
@@ -3042,6 +3044,14 @@ fn menu_rows(
                                     "⌘M"
                                 } else {
                                     "Ctrl+M"
+                                }
+                            } else if action.as_any().is::<crate::field::NextMatch>() {
+                                "F3"
+                            } else if action.as_any().is::<crate::field::PreviousMatch>() {
+                                if cfg!(target_os = "macos") {
+                                    "⇧F3"
+                                } else {
+                                    "Shift+F3"
                                 }
                             } else {
                                 ""

@@ -46,6 +46,10 @@ pub fn gpui_action(action: &dyn gpui::Action) -> &'static str {
         "ph:floppy-disk"
     } else if action.as_any().is::<super::commands::ShowLog>() {
         "ph:folder-open"
+    } else if action.as_any().is::<crate::field::NextMatch>() {
+        "ph:arrow-down"
+    } else if action.as_any().is::<crate::field::PreviousMatch>() {
+        "ph:arrow-up"
     } else {
         ""
     }

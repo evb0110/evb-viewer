@@ -1451,6 +1451,8 @@ export default {
         redo: 'Redo',
         selectAll: 'Select All',
         find: 'Find...',
+        findNext: 'Find Next',
+        findPrevious: 'Find Previous',
         copy: 'Copy',
         cut: 'Cut',
         paste: 'Paste',
