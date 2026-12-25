@@ -1046,8 +1046,9 @@ impl Viewer {
     }
 
     /// Whether the workspace has room for one column beside the page list only.
-    fn scan_narrow(&self) -> bool {
-        self.pane.width > px(0.0) && self.pane.width < px(NARROW_PANE)
+    fn scan_narrow(&self, cx: &App) -> bool {
+        let narrow = NARROW_PANE * cx.global::<Settings>().active.scale();
+        self.pane.width > px(0.0) && self.pane.width < px(narrow)
     }
 
     pub(crate) fn scan_page_list_sash_id(&self) -> gpui::ElementId {
@@ -1121,7 +1122,7 @@ impl Viewer {
             }
         });
         let time_left = estimate
-            .filter(|_| !self.scan_narrow())
+            .filter(|_| !self.scan_narrow(cx))
             .map(|left| crate::jobs::eta::phrase(left, &strings));
 
         let is_running = running.is_some() || queued;
@@ -1136,7 +1137,7 @@ impl Viewer {
         let left_zone = div()
             .flex()
             .flex_1()
-            .when(self.scan_narrow(), |el| el.flex_none())
+            .when(self.scan_narrow(cx), |el| el.flex_none())
             .min_w_0()
             .items_center()
             .gap(s(tokens::SPACE_5XL))
@@ -1177,7 +1178,7 @@ impl Viewer {
                     )
                     .child(back_label),
             )
-            .when(!self.scan_narrow(), |el| {
+            .when(!self.scan_narrow(cx), |el| {
                 el.child(
                     div()
                         .min_w_0()
@@ -1426,7 +1427,7 @@ impl Viewer {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .max_w(s(if self.scan_narrow() { 180. } else { 280. }))
+                        .max_w(s(if self.scan_narrow(cx) { 180. } else { 280. }))
                         .child(meter),
                 )
                 .when(detecting.is_some() && !is_running, |el| {
@@ -1548,7 +1549,7 @@ impl Viewer {
         let right_zone = div()
             .flex()
             .flex_1()
-            .when(self.scan_narrow(), |el| el.flex_none())
+            .when(self.scan_narrow(cx), |el| el.flex_none())
             .min_w_0()
             .items_center()
             .justify_end()
@@ -1606,7 +1607,7 @@ impl Viewer {
                     .justify_center()
                     .gap(s(tokens::SPACE_SM))
                     .h(s(tokens::CONTROL_HEIGHT_SM))
-                    .when(!self.scan_narrow(), |el| el.w(s(184.0)))
+                    .when(!self.scan_narrow(cx), |el| el.w(s(184.0)))
                     .px(s(tokens::SPACE_6XL))
                     .rounded(s(tokens::CONTROL_RADIUS))
                     .border_1()
@@ -1883,7 +1884,7 @@ impl Viewer {
             },
         );
 
-        let body = if self.scan_narrow() {
+        let body = if self.scan_narrow(cx) {
             div()
                 .flex()
                 .flex_row()
@@ -2764,6 +2765,26 @@ mod tests {
                     assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
                 });
             });
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_narrow_layout_starts_later_at_a_larger_interface_size(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-narrow-size", cx);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        for (scale, narrow) in [(1., false), (1.25, true)] {
+            cx.update(|window, cx| {
+                cx.global_mut::<Settings>()
+                    .active
+                    .set_scale_override_for_test(Some(scale));
+                window.refresh();
+            });
+            cx.simulate_resize(size(px(720.), px(800.)));
+            cx.run_until_parked();
+            let preview = cx.debug_bounds("scan-preview").unwrap();
+            let settings = cx.debug_bounds("scan-settings").unwrap();
+            assert_eq!(settings.top() >= preview.bottom(), narrow, "{scale}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
