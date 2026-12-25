@@ -1683,6 +1683,80 @@ mod tests {
     }
 
     #[gpui::test]
+    fn delete_on_a_link_spares_the_note_that_had_the_keyboard_before(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            pilot_edit::NoteDraft,
+            viewport::tab::tests::{PAGE, editable_tab},
+        };
+        let (dir, view, cx) = editable_tab("a11y-note-then-link", cx);
+        let note = cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                let doc = viewer.document.as_mut().unwrap();
+                doc.text = crate::selection::tests::linked_page(json!([
+                    {"subtype":"Link","id":"a","rect":[100,680,150,720],"dest":[1]}
+                ]));
+                let mut edits = doc.edits.clone().unwrap();
+                let mut note = NoteDraft::sticky(0, PAGE, [62., 700.], "#00ffff").unwrap();
+                note.text = "Keep this".into();
+                let id = note.id().to_owned();
+                edits.accept_sticky(note).unwrap();
+                viewer.commit_edits(edits, cx);
+                window.focus(&viewer.focus, cx);
+                id
+            })
+        });
+        cx.run_until_parked();
+        let focus_note = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.focus_note_marker(&note, window, cx);
+                    assert_eq!(viewer.editor.selected(), Some(note.as_str()));
+                });
+            });
+            cx.run_until_parked();
+        };
+        let assert_kept = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let viewer = view.read(cx);
+                let edits = viewer.document.as_ref().unwrap().edits.as_ref().unwrap();
+                assert!(
+                    edits.live().any(|entity| entity.identity.id == note),
+                    "Delete on the link deleted the note"
+                );
+                assert_eq!(viewer.editor.selected(), None);
+                assert_eq!(viewer.editor.note_tooltip.keyboard_focused_id(), None);
+            });
+        };
+
+        // Tab goes from the note to the link.
+        focus_note(cx);
+        cx.simulate_keystrokes("tab");
+        let link = cx.update(|_, cx| {
+            view.update(cx, |viewer, _| {
+                let text = &mut viewer.document.as_mut().unwrap().text;
+                let link = text.leave_link().expect("Tab reaches the link");
+                text.focus_link(link);
+                link
+            })
+        });
+        cx.simulate_keystrokes("delete");
+        assert_kept(cx);
+
+        // A screen reader puts the focus on the link itself.
+        focus_note(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.focus_link(link, window, cx));
+        });
+        cx.simulate_keystrokes("delete");
+        assert_kept(cx);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn annotation_time_in_the_note_popup_matches_the_list(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("popup-time", cx);
         cx.simulate_accessibility_activation();

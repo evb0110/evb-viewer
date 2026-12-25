@@ -2842,7 +2842,7 @@ impl Viewer {
                     .as_mut()
                     .is_some_and(|doc| doc.text.step_link(modifiers.shift, bounds));
                 if stepped_link {
-                    self.editor.note_tooltip.clear_keyboard();
+                    self.release_annotation_for_link();
                     cx.stop_propagation();
                     cx.notify();
                 } else if self.step_note_marker(modifiers.shift, bounds, cx) {
@@ -5269,9 +5269,7 @@ impl Render for Viewer {
                                             return;
                                         };
                                         if action == accesskit::Action::Focus {
-                                            doc.text.focus_link(key);
-                                            window.focus(&viewer.focus, cx);
-                                            cx.notify();
+                                            viewer.focus_link(key, window, cx);
                                         } else {
                                             doc.text.leave_link();
                                             viewer.activate_link(target, "a11y", cx);
