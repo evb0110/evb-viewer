@@ -561,6 +561,8 @@ export default {
         },
         sourceTextOmitted:
             'Il testo originale è stato omesso nei risultati di {count} pagina/e di origine: {pages}. Ricerca e copia non sono disponibili nelle pagine di output interessate. Esegui OCR sul PDF pulito per ripristinare il testo ricercabile.',
+        annotationsOutsideCrop:
+            'Le annotazioni di {count} pagina/e di origine si trovano del tutto o in parte fuori dal risultato ritagliato: {pages}.',
         sourceTextOmittedMorePages: '{pages} e altre {remaining}',
         accessibilityTagsRemoved:
             'I tag di accessibilità sono stati rimossi perché le pagine pulite non corrispondono più alla struttura originale del documento.',

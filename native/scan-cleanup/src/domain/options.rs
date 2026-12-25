@@ -632,6 +632,11 @@ pub struct CleanupOptions {
     #[serde(default)]
     #[serde(skip_serializing_if = "ManualContentBoxes::is_empty")]
     pub automatic_content_boxes: ManualContentBoxes,
+    /// Annotations a reader sees on the page, on the page frame under its
+    /// rotation. The automatic content boxes reach over them.
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub annotation_rects: Vec<NormalizedRect>,
     #[serde(default)]
     pub manual_zones: ManualZones,
     pub crop_content: bool,
@@ -734,6 +739,7 @@ impl Default for CleanupOptions {
             manual_content_boxes: ManualContentBoxes::default(),
             automatic_skew_degrees: AutomaticSkewDegrees::default(),
             automatic_content_boxes: ManualContentBoxes::default(),
+            annotation_rects: Vec::new(),
             manual_zones: ManualZones::default(),
             crop_content: true,
             match_page_size: true,
@@ -949,6 +955,7 @@ impl CleanupOptions {
             ),
         ]
         .into_iter()
+        .chain((self.annotation_rects.iter()).map(|rect| ("annotation rectangle", Some(*rect))))
         .filter_map(|(label, rect)| rect.map(|rect| (label, rect)))
         {
             if ![rect.x, rect.y, rect.width, rect.height]
@@ -1297,6 +1304,38 @@ impl CleanupOptions {
                     normalized.height * analysis_height as f64,
                 ))
             })
+    }
+
+    /// The automatic `content` box of a leaf, reaching over the annotations
+    /// that stand on the leaf. An operator's own box stays as drawn. `region`
+    /// is the leaf on the page of `full` pixels; the boxes are leaf-local.
+    pub(crate) fn content_over_annotations(
+        &self,
+        half: PageHalf,
+        region: Rect,
+        (full_width, full_height): (usize, usize),
+        content: Rect,
+    ) -> Rect {
+        if (self.resolved_manual_content_for(half, full_width, full_height)).is_some() {
+            return content;
+        }
+        self.annotation_rects.iter().fold(content, |content, rect| {
+            let left = (rect.x * full_width as f64 - region.x).max(0.0);
+            let top = (rect.y * full_height as f64 - region.y).max(0.0);
+            let right = ((rect.x + rect.width) * full_width as f64 - region.x).min(region.width);
+            let bottom =
+                ((rect.y + rect.height) * full_height as f64 - region.y).min(region.height);
+            if right <= left || bottom <= top {
+                return content;
+            }
+            let (x, y) = (content.x.min(left), content.y.min(top));
+            Rect::new(
+                x,
+                y,
+                content.right().max(right) - x,
+                content.bottom().max(bottom) - y,
+            )
+        })
     }
 }
 

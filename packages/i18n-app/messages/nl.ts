@@ -561,6 +561,8 @@ export default {
         },
         sourceTextOmitted:
             'De brontekst is weggelaten in de uitvoer van {count} bronpagina’s: {pages}. Zoeken en kopiëren zijn niet beschikbaar op de betrokken uitvoerpagina’s. Voer OCR uit op de opgeschoonde PDF om doorzoekbare tekst te herstellen.',
+        annotationsOutsideCrop:
+            "Annotaties op {count} bronpagina('s) vallen geheel of gedeeltelijk buiten de bijgesneden uitvoer: {pages}.",
         sourceTextOmittedMorePages: '{pages} en nog {remaining}',
         accessibilityTagsRemoved:
             'De toegankelijkheidstags zijn verwijderd, omdat de opgeschoonde pagina’s niet meer overeenkomen met de oorspronkelijke documentstructuur.',

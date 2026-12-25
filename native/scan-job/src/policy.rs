@@ -166,6 +166,7 @@ pub fn effective(input: &V) -> V {
         "preferSoftAlphaForeground",
         "resolvedTextToneDiagnostics",
         "placementAnchors",
+        "annotationRects",
     ] {
         if !input[key].is_null() {
             result[key] = input[key].clone()
@@ -292,6 +293,7 @@ fn typescript_policy() {
                     media: None,
                     inspected: true,
                     annotated: false,
+                    annotations: Vec::new(),
                     complete: true,
                     facing: false,
                     binary: args[5]["hasBilevelLayer"] == true,

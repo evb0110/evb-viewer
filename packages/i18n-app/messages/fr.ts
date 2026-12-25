@@ -558,6 +558,8 @@ export default {
         },
         sourceTextOmitted:
             'Le texte source a été omis dans les résultats de {count} page(s) source : {pages}. La recherche et la copie sont indisponibles sur les pages de sortie concernées. Lancez l’OCR du PDF nettoyé pour rétablir la recherche de texte.',
+        annotationsOutsideCrop:
+            'Les annotations de {count} page(s) source se trouvent entièrement ou partiellement hors du résultat recadré : {pages}.',
         sourceTextOmittedMorePages: '{pages} et {remaining} autres',
         accessibilityTagsRemoved:
             'Les balises d’accessibilité ont été supprimées, car les pages nettoyées ne correspondent plus à la structure d’origine du document.',

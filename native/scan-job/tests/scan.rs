@@ -1817,6 +1817,7 @@ fn page_validation_errors_keep_their_invalid_request_code_through_the_page_worke
         native.code,
         evb_native_support::NativeErrorCode::InvalidRequest
     );
+    assert!(native.message.to_lowercase().contains("page 1"), "{native}");
     fs::remove_dir_all(host.dir)?;
     Ok(())
 }
@@ -1991,7 +1992,7 @@ fn excluded_sheet_with_incomplete_inventory_does_not_refuse_whole_auto_job(
     assert!(
         included_err
             .to_string()
-            .contains("Page 2 has incomplete source raster inventory"),
+            .contains("Page 2 has pictures that could not be read"),
         "unexpected error: {included_err}"
     );
 
@@ -3152,5 +3153,206 @@ fn margin_reuse_cases(
         }
     }
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+type Checked<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// Letter pages at 150 dpi with a block of words from x 150 to 480 pt and
+/// y 180 to 612 pt, and the given annotations on each page.
+fn annotated_scan_pdf(pages: &[&str]) -> Vec<u8> {
+    let (width, height) = (1275usize, 1650usize);
+    let mut pixels = vec![250u8; width * height];
+    for line in 0..30 {
+        for word in 0..11 {
+            let (left, top) = (313 + word * 63, 375 + line * 30);
+            for stroke in 0..6 {
+                for y in top..top + 14 {
+                    let x = left + stroke * 8;
+                    pixels[y * width + x..y * width + x + 4].fill(20);
+                }
+            }
+        }
+    }
+    let mut image = format!("<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n", pixels.len()).into_bytes();
+    image.extend_from_slice(&pixels);
+    image.extend_from_slice(b"\nendstream");
+    let content = "q 612 0 0 792 0 0 cm /Im0 Do Q\n";
+    let mut objects = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (3, image),
+        (
+            4,
+            format!(
+                "<< /Length {} >>\nstream\n{content}endstream",
+                content.len()
+            )
+            .into_bytes(),
+        ),
+    ];
+    let mut kids = String::new();
+    for (index, annotations) in pages.iter().enumerate() {
+        let id = 5 + index as u32;
+        kids.push_str(&format!("{id} 0 R "));
+        objects.push((id, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 3 0 R >> >> /Contents 4 0 R /Annots [{annotations}] >>").into_bytes()));
+    }
+    objects.push((
+        2,
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()).into_bytes(),
+    ));
+    write_pdf_objects(&objects, 1)
+}
+
+/// Detects and converts `pdf` with automatic crop, zero margins and `extra`
+/// settings. Returns each output page's size and the summary.
+fn cleaned_sizes(
+    label: &str,
+    pages: &[&str],
+    extra: serde_json::Value,
+) -> Checked<(Vec<(f64, f64)>, Summary)> {
+    let dir = std::env::temp_dir().join(format!("scan-notes-{label}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let src = dir.join("input.pdf");
+    fs::write(&src, annotated_scan_pdf(pages))?;
+    let host = Files { dir, src };
+    let mut settings = serde_json::json!({
+        "layoutMode": "force-single", "outputMode": "grayscale", "crop": true,
+        "matchPageSize": false,
+        "marginsMm": {"leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0},
+        "pageOverrides": {},
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        settings[key] = value.clone();
+    }
+    detect(
+        &host,
+        &DetectOptions {
+            settings: settings.clone(),
+        },
+    )?;
+    host.rename("output", "records")?;
+    // The app converts in a folder of its own, without detection's checkpoints.
+    for entry in fs::read_dir(&host.dir)? {
+        let path = entry?.path();
+        if !path.ends_with("records") && path != host.src {
+            fs::remove_file(path)?;
+        }
+    }
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings,
+            detection: Some(true),
+            ..Default::default()
+        },
+    )?;
+    let output = host.scratch("output")?.unwrap();
+    let sizes = evb_pdf_page_ops::ScanSource::open(&output)?
+        .outline()?
+        .iter()
+        .map(|page| {
+            (
+                page["widthPoints"].as_f64().unwrap(),
+                page["heightPoints"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    fs::remove_dir_all(host.dir)?;
+    Ok((sizes, report.summary.unwrap()))
+}
+
+const MARGIN_NOTE: &str =
+    "<< /Type /Annot /Subtype /Square /Rect [20 400 60 430] /C [1 0 0] /F 4 >>";
+
+#[test]
+fn automatic_crop_keeps_margin_annotations() -> Checked<()> {
+    let plain = cleaned_sizes("plain", &[""], serde_json::json!({}))?.0[0];
+    assert!(plain.0 < 345., "the crop follows the print: {plain:?}");
+
+    let (sizes, summary) = cleaned_sizes("note", &[MARGIN_NOTE], serde_json::json!({}))?;
+    // From the note's left edge to the right edge of the words.
+    assert!(
+        (sizes[0].0 - plain.0 - 130.).abs() < 8.,
+        "{sizes:?} {plain:?}"
+    );
+    assert!((sizes[0].1 - plain.1).abs() < 1., "{sizes:?} {plain:?}");
+    assert!(summary.annotations_outside_crop.is_none());
+
+    for (label, unseen) in [
+        ("link", "/Subtype /Link /Border [0 0 0]"),
+        ("field", "/Subtype /Widget /FT /Tx /T (name)"),
+        ("popup", "/Subtype /Popup"),
+        ("hidden", "/Subtype /Square /F 2"),
+    ] {
+        let page = format!("<< /Type /Annot {unseen} /Rect [20 400 60 430] >>");
+        let (sizes, summary) = cleaned_sizes(label, &[&page], serde_json::json!({}))?;
+        assert_eq!(sizes[0], plain, "{label}");
+        assert!(summary.annotations_outside_crop.is_none(), "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_manual_crop_stays_and_the_summary_names_the_annotations_it_cuts() -> Checked<()> {
+    let settings = serde_json::json!({"pageOverrides": {"2": {"manualContentBoxes": {"full": {
+        "xNormalized": 0.25, "yNormalized": 0.25, "widthNormalized": 0.5, "heightNormalized": 0.5,
+        "rotationDegrees": 0,
+    }}}}});
+    for lossless in [false, true] {
+        let mut settings = settings.clone();
+        settings["preserveOriginalQuality"] = lossless.into();
+        let (sizes, summary) = cleaned_sizes(
+            if lossless {
+                "manual-lossless"
+            } else {
+                "manual"
+            },
+            &[MARGIN_NOTE, MARGIN_NOTE, ""],
+            settings,
+        )?;
+        assert!((sizes[1].0 - 306.).abs() < 1., "{sizes:?}");
+        assert_eq!(
+            summary.annotations_outside_crop,
+            Some(serde_json::json!({"count": 1, "pages": [2]})),
+            "lossless {lossless}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_discarded_half_neither_grows_for_its_annotations_nor_hides_them() -> Checked<()> {
+    let keep_right = serde_json::json!({"pageOverrides": {"1": {
+        "layoutOverride": "keep-right",
+        "manualSplit": {"xNormalized": 0.2, "rotationDegrees": 0},
+    }}});
+    let (plain, _) = cleaned_sizes("half-plain", &[""], keep_right.clone())?;
+    let (noted, summary) = cleaned_sizes("half-note", &[MARGIN_NOTE], keep_right)?;
+    assert_eq!(noted, plain);
+    assert_eq!(
+        summary.annotations_outside_crop,
+        Some(serde_json::json!({"count": 1, "pages": [1]}))
+    );
+    Ok(())
+}
+
+#[test]
+fn one_far_annotation_does_not_size_the_matched_pages() -> Checked<()> {
+    let matched = serde_json::json!({"matchPageSize": true});
+    let (plain, _) = cleaned_sizes("matched-plain", &[""; 6], matched.clone())?;
+    let mut pages = [""; 6];
+    pages[2] = MARGIN_NOTE;
+    let (one, summary) = cleaned_sizes("matched-one", &pages, matched.clone())?;
+    for (size, expected) in one.iter().zip(&plain) {
+        assert!(
+            (size.0 - expected.0).abs() < 1. && (size.1 - expected.1).abs() < 1.,
+            "{one:?} {plain:?}"
+        );
+    }
+    assert!(summary.annotations_outside_crop.is_none(), "{summary:?}");
+
+    let (all, _) = cleaned_sizes("matched-all", &[MARGIN_NOTE; 6], matched)?;
+    assert!(all[0].0 > plain[0].0 + 120., "{all:?} {plain:?}");
     Ok(())
 }

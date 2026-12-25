@@ -1284,6 +1284,7 @@ export default {
         },
         sourceTextOmitted:
             'Source text was omitted from outputs of {count} source page(s): {pages}. Search and copy are unavailable on the affected output pages. Run OCR on the cleaned PDF to restore searchable text.',
+        annotationsOutsideCrop: 'Annotations on {count} source page(s) lie wholly or partly outside the cropped output: {pages}.',
         sourceTextOmittedMorePages: '{pages} and {remaining} more',
         accessibilityTagsRemoved:
             'Accessibility tags were removed because the cleaned pages no longer match the original document structure.',

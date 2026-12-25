@@ -4011,10 +4011,40 @@ pub(crate) fn is_dark_background_ocr_candidate(source: &GrayImage) -> bool {
 /// this page-level polarity only for OCR preprocessing and keep the mask
 /// global: it is a shared raster decision, not a fixture-specific crop.
 pub(crate) fn dark_background_ocr_mask(source: &GrayImage) -> Option<BinaryImage> {
+    dark_background_ocr_mask_impl(source, None)
+}
+
+/// Polarity-only OCR retains small marks bracketed by nearby real glyphs.
+pub(crate) fn dark_background_ocr_polarity_mask(
+    source: &GrayImage,
+    dpi: f64,
+) -> Option<BinaryImage> {
+    dark_background_ocr_mask_impl(source, Some(dpi))
+}
+
+fn dark_background_ocr_mask_impl(
+    source: &GrayImage,
+    polarity_dpi: Option<f64>,
+) -> Option<BinaryImage> {
     let threshold = dark_background_ocr_threshold(source)?;
     let mask = threshold_global(source, threshold).invert();
-    let mask = ComponentMap::from_binary(&mask)
-        .retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA);
+    let components = ComponentMap::from_binary(&mask);
+    let mask = if let Some(dpi) = polarity_dpi {
+        let mut seeds = vec![false; components.components().len() + 1];
+        for component in components.components() {
+            seeds[component.label as usize] =
+                component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA;
+        }
+        // Specks alone must never establish a dark-cover foreground.
+        if !seeds.iter().any(|&seed| seed) {
+            return None;
+        }
+        let mut keep = seeds.clone();
+        protect_line_supported_marks_impl(components.components(), &seeds, dpi, &mut keep, true);
+        components.retain(|component| keep[component.label as usize])
+    } else {
+        components.retain(|component| component.area >= OCR_DARK_BACKGROUND_MIN_COMPONENT_AREA)
+    };
     (mask.count_black() > 0).then_some(mask)
 }
 
@@ -6323,6 +6353,16 @@ fn protect_line_supported_marks(
     dpi: f64,
     keep: &mut [bool],
 ) {
+    protect_line_supported_marks_impl(components, seeds, dpi, keep, false);
+}
+
+fn protect_line_supported_marks_impl(
+    components: &[scan_primitives::Component],
+    seeds: &[bool],
+    dpi: f64,
+    keep: &mut [bool],
+    local_glyph_reach: bool,
+) {
     // Cautious mode treats an entire bracketed text row as supporting evidence.
     // This protects long dot leaders and isolated punctuation without making
     // them graph bridges: they are retained but never added to the Dijkstra queue.
@@ -6386,6 +6426,11 @@ fn protect_line_supported_marks(
             if mark_center_y < anchor.y_min || mark_center_y > anchor.y_max {
                 continue;
             }
+            let horizontal_reach = if local_glyph_reach {
+                horizontal_reach.min(anchor.y_max.saturating_sub(anchor.y_min).max(2))
+            } else {
+                horizontal_reach
+            };
             if anchor.right < mark.left && mark.left - anchor.right - 1 <= horizontal_reach {
                 supported_left = true;
             }

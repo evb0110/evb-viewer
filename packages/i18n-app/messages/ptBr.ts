@@ -562,6 +562,8 @@ export default {
         },
         sourceTextOmitted:
             'O texto original foi omitido na saída de {count} página(s) de origem: {pages}. A pesquisa e a cópia não estão disponíveis nas páginas de saída afetadas. Execute OCR no PDF limpo para restaurar o texto pesquisável.',
+        annotationsOutsideCrop:
+            'As anotações de {count} página(s) de origem ficam total ou parcialmente fora do resultado recortado: {pages}.',
         sourceTextOmittedMorePages: '{pages} e mais {remaining}',
         accessibilityTagsRemoved:
             'As tags de acessibilidade foram removidas porque as páginas limpas não correspondem mais à estrutura original do documento.',

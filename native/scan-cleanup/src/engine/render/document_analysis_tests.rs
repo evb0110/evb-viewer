@@ -1002,3 +1002,91 @@ fn manual_eraser3_wins_over_chroma_picture_ownership_in_mixed_mode() {
         "Eraser1 alone must also remove automatic chromatic picture ownership"
     );
 }
+
+/// The left edge of the content box of a printed page whose left margin
+/// carries a light mark. `mark` gives its depth below the paper.
+fn left_edge_beside(mode: OutputMode, mark: impl Fn(f64, f64) -> f64) -> f64 {
+    let mut gray = GrayImage::new(900, 1200, 245);
+    for (row, top) in (150..1050).step_by(26).enumerate() {
+        for x in 200..720 {
+            let place = x - 200 + row * 17;
+            if place % 60 < 48 && place % 8 < 3 {
+                for y in top..top + 11 {
+                    gray.set(x, y, 30);
+                }
+            }
+        }
+    }
+    for y in 400..600 {
+        for x in 30..170 {
+            let depth = mark(x as f64, y as f64).round() as u8;
+            gray.set(x, y, 245 - depth);
+        }
+    }
+    crate::engine::render::analyze_page_with_document_prior(
+        &gray,
+        &CleanupOptions {
+            dpi: 150.0,
+            crop_content: true,
+            output_mode: mode,
+            layout: crate::LayoutMode::Single,
+            ..CleanupOptions::default()
+        },
+        None,
+    )
+    .expect("a made-up page is analyzed")
+    .outputs[0]
+        .content_box
+        .expect("the page has content")
+        .x
+}
+
+/// Distance to the nearest of three round letters in the margin.
+fn from_letters(x: f64, y: f64, radius: f64) -> f64 {
+    [70.0, 100.0, 130.0]
+        .map(|center: f64| ((x - center).hypot(y - 500.0) - radius).abs())
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
+}
+
+const MODES: [OutputMode; 4] = [
+    OutputMode::Bw,
+    OutputMode::Grayscale,
+    OutputMode::Color,
+    OutputMode::Auto,
+];
+
+#[test]
+fn the_automatic_crop_keeps_a_light_pencil_line_in_every_mode() {
+    for mode in MODES {
+        for depth in [40.0, 100.0] {
+            let left = left_edge_beside(mode, |x, y| {
+                let line = 500.0 + 25.0 * (x / 14.0).sin();
+                let on = (50.0..150.0).contains(&x) && (y - line).abs() < 1.5;
+                f64::from(u8::from(on)) * depth
+            });
+            assert!(left <= 54.0, "{mode:?}, {depth} levels: {left}");
+        }
+    }
+}
+
+#[test]
+fn the_automatic_crop_keeps_small_light_letters() {
+    for mode in MODES {
+        let left = left_edge_beside(mode, |x, y| {
+            f64::from(u8::from(from_letters(x, y, 6.0) <= 1.5)) * 40.0
+        });
+        assert!(left <= 66.0, "{mode:?}: {left}");
+    }
+}
+
+/// The same letters with soft edges are print from the back of the leaf.
+#[test]
+fn the_automatic_crop_leaves_out_soft_letters_from_the_reverse_side() {
+    for mode in MODES {
+        let left = left_edge_beside(mode, |x, y| {
+            40.0 * (-from_letters(x, y, 8.0).powi(2) / 8.0).exp()
+        });
+        assert!(left >= 190.0, "{mode:?}: {left}");
+    }
+}

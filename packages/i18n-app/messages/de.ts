@@ -566,6 +566,8 @@ export default {
         },
         sourceTextOmitted:
             'Der Quelltext wurde bei der Ausgabe von {count} Quellseite(n) weggelassen: {pages}. Auf den betroffenen Ausgabeseiten sind Textsuche und Kopieren nicht verfügbar. Führen Sie OCR für die bereinigte PDF aus, um durchsuchbaren Text wiederherzustellen.',
+        annotationsOutsideCrop:
+            'Anmerkungen auf {count} Quellseite(n) liegen ganz oder teilweise außerhalb der zugeschnittenen Ausgabe: {pages}.',
         sourceTextOmittedMorePages: '{pages} und {remaining} weitere',
         accessibilityTagsRemoved:
             'Barrierefreiheits-Tags wurden entfernt, weil die bereinigten Seiten nicht mehr zur ursprünglichen Dokumentstruktur passen.',

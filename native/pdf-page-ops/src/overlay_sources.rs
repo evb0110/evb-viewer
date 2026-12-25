@@ -104,14 +104,20 @@ pub(crate) struct TextLayerSourceRegion {
 pub(crate) type OverlayPage<'a> = (ObjectId, ObjectId, &'a TextLayerInstruction, PdfRect);
 
 /// Returns the output pages whose source text could not be measured onto
-/// them and was therefore left off.
+/// them and was therefore left off. `subset` holds the document's page index of
+/// each page of `source`, when `source` is an extract; errors name that page.
 fn append_overlay_pages(
     target: &mut Document,
     source: &Document,
     instructions: &TextLayerFile,
     base: Option<&Document>,
     cached_target_resolver: Option<&PageTreeResolver>,
+    subset: Option<&[usize]>,
 ) -> Result<Vec<usize>> {
+    let named = |local: usize, error: Box<dyn Error>| -> Box<dyn Error> {
+        let index = subset.and_then(|pages| pages.get(local)).copied();
+        evb_native_support::page_error(index.unwrap_or(local) + 1, error).into()
+    };
     let source_resolver = PageTreeResolver::new(source)?;
     let owned_target_resolver;
     let target_resolver = match cached_target_resolver {
@@ -142,10 +148,11 @@ fn append_overlay_pages(
     let mut copied = HashMap::new();
     let mut omitted = Vec::new();
     for &(source_id, target_id, instruction, _) in pages.iter().filter(|p| !p.2.link_only) {
-        crate::ocr_layer_contents::form_text_omission(source, source_id)?;
+        let on_page = |error| named(instruction.source_page_index, error);
+        crate::ocr_layer_contents::form_text_omission(source, source_id).map_err(on_page)?;
         // The new-document object map already owns materialization.
         if let Some(base) = base.filter(|_| !target.has_object(target_id)) {
-            prepare_overlay_page(base, target, target_id)?;
+            prepare_overlay_page(base, target, target_id).map_err(on_page)?;
         }
         append_source_annotations(
             target,
@@ -154,7 +161,8 @@ fn append_overlay_pages(
             source_id,
             instruction,
             (&pages, &remap),
-        )?;
+        )
+        .map_err(on_page)?;
         let skipped = append_text_layer(
             target,
             source,
@@ -162,7 +170,8 @@ fn append_overlay_pages(
             source_id,
             instruction,
             &mut copied,
-        )?;
+        )
+        .map_err(on_page)?;
         if let Some(reason) = skipped {
             eprintln!(
                 "{}",
@@ -185,7 +194,7 @@ pub(crate) fn overlay_text_layers(
     source: &Document,
     instructions: &TextLayerFile,
 ) -> Result<Vec<usize>> {
-    let omitted = append_overlay_pages(target, source, instructions, None, None)?;
+    let omitted = append_overlay_pages(target, source, instructions, None, None, None)?;
     let id = file_identifiers(Some(target), &target.max_id.to_le_bytes())?;
     target.trailer.set("ID", id);
     target.prune_objects();
@@ -252,7 +261,7 @@ pub(crate) fn overlay_text_layers_incremental(
     source: &Document,
     instructions: &TextLayerFile,
 ) -> Result<Vec<usize>> {
-    overlay_text_layers_incremental_with_resolver(incremental, source, instructions, None)
+    overlay_text_layers_incremental_with_resolver(incremental, source, instructions, None, None)
 }
 
 fn overlay_text_layers_incremental_with_resolver(
@@ -260,6 +269,7 @@ fn overlay_text_layers_incremental_with_resolver(
     source: &Document,
     instructions: &TextLayerFile,
     target_resolver: Option<&PageTreeResolver>,
+    subset: Option<&[usize]>,
 ) -> Result<Vec<usize>> {
     append_overlay_pages(
         &mut incremental.new_document,
@@ -267,6 +277,7 @@ fn overlay_text_layers_incremental_with_resolver(
         instructions,
         Some(&incremental.previous_document),
         target_resolver,
+        subset,
     )
 }
 
@@ -523,6 +534,7 @@ fn try_write_overlay_source_batch(
         &source,
         &batch_instructions,
         Some(target_resolver),
+        Some(&subset.pages),
     ) {
         Ok(batch_omitted) => batch_omitted,
         Err(error) => {
@@ -842,6 +854,7 @@ fn write_overlay_source_batch_to_sink_with_split<S: ByteSource>(
             &source,
             &batch_instructions,
             Some(target_resolver),
+            Some(&subset.pages),
         ) {
             Ok(batch_omitted) => batch_omitted,
             Err(error) => {
@@ -1037,6 +1050,7 @@ fn overlay_text_to_sink_with_limit<S: ByteSource, K: ByteSource, W: Write>(
             &source,
             &parsed,
             Some(&target_resolver),
+            None,
         )?;
         drop(source);
         incremental.new_document.version = incremental.get_prev_documents().version.clone();
@@ -1264,6 +1278,7 @@ fn write_overlay_text_layer_copies(
             &source,
             instructions,
             Some(&target_resolver),
+            None,
         )?;
         incremental.new_document.version = incremental.get_prev_documents().version.clone();
         let revision_bytes = build_incremental_revision(&mut incremental)?;
