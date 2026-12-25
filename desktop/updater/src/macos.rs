@@ -23,6 +23,9 @@
 //!   version. That bundle has no helper and never acknowledges. The helper
 //!   counts it as started once one main process has kept running from it for
 //!   [`Timeouts::stays_up`], and keeps the previous bundle until then.
+//! - Without the rights for the app of all users, the user can have a copy in the
+//!   Applications folder of the home folder ([`place_copy`]). The update then
+//!   replaces that copy, and the app of all users stays as it is.
 //!
 //! Nothing here asks for elevation, strips quarantine, terminates a process
 //! or bypasses LaunchServices. A bundle the user cannot replace is left in place.
@@ -31,6 +34,7 @@ mod bundle;
 mod handoff;
 mod install;
 mod journal;
+mod own_copy;
 mod process;
 mod signature;
 pub(crate) mod successor;
@@ -50,6 +54,7 @@ pub use install::{
     obstacle, recover,
 };
 pub use journal::{Journal, Phase};
+pub use own_copy::{Placed, newer_copy, open_after_exit, own_copy, place_copy};
 pub use process::shipit_install_running;
 pub use signature::MacVerifier;
 pub use swap::can_swap;

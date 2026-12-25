@@ -2440,6 +2440,13 @@ export default {
             'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installNeedsAdministrator:
             'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et placez-la dans le dossier Applications de votre dossier personnel, où elle peut se mettre à jour elle-même.',
+        installForMeDescription:
+            'Seul un administrateur peut modifier l’application dans ce dossier, mais votre version actuelle continue de fonctionner. Vous pouvez installer la mise à jour seulement pour vous, sans mot de passe : elle va dans le dossier Applications de votre dossier personnel et s’y met à jour elle-même. L’icône du Dock et l’application par défaut pour les fichiers PDF peuvent encore ouvrir l’ancienne copie.',
+        installForMeAction: 'Installer seulement pour moi',
+        newerCopyTitle: 'Une version plus récente est installée pour vous',
+        newerCopyDescription:
+            'La version {version} se trouve dans le dossier Applications de votre dossier personnel. Vos documents ouverts et vos modifications non enregistrées suivent.',
+        openNewerCopyAction: 'L’ouvrir',
         installNeedsAdministratorWindows:
             'Seul un administrateur peut modifier cette application, mais votre version actuelle continue de fonctionner : demandez à un administrateur d’installer la mise à jour, ou téléchargez la nouvelle version et installez-la uniquement pour vous.',
         installMisplaced:

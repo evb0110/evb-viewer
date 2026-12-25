@@ -2419,6 +2419,13 @@ export default {
             'El sistema no pudo proporcionar los paquetes que necesita esta actualización, pero tu versión actual sigue funcionando: actualiza el sistema e inténtalo de nuevo, o descarga la versión e instálala manualmente.',
         installNeedsAdministrator:
             'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión y ponla en la carpeta Aplicaciones dentro de tu carpeta de usuario, donde puede actualizarse sola.',
+        installForMeDescription:
+            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando. Puedes instalar la actualización solo para ti, sin contraseña: va a la carpeta Aplicaciones dentro de tu carpeta de usuario y allí se actualiza sola. El icono del Dock y la aplicación predeterminada para archivos PDF pueden seguir abriendo la copia anterior.',
+        installForMeAction: 'Instalar solo para mí',
+        newerCopyTitle: 'Hay una versión más reciente instalada para ti',
+        newerCopyDescription:
+            'La versión {version} está en la carpeta Aplicaciones dentro de tu carpeta de usuario. Tus documentos abiertos y los cambios sin guardar pasan a ella.',
+        openNewerCopyAction: 'Abrirla',
         installNeedsAdministratorWindows:
             'Solo un administrador puede cambiar esta aplicación, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión e instálala solo para ti.',
         installMisplaced:

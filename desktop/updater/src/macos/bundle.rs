@@ -162,21 +162,37 @@ pub(crate) fn extract(archive: &Path, scratch: &Path) -> Result<PathBuf, Error> 
     }
     fs::create_dir_all(&destination)
         .map_err(|error| Error::io("creating the extraction directory", error))?;
-    let args = [
+    ditto(&[
         OsStr::new("-x"),
         OsStr::new("-k"),
         archive.as_os_str(),
         destination.as_os_str(),
-    ];
-    let output =
-        run_tool(DITTO, &args, EXTRACT_TIMEOUT).map_err(|error| Error::io("ditto", error))?;
-    if !output.status.success() {
-        return Err(Error::new(
-            Reason::Io,
-            format!("extracting the update failed: {}", output.stderr.trim()),
-        ));
-    }
+    ])?;
     single_app(&destination)
+}
+
+/// Copies an installed bundle. The copy is not marked as downloaded, because
+/// the user has opened this app before.
+pub(super) fn copy(bundle: &Path, to: &Path) -> Result<(), Error> {
+    ditto(&[OsStr::new("--noqtn"), bundle.as_os_str(), to.as_os_str()])
+}
+
+fn ditto(args: &[&OsStr]) -> Result<(), Error> {
+    let output =
+        run_tool(DITTO, args, EXTRACT_TIMEOUT).map_err(|error| Error::io("ditto", error))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = output.stderr.trim();
+    let reason = if said.contains("No space left on device") {
+        Reason::NoSpace
+    } else {
+        Reason::Io
+    };
+    Err(Error::new(
+        reason,
+        format!("writing the app bundle failed: {said}"),
+    ))
 }
 
 /// The one `.app` directory directly inside `dir` (resource forks that

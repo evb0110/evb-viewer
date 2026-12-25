@@ -2430,6 +2430,13 @@ export default {
             'Het systeem kon de pakketten voor deze update niet leveren, maar uw huidige versie blijft werken: werk uw systeem bij en probeer het opnieuw, of download de versie en installeer deze zelf.',
         installNeedsAdministrator:
             'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en zet deze in de map Apps in uw thuismap, waar de app zichzelf kan bijwerken.',
+        installForMeDescription:
+            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie.',
+        installForMeAction: 'Alleen voor mij installeren',
+        newerCopyTitle: 'Er is een nieuwere versie voor u geïnstalleerd',
+        newerCopyDescription:
+            'Versie {version} staat in de map Apps in uw thuismap. Uw geopende documenten en niet-opgeslagen wijzigingen gaan mee.',
+        openNewerCopyAction: 'Openen',
         installNeedsAdministratorWindows:
             'Alleen een beheerder kan deze app wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en installeer deze alleen voor uzelf.',
         installMisplaced:

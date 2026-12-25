@@ -66,6 +66,15 @@ impl Installer for Successor {
         self.place.obstacle()
     }
 
+    fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
+        Some(Arc::new(Self {
+            place: self.place.for_this_user()?,
+            profile: self.profile.clone(),
+            target: self.target.clone(),
+            patience: self.patience,
+        }))
+    }
+
     fn running(&self) -> bool {
         false
     }

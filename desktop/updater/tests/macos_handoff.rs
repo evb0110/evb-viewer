@@ -182,6 +182,7 @@ impl Case {
             version: new.to_owned(),
             channel: HandoffChannel::Nightly,
             cohort: None,
+            app: None,
         };
         prepare_helper(
             &stage,
@@ -310,6 +311,34 @@ fn cancelled_or_lost_parent_leaves_the_original_and_allows_retry() {
         assert!(case.zip.exists());
         assert_eq!(case.phase(), Phase::NotApplied);
     }
+}
+
+/// The update of the user's own copy is asked for by the app for all users,
+/// which has to end before the new version may start.
+#[test]
+fn the_swap_waits_for_the_app_that_asked_for_it() {
+    let case = Case::new();
+    let mut asking = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let mut manifest = HandoffManifest::load(&case.stage).unwrap();
+    manifest.app = Some(asking.id());
+    prepare_helper(
+        &case.stage,
+        &manifest,
+        &MacVerifier::fixture(case.target.clone()),
+        &fixture::POLICY,
+    )
+    .unwrap();
+    let mut child = case.start("");
+    decide(&mut child, "commit");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(case.phase(), Phase::Committed);
+    case.version(&case.target, OLD);
+    asking.kill().unwrap();
+    asking.wait().unwrap();
+    case.wait_phase(Phase::Launched);
+    case.version(&case.target, NEW);
+    acknowledge_launch(&case.stage, &case.target, NEW).unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]
@@ -805,6 +834,7 @@ fn a_native_version_after_electron_starts_clean_and_can_update_again() {
         version: "0.1.4".to_owned(),
         channel: HandoffChannel::Stable,
         cohort: None,
+        app: None,
     };
     prepare_helper(
         &case.stage,

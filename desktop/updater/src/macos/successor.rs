@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::staging_beside;
 use super::install::{LaunchServices, Launcher, bundle_idle, check_target, lasting};
+use super::own_copy::own_copy;
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
 use super::swap::{check_writable, classify, exchange, sync_dir, sync_exchange, write_durable};
@@ -26,19 +28,34 @@ fn app_name(identity: Identity) -> String {
     format!("{}.app", identity.product_name())
 }
 
-fn exists(path: &Path) -> bool {
+pub(super) fn exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
+}
+
+/// `app`, if it is the native EVB Viewer.
+fn native_at(app: &Path) -> Option<Native> {
+    let helper = app.join("Contents/MacOS").join(HELPER_EXECUTABLE);
+    if !helper.is_file() {
+        return None;
+    }
+    let info = bundle::info(app).ok()?;
+    (info.identifier == Identity::Stable.bundle_id()).then(|| Native {
+        app: app.to_owned(),
+        version: ReleaseTag::parse_version(&info.version),
+    })
 }
 
 pub(crate) struct Successor {
     target: PathBuf,
+    /// The EVB Viewer for all users, if the target is one only for this user.
+    shared: Option<PathBuf>,
     staging: PathBuf,
     verifier: MacVerifier,
 }
 
 impl Successor {
     /// An EVB Viewer beside Next, else one in Applications, else a new one
-    /// beside Next.
+    /// beside Next. A newer one that this user has alone comes before it.
     pub(crate) fn beside(next: &Path) -> Result<Self, Error> {
         let parent = next
             .parent()
@@ -51,6 +68,14 @@ impl Successor {
         } else {
             sibling
         };
+        let version = |app: &Path| native_at(app).and_then(|native| native.version);
+        match own_copy(&target) {
+            Some(own) if version(&own) > version(&target) => Self::at(own, Some(target)),
+            _ => Self::at(target, None),
+        }
+    }
+
+    fn at(target: PathBuf, shared: Option<PathBuf>) -> Result<Self, Error> {
         let staging = staging_beside(
             &target,
             &format!("{}.successor", Identity::Next.bundle_id()),
@@ -59,6 +84,7 @@ impl Successor {
         Ok(Self {
             verifier: MacVerifier::new(target.clone()),
             target,
+            shared,
             staging,
         })
     }
@@ -81,21 +107,21 @@ impl Place for Successor {
     }
 
     fn native(&self) -> Option<Native> {
-        let helper = self.target.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        let info = bundle::info(&self.target).ok()?;
-        (helper.is_file() && info.identifier == Identity::Stable.bundle_id()).then(|| Native {
-            app: self.target.clone(),
-            version: ReleaseTag::parse_version(&info.version),
-        })
+        native_at(&self.target)
     }
 
     fn occupied(&self) -> Result<bool, String> {
-        if !exists(&self.target) {
+        let there: Vec<_> = [Some(&self.target), self.shared.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|app| exists(app))
+            .collect();
+        if there.is_empty() {
             return Ok(false);
         }
         let installing = shipit_install_running(Identity::Stable.bundle_id())
             .map_err(|error| error.to_string())?;
-        Ok(installing || !bundle_idle(&self.target))
+        Ok(installing || !there.into_iter().all(|app| bundle_idle(app)))
     }
 
     fn obstacle(&self) -> Option<Blocked> {
@@ -108,10 +134,19 @@ impl Place for Successor {
         })
     }
 
+    fn for_this_user(&self) -> Option<Arc<dyn Place>> {
+        let own = own_copy(&self.target)?;
+        let place = Self::at(own, Some(self.target.clone())).ok()?;
+        Some(Arc::new(place))
+    }
+
     fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, Blocked> {
         // The recheck that sealed `stage` just extracted and verified this
         // bundle, and `stage` still holds the lock on the directory.
         let staging = stage.artifact_path().parent().ok_or("invalid stage")?;
+        if let Some(folder) = self.target.parent() {
+            fs::create_dir_all(folder).map_err(|error| cannot_create(&self.target, &error))?;
+        }
         bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR)).and_then(|staged| {
             put_in_place(&staged, &self.target, staging, Identity::Stable.bundle_id())
         })?;
@@ -126,7 +161,7 @@ impl Place for Successor {
 }
 
 /// Moves `staged` to `target`, or exchanges it with the `bundle_id` app there.
-fn put_in_place(
+pub(super) fn put_in_place(
     staged: &Path,
     target: &Path,
     staging: &Path,

@@ -2126,7 +2126,7 @@ impl Viewer {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-install",
-                        t("updates.installAction"),
+                        t(update::Command::Install.label(cx)),
                         true,
                         true,
                         update::Command::Install,

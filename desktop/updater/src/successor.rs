@@ -6,6 +6,7 @@
 //! Neither side touches a profile here.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::{Blocked, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
@@ -38,6 +39,11 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn occupied(&self) -> Result<bool, String>;
     /// What stays in the way of [`Self::install`], known without a download.
     fn obstacle(&self) -> Option<Blocked>;
+    /// The place that only this user has, where no rights are needed. `None` if
+    /// this is it or the system has none.
+    fn for_this_user(&self) -> Option<Arc<dyn Place>> {
+        None
+    }
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
     /// there before still works. Returns what [`Self::launch`] starts.
     fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, Blocked>;
@@ -47,13 +53,13 @@ pub trait Place: PublisherVerifier + Send + Sync {
 
 /// The place for EVB Viewer, seen from the running EVB Viewer Next.
 #[cfg(any(windows, target_os = "macos"))]
-pub fn beside_next() -> Result<std::sync::Arc<dyn Place>, String> {
+pub fn beside_next() -> Result<Arc<dyn Place>, String> {
     #[cfg(windows)]
     let place = crate::windows::successor::Successor::for_this_user()?;
     #[cfg(target_os = "macos")]
     let place = crate::macos::successor::Successor::beside(&own_bundle()?)
         .map_err(|error| error.to_string())?;
-    Ok(std::sync::Arc::new(place))
+    Ok(Arc::new(place))
 }
 
 /// Removes the EVB Viewer Next app from beside the running EVB Viewer. Its

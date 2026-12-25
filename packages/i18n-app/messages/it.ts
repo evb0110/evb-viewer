@@ -2426,6 +2426,13 @@ export default {
             'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
         installNeedsAdministrator:
             'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e mettila nella cartella Applicazioni all’interno della tua cartella Inizio, dove può aggiornarsi da sola.',
+        installForMeDescription:
+            'Solo un amministratore può modificare l’app in questa cartella, ma la versione attuale continua a funzionare. Puoi installare l’aggiornamento solo per te, senza password: va nella cartella Applicazioni all’interno della tua cartella Inizio e lì si aggiorna da solo. L’icona nel Dock e l’app predefinita per i file PDF potrebbero aprire ancora la vecchia copia.',
+        installForMeAction: 'Installa solo per me',
+        newerCopyTitle: 'Una versione più recente è installata per te',
+        newerCopyDescription:
+            'La versione {version} è nella cartella Applicazioni all’interno della tua cartella Inizio. I documenti aperti e le modifiche non salvate passano con te.',
+        openNewerCopyAction: 'Aprila',
         installNeedsAdministratorWindows:
             'Solo un amministratore può modificare questa app, ma la versione attuale continua a funzionare: chiedi a un amministratore di installare l’aggiornamento, oppure scarica la nuova versione e installala solo per te.',
         installMisplaced:

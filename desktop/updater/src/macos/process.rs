@@ -121,6 +121,21 @@ pub(crate) fn processes_inside(dir: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
     Ok(found)
 }
 
+/// Whether the process still runs, for any user. A zombie does not.
+pub(crate) fn runs(pid: u32) -> bool {
+    let mut path = [0u8; PROC_PIDPATHINFO_MAXSIZE];
+    // SAFETY: the buffer holds PROC_PIDPATHINFO_MAXSIZE bytes.
+    c_int::try_from(pid).is_ok_and(|pid| {
+        (unsafe {
+            proc_pidpath(
+                pid,
+                path.as_mut_ptr().cast(),
+                PROC_PIDPATHINFO_MAXSIZE as u32,
+            )
+        }) > 0
+    })
+}
+
 /// Whether Squirrel.Mac's ShipIt is installing into `bundle_id`, from
 /// `ps -axo command=`. Same rule as `parseMacShipItInstallRunning` in
 /// `electron/updates/checkMacShipItInstallInProgress.ts`: an install job runs
@@ -205,8 +220,10 @@ mod tests {
         let mut child = Command::new(&tool).arg("5").spawn().unwrap();
         let dir_path = dir.path().canonicalize().unwrap();
         let found = processes_inside(&dir_path).unwrap();
+        assert!(runs(child.id()));
         child.kill().unwrap();
         child.wait().unwrap();
+        assert!(!runs(child.id()));
         assert_eq!(
             found.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(),
             vec![child.id()]

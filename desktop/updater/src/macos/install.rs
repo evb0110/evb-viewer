@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
-use super::process::{processes_inside, run_tool, shipit_install_running};
+use super::process::{processes_inside, run_tool, runs, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
 use super::swap::{classify, exchange, sync_exchange, write_durable};
 use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
@@ -384,6 +384,8 @@ pub(super) struct Session {
     trust: Trust,
     installed_requirement: String,
     bundle_id: String,
+    /// The app that has to quit, if it does not run from the target.
+    app: Option<u32>,
     journal: Journal,
 }
 
@@ -483,6 +485,7 @@ impl Session {
             trust,
             installed_requirement,
             bundle_id: installed.identifier,
+            app: handoff.app,
             journal,
         })
     }
@@ -570,7 +573,9 @@ impl Session {
         }
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
-        if !wait_until(timeouts.app_exit, timeouts.poll, || bundle_idle(&target)) {
+        if !wait_until(timeouts.app_exit, timeouts.poll, || {
+            bundle_idle(&target) && !self.app.is_some_and(runs)
+        }) {
             return self.not_applied(
                 Reason::AppStillRunning,
                 "a process from the app did not exit".into(),

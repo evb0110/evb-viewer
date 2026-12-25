@@ -147,6 +147,9 @@ struct Probe {
     blocked: Mutex<Option<Problem>>,
     /// Why this installation cannot take any version.
     obstacle: Mutex<Option<Blocked>>,
+    /// The installer of the copy that this user has alone.
+    for_me: Mutex<Option<Arc<Probe>>>,
+    newer_copy: Mutex<Option<&'static str>>,
 }
 
 impl Probe {
@@ -164,6 +167,8 @@ impl Probe {
             unprepared: Mutex::default(),
             blocked: Mutex::default(),
             obstacle: Mutex::default(),
+            for_me: Mutex::default(),
+            newer_copy: Mutex::default(),
         })
     }
 
@@ -213,6 +218,27 @@ impl Installer for Probe {
     }
     fn obstacle(&self, _: &ReleaseTag) -> Option<Blocked> {
         self.obstacle.lock().unwrap().clone()
+    }
+    fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
+        Some(self.for_me.lock().unwrap().clone()?)
+    }
+    fn newer_copy(&self) -> Option<Native> {
+        let version = (*self.newer_copy.lock().unwrap())?;
+        Some(Native {
+            app: self.root.path().join("own copy"),
+            version: Some(release(version)),
+        })
+    }
+    fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
+        self.newer_copy()
+            .filter(|copy| copy.version.as_ref().is_some_and(|version| version >= tag))
+    }
+    fn start(&self, _: &Path) -> Result<Release, Blocked> {
+        let releases = self.releases.clone();
+        Ok(Box::new(move || {
+            releases.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }))
     }
     fn running(&self) -> bool {
         false
@@ -559,6 +585,63 @@ fn an_installation_that_cannot_take_the_update_offers_but_never_downloads() {
     // An administrator can have changed that since.
     *probe.obstacle.lock().unwrap() = None;
     ready(&mut app);
+}
+
+/// Everything lands in the staging folder of the user's copy, and nothing in
+/// the one of the app for all users.
+#[test]
+fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
+    let (probe, own, server) = (Probe::new(), Probe::new(), feed());
+    *probe.for_me.lock().unwrap() = Some(own.clone());
+    *probe.obstacle.lock().unwrap() = Some(Blocked::new(Problem::Misplaced, "translocated"));
+    let mut app = offered(&probe, &server);
+    assert_eq!(app.own_copy(), OwnCopy::No, "the rights are not the cause");
+    assert!(app.download_for_me(|_| {}).is_none());
+    app.dismiss_offer();
+
+    *probe.obstacle.lock().unwrap() = Some(Blocked::new(
+        Problem::NeedsAdministrator,
+        "Permission denied",
+    ));
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    assert_eq!(app.own_copy(), OwnCopy::Possible);
+    assert!(app.download(|_| {}).is_none());
+
+    // An interrupted update of that copy is settled first.
+    *own.previous.lock().unwrap() = Some(PreviousHandoff::Finalizing);
+    let download = app.download_for_me(|_| {}).unwrap();
+    assert!(matches!(
+        app.finish(download.run()),
+        Event::Refused(Refusal::Busy)
+    ));
+    assert!(!own.dir.exists());
+
+    let check = app.check().unwrap();
+    assert_eq!(app.own_copy(), OwnCopy::No);
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let download = app.download_for_me(|_| {}).unwrap();
+    assert_eq!(app.own_copy(), OwnCopy::Chosen);
+    assert_eq!(app.finish(download.run()), Event::Ready);
+    assert!(own.dir.exists() && !probe.dir.exists());
+}
+
+#[test]
+fn a_newer_copy_of_this_user_is_opened_without_a_download() {
+    let (probe, server) = (Probe::new(), feed());
+    *probe.newer_copy.lock().unwrap() = Some(VERSION);
+    let mut app = probe.start(&server, "0.1.630");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Ready);
+    assert_eq!(app.own_copy(), OwnCopy::Newer);
+    assert_eq!(app.state(), &State::Ready(release(VERSION)));
+    assert!(server.requests().is_empty());
+
+    // Later the copy is gone, and the feed answers again.
+    app.dismiss_offer();
+    *probe.newer_copy.lock().unwrap() = None;
+    ready(&mut app);
+    assert_eq!(app.own_copy(), OwnCopy::No);
 }
 
 #[test]

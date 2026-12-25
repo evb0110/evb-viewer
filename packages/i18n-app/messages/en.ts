@@ -2394,6 +2394,13 @@ export default {
             'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installNeedsAdministrator:
             'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
+        installForMeDescription:
+            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy.',
+        installForMeAction: 'Install only for me',
+        newerCopyTitle: 'A newer version is installed for you',
+        newerCopyDescription:
+            'Version {version} is in the Applications folder inside your home folder. Your open documents and unsaved changes come along.',
+        openNewerCopyAction: 'Open it',
         installNeedsAdministratorWindows:
             'Only an administrator can change this app, but your current version keeps working: ask an administrator to install the update, or download the new version and install it only for yourself.',
         installMisplaced:

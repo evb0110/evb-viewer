@@ -57,6 +57,9 @@ pub struct HandoffManifest {
     pub version: String,
     pub channel: HandoffChannel,
     pub cohort: Option<String>,
+    /// The running app, if it is not the one at `target`.
+    #[serde(default)]
+    pub app: Option<u32>,
 }
 
 impl HandoffManifest {
@@ -105,7 +108,11 @@ pub(super) fn staging_beside(installed: &Path, name: &str) -> io::Result<PathBuf
         .map(PathBuf::from)
         .filter(|home| home.is_absolute());
     let caches = home.map(|home| home.join("Library/Caches"));
-    let device = |path: &Path| fs::metadata(path).map(|metadata| metadata.dev());
+    // The folder of a first installation may not be there yet.
+    let device = |path: &Path| {
+        let there = path.ancestors().find(|path| path.exists()).unwrap_or(path);
+        fs::metadata(there).map(|metadata| metadata.dev())
+    };
     match caches {
         Some(caches) if device(&caches).ok() == Some(device(parent)?) => Ok(caches.join(name)),
         _ => Ok(parent.join(format!(".{name}"))),

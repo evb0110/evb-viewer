@@ -176,6 +176,19 @@ trait Installer: Send + Sync {
     fn obstacle(&self, _tag: &ReleaseTag) -> Option<Blocked> {
         None
     }
+    /// The same for the copy that this user has alone, where no administrator is
+    /// needed. `None` if this is it or the system has none.
+    fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
+        None
+    }
+    /// Whether that copy is there, whatever its version is.
+    fn has_own_copy(&self) -> bool {
+        false
+    }
+    /// That copy, if it is there and newer than this app.
+    fn newer_copy(&self) -> Option<Native> {
+        None
+    }
     fn running(&self) -> bool;
     /// Settles an earlier handoff, but never counts this start as successful.
     fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String>;
@@ -230,8 +243,34 @@ impl Engine {
             Selection::Available(candidate) => self.installer.obstacle(&candidate.tag),
             _ => None,
         };
-        Done::Checked(Box::new(selection), obstacle)
+        let own_copy = obstacle
+            .as_ref()
+            .is_some_and(|blocked| blocked.problem == Problem::NeedsAdministrator)
+            && self.installer.for_this_user().is_some();
+        Done::Checked(Box::new(selection), obstacle, own_copy)
     }
+}
+
+/// Nothing may be staged over an earlier handoff that is still open.
+fn settled(previous: Result<Option<PreviousHandoff>, String>) -> Result<(), Refusal> {
+    match previous.map_err(Refusal::Storage)? {
+        Some(PreviousHandoff::Finalizing) => Err(Refusal::Busy),
+        Some(PreviousHandoff::Unsettled(error)) => Err(Refusal::Storage(error)),
+        _ => Ok(()),
+    }
+}
+
+/// What the copy that this user has alone means for the offer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OwnCopy {
+    #[default]
+    No,
+    /// The update can go there instead of to the app of all users.
+    Possible,
+    /// The user has chosen that.
+    Chosen,
+    /// It is the newer version, so it only has to be opened.
+    Newer,
 }
 
 /// How often one download may move on to a newer release. After that the
@@ -274,7 +313,10 @@ pub struct Progress {
 }
 
 enum Done {
-    Checked(Box<Selection>, Option<Blocked>),
+    /// With what is in the way, and whether a copy for this user alone is not.
+    Checked(Box<Selection>, Option<Blocked>, bool),
+    /// This user has a newer copy already.
+    NewerCopy(ReleaseTag),
     Retry(Box<Candidate>, Refusal),
     Staged(Box<Candidate>),
     /// The recheck could not finish. The downloaded update is still good.
@@ -321,6 +363,7 @@ pub struct Updates {
     /// A page was drawn, so a check may confirm this start as well.
     usable: bool,
     state: State,
+    own_copy: OwnCopy,
     attempt: Arc<()>,
     /// Tracks a download or recheck until it can no longer hold the staging
     /// lock. Cancelling closes its connections, but the worker ends later.
@@ -391,11 +434,19 @@ impl Updates {
     /// The engine that offers and installs `tag`. Both share one cohort.
     fn engine_for(&self, tag: &ReleaseTag) -> Option<Engine> {
         let own = self.engine.as_ref()?;
-        if tag.channel() == own.channel {
-            return Some(own.clone());
+        let engine = if tag.channel() == own.channel {
+            own.clone()
+        } else {
+            self.successor()
+                .filter(|other| tag.channel() == other.channel)?
+        };
+        if self.own_copy != OwnCopy::Chosen {
+            return Some(engine);
         }
-        self.successor()
-            .filter(|other| tag.channel() == other.channel)
+        Some(Engine {
+            installer: engine.installer.for_this_user()?,
+            ..engine
+        })
     }
 
     fn successor(&self) -> Option<Engine> {
@@ -419,6 +470,7 @@ impl Updates {
                 unconfirmed,
                 usable: false,
                 state: State::Disabled(reason),
+                own_copy: OwnCopy::No,
                 attempt: Arc::new(()),
                 staging: Weak::new(),
             }))
@@ -524,6 +576,7 @@ impl Updates {
             unconfirmed,
             usable: false,
             state,
+            own_copy: OwnCopy::No,
             attempt: Arc::new(()),
             staging: Weak::new(),
         }))
@@ -543,6 +596,17 @@ impl Updates {
             State::Available(_, obstacle) => obstacle.as_ref(),
             _ => None,
         }
+    }
+
+    /// The first check does not wait then, because that copy can be newer.
+    pub fn has_own_copy(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.installer.has_own_copy())
+    }
+
+    pub fn own_copy(&self) -> OwnCopy {
+        self.own_copy
     }
 
     /// Where the offered release can be downloaded by hand.
@@ -611,7 +675,13 @@ impl Updates {
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         let successor = self.successor();
+        let suppressed = self
+            .health
+            .as_ref()?
+            .store
+            .suppressed_version(engine.running.version());
         self.state = State::Checking;
+        self.own_copy = OwnCopy::No;
         Some(Job {
             attempt,
             staging: None,
@@ -622,13 +692,12 @@ impl Updates {
                     } else {
                         engine.installer.recover(&engine.running)
                     };
-                    match previous.map_err(Refusal::Storage)? {
-                        Some(PreviousHandoff::Finalizing) => return Err(Refusal::Busy),
-                        Some(PreviousHandoff::Unsettled(error)) => {
-                            return Err(Refusal::Storage(error));
-                        }
-                        _ => {}
-                    }
+                    settled(previous)?;
+                }
+                if let Some(tag) = engine.installer.newer_copy().and_then(|copy| copy.version)
+                    && !matches!(&suppressed, Ok(Some(version)) if version == tag.version())
+                {
+                    return Ok(Done::NewerCopy(tag));
                 }
                 let selection = engine.updater.check(&engine.request())?;
                 if let Selection::UpToDate { cohort, .. } = &selection
@@ -662,6 +731,22 @@ impl Updates {
         true
     }
 
+    /// Downloads the offer for the copy that this user has alone.
+    pub fn download_for_me(
+        &mut self,
+        report: impl FnMut(Progress) + Send + 'static,
+    ) -> Option<Job> {
+        let State::Available(_, obstacle) = &mut self.state else {
+            return None;
+        };
+        if self.own_copy != OwnCopy::Possible {
+            return None;
+        }
+        *obstacle = None;
+        self.own_copy = OwnCopy::Chosen;
+        self.download(report)
+    }
+
     /// Offer metadata first. Starting a download is a separate user action.
     pub fn download(&mut self, mut report: impl FnMut(Progress) + Send + 'static) -> Option<Job> {
         let State::Available(candidate, None) = &self.state else {
@@ -675,6 +760,7 @@ impl Updates {
             .suppressed_version(self.engine.as_ref()?.running.version());
         let attempt = self.new_attempt();
         let engine = self.engine_for(&candidate.tag)?;
+        let for_me = self.own_copy == OwnCopy::Chosen;
         let staging = self.enter_staging();
         self.state = State::Downloading {
             tag: candidate.tag.clone(),
@@ -684,6 +770,11 @@ impl Updates {
             attempt: attempt.clone(),
             staging,
             work: Box::new(move || {
+                // An earlier update of the own copy can have been interrupted,
+                // and the running app has not looked there.
+                if for_me {
+                    settled(engine.installer.recover(&engine.running))?;
+                }
                 if engine.installer.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
                 }
@@ -782,8 +873,16 @@ impl Updates {
         };
         match result? {
             Done::Cancelled => Ok(Event::Stale),
-            Done::Checked(selection, obstacle) => {
+            Done::NewerCopy(tag) => {
+                self.own_copy = OwnCopy::Newer;
+                self.state = State::Ready(tag);
+                Ok(Event::Ready)
+            }
+            Done::Checked(selection, obstacle, own_copy) => {
                 self.state = State::Idle;
+                if own_copy {
+                    self.own_copy = OwnCopy::Possible;
+                }
                 let candidate = match *selection {
                     Selection::UpToDate { latest, cohort } => {
                         engine.cohort = cohort;
