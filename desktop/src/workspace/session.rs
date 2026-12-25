@@ -722,8 +722,10 @@ pub(super) fn scan_writes(
 
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
-/// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
+/// directories. True once the documents and the windows are on disk. Settings are waited for, but a
+/// settings file that cannot be read or written has its own message and holds neither a quit nor an
+/// update. A document's own Scan Cleanup choices, which need its file hashed, get
+/// `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let drafts = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
@@ -750,7 +752,7 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
         for prefs in scan_prefs {
             written &= prefs.await.unwrap_or(false);
         }
-        written &= settings.await.unwrap_or(false);
+        let _ = settings.await;
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
