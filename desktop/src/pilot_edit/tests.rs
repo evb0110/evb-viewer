@@ -1754,6 +1754,224 @@ fn a_start_without_a_copy_judges_the_file_by_its_content_and_pages() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// While the app was away a file with the same size and time took the place of the opened one. Only what the
+/// store knew before the crash can tell whether its bytes are the opened ones; what the next start reads
+/// proves nothing. Without that proof the old witness stays and Save does not replace the file.
+#[test]
+fn a_file_of_the_same_size_and_time_after_a_crash_needs_proof_from_before() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Known {
+        Nothing,
+        Content,
+        /// The baseline itself names it, as the predecessor's can.
+        Baseline,
+        Copy,
+    }
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., if index == 1 { 612. } else { 500. }, 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    for (known, same, in_place) in [
+        (Known::Nothing, true, false),
+        (Known::Nothing, false, false),
+        (Known::Content, true, false),
+        (Known::Content, false, false),
+        (Known::Baseline, true, false),
+        (Known::Baseline, false, false),
+        // Not even another file: its bytes written over, and the time put back.
+        (Known::Baseline, false, true),
+        (Known::Content, false, true),
+        (Known::Copy, false, true),
+        (Known::Copy, true, false),
+        (Known::Copy, false, false),
+    ] {
+        let case = format!("known: {known:?}, same bytes: {same}, in place: {in_place}");
+        let root = tempfile::tempdir().unwrap();
+        let copy = if known == Known::Copy {
+            Copy::Background
+        } else {
+            Copy::Absent
+        };
+        let (source, store, edits) = with_stored_note(root.path(), copy);
+        if known == Known::Content {
+            crate::store::fsio::NO_CLONE.set(true);
+            edits
+                .document
+                .copied
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            edits.keep_copy_with(|_, _| false, page);
+            crate::store::fsio::NO_CLONE.set(false);
+        }
+        if known == Known::Baseline {
+            let named = store::witness::file_witness(&source, true)
+                .unwrap()
+                .unwrap();
+            let mut slot = edits.document.directory.lock().unwrap();
+            slot.as_mut().unwrap().rebaseline(named).unwrap();
+        }
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+
+        let mut bytes = std::fs::read(&source).unwrap();
+        if !same {
+            bytes[10] ^= 1;
+        }
+        let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+        let other = if in_place {
+            source.clone()
+        } else {
+            root.path().join("other.pdf")
+        };
+        std::fs::write(&other, &bytes).unwrap();
+        let file = File::options().write(true).open(&other).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        if !in_place {
+            std::fs::rename(&other, &source).unwrap();
+        }
+        let fact = store::witness::path_fact(&source).unwrap();
+
+        // The second start must not know more than the first one.
+        for start in 1..=2 {
+            let case = format!("{case}, start {start}");
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let (edits, _) =
+                PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+            assert!(edits.dirty(), "{case}");
+            // As the session does once the document is open and edited.
+            edits.remember_content(u64::MAX);
+            edits.keep_copy_with(|_, _| true, page);
+            let proven = same && known != Known::Nothing;
+            assert_eq!(
+                edits.changed_since_crash(),
+                !proven && known != Known::Copy,
+                "{case}"
+            );
+            let mut slot = edits.document.directory.lock().unwrap();
+            let directory = slot.as_mut().unwrap();
+            assert_eq!(
+                edits.document.working_lease(directory).is_some(),
+                known == Known::Copy && !same,
+                "the pages on screen: {case}"
+            );
+            let _ = edits.document.destination(directory);
+            let _ = edits.document.destination_by_content(directory);
+            let baseline = directory.snapshot().baseline.clone().unwrap();
+            let file = fact.as_deref().unwrap();
+            assert_eq!(baseline.starts_with(file), proven || in_place, "{case}");
+            assert_eq!(
+                store::witness::content_fact(&baseline).is_some(),
+                known == Known::Baseline,
+                "{case}"
+            );
+            let expected = directory.state().current.map(|current| current.id);
+            if proven || start == 1 {
+                continue;
+            }
+            let saved = directory
+                .save(SaveOptions {
+                    expected,
+                    commit: Some(Mutation::new(Change::Append(b"an edit\n"))),
+                    ..SaveOptions::default()
+                })
+                .unwrap();
+            if known == Known::Copy && in_place {
+                // The store compares only the numbers here, and keeps the bytes it replaced.
+                let SaveResult::Saved {
+                    kept_original: Some(kept),
+                    ..
+                } = saved
+                else {
+                    panic!("{case}: {saved:?}");
+                };
+                assert_eq!(std::fs::read(kept).unwrap(), bytes, "{case}");
+                continue;
+            }
+            assert!(matches!(saved, SaveResult::Conflict { .. }), "{case}");
+            assert_eq!(std::fs::read(&source).unwrap(), bytes, "{case}");
+        }
+    }
+}
+
+/// Another program writes over the open file and puts the time back. Once the bytes were compared, its size,
+/// time and id must not bring the other pages back on screen.
+#[test]
+fn a_file_found_to_hold_other_bytes_stays_out_of_view() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, _store, edits) = with_stored_note(root.path(), Copy::Background);
+    let opened = std::fs::read(&source).unwrap();
+    let modified = std::fs::metadata(&source).unwrap().modified().unwrap();
+    let write = |bytes: &[u8]| {
+        std::fs::write(&source, bytes).unwrap();
+        let file = File::options().write(true).open(&source).unwrap();
+        file.set_modified(modified).unwrap();
+    };
+    let mut other = opened.clone();
+    other[10] ^= 1;
+    write(&other);
+    let slot = &edits.document;
+    let mut directory = slot.directory.lock().unwrap();
+    let directory = directory.as_mut().unwrap();
+    assert!(slot.destination_by_content(directory).unwrap().is_none());
+    for _ in 0..2 {
+        assert!(slot.destination(directory).unwrap().is_none());
+        let shown = slot.working_lease(directory).expect("the store's copy");
+        assert_eq!(std::fs::read(&shown.path).unwrap(), opened);
+    }
+    // The opened bytes come back: a comparison takes the file again.
+    write(&opened);
+    assert!(slot.destination_by_content(directory).unwrap().is_some());
+    assert!(slot.destination(directory).unwrap().is_some());
+    assert!(slot.working_lease(directory).is_none());
+}
+
+/// A file that cannot be read after a crash is not taken for the opened one by its size and time: the store's
+/// copy stays on screen until a comparison succeeds.
+#[cfg(unix)]
+#[test]
+fn a_file_unreadable_after_a_crash_stays_out_of_view_until_it_is_compared() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (source, store, edits) = with_stored_note(root.path(), Copy::Background);
+    let opened = std::fs::read(&source).unwrap();
+    let id = edits.directory_id().unwrap();
+    drop(edits);
+    let mode = |mode| {
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    if File::open(&source).is_ok() {
+        // The superuser reads it all the same.
+        return;
+    }
+    let directory = DocumentDirectory::open(&store, &id).unwrap();
+    let page = |index: u32| {
+        (index < 3).then_some(PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    let (edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", page).unwrap();
+    let slot = &edits.document;
+    let mut directory = slot.directory.lock().unwrap();
+    let directory = directory.as_mut().unwrap();
+    // Neither a failed comparison nor a look at the size and time changes that.
+    assert!(slot.destination_by_content(directory).unwrap().is_none());
+    mode(0o600);
+    for _ in 0..2 {
+        assert!(slot.destination(directory).unwrap().is_none());
+        let shown = slot.working_lease(directory).expect("the store's copy");
+        assert_eq!(std::fs::read(&shown.path).unwrap(), opened);
+    }
+    assert!(slot.destination_by_content(directory).unwrap().is_some());
+    assert!(slot.destination(directory).unwrap().is_some());
+    assert!(slot.working_lease(directory).is_none());
+}
+
 /// Where the opened bytes are known, the same size and time under another device and file id do not pass for
 /// the opened file: the bytes decide.
 #[test]
@@ -2663,6 +2881,39 @@ fn redo_knows_the_unfinished_save_on_a_volume_that_renumbers_files() {
     assert!(edits.step(Direction::Undo, false).unwrap());
     edits.save(None, "", &[]).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL);
+}
+
+/// A sync program copies the file to a new one with the same time. With the same bytes that is no change by
+/// another program, and Save works; other bytes under that size and time are one.
+#[test]
+fn a_save_knows_the_same_bytes_in_a_new_file() {
+    let changed = [ORIGINAL, b"% searchable\n"].concat();
+    for same in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut edits = with_file_entry(root.path());
+        let path = root.path().join("source.pdf");
+        let mut bytes = ORIGINAL.to_vec();
+        if !same {
+            *bytes.last_mut().unwrap() ^= 1;
+        }
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let copy = root.path().join("copy.pdf");
+        std::fs::write(&copy, &bytes).unwrap();
+        let file = File::options().write(true).open(&copy).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        std::fs::rename(&copy, &path).unwrap();
+
+        let saved = edits.save(None, "", &[]);
+        if same {
+            assert_eq!(saved, Ok(super::Saved::Done));
+            assert_eq!(std::fs::read(&path).unwrap(), changed);
+        } else {
+            assert_eq!(saved.unwrap_err().code, "conflict");
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        assert!(!root.path().join("source (original).pdf").exists());
+    }
 }
 
 /// Without any Undo: more edits after a Save reported as failed, and a second failure. A Discard then

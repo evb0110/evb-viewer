@@ -217,8 +217,9 @@ fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
 }
 
 /// A backup, a sync program or a move to another computer keeps the bytes, size and time of a PDF, but not
-/// its device and file id. The predecessor restores the unsaved changes then, and so does this app; a file
-/// with another size or time is still left alone.
+/// its device and file id. The predecessor restores the unsaved changes then, and so does this app. As it
+/// wrote nothing down about the bytes, the file counts as changed and Save asks. A file with another size or
+/// time is still left alone.
 #[test]
 fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
     for (case, opens) in [
@@ -283,11 +284,11 @@ fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
         let (edits, _) =
             crate::pilot_edit::PilotEdit::recover(source, &store, directory, "tab", |_| None)
                 .unwrap();
-        assert!(edits.dirty() && !edits.changed_since_crash(), "{case}");
+        assert!(edits.dirty() && edits.changed_since_crash(), "{case}");
         drop(edits);
         // The next Save compares the PDF with this.
         let found = manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(found.baseline, Some(fact), "{case}");
+        assert_eq!(found.baseline, Some(parts.join(":")), "{case}");
     }
 }
 

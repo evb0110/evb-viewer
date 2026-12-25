@@ -450,7 +450,11 @@ impl DocumentDirectory {
                 && match (&known, fact()) {
                     // An equal time and size do not speak for bytes that are known.
                     (Some(known), Some(read)) => {
-                        known.is_at(path) && fact().as_deref() == Some(&*read)
+                        let same = known.compare(path).unwrap_or_else(|error| {
+                            log::warn!("Cannot read a file behind a linked folder now: {error}");
+                            false
+                        });
+                        same && fact().as_deref() == Some(&*read)
                     }
                     (None, read) => witness::same(read.as_deref(), baseline),
                     (Some(_), None) => false,
@@ -933,9 +937,18 @@ impl DocumentDirectory {
     }
 
     /// The destination holds the baseline's bytes under other metadata, `fact`. The revisions that hold
-    /// those bytes keep naming them.
-    pub fn rebaseline(&mut self, fact: String) -> Result<(), StoreError> {
+    /// those bytes keep naming them, and a baseline that names its content keeps that.
+    pub fn rebaseline(&mut self, mut fact: String) -> Result<(), StoreError> {
         self.admit()?;
+        if witness::content_fact(&fact).is_none()
+            && let Some(content) = self
+                .manifest
+                .baseline
+                .as_deref()
+                .and_then(witness::content_fact)
+        {
+            fact = format!("{fact} {content}");
+        }
         let mut next = self.manifest.clone();
         let before = next.baseline.replace(fact.clone());
         let held = |witness: &Option<String>| witness::same(witness.as_deref(), before.as_deref());
@@ -956,31 +969,6 @@ impl DocumentDirectory {
             }
         }
         self.commit(next)
-    }
-
-    /// Names the baseline by the destination's present fact when the file was only numbered anew while the
-    /// app was away, so a Save knows it. What is known of the baseline's bytes must be there.
-    pub fn follow_renumbered(&mut self) -> Result<(), StoreError> {
-        let (Some(path), Some(baseline)) = (&self.manifest.destination, &self.manifest.baseline)
-        else {
-            return Ok(());
-        };
-        let path = PathBuf::from(path);
-        let Some(fact) = witness::path_fact(&path)? else {
-            return Ok(());
-        };
-        if witness::same(Some(&fact), Some(baseline))
-            || !witness::same_version(Some(&fact), Some(baseline))
-        {
-            return Ok(());
-        }
-        let known = publication::Original::of_version(Some(baseline)).or_else(|| self.original());
-        if known.is_some_and(|known| !known.is_at(&path))
-            || witness::path_fact(&path)?.as_deref() != Some(&*fact)
-        {
-            return Ok(());
-        }
-        self.rebaseline(fact)
     }
 
     /// Records what a start after a crash needs to judge the destination without a copy of it.
@@ -1057,6 +1045,23 @@ impl DocumentDirectory {
             return Some(Original::Content(content.into()));
         }
         self.baseline_copy().map(Original::Copy)
+    }
+
+    /// The `content-v2` fact of the baseline's bytes, where it was noted.
+    fn known_content(&self) -> Option<&str> {
+        let baseline = self.manifest.baseline.as_deref();
+        baseline
+            .and_then(witness::content_fact)
+            .or_else(|| self.manifest.opened_content())
+    }
+
+    /// What the destination holds now, after a time in which this directory was closed.
+    pub fn judge_destination(&self) -> io::Result<publication::Destination> {
+        let manifest = &self.manifest;
+        let (Some(path), Some(baseline)) = (&manifest.destination, &manifest.baseline) else {
+            return Ok(publication::Destination::Missing);
+        };
+        publication::judge(Path::new(path), baseline, self.original())
     }
 
     fn is_destination(&self, path: &Path) -> bool {
@@ -1278,6 +1283,21 @@ impl DocumentDirectory {
         };
         if save_as.is_none() && witness::same(current.witness.as_deref(), baseline.as_deref()) {
             return Ok(saved_result(Some(current)));
+        }
+        // The check at the replacement compares only the file's numbers. A baseline that names its content
+        // tells another version under the same ones, which only a Save As may replace.
+        if save_as.is_none()
+            && baseline
+                .as_deref()
+                .and_then(witness::content_fact)
+                .is_some()
+            && !matches!(self.judge_destination()?, publication::Destination::Same(_))
+        {
+            return Ok(SaveResult::Conflict {
+                kept_original: None,
+                acknowledgment_error: None,
+                pending_publish: None,
+            });
         }
         let destination = PathBuf::from(destination);
         let expected = if save_as.is_some() {
@@ -1630,7 +1650,8 @@ impl DocumentDirectory {
         let content = witness::content_of_path(destination, file_len(destination)?)?;
         // After the read, so bytes that changed meanwhile do not count as the opened ones.
         let fact = publication::witness(destination, false)?;
-        let opened = witness::same(fact.as_deref(), self.manifest.baseline.as_deref());
+        let opened = witness::same(fact.as_deref(), self.manifest.baseline.as_deref())
+            && self.known_content().is_none_or(|known| known == content);
         if self.manifest.being_taken() != Some((content.as_str(), opened)) {
             self.commit(self.manifest.taking(&content, opened))?;
         }
@@ -1795,7 +1816,21 @@ impl DocumentDirectory {
                 return Err(error.into());
             }
         };
-        let unchanged = witness::same(after.as_deref(), baseline.as_deref());
+        // A program can write other bytes and put the time back: what is known of the baseline's tells.
+        let known = self.known_content();
+        let unchanged = witness::same(after.as_deref(), baseline.as_deref())
+            && match known {
+                Some(content) => {
+                    match witness::content_of_path(&self.dir.join(name), created.length) {
+                        Ok(copied) => copied == content,
+                        Err(error) => {
+                            self.discard_copy(name);
+                            return Err(error.into());
+                        }
+                    }
+                }
+                None => true,
+            };
         if witness::same(before.as_deref(), after.as_deref()) && (unchanged || as_it_is) {
             return Ok(Some(Created {
                 length: created.length,
@@ -2110,8 +2145,8 @@ impl DocumentDirectory {
     /// Replaces the manifest, the only commit point, then deletes the files the new manifest no longer names
     /// (S6). Failures after the replacement are left to recovery, so a committed change never reports failure.
     /// A replacement that fails may still have landed, so this continues from what the disk holds: the new
-    /// manifest, kept without deleting what the old one named; or the old one. A disk that shows neither
-    /// leaves the directory refusing everything until it is opened again.
+    /// manifest, kept without deleting what the old one named; or the old one, without the new one's files.
+    /// A disk that shows neither leaves the directory refusing everything until it is opened again.
     fn commit_with(&mut self, next: Manifest, initial: bool) -> Result<(), StoreError> {
         let before = self.manifest.clone();
         let text = manifest::encode_bytes(&next);
@@ -2120,9 +2155,16 @@ impl DocumentDirectory {
         if let Err(error) = drill::point("commit").and_then(|()| fsio::write_atomic(&path, &text)) {
             let on_disk = fs::read(&path).ok();
             if on_disk.as_deref() != Some(text.as_slice()) {
-                if !initial
-                    && on_disk.as_deref() != Some(manifest::encode_bytes(&before).as_slice())
-                {
+                if initial {
+                    return Err(error.into());
+                }
+                if on_disk.as_deref() == Some(manifest::encode_bytes(&before).as_slice()) {
+                    // What only the refused change names takes room on a disk that may be full, and its
+                    // revision's name, which the next try needs.
+                    for file in next.named_files().difference(&before.named_files()) {
+                        self.discard_copy(file);
+                    }
+                } else {
                     self.refusal = Some(format!(
                         "document {} lost track of its manifest; open it again: {error}",
                         self.id
