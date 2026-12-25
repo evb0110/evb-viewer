@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -86,6 +86,12 @@ fn modified_at() -> String {
     jiff::Timestamp::now()
         .strftime("D:%Y%m%d%H%M%SZ")
         .to_string()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Walks over the live annotations on this thread.
+    static LIVE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn entity(kind: Kind, page_index: u32, author: Option<String>, fields: Value) -> Entity {
@@ -2053,6 +2059,8 @@ impl PilotEdit {
 
     /// Every annotation not deleted, in history order.
     pub fn live(&self) -> impl Iterator<Item = &Entity> {
+        #[cfg(test)]
+        LIVE_WALKS.set(LIVE_WALKS.get() + 1);
         self.history
             .annotations()
             .list()
@@ -2150,27 +2158,32 @@ impl PilotEdit {
         hide: Option<&'a [String]>,
         drawn: &'a dyn Fn(&Entity) -> bool,
     ) -> impl Iterator<Item = (u32, Value)> + 'a {
-        self.removed()
-            .map(|(page_index, _)| page_index)
-            .chain(self.pending().map(|entity| entity.page_index))
-            .chain(
-                hide.into_iter()
-                    .flatten()
-                    .filter_map(|id| self.get(id))
-                    .map(|entity| entity.page_index),
-            )
-            .map(|page_index| page_index + 1)
-            .collect::<BTreeSet<_>>()
+        let hidden: HashSet<&str> = hide.into_iter().flatten().map(String::as_str).collect();
+        // One pass over the document, not one per page: this runs on every edit in every view.
+        let mut pages: BTreeMap<u32, (Vec<String>, Vec<&Entity>)> = BTreeMap::new();
+        for (page_index, reference) in self.removed() {
+            pages.entry(page_index).or_default().0.push(reference);
+        }
+        for entity in self.live() {
+            if entity.is_dirty() || hidden.contains(entity.identity.id.as_str()) {
+                pages.entry(entity.page_index).or_default().1.push(entity);
+            }
+        }
+        pages
             .into_iter()
-            .filter_map(move |page| self.display(page, hide, drawn).map(|slice| (page, slice)))
+            .filter_map(move |(page_index, (removed, changed))| {
+                let slice = self.display(removed, changed, &hidden, drawn)?;
+                Some((page_index + 1, slice))
+            })
     }
 
     /// Every FreeText preview the slices name. A view interns them all, whichever page it renders.
     pub fn appearances(&self) -> Vec<Arc<Appearance>> {
         let mut previews: Vec<Arc<Appearance>> = Vec::new();
+        let mut known = HashSet::new();
         for entity in self.pending().filter(|entity| entity.kind == Kind::TextBox) {
             if let Some(pdf) = self.preview(entity)
-                && !previews.iter().any(|known| known.digest == pdf.digest)
+                && known.insert(pdf.digest.as_str())
             {
                 previews.push(pdf.clone());
             }
@@ -2246,26 +2259,24 @@ impl PilotEdit {
         !ids.is_empty()
     }
 
-    /// One page's edits for the view engine: a saved annotation removed or painted over by the view is
+    /// One page's edits for the view engine, from its `removed` references and its `changed` or hidden
+    /// annotations in history order: a saved annotation removed or painted over by the view is
     /// deleted from the slice, a FreeText preview replaces its saved note or appends a new one.
     /// A drag hides the original and its preview in this view alone.
     fn display(
         &self,
-        page: u32,
-        hide: Option<&[String]>,
+        removed: Vec<String>,
+        changed: Vec<&Entity>,
+        hidden: &HashSet<&str>,
         drawn: &dyn Fn(&Entity) -> bool,
     ) -> Option<Value> {
-        let mut entries: Vec<Value> = self
-            .removed()
-            .filter(|(page_index, _)| page_index + 1 == page)
-            .map(|(_, reference)| json!({"action":"delete", "id":reference}))
+        let mut entries: Vec<Value> = removed
+            .into_iter()
+            .map(|reference| json!({"action":"delete", "id":reference}))
             .collect();
         let mut documents: Vec<String> = Vec::new();
-        for entity in self.live().filter(|entity| entity.page_index + 1 == page) {
-            let hidden = hide.is_some_and(|ids| ids.contains(&entity.identity.id));
-            if !entity.is_dirty() && !hidden {
-                continue;
-            }
+        for entity in changed {
+            let hidden = hidden.contains(entity.identity.id.as_str());
             let saved = entity
                 .identity
                 .pdf_ref

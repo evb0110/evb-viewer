@@ -395,6 +395,46 @@ fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
 }
 
 #[test]
+fn page_slices_come_from_one_walk_over_the_annotations() {
+    let note = serde_json::from_str::<Vec<Value>>(include_str!("kinds.parse.json"))
+        .unwrap()
+        .iter()
+        .filter_map(kinds::from_parse)
+        .find(|entity| entity.kind == Kind::Note)
+        .unwrap();
+    let notes: Vec<Entity> = (0..8)
+        .map(|index| Entity {
+            identity: EntityIdentity {
+                id: format!("anno_{index}"),
+                pdf_ref: Some(format!("{} 0 R", 100 + index)),
+            },
+            page_index: index / 2,
+            ..note.clone()
+        })
+        .collect();
+    let ids: Vec<String> = notes.iter().map(|e| e.identity.id.clone()).collect();
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(notes, "1").unwrap();
+    edits.remove("anno_7").unwrap();
+    LIVE_WALKS.set(0);
+    let slices: Vec<(u32, Value)> = edits.displays(Some(&ids), &|_| true).collect();
+    assert_eq!(LIVE_WALKS.get(), 1, "one walk, however many pages changed");
+    let entries = |first: &str, second: &str| json!([{"action":"delete","id":first}, {"action":"delete","id":second}]);
+    assert_eq!(
+        slices
+            .into_iter()
+            .map(|(page, slice)| (page, slice["edits"]["entries"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            (1, entries("100R", "101R")),
+            (2, entries("102R", "103R")),
+            (3, entries("104R", "105R")),
+            (4, entries("107R", "106R")),
+        ]
+    );
+}
+
+#[test]
 fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let entities: Vec<Entity> =
