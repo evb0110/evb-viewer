@@ -19,6 +19,7 @@ const { values } = parseArgs({
         fast: { type: 'boolean', default: false },
         identity: { type: 'string' },
         version: { type: 'string' },
+        unsigned: { type: 'boolean', default: false },
     },
 });
 if (!values.bin) {
@@ -117,6 +118,7 @@ async function buildNativeTools() {
 }
 
 async function buildDesktopBinaries() {
+    const updaterBinaries = [plan.helper, plan.legacyLauncher].filter(Boolean);
     try {
         await runAsync('cargo', ['fetch', '--locked', '--offline'], desktop, desktopEnv);
     } catch {
@@ -135,13 +137,14 @@ async function buildDesktopBinaries() {
             'evb-desktop',
             '--bin',
             'evb-viewer-next',
-            ...(plan.helper ? ['--package', 'evb-updater', '--bin', plan.helper] : []),
+            ...(updaterBinaries.length ? ['--package', 'evb-updater'] : []),
+            ...updaterBinaries.flatMap((name) => ['--bin', name]),
             ...(rehearsal ? ['--features', 'evb-desktop/rehearsal-feed'] : []),
         ],
         desktop,
         desktopEnv,
     );
-    for (const name of ['evb-viewer-next', plan.helper].filter(Boolean)) {
+    for (const name of ['evb-viewer-next', ...updaterBinaries]) {
         copy(path.join(target, 'release'), name + plan.extension);
     }
 }
