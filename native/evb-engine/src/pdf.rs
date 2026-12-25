@@ -131,11 +131,10 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
             continue;
         }
         if is_djvu(&names[at]) {
-            let pages =
-                evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |_, _| {
-                    host.progress(at as u32, names.len() as u32).is_ok()
-                })
-                .map_err(|error| input_error(at, &names[at], None, error.into()))?;
+            let pages = evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |_, _| {
+                host.progress(at as u32, names.len() as u32).is_ok()
+            })
+            .map_err(|error| input_error(at, &names[at], None, error.into()))?;
             if !pages.is_empty() {
                 source_text_lost.push(LostText {
                     input: at as u32,

@@ -259,7 +259,6 @@ struct Frame {
     rows: u32,
     offsets: Vec<u32>,
     counts: Vec<u32>,
-    predictor: u32,
 }
 fn frames(bytes: &[u8]) -> Vec<Frame> {
     let be = &bytes[..2] == b"MM";
@@ -321,11 +320,21 @@ fn frames(bytes: &[u8]) -> Vec<Frame> {
         let channels = scalar(277);
         assert_eq!(bit.len(), channels as usize);
         assert!(bit.iter().all(|&b| b == bit[0]));
-        assert_eq!(scalar(259), 8, "output must retain lossless strip coding");
-        assert_eq!(scalar(262), if channels == 3 { 2 } else { 1 });
+        let group4 = bit[0] == 1;
+        assert_eq!(scalar(259), if group4 { 4 } else { 8 });
+        assert_eq!(
+            scalar(262),
+            match (channels, group4) {
+                (3, _) => 2,
+                (_, true) => 0,
+                _ => 1,
+            }
+        );
         assert_eq!(scalar(296), 2);
-        let predictor = scalar(317);
-        assert_eq!(predictor, if bit[0] == 8 { 2 } else { 1 });
+        assert_eq!(fields.contains_key(&317), !group4);
+        if !group4 {
+            assert_eq!(scalar(317), if bit[0] == 8 { 2 } else { 1 });
+        }
         result.push(Frame {
             width: scalar(256),
             height: scalar(257),
@@ -335,7 +344,6 @@ fn frames(bytes: &[u8]) -> Vec<Frame> {
             rows: scalar(278),
             offsets: vals(273),
             counts: vals(279),
-            predictor,
         });
         at = u32at(at + 2 + n * 12) as usize;
     }
@@ -361,21 +369,37 @@ fn assert_frame(
     assert_density(f.density, density, 0.03);
     assert_eq!(f.offsets.len(), height.div_ceil(f.rows) as usize);
     assert_eq!(f.counts.len(), f.offsets.len());
-    assert_eq!(f.predictor, if bits == 8 { 2 } else { 1 });
     let stride = (width as usize * channels as usize * bits as usize).div_ceil(8);
     for (i, (&offset, &count)) in f.offsets.iter().zip(&f.counts).enumerate() {
         let y = i as u32 * f.rows;
         let rows = f.rows.min(height - y);
         let off = offset as usize;
         let end = off + count as usize;
-        let raw = evb_raster_io::inflate_tiff_strip(
-            &bytes[off..end],
-            stride,
-            rows as usize,
-            channels as usize,
-            bits != 8,
-        )
-        .unwrap();
+        let raw = if bits == 1 {
+            let mut black = vec![0; stride * rows as usize];
+            evb_image_codecs::ccitt::decode_g4_rows_slice(
+                &bytes[off..end],
+                width,
+                stride,
+                &mut black,
+            )
+            .unwrap();
+            let spare = 0xffu8 << (stride as u32 * 8 - width);
+            for row in black.chunks_exact_mut(stride) {
+                row.iter_mut().for_each(|byte| *byte = !*byte);
+                row[stride - 1] &= spare;
+            }
+            black
+        } else {
+            evb_raster_io::inflate_tiff_strip(
+                &bytes[off..end],
+                stride,
+                rows as usize,
+                channels as usize,
+                bits != 8,
+            )
+            .unwrap()
+        };
         for (j, pixels) in raw.chunks_exact(stride).enumerate() {
             row(y + j as u32, pixels);
         }
@@ -574,6 +598,34 @@ fn mixed_native_tiff_roundtrip_retains_each_page_grid_density_and_samples() {
     };
     let out = export(&dir.0, "mixed-export", &pdf, "multipage-tiff");
     verify(&out);
+    // One file per page holds the same page as the book, density included.
+    let (files, report) = job(
+        &dir.0,
+        "mixed-separate",
+        std::slice::from_ref(&pdf),
+        "image-export",
+        json!({"source":"pdf","format":"tiff","desktop":true}),
+    );
+    let report = report["files"].as_array().unwrap();
+    assert_eq!(report.len(), source.len());
+    for (file, (w, h, bits, channels, dpi, data)) in report.iter().zip(&source) {
+        let at = |key: &str| file[key].as_u64().unwrap() as usize;
+        let bytes = &files[at("offset")..at("offset") + at("length")];
+        let pages = frames(bytes);
+        assert_eq!(pages.len(), 1);
+        let mut rows = Vec::new();
+        assert_frame(
+            bytes,
+            &pages[0],
+            *w,
+            *h,
+            *bits,
+            *channels,
+            *dpi,
+            |_, row| rows.extend_from_slice(row),
+        );
+        assert_eq!(&rows, data);
+    }
     let exported = save(&dir.0, "mixed-export.tif", &out);
     let pdf2 = save(
         &dir.0,

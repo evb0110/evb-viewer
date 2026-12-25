@@ -760,9 +760,125 @@ fn recorded_suffixes() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::{collections::HashMap, io};
+
+    /// One directory of a written file with its samples, one-is-white.
+    #[derive(Debug)]
+    pub(in crate::image_export) struct Page {
+        pub width: u32,
+        pub height: u32,
+        pub compression: u16,
+        pub photometric: u16,
+        pub channels: u16,
+        pub bits: u16,
+        pub dpi: [f64; 2],
+        pub samples: Vec<u8>,
+    }
+
+    /// Reads every directory by its own tags, so a wrong tag shows as wrong
+    /// samples and not only as a wrong tag.
+    pub(in crate::image_export) fn read_pages(bytes: &[u8]) -> Vec<Page> {
+        assert_eq!(&bytes[..4], b"MM\0*");
+        let word = |at: usize| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
+        let long = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let mut next = long(4) as usize;
+        let mut pages = Vec::new();
+        while next != 0 {
+            let count = word(next) as usize;
+            let tags: HashMap<u16, usize> = (0..count)
+                .map(|i| next + 2 + 12 * i)
+                .map(|at| (word(at), at))
+                .collect();
+            let value = |tag: u16| long(tags[&tag] + 8);
+            let short = |tag: u16| word(tags[&tag] + 8);
+            let (width, height) = (value(256), value(257));
+            let (compression, photometric, channels) = (short(259), short(262), short(277));
+            assert_eq!((short(284), short(296)), (1, 2));
+            let bits_at = tags[&258];
+            assert_eq!(long(bits_at + 4), u32::from(channels));
+            let bits_at = if channels > 2 {
+                long(bits_at + 8) as usize
+            } else {
+                bits_at + 8
+            };
+            let bits = word(bits_at);
+            assert!((0..usize::from(channels)).all(|i| word(bits_at + 2 * i) == bits));
+            assert_eq!(tags.contains_key(&338), matches!(channels, 2 | 4));
+            assert_eq!(
+                photometric,
+                match (channels >= 3, compression) {
+                    (true, _) => 2,
+                    (false, GROUP4) => 0,
+                    (false, _) => 1,
+                }
+            );
+            let predictor = tags.contains_key(&317).then(|| short(317));
+            assert_eq!(
+                predictor,
+                match (compression, bits) {
+                    (GROUP4, 1) => None,
+                    (DEFLATE, 8) => Some(2),
+                    (DEFLATE, _) => Some(1),
+                    other => panic!("{other:?}"),
+                }
+            );
+            let rows = value(278);
+            let strips = height.div_ceil(rows) as usize;
+            let list = |tag: u16, i: usize| {
+                assert_eq!(long(tags[&tag] + 4) as usize, strips);
+                if strips == 1 {
+                    value(tag) as usize
+                } else {
+                    long(value(tag) as usize + 4 * i) as usize
+                }
+            };
+            let stride = (width as usize * usize::from(channels) * usize::from(bits)).div_ceil(8);
+            let mut samples = Vec::new();
+            for i in 0..strips {
+                let rows = rows.min(height - i as u32 * rows) as usize;
+                let strip = &bytes[list(273, i)..][..list(279, i)];
+                if compression == GROUP4 {
+                    let mut black = vec![0; stride * rows];
+                    evb_image_codecs::ccitt::decode_g4_rows_slice(strip, width, stride, &mut black)
+                        .unwrap();
+                    for row in black.chunks_exact(stride) {
+                        samples.extend(row.iter().map(|byte| !byte));
+                        if !width.is_multiple_of(8) {
+                            *samples.last_mut().unwrap() &= 0xff << (8 - width % 8);
+                        }
+                    }
+                } else {
+                    samples.extend(
+                        inflate_tiff_strip(
+                            strip,
+                            stride,
+                            rows,
+                            usize::from(channels),
+                            predictor == Some(1),
+                        )
+                        .unwrap(),
+                    );
+                }
+            }
+            pages.push(Page {
+                width,
+                height,
+                compression,
+                photometric,
+                channels,
+                bits,
+                dpi: [282, 283].map(|tag| {
+                    let at = value(tag) as usize;
+                    f64::from(long(at)) / f64::from(long(at + 4))
+                }),
+                samples,
+            });
+            next = long(next + 2 + 12 * count) as usize;
+        }
+        pages
+    }
 
     struct Checkpoints(HashMap<String, Vec<u8>>);
 
@@ -791,30 +907,6 @@ mod tests {
         fn workers(&self) -> usize {
             1
         }
-    }
-
-    fn tiff_pages(bytes: &[u8]) -> Vec<(u16, u16, u16)> {
-        let word = |at: usize| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
-        let long = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
-        let mut next = long(4) as usize;
-        let mut pages = Vec::new();
-        while next != 0 {
-            let count = word(next) as usize;
-            let mut tags = HashMap::new();
-            for i in 0..count {
-                let at = next + 2 + 12 * i;
-                tags.insert(word(at), at);
-            }
-            let bits_at = tags[&258];
-            let bits = if long(bits_at + 4) > 2 {
-                word(long(bits_at + 8) as usize)
-            } else {
-                word(bits_at + 8)
-            };
-            pages.push((word(tags[&277] + 8), bits, word(tags[&262] + 8)));
-            next = long(next + 2 + 12 * count) as usize;
-        }
-        pages
     }
 
     #[test]
@@ -849,7 +941,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(report.files.len(), 1, "{source}");
-            assert_eq!(tiff_pages(&output).len(), 26);
+            assert_eq!(read_pages(&output).len(), 26);
         }
     }
 
@@ -887,81 +979,123 @@ mod tests {
     }
 
     fn assert_exact_tiff_frames(bytes: &[u8], scans: &[evb_pdf_page_ops::ExactScanRaster]) {
-        assert_eq!(&bytes[..4], b"MM\0*");
-        let word = |at: usize| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
-        let long = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
-        let mut at = long(4) as usize;
-        for scan in scans {
-            assert_ne!(at, 0);
-            let count = word(at) as usize;
-            let tags: HashMap<_, _> = (0..count)
-                .map(|i| {
-                    let pos = at + 2 + 12 * i;
-                    (word(pos), pos)
-                })
-                .collect();
-            let value = |tag: u16| long(tags[&tag] + 8);
-            let short = |tag: u16| word(tags[&tag] + 8);
-            assert_eq!((value(256), value(257)), (scan.width, scan.height));
-            assert_eq!(short(259), 8);
-            assert_eq!(short(262), if scan.components == 3 { 2 } else { 1 });
-            assert_eq!(short(277), u16::from(scan.components));
-            assert_eq!(short(284), 1);
-            assert_eq!(short(296), 2);
-            let predictor = if scan.bits_per_component == 8 { 2 } else { 1 };
-            assert_eq!(short(317), predictor);
-            let bits_pos = tags[&258];
-            assert_eq!(long(bits_pos + 4), u32::from(scan.components));
-            let bits_start = if scan.components > 2 {
-                value(258) as usize
-            } else {
-                bits_pos + 8
-            };
-            for i in 0..usize::from(scan.components) {
-                assert_eq!(word(bits_start + 2 * i), u16::from(scan.bits_per_component));
+        let pages = read_pages(bytes);
+        assert_eq!(pages.len(), scans.len());
+        for (page, scan) in pages.iter().zip(scans) {
+            assert_eq!((page.width, page.height), (scan.width, scan.height));
+            assert_eq!(
+                (page.channels, page.bits),
+                (scan.components.into(), scan.bits_per_component.into())
+            );
+            assert_eq!(page.compression == GROUP4, scan.bits_per_component == 1);
+            for (actual, wanted) in page.dpi.iter().zip([scan.dpi_x, scan.dpi_y]) {
+                assert!((actual - wanted).abs() <= 1e-10);
             }
-            for (tag, dpi) in [(282, scan.dpi_x), (283, scan.dpi_y)] {
-                let pos = value(tag) as usize;
-                let (num, den) = (long(pos), long(pos + 4));
-                assert_ne!(den, 0);
-                assert!((f64::from(num) / f64::from(den) - dpi).abs() <= 1e-10);
-            }
-            let rows = value(278) as usize;
-            let n = long(tags[&273] + 4) as usize;
-            assert_eq!(long(tags[&279] + 4) as usize, n);
-            assert_eq!(n, (scan.height as usize).div_ceil(rows));
-            let stride = (scan.width as usize
-                * usize::from(scan.components)
-                * usize::from(scan.bits_per_component))
-            .div_ceil(8);
-            let mut row = 0usize;
-            for i in 0..n {
-                let off = if n == 1 {
-                    value(273)
-                } else {
-                    long(value(273) as usize + i * 4)
-                } as usize;
-                let len = if n == 1 {
-                    value(279)
-                } else {
-                    long(value(279) as usize + i * 4)
-                } as usize;
-                let nr = rows.min(scan.height as usize - row);
-                let data = inflate_tiff_strip(
-                    &bytes[off..off + len],
-                    stride,
-                    nr,
-                    usize::from(scan.components),
-                    predictor == 1,
-                )
-                .unwrap();
-                assert_eq!(data, &scan.data[row * stride..(row + nr) * stride]);
-                row += nr;
-            }
-            assert_eq!(row, scan.height as usize);
-            at = long(at + 2 + 12 * count) as usize;
+            assert_eq!(page.samples, scan.data);
         }
-        assert_eq!(at, 0);
+    }
+
+    fn bilevel_scan(
+        width: u32,
+        height: u32,
+        black: impl Fn(u32, u32) -> bool,
+    ) -> evb_pdf_page_ops::ExactScanRaster {
+        let stride = width.div_ceil(8) as usize;
+        let mut data = vec![0; stride * height as usize];
+        for y in 0..height {
+            for x in 0..width {
+                if !black(x, y) {
+                    data[y as usize * stride + x as usize / 8] |= 0x80 >> (x % 8);
+                }
+            }
+        }
+        evb_pdf_page_ops::ExactScanRaster {
+            width,
+            height,
+            dpi_x: 599.75,
+            dpi_y: 601.5,
+            bits_per_component: 1,
+            components: 1,
+            data,
+        }
+    }
+
+    fn rgba(scan: &evb_pdf_page_ops::ExactScanRaster) -> Vec<u8> {
+        let stride = scan.width.div_ceil(8) as usize;
+        scan.data
+            .chunks_exact(stride)
+            .flat_map(|row| {
+                (0..scan.width as usize).flat_map(|x| {
+                    let gray = ((row[x / 8] >> (7 - x % 8)) & 1) * 255;
+                    [gray, gray, gray, 255]
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn black_and_white_pages_are_exact_group_4_from_a_scan_and_from_a_render() {
+        let patterns: [(&str, fn(u32, u32) -> bool); 4] = [
+            ("white", |_, _| false),
+            ("black", |_, _| true),
+            ("text", |x, y| (x / 13 + y / 7) % 3 == 0),
+            ("first of eight", |x, _| x % 8 == 0),
+        ];
+        for (width, height) in [(1, 1), (7, 64), (8, 65), (2481, 129)] {
+            for (name, black) in patterns {
+                let scan = bilevel_scan(width, height, black);
+                let label = format!("{name} {width}x{height}");
+                let stride = width.div_ceil(8) as usize;
+                let exact = encode_exact(&scan, stride, true, || Ok(())).unwrap();
+                assert_exact_tiff_frames(&exact, std::slice::from_ref(&scan));
+                let size = RasterSize {
+                    width,
+                    height,
+                    dpi_x: 300,
+                    dpi_y: 300,
+                };
+                let pages = read_pages(&encode(size, &rgba(&scan), true).unwrap());
+                assert_eq!(pages.len(), 1, "{label}");
+                assert_eq!(pages[0].compression, GROUP4, "{label}");
+                assert_eq!(pages[0].samples, scan.data, "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dither_that_group_4_would_enlarge_stays_exact_deflate() {
+        let scan = bilevel_scan(1024, 130, |x, y| {
+            let mut mix = (y * 1024 + x + 1).wrapping_mul(0x9e37_79b1);
+            mix = (mix ^ (mix >> 15)).wrapping_mul(0x85eb_ca77);
+            (mix >> 17) & 1 == 1
+        });
+        let raw = scan.data.len();
+        let size = RasterSize {
+            width: scan.width,
+            height: scan.height,
+            dpi_x: 300,
+            dpi_y: 300,
+        };
+        for bytes in [
+            encode_exact(&scan, 128, true, || Ok(())).unwrap(),
+            encode(size, &rgba(&scan), true).unwrap(),
+        ] {
+            assert!(bytes.len() < raw + 1024);
+            let pages = read_pages(&bytes);
+            assert_eq!((pages[0].compression, pages[0].bits), (DEFLATE, 1));
+            assert_eq!(pages[0].samples, scan.data);
+        }
+    }
+
+    #[test]
+    fn a_scan_wider_than_group_4_allows_stays_exact_deflate() {
+        for (width, compression) in [(65_535, GROUP4), (65_536, DEFLATE)] {
+            let scan = bilevel_scan(width, 2, |x, y| (x / 900 + y) % 2 == 0);
+            let bytes = encode_exact(&scan, width.div_ceil(8) as usize, true, || Ok(())).unwrap();
+            let pages = read_pages(&bytes);
+            assert_eq!(pages[0].compression, compression);
+            assert_eq!(pages[0].samples, scan.data);
+        }
     }
 
     #[test]
@@ -1028,23 +1162,30 @@ mod tests {
             dpi_x: 300,
             dpi_y: 301,
         };
-        let pixels = vec![255; 20];
-        let bytes = encode(size, &pixels, false).unwrap();
-        let end = bytes.iter().position(|&b| b == b'\n').unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&bytes[..end]).unwrap();
-        let strips: Strips = serde_json::from_slice(&bytes[..end]).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "size":size,"lengths":strips.lengths,"samples":"Binary"
-            })
-        );
-        assert_eq!(serde_json::to_vec(&strips).unwrap(), bytes[..end]);
-        let frame = Frame::from_checkpoint("legacy".into(), &bytes).unwrap();
-        let mut output = Vec::new();
-        strips.write(&mut output, 8, 0).unwrap();
-        output.extend_from_slice(&bytes[frame.start..]);
-        assert_eq!(frame.length as usize, output.len());
+        for (pixel, extra) in [
+            ([47u8, 47, 47, 255], serde_json::json!({"samples":"Gray"})),
+            (
+                [255; 4],
+                serde_json::json!({"samples":"Binary","compression":GROUP4}),
+            ),
+        ] {
+            let bytes = encode(size, &pixel.repeat(5), false).unwrap();
+            let end = bytes.iter().position(|&b| b == b'\n').unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes[..end]).unwrap();
+            let strips: Strips = serde_json::from_slice(&bytes[..end]).unwrap();
+            let mut wanted = serde_json::json!({"size":size,"lengths":strips.lengths});
+            wanted
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(value, wanted);
+            assert_eq!(serde_json::to_vec(&strips).unwrap(), bytes[..end]);
+            let frame = Frame::from_checkpoint("legacy".into(), &bytes).unwrap();
+            let mut output = Vec::new();
+            strips.write(&mut output, 8, 0).unwrap();
+            output.extend_from_slice(&bytes[frame.start..]);
+            assert_eq!(frame.length as usize, output.len());
+        }
     }
 
     #[test]
@@ -1056,7 +1197,7 @@ mod tests {
             dpi_y: 300,
         };
         let cases = [
-            ([0, 0, 0, 255], (1, 1, 1)),
+            ([0, 0, 0, 255], (1, 1, 0)),
             ([47, 47, 47, 255], (1, 8, 1)),
             ([47, 46, 47, 255], (3, 8, 2)),
             ([47, 47, 47, 73], (2, 8, 1)),
@@ -1082,7 +1223,30 @@ mod tests {
                 &mut ExportReport::default(),
             )
             .unwrap();
-            assert_eq!(tiff_pages(&output), [expected], "{last:?}");
+            let pages = read_pages(&output);
+            assert_eq!(pages.len(), 1);
+            let page = &pages[0];
+            assert_eq!(
+                (page.channels, page.bits, page.photometric),
+                expected,
+                "{last:?}"
+            );
+            let kept: Vec<_> = pixels
+                .chunks_exact(4)
+                .flat_map(|pixel| match page.channels {
+                    1 => pixel[..1].to_vec(),
+                    2 => vec![pixel[0], pixel[3]],
+                    channels => pixel[..usize::from(channels)].to_vec(),
+                })
+                .collect();
+            if page.bits == 8 {
+                assert_eq!(page.samples, kept, "{last:?}");
+            } else {
+                // Three strips of white, then a last row that ends black.
+                let (white, last_row) = page.samples.split_at(192 * 3);
+                assert!(white.chunks_exact(3).all(|row| row == [255, 255, 128]));
+                assert_eq!(last_row, [255, 255, 0]);
+            }
         }
     }
 }
