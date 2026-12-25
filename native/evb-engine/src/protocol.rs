@@ -96,6 +96,8 @@ pub struct DjvuReport {
     #[cfg_attr(test, ts(type = "'direct' | 'compact-djvu-aware'"))]
     pub strategy: evb_djvu::PdfStrategy,
     pub source_text_not_preserved: bool,
+    /// The DjVu's own page numbers.
+    pub source_text_lost_pages: Vec<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,7 +128,18 @@ pub struct ImageReport {
     pub page_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
-    pub source_text_not_preserved: Option<bool>,
+    pub source_text_lost: Option<Vec<LostText>>,
+}
+
+/// A DjVu among a job's inputs whose text the PDF does not hold in full.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct LostText {
+    /// Its place among the inputs, from zero.
+    pub input: u32,
+    /// Its own page numbers.
+    pub pages: Vec<u32>,
 }
 
 #[derive(Serialize)]

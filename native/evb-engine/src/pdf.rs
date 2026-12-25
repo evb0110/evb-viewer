@@ -1,6 +1,6 @@
 use crate::{
-    protocol::{ImageOptions, ImageReport},
     Result,
+    protocol::{ImageOptions, ImageReport, LostText},
 };
 use evb_native_support::job::{Host, InputProgress};
 use evb_pdf_image_combine::job::{report_tiff_pages, write_images};
@@ -104,14 +104,14 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
         }
         return result.map(|page_count| ImageReport {
             page_count,
-            source_text_not_preserved: None,
+            source_text_lost: None,
         });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
     // the job's scratch, which goes with the job, rather than in memory.
     let mut parts = Vec::new();
     let mut at = 0;
-    let mut source_text_not_preserved = false;
+    let mut source_text_lost = Vec::new();
     while at < names.len() {
         let name = format!("part-{}", parts.len());
         if is_document(&names[at]) && !is_djvu(&names[at]) {
@@ -121,15 +121,22 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
             continue;
         }
         if is_djvu(&names[at]) {
-            source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |page, pages| {
-                let place = InputProgress {
+            let lost =
+                evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |page, pages| {
+                    let place = InputProgress {
+                        input: at as u32,
+                        page: Some(page),
+                        pages: Some(pages),
+                    };
+                    host.progress_input(at as u32, names.len() as u32, "pages", place)
+                        .is_ok()
+                })?;
+            if !lost.is_empty() {
+                source_text_lost.push(LostText {
                     input: at as u32,
-                    page: Some(page),
-                    pages: Some(pages),
-                };
-                host.progress_input(at as u32, names.len() as u32, "pages", place)
-                    .is_ok()
-            })?;
+                    pages: lost,
+                });
+            }
             at += 1;
             host.progress(at as u32, names.len() as u32)?;
         } else {
@@ -160,8 +167,8 @@ pub(super) fn combine(host: &impl Host, options: &ImageOptions) -> Result<ImageR
     output.flush()?;
     Ok(ImageReport {
         page_count: page_count as usize,
-        source_text_not_preserved: (options.report_source_text == Some(true)
-            && source_text_not_preserved)
-            .then_some(true),
+        source_text_lost: (options.report_source_text == Some(true)
+            && !source_text_lost.is_empty())
+        .then_some(source_text_lost),
     })
 }
