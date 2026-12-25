@@ -1115,10 +1115,20 @@ switch ($Part) {
         # The proxy that runs from the new version by now does not keep setup from its end.
         $running = @(Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue | ForEach-Object Path)
         Write-Host "beside the app: $((Get-Leftovers $app).Name -join ', '), record: $(Test-Path -LiteralPath "HKCU:\$record"), entry: $($null -ne (Value $runOnce "!$id-setup")), running: $($running -join ', ')"
-        Assert-Installed $app 'Setup beside a client that connects again'
+        # From the native version a proxy that starts right before the move runs on in the
+        # folder set aside, and only then that folder may stay for the next setup.
+        $aside = @(Get-Leftovers $app)
+        foreach ($folder in $aside) {
+            Assert ($folder.Name -match '\.old-' -and $running -contains (Join-Path $folder.FullName 'EVB Viewer.exe')) "setup left $($folder.Name), and nothing runs in it"
+        }
+        if (-not $aside.Count) { Assert-Installed $app 'Setup beside a client that connects again' }
         New-Item -ItemType File -Path $stop | Out-Null
         $starts = $client | Wait-Job -Timeout 30 | Receive-Job
         Assert ($starts -ge 2) "the client did not connect again: $starts"
+        if ($aside.Count) {
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app 'The setup after a client that connects again'
+        }
         Write-Host "ok: a client that started its proxy $starts times"
 
         $proxy = Start-Proxy '--mcp-proxy'
