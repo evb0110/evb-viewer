@@ -213,6 +213,9 @@ fn work_the_old_app_would_delete_is_warned_of_until_it_is_safe() {
     copy.start().unwrap();
     assert!(left_out::untold(&copy.root).is_empty());
     assert!(place.join("r2.pdf").exists());
+    // The list still names it, but nothing is left to keep.
+    fs::remove_dir_all(&place).unwrap();
+    assert!(!left_out::protect(&copy.root, &none));
 }
 
 #[test]

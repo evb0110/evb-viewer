@@ -439,7 +439,9 @@ fn record(root: &Path, left: &mut LeftOut) -> io::Result<()> {
 /// Whether the old app would delete `folder` and work in it.
 fn is_exposed(folder: &Path) -> bool {
     let manifest = folder.join(MANIFEST_NAME).symlink_metadata();
-    manifest.is_err_and(|error| fsio::is_missing(&error)) && inspection::is_unproved(folder)
+    folder.symlink_metadata().is_ok()
+        && manifest.is_err_and(|error| fsio::is_missing(&error))
+        && inspection::is_unproved(folder)
 }
 
 /// Puts an empty manifest into each directory the old app would delete. That takes no space for data,
