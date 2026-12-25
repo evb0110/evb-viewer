@@ -2822,6 +2822,10 @@ export default {
         settings: {
             load: 'Não foi possível carregar as definições',
             save: 'Não foi possível guardar as definições. Tente novamente.',
+            refusalNotKeptTitle: 'Uma escolha de privacidade não foi guardada',
+            refusalNotKept:
+                'Desativou os relatórios de erros ou a contagem de utilização, mas não foi possível guardar esta escolha. No próximo arranque pode voltar a estar ativa. Verifique as permissões de escrita e o espaço livre em disco e tente novamente.',
+            quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Liberte espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
             recovered:

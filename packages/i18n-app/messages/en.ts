@@ -2761,6 +2761,10 @@ export default {
         settings: {
             load: 'Failed to load settings',
             save: 'Settings could not be written to storage. Try again.',
+            refusalNotKeptTitle: 'A privacy choice is not saved',
+            refusalNotKept:
+                'You turned off error reports or the usage count, but this could not be saved. At the next start it may be on again. Check write permissions and free disk space, then try again.',
+            quitAnyway: 'Quit anyway',
             storageFull: 'Storage is full. Free some space and try again.',
             storageUnavailable: 'Access to storage is blocked. Allow access and try again.',
             recovered:

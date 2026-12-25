@@ -305,6 +305,9 @@ struct Quitting {
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
+    /// The documents and windows are on disk; what holds the quit is a refusal
+    /// (`Settings::refusal_unsaved`).
+    work_written: bool,
     /// No window is left to ask in, and it waits for the pages still being extracted. A window that
     /// opens calls it off.
     windowless: bool,
@@ -727,8 +730,10 @@ pub(super) fn scan_writes(
 
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
-/// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
+/// directories. True once the documents and the windows are on disk. Settings are waited for, but a
+/// settings file that cannot be read or written has its own message and holds neither a quit nor an
+/// update, unless a refusal is lost with it (`Settings::refusal_unsaved`). A document's own Scan
+/// Cleanup choices, which need its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let drafts = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
@@ -755,7 +760,7 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
         for prefs in scan_prefs {
             written &= prefs.await.unwrap_or(false);
         }
-        written &= settings.await.unwrap_or(false);
+        let _ = settings.await;
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
@@ -1650,6 +1655,7 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
+        work_written: false,
         windowless: false,
         ended: false,
     });
@@ -1719,14 +1725,18 @@ pub(super) fn window_opens(cx: &mut App) {
     }
 }
 
-/// The extractions that a close of `scope` stops: those running when it ends the app.
-pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
-    // Only on macOS does the app go on without a window.
-    let ends = match scope {
+/// Whether a close of `scope` ends the app. Only on macOS does it go on without a window.
+pub(super) fn ends_app(scope: Scope, cx: &App) -> bool {
+    match scope {
         Scope::Tab => false,
         Scope::Window => !cfg!(target_os = "macos") && cx.windows().len() <= 1,
         Scope::Quit | Scope::UpdateRestart => true,
-    };
+    }
+}
+
+/// The extractions that a close of `scope` stops: those running when it ends the app.
+pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
+    let ends = ends_app(scope, cx);
     let running = &cx.global::<Session>().extracting;
     let jobs = running.iter().filter(|_| ends);
     jobs.map(|running| running.job).collect()
@@ -1850,7 +1860,11 @@ fn settle_quit_preservation(
         return QuitPreserve::Reconfirm;
     }
     let force = allow_unpreserved || quitting.allow_unpreserved;
-    if !written && !force {
+    let refusal_unsaved = cx
+        .global::<crate::shell::settings::Settings>()
+        .refusal_unsaved();
+    if (!written || refusal_unsaved) && !force {
+        quitting.work_written = written;
         cx.global_mut::<Session>().quitting = Some(quitting);
         return QuitPreserve::WriteFailed;
     }
@@ -1892,20 +1906,27 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         Some(quitting) if quitting.attempt == attempt && quitting.preserving => {}
         _ => return,
     }
-    cx.global_mut::<Session>().quitting = None;
+    let quitting = cx.global_mut::<Session>().quitting.take();
+    let work_written = quitting.is_some_and(|quitting| quitting.work_written);
     crate::application::shutdown::quit_cancelled();
     log(json!({"event": "quit-held"}), cx);
     let (title, description, quit_label) = {
-        let strings = &cx
-            .global::<crate::shell::settings::Settings>()
-            .active
-            .strings;
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        let strings = &settings.active.strings;
+        let refusal = strings.text("errors.settings.refusalNotKept");
+        let work = strings.text("errors.save.writeFailed");
+        let (title, description) = match (work_written, settings.refusal_unsaved()) {
+            (true, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
+            (false, true) => (
+                "errors.workspace.recoveryProtectionTitle",
+                format!("{work}\n{refusal}"),
+            ),
+            (_, false) => ("errors.workspace.recoveryProtectionTitle", work.to_owned()),
+        };
         (
-            strings
-                .text("errors.workspace.recoveryProtectionTitle")
-                .to_owned(),
-            strings.text("errors.save.writeFailed").to_owned(),
-            strings.text("menu.quit").to_owned(),
+            strings.text(title).to_owned(),
+            description,
+            strings.text("errors.settings.quitAnyway").to_owned(),
         )
     };
     if let Some(handle) = front(cx) {
@@ -2137,6 +2158,11 @@ fn continue_update_restart(cx: &mut App) {
             {
                 return;
             }
+            // Nobody may be there to ask, and the next start would allow it again.
+            let written = written
+                && !cx
+                    .global::<crate::shell::settings::Settings>()
+                    .refusal_unsaved();
             if !written {
                 cx.global_mut::<Session>().restarting = None;
             }

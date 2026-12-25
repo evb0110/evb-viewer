@@ -5651,6 +5651,7 @@ fn rehearsal_settings_updates_action_reaches_primary_button_across_states(
         test_support::set_state(
             StateSummary::Held {
                 version: "0.0.1-nightly.20261222.3".into(),
+                refusal: false,
             },
             cx,
         );
@@ -10693,6 +10694,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: true,
+        work_written: false,
         windowless: false,
         ended: false,
     };
@@ -12361,5 +12363,179 @@ fn a_closed_window_ends_the_wait_for_its_opening_tabs(cx: &mut gpui::TestAppCont
         let session = cx.global::<Session>();
         assert!(session.inspection.is_none(), "nothing is waited for");
         assert!(session.inspected.is_none(), "and nothing was proved");
+    });
+}
+
+/// A settings file that cannot be read has its own message. It is no unsaved document.
+#[gpui::test]
+fn unreadable_settings_hold_neither_an_update_restart_nor_a_quit(cx: &mut gpui::TestAppContext) {
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::create_dir(profile.path().join("settings.json")).unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let settings = cx.global::<Settings>();
+        assert!(settings.error.is_some());
+        assert!(settings.settled());
+    });
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    let answer = ready.clone();
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.run_until_parked();
+    assert_eq!(ready.get(), Some(true));
+    cx.update(clear_update_restart);
+    let quit = cx.update(preserve);
+    cx.run_until_parked();
+    assert!(futures::executor::block_on(quit), "a quit goes on");
+}
+
+/// Both services are allowed on disk and the settings cannot be written. The app has one window.
+fn allowed_and_unwritable(
+    edit: crate::shell::settings::PreferenceEdit,
+    cx: &mut gpui::TestAppContext,
+) -> (tempfile::TempDir, WorkspaceHandle) {
+    let profile = tempfile::tempdir().unwrap();
+    let file = profile.path().join("settings.json");
+    std::fs::write(&file, ALLOWED).unwrap();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(profile.path())));
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    // The writer never replaces what another program has put there.
+    std::fs::write(&file, b"foreign write").unwrap();
+    cx.update(|cx| Settings::set_preference(edit, cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| cx.global::<Settings>().error.is_some()));
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    (profile, handle)
+}
+
+const ALLOWED: &str =
+    r#"{"locale":"en","usageCountEnabled":true,"clientDiagnosticsPreference":"granted"}"#;
+
+fn restart_goes_on(cx: &mut gpui::TestAppContext) -> bool {
+    let ready = std::rc::Rc::new(std::cell::Cell::new(None));
+    let answer = ready.clone();
+    cx.update(|cx| begin_update_restart(move |written, _| answer.set(Some(written)), cx));
+    cx.run_until_parked();
+    cx.update(clear_update_restart);
+    ready.get().expect("the restart gets an answer")
+}
+
+fn refusal_notice(handle: WorkspaceHandle, cx: &gpui::TestAppContext) -> bool {
+    cx.read(|cx| {
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        toasts
+            .item_for_test("quit-preservation-held")
+            .is_some_and(|item| item.title.as_ref() == "A privacy choice is not saved")
+    })
+}
+
+fn holds_a_restart_and_asks_once_at_a_quit(
+    edit: crate::shell::settings::PreferenceEdit,
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_profile, handle) = allowed_and_unwritable(edit, cx);
+    assert!(!restart_goes_on(cx));
+    assert!(!refusal_notice(handle, cx));
+
+    // Closing the last window ends the app as well, except on macOS.
+    if !cfg!(target_os = "macos") {
+        let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+        assert!(!view.simulate_close());
+        cx.run_until_parked();
+        assert!(refusal_notice(handle, cx));
+    }
+    cx.update(quit);
+    cx.run_until_parked();
+    assert_eq!(cx.read(workspaces).len(), 1);
+    assert!(!cx.read(is_quitting));
+    assert!(refusal_notice(handle, cx));
+    cx.update(quit_anyway);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+}
+
+#[gpui::test]
+fn a_refused_usage_count_that_is_not_on_disk_holds_a_restart(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+    holds_a_restart_and_asks_once_at_a_quit(PreferenceEdit::UsageCount(false), cx);
+}
+
+#[gpui::test]
+fn refused_error_reports_that_are_not_on_disk_hold_a_restart(cx: &mut gpui::TestAppContext) {
+    use crate::{crash_report::Consent, shell::settings::PreferenceEdit};
+    holds_a_restart_and_asks_once_at_a_quit(PreferenceEdit::ErrorReports(Consent::Denied), cx);
+}
+
+#[gpui::test]
+fn a_refusal_saved_by_the_next_try_holds_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+    let (profile, _) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    std::fs::write(profile.path().join("settings.json"), ALLOWED).unwrap();
+    assert!(restart_goes_on(cx));
+    let next = Settings::load(Some(profile.path()));
+    assert!(!next.active.usage_count);
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+}
+
+fn holds_nothing(edit: crate::shell::settings::PreferenceEdit, cx: &mut gpui::TestAppContext) {
+    let (_profile, _) = allowed_and_unwritable(edit, cx);
+    assert!(restart_goes_on(cx));
+    cx.update(quit);
+    cx.run_until_parked();
+    assert!(cx.read(workspaces).is_empty());
+}
+
+#[gpui::test]
+fn a_theme_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::shell::settings::PreferenceEdit;
+    holds_nothing(PreferenceEdit::Dark(true), cx);
+}
+
+#[gpui::test]
+fn a_permission_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext) {
+    use crate::{crash_report::Consent, shell::settings::PreferenceEdit};
+    holds_nothing(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+}
+
+/// On a full disk the work and the refusal can be lost together. The question names both.
+#[gpui::test]
+fn a_quit_that_loses_work_and_a_refusal_names_both(cx: &mut gpui::TestAppContext) {
+    use crate::{application::shutdown::QuitPreserve, shell::settings::PreferenceEdit};
+    let (_profile, handle) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 7,
+            answers: Confirmations::default(),
+            allow_unpreserved: false,
+            preserving: true,
+            work_written: false,
+            windowless: false,
+            ended: false,
+        });
+        let outcome = end_quit(7, false, false, cx);
+        assert!(matches!(outcome, QuitPreserve::WriteFailed));
+        quit_held(7, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        let item = toasts.item_for_test("quit-preservation-held").unwrap();
+        let shown = item.description.as_ref().unwrap();
+        for lost in ["errors.save.writeFailed", "errors.settings.refusalNotKept"] {
+            assert!(shown.contains(strings.text(lost)), "{lost}");
+        }
     });
 }
