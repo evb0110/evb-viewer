@@ -9,7 +9,11 @@ use crate::{
     },
     layout::PageBox,
     pilot_edit::{NoteDraft, NoteDrafts, PilotEdit, geometry::Rect},
-    store::directory::{DocumentDirectory, Init, Name},
+    store::{
+        directory::{Change, DocumentDirectory, Init, Mutation, Name, Source},
+        manifest::PreparedOpen,
+    },
+    workspace::checkpoint::{Checkpoints, Stored, TabState, Workspace},
 };
 use base64::Engine as _;
 use serde::Deserialize;
@@ -58,6 +62,7 @@ struct Parts {
 enum Rewrite {
     Before,
     Recognized,
+    Decrypted,
 }
 
 /// What a read of the opaque document reports beside the saved notes.
@@ -200,30 +205,90 @@ fn add(edits: &mut PilotEdit, added: &Added, typing: bool) -> Option<NoteDraft> 
     None
 }
 
-/// Does the work on `original` and leaves it as a crash would: in the drafts only.
+/// The protected file at `original` as its open leaves it: the decrypted copy is the working revision.
+fn open_decrypted(sandbox: &Sandbox, original: &Path, decrypted: &str) -> DocumentDirectory {
+    let mut doc = DocumentDirectory::create(
+        &sandbox.store,
+        Name::File("report.pdf"),
+        None,
+        Init::Prepared(original, PreparedOpen::Decrypted),
+    )
+    .unwrap();
+    let copy = Change::Rewrite {
+        source: Source::Bytes(decrypted.as_bytes()),
+        imported: false,
+        open_only: true,
+        destination: None,
+    };
+    doc.mutate(None, Mutation::new(copy)).unwrap();
+    doc
+}
+
+/// The record of a window that shows the document in one tab, as the app writes it.
+pub(super) fn show(sandbox: &Sandbox, id: &str, original: &Path, protected: bool) {
+    let tab = TabState {
+        file_name: Some("report.pdf".into()),
+        source_ref: Some(original.to_str().unwrap().into()),
+        was_encrypted: Some(protected),
+        ..TabState::blank(TAB.into(), None)
+    };
+    let stored = Stored {
+        directories: [(TAB.into(), id.into())].into(),
+        workspace: Workspace {
+            native_placement: None,
+            version: 1,
+            captured_at: 1,
+            active_pane_id: None,
+            active_tab_id: Some(TAB.into()),
+            layout: None,
+            panes: Vec::new(),
+            tabs: vec![tab],
+            not_reopened: None,
+            restoring: false,
+        },
+    };
+    Checkpoints::new(sandbox.store.clone())
+        .write("webcontents-7", &stored)
+        .unwrap();
+}
+
+/// Does the work on `original` and leaves it as a crash would: in the drafts only. Whether the app
+/// then holds the file as one with a password goes into its window's record.
 pub(super) fn record(
     sandbox: &Sandbox,
     original: &Path,
     work: &Work,
     saved: &Value,
     edited: &str,
-) -> String {
+) -> (String, bool) {
     let pages = |index: u32| (index < 5).then_some(PAGE);
     let mut revision = 1;
-    let mut edits = if work.rewrite == Some(Rewrite::Before) {
-        let mut doc = DocumentDirectory::create(
-            &sandbox.store,
-            Name::File("report.pdf"),
-            None,
-            Init::Destination(original),
-        )
-        .unwrap();
-        revision = writer::rewrite(&mut doc, edited);
-        PilotEdit::recover(original.to_owned(), &sandbox.store, doc, TAB, pages)
-            .unwrap()
-            .0
-    } else {
-        PilotEdit::new(original.to_owned(), Some(sandbox.store.clone()))
+    let rewritten = match work.rewrite {
+        Some(Rewrite::Before) => {
+            let mut doc = DocumentDirectory::create(
+                &sandbox.store,
+                Name::File("report.pdf"),
+                None,
+                Init::Destination(original),
+            )
+            .unwrap();
+            revision = writer::rewrite(&mut doc, edited);
+            Some(doc)
+        }
+        Some(Rewrite::Decrypted) => {
+            let doc = open_decrypted(sandbox, original, edited);
+            revision = doc.snapshot().current.as_ref().unwrap().id;
+            Some(doc)
+        }
+        Some(Rewrite::Recognized) | None => None,
+    };
+    let mut edits = match rewritten {
+        Some(doc) => {
+            PilotEdit::recover(original.to_owned(), &sandbox.store, doc, TAB, pages)
+                .unwrap()
+                .0
+        }
+        None => PilotEdit::new(original.to_owned(), Some(sandbox.store.clone())),
     };
     edits.set_author(work.added.iter().find_map(|added| added.author.clone()));
     read_document(&mut edits, saved, revision);
@@ -261,13 +326,14 @@ pub(super) fn record(
         edits
             .adopt_ocr(&basis, &file, &candidate, &notes, &|| false)
             .unwrap();
-        return edits.directory_id().unwrap();
+        return (edits.directory_id().unwrap(), edits.opened_decrypted());
     }
     let permit = Arc::new(());
-    edits
+    let id = edits
         .store_drafts(&file, &notes, &Arc::downgrade(&permit))
         .unwrap()
-        .unwrap()
+        .unwrap();
+    (id, edits.opened_decrypted())
 }
 
 /// Whether the drafts hold replayable work; the store scenarios write an opaque draft.

@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import * as v from 'valibot';
-import { workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
+import { decodeStoredWorkspaceCheckpoint, workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
 import { decodeManifest, hasFile, isDirty, MANIFEST_NAME, STORE_ID_PATTERN, type IRevision } from '@document-store/manifest';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { readWorkspaceCheckpoints, type IUnreadableEntry } from '@document-store/workspaceCheckpoint';
@@ -29,6 +29,10 @@ const settingsSchema = v.object({
     nativeRoundTripPreference: v.optional(v.object({ version: v.number(), enabled: v.boolean() })),
 });
 const recentSchema = v.object({ files: v.array(v.object({ originalPath: v.string() })) });
+const windowSchema = v.object({
+    layout: v.nullable(v.object({ checkpoint: v.unknown() })),
+    tabs: v.record(v.string(), v.object({ directory: v.string() })),
+});
 const draftSchema = v.object({ annotationRecovery: workspaceAnnotationRecoverySchema });
 const files = await readdir(sandbox.userData);
 const present = files.includes('settings.json');
@@ -90,6 +94,18 @@ const checkpoints = await readWorkspaceCheckpoints(port, unreadable);
 const ids = (await port.list('documents')).sort();
 const named = [...checkpoints.values()].flatMap((item) => Object.values(item?.tabs ?? {}).map((tab) => tab.directory)).sort();
 const referenced = named.filter((id) => ids.includes(id));
+/** The documents whose tab says they have a password; the released app keeps that nowhere else. */
+const passwords = new Set(
+    [...checkpoints.values()].flatMap((item) => {
+        if (!item) {
+            return [];
+        }
+        const { layout, tabs } = v.parse(windowSchema, item);
+        return (decodeStoredWorkspaceCheckpoint(layout?.checkpoint)?.tabs ?? []).flatMap(({ tabId, wasEncrypted }) =>
+            wasEncrypted ? [tabs[tabId]?.directory] : [],
+        );
+    }),
+);
 const documents: TObservation['documents'] = [];
 for (const id of ids) {
     if (!STORE_ID_PATTERN.test(id)) {
@@ -161,6 +177,7 @@ for (const id of ids) {
         history: await Promise.all(manifest.history.filter(hasFile).map(async (rev) => ({ id: rev.id, digest: await prefixDigest(rev) }))),
         pendingPublish: !!pendingPublish,
         unsettled: unsettled?.length ?? 0,
+        protected: passwords.has(id),
     });
 }
 await legacy?.store.settleOpenDocuments();

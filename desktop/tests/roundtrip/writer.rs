@@ -210,8 +210,9 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
         let later = sandbox.external.join("later/report.pdf");
         assert_eq!(fs::read(&original).unwrap(), inputs.original.as_bytes());
         if let Some(work) = &inputs.work {
-            let id = work::record(sandbox, &original, work, &inputs.saved, &inputs.edited);
-            name_document(sandbox, &id);
+            let (id, protected) =
+                work::record(sandbox, &original, work, &inputs.saved, &inputs.edited);
+            work::show(sandbox, &id, &original, protected);
             crash(name);
         }
         let mut doc = DocumentDirectory::create(

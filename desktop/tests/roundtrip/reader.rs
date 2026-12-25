@@ -20,7 +20,8 @@ fn prefix(dir: &Path, revision: &Revision) -> String {
     digest(&bytes[..usize::try_from(revision.length).unwrap()])
 }
 
-fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
+/// `encrypted`: its tab says the file has a password, as a document the released app decrypted does.
+fn document(sandbox: &Sandbox, id: &str, encrypted: bool, recover: bool) -> Value {
     assert!(manifest::is_store_id(id));
     let dir = sandbox.store.root().join(DOCUMENTS_DIR).join(id);
     let raw = manifest::decode_bytes(&fs::read(dir.join(MANIFEST_NAME)).unwrap()).unwrap();
@@ -91,6 +92,7 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
         "dirty":state.map_or_else(|| manifest.is_dirty(), |state| state.dirty),
         "pendingPublish":manifest.pending_publish.is_some(),
         "unsettled":manifest.unsettled.as_ref().map_or(0, Vec::len),
+        "protected":manifest.opened_decrypted() || encrypted,
     });
     if let Some(doc) = doc.filter(work::recorded) {
         observed["work"] = work::replay(sandbox, doc);
@@ -128,11 +130,19 @@ pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
     let workspaces = sandbox.store.root().join(WORKSPACES_DIR);
     let checkpoints = Checkpoints::new(sandbox.store.clone());
     let mut names = Vec::new();
+    let mut encrypted = Vec::new();
     let mut unreadable = 0;
     for (window, found) in checkpoints.read_all().unwrap() {
-        if found.is_err() {
+        let Ok(stored) = found else {
             unreadable += 1;
             continue;
+        };
+        if let Some(stored) = stored {
+            for tab in &stored.workspace.tabs {
+                if tab.was_encrypted == Some(true) {
+                    encrypted.push(stored.directories[&tab.tab_id].clone());
+                }
+            }
         }
         let checkpoint = json_file(&workspaces.join(format!("{window}.json")));
         assert_eq!(checkpoint["version"], 1);
@@ -157,7 +167,7 @@ pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
     assert_eq!(references, ids, "unclaimed or missing document");
     let documents = ids
         .iter()
-        .map(|id| document(sandbox, id, recover))
+        .map(|id| document(sandbox, id, encrypted.contains(id), recover))
         .collect::<Vec<_>>();
     json!({
         "version":1, "reader":"native", "mode":mode, "documents":documents,

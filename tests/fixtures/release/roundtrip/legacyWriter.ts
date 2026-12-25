@@ -4,6 +4,9 @@ import { parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { assertNever } from '@contracts/assertNever';
 import { requireDocumentRef } from '@contracts/documentRef';
+import { createTabId } from '@contracts/windowTabs';
+import { createEpochMs } from '@contracts/timestamps';
+import { createBlankWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
 import { RESULT_PREFIX } from '@scripts/release/roundtrip/contract';
 import { bytesOf, DRAFT, STALE_RECORDS } from '@scripts/release/roundtrip/payloads';
 import { childSandbox } from '@scripts/release/roundtrip/sandbox';
@@ -130,12 +133,37 @@ async function write(name: TScenario) {
             throw new Error(`Save failed: ${result.status}`);
         }
     };
-    const rewrite = (payload: 'edited' | 'editedAgain') =>
-        store.rewriteOpenDocument(entry, (out) => writeFile(out, bytesOf(payload)), 'write');
+    const rewrite = (payload: 'edited' | 'editedAgain', reason: 'write' | 'open' = 'write') =>
+        store.rewriteOpenDocument(entry, (out) => writeFile(out, bytesOf(payload)), reason);
     if (isWorkScenario(name)) {
         // After a page change or a finished recognition the released app binds the work to the rewritten bytes.
-        if (workOf(name).rewrite) {
-            await rewrite('edited');
+        const { rewrite: rewritten } = workOf(name);
+        if (rewritten) {
+            await rewrite('edited', rewritten === 'decrypted' ? 'open' : 'write');
+        }
+        if (rewritten === 'decrypted') {
+            const tab = createBlankWorkspaceCheckpointTab(createTabId(), null);
+            await checkpoints.saveWorkspaceCheckpoint(
+                {
+                    version: 1,
+                    capturedAt: createEpochMs(),
+                    activePaneId: null,
+                    activeTabId: tab.tabId,
+                    layout: null,
+                    panes: [],
+                    tabs: [
+                        {
+                            ...tab,
+                            fileName: 'report.pdf',
+                            sourceRef: requireDocumentRef(original),
+                            workingCopyRef: requireDocumentRef(entry.ref),
+                            wasEncrypted: true,
+                            isDirty: true,
+                        },
+                    ],
+                },
+                owner,
+            );
         }
         const payload = recordWork(name, token());
         const stored = await checkpoints.setWorkspaceDocumentDrafts(
