@@ -163,6 +163,39 @@ function Stop-Setup($arguments, $folder, $kind) {
 # Holds a program as Windows does while it runs: it can be read, not deleted, and
 # its folder cannot be renamed.
 function Lock-Program($folder) { [IO.File]::Open((Join-Path $folder 'EVB Viewer.exe'), 'Open', 'Read', 'Read') }
+# A silent repair that no other follows must say so. Closes its window.
+function Invoke-LastRepair($file, $arguments) {
+    $process = Start-Setup $file $arguments
+    $null = $process.Handle
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $seen = $false
+    while (-not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) {
+        $process.Refresh()
+        if ($process.MainWindowHandle -ne 0) {
+            $seen = $true
+            Write-Host "window of the last repair: $($process.MainWindowTitle)"
+            $null = $process.CloseMainWindow()
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    if (-not $process.HasExited) { $process.Kill($true); throw 'the last repair did not end' }
+    Assert $seen 'the last repair said nothing'
+    Assert ($process.ExitCode -eq 2) "the last repair ended with $($process.ExitCode)"
+}
+
+# On the hosted computer Set-Acl reports that such a key does not exist.
+function Edit-Rights($path, $change) {
+    $deny = [Security.AccessControl.RegistryAccessRule]::new(
+        [Security.Principal.WindowsIdentity]::GetCurrent().User, 'SetValue', 'Deny')
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path,
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [Security.AccessControl.RegistryRights]'ReadPermissions, ChangePermissions')
+    Assert $key "there is no key $path"
+    $acl = $key.GetAccessControl('Access')
+    $null = $acl.$change($deny)
+    $key.SetAccessControl($acl)
+    $key.Close()
+}
 function Get-Names($folder) { @(Get-ChildItem -LiteralPath $folder -Recurse -File | ForEach-Object FullName) }
 
 # Another folder: the uninstaller of the old version must not reach these files.
@@ -321,6 +354,26 @@ switch ($Part) {
         Assert ((Value "HKCU:\$record\Folders" $stuck) -eq $app) 'the older folder lost its record'
         Assert ((Get-Content -LiteralPath $log -Raw).Contains($stuck)) 'the older folder is not in the log'
         Remove-Item -LiteralPath $stuck -Recurse -Force
+
+        # A recorded folder that is now a link: nothing behind it goes. And a program
+        # that is neither a file nor surely gone keeps the whole folder.
+        $behind = Join-Path $root 'behind'
+        New-Item -ItemType Directory -Force $behind, $stuck | Out-Null
+        foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll') { Set-Content -LiteralPath "$behind\$name" -Value 'not ours' }
+        Set-Content -LiteralPath "$stuck\ffmpeg.dll" -Value 'shipped'
+        $link = "$app.old-0000CAFE"
+        New-Item -ItemType Junction -Path $link -Target $behind | Out-Null
+        New-Item -ItemType Junction -Path "$stuck\EVB Viewer.exe" -Target $behind | Out-Null
+        New-Item -Force "HKCU:\$record\Folders" | Out-Null
+        foreach ($folder in $link, $stuck) { Set-ItemProperty -LiteralPath "HKCU:\$record\Folders" -Name $folder -Value $app }
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll') { Assert (Test-Path -LiteralPath "$behind\$name") "setup deleted $name through a link" }
+        Assert (Test-Path -LiteralPath "$stuck\ffmpeg.dll") 'setup took files beside a program that is not surely gone'
+        foreach ($folder in $link, $stuck) { Assert ((Value "HKCU:\$record\Folders" $folder) -eq $app) "$folder lost its record" }
+        # This removes the links and not what they lead to.
+        [IO.Directory]::Delete("$stuck\EVB Viewer.exe")
+        [IO.Directory]::Delete($link)
+        Remove-Item -LiteralPath $stuck -Recurse -Force
         Invoke-Setup $Setup '--updated /S /currentuser'
         Assert-Installed $app 'The update after the older folder is gone'
         Write-Host 'ok: older folder'
@@ -343,27 +396,14 @@ switch ($Part) {
 
         # The registered folder cannot be changed, so the old uninstaller would delete the
         # real one. It must not run, and the old version stays complete.
-        $deny = [Security.AccessControl.RegistryAccessRule]::new(
-            [Security.Principal.WindowsIdentity]::GetCurrent().User, 'SetValue', 'Deny')
-        # On the hosted computer Set-Acl reports that this key does not exist.
-        function Edit-Rights($change) {
-            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\$id",
-                [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
-                [Security.AccessControl.RegistryRights]'ReadPermissions, ChangePermissions')
-            Assert $key 'the registered folder has no key'
-            $acl = $key.GetAccessControl('Access')
-            $null = $acl.$change($deny)
-            $key.SetAccessControl($acl)
-            $key.Close()
-        }
-        Edit-Rights 'AddAccessRule'
+        Edit-Rights "Software\$id" 'AddAccessRule'
         Invoke-Setup $Setup "/S /currentuser /D=$second"
         Assert ((Value $settings InstallLocation) -eq $first) 'the test did not protect the registered folder'
         foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
             Assert (Test-Path -LiteralPath (Join-Path $first $name)) "setup without a redirected uninstaller lost $name"
         }
         Assert-UserFiles $first 'Setup without a redirected uninstaller'
-        Edit-Rights 'RemoveAccessRule'
+        Edit-Rights "Software\$id" 'RemoveAccessRule'
         Write-Host 'ok: the uninstaller could not be redirected'
 
         Test-AnotherFolder
@@ -472,7 +512,13 @@ switch ($Part) {
 
     'repair-again' {
         # One user, cut between the two renames. The app is started from the folder set
-        # aside before the repair, so the repair gives up. The next one succeeds.
+        # aside before the repair, so the repair gives up, and leaves the next entry.
+        # The path of the setup is the longest that Windows runs at a sign-in.
+        $folder = Join-Path $root ('long' * 20)
+        $long = Join-Path $folder ('s' * (218 - $folder.Length - 5) + '.exe')
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        Copy-Item -LiteralPath $Setup $long
+        $Setup = $long
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
         Stop-Setup '--updated /S /currentuser' $app 'old'
@@ -496,17 +542,31 @@ switch ($Part) {
         foreach ($name in "!$id-setup", "!$id-setup-again") {
             $entry = Value $runOnce $name
             Assert ($entry -match '^"(.+?)" (.+)$') "no repair entry $name"
+            Assert ($entry.Length -eq 259 -and $Matches[1] -eq $long) "the repair entry $name is $entry"
             Invoke-Setup $Matches[1] $Matches[2] 2
             # Windows deletes the entry that has run.
             Remove-ItemProperty -LiteralPath $runOnce -Name $name
             Assert (-not (Compare-Object $before (Get-Names $aside))) "the repair $name took files from an app that runs"
         }
-        # The fifth one is the last: it leaves the record and no entry.
         Assert ((Value "HKCU:\$record" Tries) -eq '2') 'the repairs are not counted'
-        Set-ItemProperty -LiteralPath "HKCU:\$record" -Name Tries -Value '4'
+
+        # The next entry cannot be written: the repair says so.
         $entry = Value $runOnce "!$id-setup"
         Assert ($entry -match '^"(.+?)" (.+)$') 'the second repair wrote no entry'
-        Invoke-Setup $Matches[1] $Matches[2] 2
+        $key = $runOnce.Replace('HKCU:\', '')
+        Edit-Rights $key 'AddAccessRule'
+        Invoke-LastRepair $Matches[1] $Matches[2]
+        Edit-Rights $key 'RemoveAccessRule'
+        Assert ($null -eq (Value $runOnce "!$id-setup-again")) 'the test did not protect the entries'
+        Assert ((Value "HKCU:\$record" Folder) -eq $app) 'a repair without a next one forgot the record'
+        Assert (-not (Compare-Object $before (Get-Names $aside))) 'a repair without a next one took files from an app that runs'
+        Write-Host 'ok: a repair without a next one says so'
+
+        # The fifth one is the last: it leaves the record and no entry, and says so.
+        Set-ItemProperty -LiteralPath "HKCU:\$record" -Name Tries -Value '4'
+        $entry = Value $runOnce "!$id-setup"
+        Assert ($entry -match '^"(.+?)" (.+)$') 'the entry before the fifth repair is gone'
+        Invoke-LastRepair $Matches[1] $Matches[2]
         Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup"
         Assert-NoEntry 'The fifth repair'
         Assert ((Value "HKCU:\$record" Folder) -eq $app) 'the fifth repair forgot the record'

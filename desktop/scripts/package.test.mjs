@@ -399,12 +399,16 @@ test('the folder just set aside is cleared before an older one', () => {
 test('setup deletes nothing beside a program that runs, and asks to close it', () => {
     for (const macros of setupMacros()) {
         const clearing = macros.evbClearFunctions.slice(macros.evbClearFunctions.indexOf('Function ${UN}evbClearFolders'));
+        // Nothing is deleted through a link, and only a proven absence frees the rest.
         inOrder(clearing, [
-            'Delete "$R3\\${APP_EXECUTABLE_FILENAME}"',
+            '!insertmacro evbFileType $R0\n          ${if} $R0 == "folder"\n',
+            '${if} $R5 == "file"\n              Delete "$R3\\${APP_EXECUTABLE_FILENAME}"',
             '!insertmacro evbFileType $R5',
-            '${if} $R0 == "folder"\n          ${andIf} $R5 != "file"',
+            '${if} $R5 == "none"\n',
             'Call ${UN}evbClearFolder\n',
+            '${endIf}\n          ${endIf}\n',
         ]);
+        assert.equal(clearing.split('Delete "$R3\\').length, 2);
         inOrder(macros.customSectionStart, [
             'Rename "$R1" "$R0"',
             '${ifNot} ${FileExists} "$R0\\*.*"\n    ${andIf} ${FileExists} "$R1\\*.*"',
@@ -414,7 +418,7 @@ test('setup deletes nothing beside a program that runs, and asks to close it', (
             'nsProcess::FindProcess',
             '!insertmacro evbAskToClose evbClearAgain',
         ]);
-        inOrder(macros.evbAskToClose, ['"$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}', 'SetErrorLevel 2', 'Quit']);
+        inOrder(macros.evbAskToClose, ['"$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}', 'evbGiveUp', 'SetErrorLevel 2', 'Quit']);
     }
 });
 
@@ -422,17 +426,59 @@ test('a repair that gives up runs again at the next sign-in, five times in all',
     for (const macros of setupMacros()) {
         // Windows deletes the entry that has run, so the next one has the other name.
         inOrder(macros.customSectionStart, [
-            'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries "$R4"',
-            '"--evb-again"',
+            '"--evb-repair"',
+            'StrCpy $R5 "${EVB_AGAIN_ENTRY}"',
+            '"--evb-repeat"',
+            'StrCpy $R5 "${EVB_REPAIR_ENTRY}"',
+            'StrCpy $evbFlushed "true"',
+            'evbRecord "${EVB_REPAIR_KEY}" Tries "$R4"',
             '${if} $installMode == "all"',
-            '${elseif} $R4 >= ${EVB_REPAIR_TRIES}',
-            '${elseif} ${errors}',
+            '${orIf} $R4 >= ${EVB_REPAIR_TRIES}',
+            '${orIf} $evbFlushed == "false"\n      StrCpy $evbLast "true"',
+            '${elseif} $R5 == "${EVB_AGAIN_ENTRY}"',
             'evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"',
             'evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"',
-            '!insertmacro evbFlushRegistry',
+            '!insertmacro evbFlushRegistry\n    ${if} $evbFlushed == "false"\n      StrCpy $evbLast "true"',
             'Rename "$R1" "$R0"',
         ]);
         assert.match(macros.evbForgetRepair, /EVB_REPAIR_KEY\}" Tries/u);
+    }
+});
+
+test('where the first repair command has room, the second has too', () => {
+    const script = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const define = (name) => script.match(new RegExp(`^!define ${name} "(.+)"$`, 'mu'))[1];
+    const [first, second] = ['EVB_REPAIR_ARGUMENTS', 'EVB_AGAIN_ARGUMENTS'].map(define);
+    assert.notEqual(first, second);
+    assert.equal(first.length, second.length);
+    // The longest path of a setup without a short name. The Windows test uses it too.
+    assert.equal(259 - `"" ${first} /currentuser`.length, 218);
+    for (const { evbArm } of setupMacros()) {
+        inOrder(evbArm, ['${if} $R3 >= 260', '/SHORT', '${if} $R3 < 260\n    WriteRegStr']);
+    }
+});
+
+test('a repair without a next one says so in a window, in every setup language', () => {
+    const require = createRequire(import.meta.url);
+    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+    const { createAddLangsMacro, LangConfigurator } = builder('./targets/nsis/nsisLang.js');
+    let languages;
+    createAddLangsMacro(
+        { macro: (_, lines) => (languages = lines.map((line) => line.match(/"(\w+)"/u)[1].toUpperCase())) },
+        new LangConfigurator({}),
+    );
+    for (const macros of setupMacros()) {
+        const texts = [...macros.evbUnfinishedTexts.matchAll(/LangString evbUnfinished \$\{LANG_(\w+)\} "([^"]+)"/gu)];
+        assert.deepEqual(texts.map(([, language]) => language).sort(), [...languages].sort());
+        assert.equal(new Set(texts.map(([, , text]) => text)).size, texts.length);
+        assert.ok(texts.every(([, , text]) => text.includes('${PRODUCT_NAME}')));
+        // With /SD a silent setup would not show it.
+        inOrder(macros.evbGiveUp, ['${if} $evbLast == "true"', 'MessageBox', '$(evbUnfinished)', '$EXEPATH']);
+        assert.doesNotMatch(macros.evbGiveUp, /\/SD/u);
+        // Every end that keeps the record.
+        inOrder(macros.customCheckAppRunning, ['evb_update_app_still_running:', 'evbGiveUp', 'Abort']);
+        inOrder(macros.customReplace, ['evbStop:', 'evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp', 'Quit']);
+        inOrder(macros.customAfterReplace, ['evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp']);
     }
 });
 

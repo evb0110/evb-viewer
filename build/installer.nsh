@@ -18,6 +18,7 @@
         Goto evb_check_app_running
 
         evb_update_app_still_running:
+          !insertmacro evbGiveUp
           Abort '"${PRODUCT_NAME}" did not finish shutting down. The update was not installed.'
       ${else}
         ${if} ${Silent}
@@ -50,10 +51,11 @@
 ; sign-in. Windows keeps an entry whose name starts with "!" until its command has
 ; ended, so a second cut is covered too. It deletes the entry even if the command
 ; has given up, so a repair first writes the next one, under the other of two
-; names. The fifth repair writes none: then the record waits for the next setup
-; that somebody starts, as it does for all users. For all users the entry would run with
-; administrator rights without a question, so there is none: the record stays, and
-; the next setup that somebody starts repairs first.
+; names. The fifth repair writes none. If a repair gives up and no other follows,
+; it says so in a window, although it is silent, and names the setup to start: the
+; record waits for it. For all users the entry would run with administrator rights
+; without a question, so there is none: the record stays, and the next setup that
+; somebody starts repairs first.
 ;
 ; The record: Folder and Aside are the replacement under way, OldApp and NewApp
 ; the fingerprints of the two versions: the names and sizes of all shipped files,
@@ -80,7 +82,8 @@
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
 !define EVB_REPAIR_TRIES 5
 !define EVB_AGAIN_ENTRY "${EVB_REPAIR_ENTRY}-again"
-!define EVB_AGAIN_ARGUMENTS "--evb-again ${EVB_REPAIR_ARGUMENTS}"
+; As long as the other one: where the first command has room, the second has too.
+!define EVB_AGAIN_ARGUMENTS "--evb-repeat --updated /S"
 ; Earlier test builds wrote this one, and the entry above for all users.
 !define EVB_ASK_ENTRY "${EVB_REPAIR_ENTRY}-all"
 !define EVB_USER_MUTEX "${APP_GUID}-user"
@@ -441,22 +444,23 @@
         ${if} $R0 == ""
           StrCpy $R0 "$R3"
           !insertmacro evbFileType $R0
-          StrCpy $R5 "$R3\${APP_EXECUTABLE_FILENAME}"
-          !insertmacro evbFileType $R5
-          ${if} $R5 == "file"
-            ; Windows does not delete a program that runs. Then the whole folder
-            ; stays: the app needs its other files.
-            Delete "$R3\${APP_EXECUTABLE_FILENAME}"
+          ${if} $R0 == "folder"
             StrCpy $R5 "$R3\${APP_EXECUTABLE_FILENAME}"
             !insertmacro evbFileType $R5
-          ${endIf}
-          ${if} $R0 == "folder"
-          ${andIf} $R5 != "file"
-            Push ""
-            Call ${UN}evbClearFolder
-            RMDir "$R3"
-            StrCpy $R0 "$R3"
-            !insertmacro evbFileType $R0
+            ${if} $R5 == "file"
+              Delete "$R3\${APP_EXECUTABLE_FILENAME}"
+              StrCpy $R5 "$R3\${APP_EXECUTABLE_FILENAME}"
+              !insertmacro evbFileType $R5
+            ${endIf}
+            ; Windows does not delete a program that runs. The app needs its other
+            ; files, so they go only when the program is surely gone.
+            ${if} $R5 == "none"
+              Push ""
+              Call ${UN}evbClearFolder
+              RMDir "$R3"
+              StrCpy $R0 "$R3"
+              !insertmacro evbFileType $R0
+            ${endIf}
           ${endIf}
         ${endIf}
         ${if} $R0 == "none"
@@ -510,6 +514,7 @@
   !ifndef BUILD_UNINSTALLER
     Var packageArch
     Var evbRepair
+    Var evbLast
     Var evbSuffix
     Var evbProven
     Var evbHidden
@@ -547,6 +552,7 @@
     FunctionEnd
 
     !insertmacro evbClearFunctions ""
+    !insertmacro evbUnfinishedTexts
 
     ; Adds a shipped file in folder $R0 to the count $R1, and its name and size to
     ; the hash $R2.
@@ -992,8 +998,50 @@
 ; far nothing is deleted, and the record stays for the next one.
 !macro evbAskToClose AGAIN
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}
+  !insertmacro evbGiveUp
   SetErrorLevel 2
   Quit
+!macroend
+
+; Belongs before every end of a repair that keeps the record. Windows now deletes
+; the entry that has run. If no other is written, the user must know: without /SD
+; a silent setup shows this too.
+!macro evbGiveUp
+  !ifndef BUILD_UNINSTALLER
+    ${if} $evbLast == "true"
+      MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "$(evbUnfinished)$\r$\n$\r$\n$EXEPATH"
+    ${endIf}
+  !endif
+!macroend
+
+; In every language electron-builder gives the setup. The path of the setup follows.
+!macro evbUnfinishedTexts
+  LangString evbUnfinished ${LANG_ENGLISH} "An interrupted update of ${PRODUCT_NAME} could not be completed. Close ${PRODUCT_NAME}, then run its setup again:"
+  LangString evbUnfinished ${LANG_GERMAN} "Ein unterbrochenes Update von ${PRODUCT_NAME} konnte nicht abgeschlossen werden. Schließen Sie ${PRODUCT_NAME} und führen Sie das Setup erneut aus:"
+  LangString evbUnfinished ${LANG_FRENCH} "Une mise à jour interrompue de ${PRODUCT_NAME} n'a pas pu être terminée. Fermez ${PRODUCT_NAME}, puis relancez son programme d'installation :"
+  LangString evbUnfinished ${LANG_SPANISHINTERNATIONAL} "No se pudo completar una actualización interrumpida de ${PRODUCT_NAME}. Cierre ${PRODUCT_NAME} y vuelva a ejecutar su instalador:"
+  LangString evbUnfinished ${LANG_SIMPCHINESE} "${PRODUCT_NAME} 被中断的更新未能完成。请关闭 ${PRODUCT_NAME}，然后重新运行其安装程序："
+  LangString evbUnfinished ${LANG_TRADCHINESE} "${PRODUCT_NAME} 被中斷的更新未能完成。請關閉 ${PRODUCT_NAME}，然後重新執行其安裝程式："
+  LangString evbUnfinished ${LANG_JAPANESE} "中断された ${PRODUCT_NAME} の更新を完了できませんでした。${PRODUCT_NAME} を終了してから、セットアップをもう一度実行してください:"
+  LangString evbUnfinished ${LANG_KOREAN} "중단된 ${PRODUCT_NAME} 업데이트를 완료하지 못했습니다. ${PRODUCT_NAME}을(를) 닫은 다음 설치 프로그램을 다시 실행하세요:"
+  LangString evbUnfinished ${LANG_ITALIAN} "Non è stato possibile completare un aggiornamento interrotto di ${PRODUCT_NAME}. Chiudi ${PRODUCT_NAME}, poi esegui di nuovo la sua installazione:"
+  LangString evbUnfinished ${LANG_DUTCH} "Een onderbroken update van ${PRODUCT_NAME} kon niet worden voltooid. Sluit ${PRODUCT_NAME} en voer de installatie opnieuw uit:"
+  LangString evbUnfinished ${LANG_DANISH} "En afbrudt opdatering af ${PRODUCT_NAME} kunne ikke fuldføres. Luk ${PRODUCT_NAME}, og kør installationen igen:"
+  LangString evbUnfinished ${LANG_SWEDISH} "En avbruten uppdatering av ${PRODUCT_NAME} kunde inte slutföras. Stäng ${PRODUCT_NAME} och kör installationen igen:"
+  LangString evbUnfinished ${LANG_NORWEGIAN} "En avbrutt oppdatering av ${PRODUCT_NAME} kunne ikke fullføres. Lukk ${PRODUCT_NAME} og kjør installasjonen på nytt:"
+  LangString evbUnfinished ${LANG_FINNISH} "Sovelluksen ${PRODUCT_NAME} keskeytynyttä päivitystä ei voitu viimeistellä. Sulje ${PRODUCT_NAME} ja suorita asennus uudelleen:"
+  LangString evbUnfinished ${LANG_RUSSIAN} "Не удалось завершить прерванное обновление ${PRODUCT_NAME}. Закройте ${PRODUCT_NAME} и запустите программу установки ещё раз:"
+  LangString evbUnfinished ${LANG_PORTUGUESE} "Não foi possível concluir uma atualização interrompida do ${PRODUCT_NAME}. Feche o ${PRODUCT_NAME} e execute novamente o respetivo instalador:"
+  LangString evbUnfinished ${LANG_PORTUGUESEBR} "Não foi possível concluir uma atualização interrompida do ${PRODUCT_NAME}. Feche o ${PRODUCT_NAME} e execute o instalador novamente:"
+  LangString evbUnfinished ${LANG_POLISH} "Nie udało się dokończyć przerwanej aktualizacji programu ${PRODUCT_NAME}. Zamknij ${PRODUCT_NAME} i uruchom ponownie jego instalator:"
+  LangString evbUnfinished ${LANG_UKRAINIAN} "Не вдалося завершити перерване оновлення ${PRODUCT_NAME}. Закрийте ${PRODUCT_NAME} і запустіть програму встановлення ще раз:"
+  LangString evbUnfinished ${LANG_CZECH} "Přerušenou aktualizaci aplikace ${PRODUCT_NAME} se nepodařilo dokončit. Zavřete ${PRODUCT_NAME} a spusťte znovu instalaci:"
+  LangString evbUnfinished ${LANG_SLOVAK} "Prerušenú aktualizáciu aplikácie ${PRODUCT_NAME} sa nepodarilo dokončiť. Zatvorte ${PRODUCT_NAME} a znova spustite inštaláciu:"
+  LangString evbUnfinished ${LANG_HUNGARIAN} "A(z) ${PRODUCT_NAME} megszakadt frissítését nem sikerült befejezni. Zárja be a(z) ${PRODUCT_NAME} alkalmazást, majd futtassa újra a telepítőjét:"
+  LangString evbUnfinished ${LANG_ARABIC} "تعذّر إكمال تحديث متوقف لبرنامج ${PRODUCT_NAME}. أغلق ${PRODUCT_NAME} ثم شغّل برنامج الإعداد مرة أخرى:"
+  LangString evbUnfinished ${LANG_TURKISH} "${PRODUCT_NAME} için yarıda kalan güncelleme tamamlanamadı. ${PRODUCT_NAME} uygulamasını kapatın ve kurulumunu yeniden çalıştırın:"
+  LangString evbUnfinished ${LANG_THAI} "ไม่สามารถดำเนินการอัปเดต ${PRODUCT_NAME} ที่ถูกขัดจังหวะให้เสร็จสิ้นได้ ปิด ${PRODUCT_NAME} แล้วเรียกใช้ตัวติดตั้งอีกครั้ง:"
+  LangString evbUnfinished ${LANG_VIETNAMESE} "Không thể hoàn tất bản cập nhật bị gián đoạn của ${PRODUCT_NAME}. Hãy đóng ${PRODUCT_NAME}, rồi chạy lại trình cài đặt:"
 !macroend
 
 ; Runs once the scope is chosen and setup is elevated, because both read the
@@ -1002,26 +1050,40 @@
   !insertmacro evbLeaveFolder
 
   StrCpy $evbRepair "false"
+  StrCpy $evbLast "false"
+  StrCpy $R5 ""
   ${GetParameters} $R2
   ClearErrors
   ${GetOptions} $R2 "--evb-repair" $R3
   ${ifNot} ${errors}
+    StrCpy $R5 "${EVB_AGAIN_ENTRY}"
+  ${endIf}
+  ClearErrors
+  ${GetOptions} $R2 "--evb-repeat" $R3
+  ${ifNot} ${errors}
+    StrCpy $R5 "${EVB_REPAIR_ENTRY}"
+  ${endIf}
+  ${if} $R5 != ""
     StrCpy $evbRepair "true"
+    StrCpy $evbFlushed "true"
     ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries
     IntOp $R4 $R4 + 1
-    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries "$R4"
-    ClearErrors
-    ${GetOptions} $R2 "--evb-again" $R3
+    ; A repair that cannot be counted would come back for ever.
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Tries "$R4"
+    ; Nothing starts by itself for all users.
     ${if} $installMode == "all"
-      ; Nothing starts by itself for all users.
-    ${elseif} $R4 >= ${EVB_REPAIR_TRIES}
-      ; This was the last one.
-    ${elseif} ${errors}
+    ${orIf} $R4 >= ${EVB_REPAIR_TRIES}
+    ${orIf} $evbFlushed == "false"
+      StrCpy $evbLast "true"
+    ${elseif} $R5 == "${EVB_AGAIN_ENTRY}"
       !insertmacro evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"
     ${else}
       !insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"
     ${endIf}
     !insertmacro evbFlushRegistry
+    ${if} $evbFlushed == "false"
+      StrCpy $evbLast "true"
+    ${endIf}
   ${endIf}
 
   ${if} $installMode == "all"
@@ -1349,6 +1411,8 @@
   ${endIf}
   ${if} $evbProven == "true"
     !insertmacro evbForgetRepair
+  ${else}
+    !insertmacro evbGiveUp
   ${endIf}
   SetErrorLevel 2
   Quit
@@ -1503,6 +1567,8 @@
       ${endIf}
     ${endIf}
     !insertmacro evbForgetRepair
+  ${else}
+    !insertmacro evbGiveUp
   ${endIf}
 !macroend
 
