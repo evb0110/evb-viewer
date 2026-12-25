@@ -14,7 +14,7 @@ use evb_ocr_policy::{
     layout::{self, Layout},
     raster,
     recognition::{self, Options as PolicyOptions},
-    selection, syriac,
+    selection, sideways, syriac,
     tables::{self, Assignment},
     Edits, Page, Script,
 };
@@ -564,6 +564,24 @@ fn finalize_page_checkpoint(
         page_diagnostics.push(diagnostic.clone());
     }
 
+    // Early-print edits count words in recognition order, which a second
+    // reading would change.
+    if edits.is_empty() {
+        for block in sideways::doubtful(&pages) {
+            let Some(cropped) = active_raster.crop(block.crop()) else {
+                continue;
+            };
+            let Some(turned) = cropped.raster.turned(block.detected_turn()) else {
+                continue;
+            };
+            let Some(inverse) = turned.preprocess_inverse else {
+                continue;
+            };
+            let reread = recognize_raster(&turned, plan, dpi, config, models, page_threads)?;
+            block.resolve(&mut pages, reread, inverse, (cropped.left, cropped.top));
+        }
+    }
+
     let has_words = pages.iter().flat_map(Page::words).next().is_some();
     let layout_analysis = has_words.then(|| active_raster.analyze_layout());
 
@@ -825,6 +843,20 @@ fn recognize_column_crop(
     let Some(cropped) = raster.crop(crop_box) else {
         return Ok(None);
     };
+    let mut pages = recognize_raster(&cropped.raster, plan, dpi, config, models, page_threads)?;
+    layout::offset(&mut pages, cropped.left, cropped.top);
+    Ok(Some(pages))
+}
+
+/// Reads part of a page with every pass of its plan.
+fn recognize_raster(
+    raster: &OcrRaster,
+    plan: &recognition::Plan,
+    dpi: f64,
+    config: &PageRecognizeConfig,
+    models: &ModelStore,
+    page_threads: usize,
+) -> Result<Vec<Page>, String> {
     let mut crop_pass_pages: Vec<Vec<Page>> = Vec::with_capacity(plan.passes.len());
     for pass in &plan.passes {
         let rec = models.recognizer_for(
@@ -836,11 +868,11 @@ fn recognize_column_crop(
             false,
         )?;
         let result =
-            rec.recognize_page_borrowed_with_threads(cropped.raster.as_ocr_image(), page_threads)?;
+            rec.recognize_page_borrowed_with_threads(raster.as_ocr_image(), page_threads)?;
         crop_pass_pages.push(vec![result.page]);
     }
-    let mut pages = if crop_pass_pages.len() == 1 {
-        crop_pass_pages.remove(0)
+    if crop_pass_pages.len() == 1 {
+        Ok(crop_pass_pages.remove(0))
     } else {
         let readings: Vec<Reading> = plan
             .passes
@@ -853,10 +885,8 @@ fn recognize_column_crop(
                 lexicon: models.pass_lexicon(&pass.models),
             })
             .collect();
-        fusion::fuse(&readings)
-    };
-    layout::offset(&mut pages, cropped.left, cropped.top);
-    Ok(Some(pages))
+        Ok(fusion::fuse(&readings))
+    }
 }
 
 fn extract_checkpoint_words(pages: &[Page], edits: &Edits) -> Vec<OcrCheckpointWord> {

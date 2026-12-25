@@ -57,9 +57,83 @@ pub fn model_words(layer: &Layer, bbox: Rect) -> Vec<TableWordBox> {
 
 struct Captured {
     word: LayerWord,
+    /// Which recognized line the word comes from.
+    line: usize,
     direction: Direction,
     angle: Option<f64>,
     paragraph: bool,
+}
+
+fn sideways(angle: Option<f64>) -> bool {
+    angle.unwrap_or_default().to_radians().sin().abs() > 0.5
+}
+
+/// The lines of one cell. Words of a recognized line stay together in
+/// recognition order, which already follows their script.
+fn cell_lines(words: Vec<Captured>) -> Vec<LayerLine> {
+    let mut lines: Vec<LayerLine> = vec![];
+    let mut source = None;
+    for item in words {
+        if source == Some(item.line) {
+            let last = lines.last_mut().expect("a line is open");
+            last.bbox = union(last.bbox, item.word.bbox);
+            last.words.push(item.word);
+        } else {
+            source = Some(item.line);
+            lines.push(LayerLine {
+                bbox: item.word.bbox,
+                direction: item.direction,
+                text_angle: item.angle,
+                paragraph_break: item.paragraph.then_some(true),
+                words: vec![item.word],
+                baseline: None,
+            });
+        }
+    }
+    // Page order says nothing about the order of sideways text.
+    if !lines.iter().any(|l| sideways(l.text_angle)) {
+        lines = rows(lines);
+    }
+    if let Some(first) = lines.first_mut() {
+        first.paragraph_break = None;
+    }
+    lines
+}
+
+/// Joins upright lines that stand side by side, top to bottom.
+fn rows(mut lines: Vec<LayerLine>) -> Vec<LayerLine> {
+    lines.sort_by(|a, b| {
+        a.bbox[1]
+            .total_cmp(&b.bbox[1])
+            .then(a.bbox[0].total_cmp(&b.bbox[0]))
+    });
+    let mut rows: Vec<LayerLine> = vec![];
+    for line in lines {
+        let holds = |a: Rect, b: Rect| (a[1]..=a[3]).contains(&((b[1] + b[3]) * 0.5));
+        let Some(row) = rows.last_mut().filter(|row| {
+            let (a, b) = (row.bbox, line.bbox);
+            let shared = a[2].min(b[2]) - a[0].max(b[0]);
+            row.text_angle.unwrap_or_default() == line.text_angle.unwrap_or_default()
+                && (holds(a, b) || holds(b, a))
+                && shared <= 0.25 * (a[2] - a[0]).min(b[2] - b[0])
+        }) else {
+            rows.push(line);
+            continue;
+        };
+        row.bbox = union(row.bbox, line.bbox);
+        let before = if row.direction == Direction::Rtl {
+            line.bbox[2] > row.words[0].bbox[2]
+        } else {
+            line.bbox[0] < row.words[0].bbox[0]
+        };
+        if before {
+            row.paragraph_break = line.paragraph_break;
+            row.words.splice(0..0, line.words);
+        } else {
+            row.words.extend(line.words);
+        }
+    }
+    rows
 }
 
 impl Assignment {
@@ -86,12 +160,28 @@ impl Assignment {
         if g.confidence < 0.48 || g.cols < 2 || g.rows < 2 || g.cells.is_empty() {
             return false;
         }
+        let rect = layer.pixels(self.table_bbox);
+        // The grid lies along the page, so sideways lines would be cut across.
+        let (mut turned, mut all) = (0, 0);
+        for line in layer
+            .blocks
+            .iter()
+            .flat_map(|b| b.lines.iter().filter(move |l| overlap(b, l, rect) > 0.))
+        {
+            let count = line.words.iter().filter(|w| owns(w, rect)).count();
+            all += count;
+            if sideways(line.text_angle) {
+                turned += count
+            }
+        }
+        if turned * 2 > all {
+            return false;
+        }
         // Dense unspanned columns are usually prose, not a table.
         if g.cols != 2 || g.rows < 6 || g.cells.iter().any(|c| c.row_span > 1 || c.col_span > 1) {
             return true;
         }
         let mut counts = vec![0.; g.cells.len()];
-        let rect = layer.pixels(self.table_bbox);
         for w in region_words(layer, self.table_bbox) {
             counts[self.cell(w, rect)] += 1.
         }
@@ -105,52 +195,11 @@ impl Assignment {
             cells[self.cell(&item.word, rect)].push(item)
         }
         let mut result = vec![];
-        for (cell, mut words) in self.grid.cells.iter().zip(cells) {
+        for (cell, words) in self.grid.cells.iter().zip(cells) {
             if words.is_empty() {
                 continue;
             }
-            words.sort_by(|a, b| {
-                a.word.bbox[1]
-                    .total_cmp(&b.word.bbox[1])
-                    .then(a.word.bbox[0].total_cmp(&b.word.bbox[0]))
-            });
-            let mut lines: Vec<LayerLine> = vec![];
-            for Captured {
-                word,
-                direction,
-                angle,
-                paragraph,
-            } in words
-            {
-                let cy = (word.bbox[1] + word.bbox[3]) * 0.5;
-                if let Some(last) = lines.last_mut().filter(|l| {
-                    !paragraph
-                        && l.text_angle.unwrap_or_default() == angle.unwrap_or_default()
-                        && (l.bbox[1]..=l.bbox[3]).contains(&cy)
-                }) {
-                    last.bbox = union(last.bbox, word.bbox);
-                    last.words.push(word)
-                } else {
-                    lines.push(LayerLine {
-                        bbox: word.bbox,
-                        direction,
-                        text_angle: angle,
-                        paragraph_break: (!lines.is_empty() && paragraph).then_some(true),
-                        words: vec![word],
-                        baseline: None,
-                    })
-                }
-            }
-            for line in &mut lines {
-                line.words.sort_by(|a, b| {
-                    let order = a.bbox[0].total_cmp(&b.bbox[0]);
-                    if line.direction == Direction::Rtl {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                })
-            }
+            let lines = cell_lines(words);
             result.push(LayerBlock {
                 role: Some("table".into()),
                 heading_level: None,
@@ -180,6 +229,7 @@ pub fn apply(layer: &mut Layer, assignments: &[Assignment]) {
     }
     // Reserve a slot at the first captured line, retaining surrounding prose.
     let mut slots = vec![];
+    let mut source = 0;
     for mut block in std::mem::take(&mut layer.blocks) {
         for mut line in std::mem::take(&mut block.lines) {
             let mut best = 0.;
@@ -195,12 +245,14 @@ pub fn apply(layer: &mut Layer, assignments: &[Assignment]) {
                 block.lines.push(line);
                 continue;
             };
+            source += 1;
             let (_, rect, bucket) = &mut tables[i];
             let before = bucket.len();
             for word in std::mem::take(&mut line.words) {
                 if owns(&word, *rect) {
                     bucket.push(Captured {
                         word,
+                        line: source,
                         direction: line.direction,
                         angle: line.text_angle,
                         paragraph: bucket.len() == before && line.paragraph_break == Some(true),

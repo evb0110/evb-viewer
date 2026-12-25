@@ -3589,6 +3589,41 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
     }
 
     #[test]
+    fn corrected_rtl_words_with_numbers_keep_their_box() {
+        // The first code shown is a digit, which does not stand at the right edge.
+        for (before, after) in [("12א", "13א"), ("12א", "אב"), ("אב", "12א")] {
+            let base = write_layers(&blank_target_pdf(1), &[(1, word_layer(before))]);
+            let payload = serde_json::json!({"ocrCorrection":{"pageIndex":0,"words":[{"index":0,"before":before,"after":after}]}});
+            let mutations = read_native_mutations_bytes(payload.to_string().as_bytes()).unwrap();
+            let mut saved = base.clone();
+            append_native_mutations_to_source(
+                base.as_slice(),
+                base.len() as u64,
+                &mutations,
+                "D:20261213000000Z",
+                |bytes| {
+                    saved.extend_from_slice(bytes);
+                    Ok(bytes.to_vec())
+                },
+            )
+            .unwrap();
+            assert_eq!(visibility_lines(&saved, &[1])[0][0].1, after);
+            let right_edge = |pdf: &[u8]| {
+                drawn_words(&layer_on(pdf, 1))[0]
+                    .matrices
+                    .iter()
+                    .map(|matrix| matrix[4])
+                    .fold(f64::NEG_INFINITY, f64::max)
+            };
+            assert!((right_edge(&base) - 200.0).abs() < 0.01, "{before}");
+            assert!(
+                (right_edge(&saved) - 200.0).abs() < 0.01,
+                "{before} to {after}"
+            );
+        }
+    }
+
+    #[test]
     fn refuses_ocr_correction_when_earlier_stored_word_contains_space_or_unspaced_pair() {
         let make_line_layer = |words: &[(&str, f64, bool)]| {
             serde_json::to_vec(&serde_json::json!({
