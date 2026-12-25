@@ -52,6 +52,7 @@ pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
 mod wheel;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::{self, grant::Grant},
     djvu,
@@ -1087,6 +1088,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time
@@ -4980,8 +4982,7 @@ impl Render for Viewer {
         let hint = hint_text.map(|hint_text| {
             div()
                 .id("zoom-area-hint")
-                .role(Role::Status)
-                .aria_label(hint_text.clone())
+                .message(Voice::Status, hint_text.clone())
                 .absolute()
                 .top(px(8.0))
                 .left_0()

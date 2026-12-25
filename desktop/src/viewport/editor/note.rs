@@ -1,6 +1,7 @@
 //! A note window belongs to its draft. Its position is a fraction of the anchor page, so a
 //! zoom, sidebar toggle or scroll carries the window without moving the annotation itself.
 use super::{Editor, Settings, Theme, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     history::annotations::Kind,
     pilot_edit::{NoteDraft, kinds},
@@ -457,6 +458,12 @@ impl Viewer {
             Some(key @ ("noteWindow.writeNote" | "noteWindow.saving")) => Some(key),
             _ => None,
         };
+        // The editor toast speaks the same notice, except while a new note is written.
+        let voice = if self.editor.composing_sticky_note() {
+            Voice::Status
+        } else {
+            Voice::Quiet
+        };
         let draft = self.editor.draft.as_mut()?;
         let doc = self.document.as_ref()?;
         let pane = self.page_hitbox.as_ref()?.bounds;
@@ -730,7 +737,7 @@ impl Viewer {
                 el.child(
                     div()
                         .id("note-window-status")
-                        .role(Role::Status)
+                        .message(voice, message.clone())
                         .flex_none()
                         .px(px(10.))
                         .pb(px(4.))

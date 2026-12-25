@@ -56,6 +56,7 @@ const KEPT_WORKSPACE_BUILD_CRATES = new Set([
     'gpui_platform_linux',
     'gpui_platform_macos',
     'gpui_platform_windows',
+    'gpui_renderer_d3d11',
 ]);
 
 const LOCK_INPUT_FILES = Object.freeze([

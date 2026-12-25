@@ -1816,7 +1816,7 @@ export default {
         pageEyebrow: 'PDF-gereedschap',
         dropTitle: 'Sleep bestanden om samen te voegen',
         dropDescription:
-            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF of APNG. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
+            "Gebruik PDF's, DjVu, PNG, JPG, TIFF, WebP, GIF of BMP. Elk bestand wordt onderdeel van de uitvoer-PDF in de getoonde volgorde.",
         chooseFiles: 'Bestanden kiezen',
         addMore: 'Meer toevoegen',
         listTitle: 'Uitvoervolgorde',
@@ -2300,7 +2300,7 @@ export default {
         performanceDescription: 'Bepaal hoe EVB Viewer reactiesnelheid en achtergrondwerk in balans houdt.',
         performanceMode: 'Prestatiemodus',
         performanceModeDescription:
-            'Automatisch past zich aan dit apparaat aan. Handmatige wijzigingen worden toegepast nadat de desktop-app opnieuw is gestart of de webapp opnieuw is geladen.',
+            'Automatisch past zich aan dit apparaat aan. Handmatige wijzigingen gelden vanaf de volgende start van EVB Viewer.',
         performanceModeAuto: 'Automatisch (aanbevolen)',
         performanceModeLow: 'Laag — zo min mogelijk achtergrondwerk',
         performanceModeMedium: 'Gemiddeld — gebalanceerd',
@@ -2627,6 +2627,9 @@ export default {
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
             pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
+            historyBusy: 'Het document is bezig. Probeer het zo opnieuw.',
+            historyAfterSave: 'Deze wijziging kan na het opslaan niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
+            historyFileChanged: 'Het bestand is buiten de app gewijzigd of verplaatst. Gebruik Opslaan als en probeer het opnieuw.',
             bookmarkDepth: 'Door deze wijziging zou de bladwijzerstructuur dieper worden dan {limit} niveaus.',
             update: 'Deze annotatie kon niet worden bijgewerkt.',
             history: 'Deze wijziging kon niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
@@ -2666,6 +2669,8 @@ export default {
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
+            graphicsDriverFailed:
+                'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Je documenten zijn niet geraakt, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             documentNotReopenedDescription:
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
@@ -2837,7 +2842,10 @@ export default {
         restartTooltip: 'Deze paginalezer herstarten op dezelfde pagina en zoom',
         restartBusyTooltip: 'Kan niet herstarten tijdens opslaan of bewerken van het document',
         total: 'Totaal',
-        processCount: '{count} processen',
+        processCount: plural({
+            one: '{count} proces',
+            other: '{count} processen',
+        }),
         sectionTasks: 'Actieve taken',
         sectionCaches: 'Geheugencaches & grafisch',
         sectionComputer: 'Computer & modus',
