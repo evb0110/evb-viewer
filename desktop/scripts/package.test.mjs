@@ -117,6 +117,20 @@ const setupMacros = () => {
         return Object.fromEntries(macros.map(([, name, text]) => [name, text.replace(/^\s*;.*\n/gmu, '')]));
     });
 };
+// Every language that electron-builder gives the setup.
+const setupBuilder = () => {
+    const require = createRequire(import.meta.url);
+    return createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+};
+const setupLanguages = () => {
+    const { createAddLangsMacro, LangConfigurator } = setupBuilder()('./targets/nsis/nsisLang.js');
+    let languages;
+    createAddLangsMacro(
+        { macro: (_, lines) => (languages = lines.map((line) => line.match(/"(\w+)"/u)[1].toUpperCase())) },
+        new LangConfigurator({}),
+    );
+    return languages;
+};
 const inOrder = (text, steps) => {
     let from = 0;
     for (const step of steps) {
@@ -183,7 +197,7 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             '${if} $evbProven == "true"\n    !insertmacro evbForgetRepair',
             'Quit',
             'evbMoved:',
-            '!insertmacro evbVerifyPackage',
+            '!insertmacro evbAwaitPackage',
             '!insertmacro evbProve "$INSTDIR"',
             // A damaged new version makes way for the complete old one, with a message.
             'evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"',
@@ -347,16 +361,9 @@ test('nothing starts by itself with administrator rights', () => {
 });
 
 test('the last page says in every setup language that the version of the user is still there', () => {
-    const require = createRequire(import.meta.url);
-    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
-    const { createAddLangsMacro, LangConfigurator } = builder('./targets/nsis/nsisLang.js');
-    let languages;
-    createAddLangsMacro(
-        { macro: (_, lines) => (languages = lines.map((line) => line.match(/"(\w+)"/u)[1].toUpperCase())) },
-        new LangConfigurator({}),
-    );
+    const languages = setupLanguages();
     const page = readFileSync(
-        path.join(path.dirname(builder.resolve('app-builder-lib/package.json')), 'templates/nsis/assistedInstaller.nsh'),
+        path.join(path.dirname(setupBuilder().resolve('app-builder-lib/package.json')), 'templates/nsis/assistedInstaller.nsh'),
         'utf8',
     );
     const startApp = (text) => text.match(/Function StartApp[\s\S]*?FunctionEnd/u)[0].replace(/^\s+/gmu, '');
@@ -509,6 +516,7 @@ test('a damaged new version goes only for a proven old one, and never a version 
         ]);
         inOrder(macros.customSectionStart, [
             'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged',
+            'ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp',
             '${if} $R3 != ""\n      ${andIf} $R3 == $R4\n',
             'Call evbPutBack',
             'evbReturn:',
@@ -520,7 +528,13 @@ test('a damaged new version goes only for a proven old one, and never a version 
         ]);
         assert.match(macros.evbForgetRepair, /EVB_REPAIR_KEY\}" Damaged/u);
         // A file held for a moment is not a damaged version.
-        inOrder(macros.evbVerifyPackage, ['Call evbCheckPackage', '${orIf} $R4 >= 5', 'Sleep 1000', 'NewApp']);
+        inOrder(macros.evbAwaitPackage, ['Call evbCheckPackage', '${orIf} $R4 >= 5', 'Sleep 1000']);
+        // After a cut too, only the check of every file proves a new version.
+        inOrder(macros.evbProve, [
+            '" NewApp\n    ${if} $R3 == $R4\n      Push "${FOLDER}"\n      Call evbCheckPackage\n      Pop $evbProven\n    ${else}',
+            '" OldApp\n',
+        ]);
+        inOrder(macros.customSectionStart, ['!insertmacro identify_package', '!insertmacro evbProve "$R0"']);
     }
 });
 
@@ -557,22 +571,22 @@ test('where the first repair command has room, the second has too', () => {
 });
 
 test('a repair without a next one says so in a window, in every setup language', () => {
-    const require = createRequire(import.meta.url);
-    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
-    const { createAddLangsMacro, LangConfigurator } = builder('./targets/nsis/nsisLang.js');
-    let languages;
-    createAddLangsMacro(
-        { macro: (_, lines) => (languages = lines.map((line) => line.match(/"(\w+)"/u)[1].toUpperCase())) },
-        new LangConfigurator({}),
-    );
+    const languages = setupLanguages();
     for (const macros of setupMacros()) {
         const texts = [...macros.evbUnfinishedTexts.matchAll(/LangString evbUnfinished \$\{LANG_(\w+)\} "([^"]+)"/gu)];
         assert.deepEqual(texts.map(([, language]) => language).sort(), [...languages].sort());
         assert.equal(new Set(texts.map(([, , text]) => text)).size, texts.length);
         assert.ok(texts.every(([, , text]) => text.includes('${PRODUCT_NAME}')));
-        // With /SD a silent setup would not show it.
-        inOrder(macros.evbGiveUp, ['${if} $evbLast == "true"', 'MessageBox', '$(evbUnfinished)', '$EXEPATH']);
-        assert.doesNotMatch(macros.evbGiveUp, /\/SD/u);
+        // With /SD a silent setup would not show it. Whoever waits for a setup that is not
+        // a repair gets its answer at once: the notice has its own process.
+        inOrder(macros.evbShowUnfinished, ['MessageBox', '$(evbUnfinished)', '$EXEPATH']);
+        assert.doesNotMatch(macros.evbShowUnfinished, /\/SD/u);
+        inOrder(macros.evbGiveUp, [
+            '${if} $evbLast == "true"\n      !insertmacro evbShowUnfinished',
+            '${elseif} $evbRepair == "false"\n    ${andIf} $evbProven == "false"\n    ${andIf} ${Silent}',
+            'ExecShellAsUser} $R0 "$EXEPATH" "open" "--evb-unfinished"',
+        ]);
+        inOrder(macros.preInit, ['"--evb-unfinished"', 'evbShowUnfinished', 'quitSuccess', '"--evb-user"']);
         // Every end that keeps the record.
         inOrder(macros.customCheckAppRunning, ['evb_update_app_still_running:', 'evbGiveUp', 'Abort']);
         inOrder(macros.customReplace, ['evbStop:', 'evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp', 'Quit']);
@@ -596,7 +610,7 @@ test('a repair restores a moved folder and respects a removal', () => {
             'evbFlushFile "$INSTDIR\\${UNINSTALL_FILENAME}"',
             'evbFlushKey 0x80000001 "${UNINSTALL_REGISTRY_KEY}"',
             '!insertmacro evbFlushRegistry',
-            '!insertmacro evbVerifyPackage',
+            '!insertmacro evbAwaitPackage',
             '!insertmacro evbProve "$INSTDIR"',
             '${if} $evbFlushed == "true"\n  ${andIf} $evbProven == "true"',
             '!insertmacro evbForgetRepair',

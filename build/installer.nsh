@@ -29,6 +29,7 @@
           Abort '"${PRODUCT_NAME}" did not finish shutting down. The update was not installed.'
       ${else}
         ${if} ${Silent}
+          !insertmacro evbGiveUp
           SetErrorLevel ${EVB_IN_USE}
           Abort 'Close "${PRODUCT_NAME}" before installing this update.'
         ${else}
@@ -68,7 +69,8 @@
 ; The record: Folder and Aside are the replacement under way, OldApp and NewApp
 ; the fingerprints of the two versions: the names and sizes of all shipped files,
 ; and the hash of the program. Setup also checks every file of its own version by
-; hash, from a list made when it was built. Each value under Folders is a folder to
+; hash, from a list made when it was built. Only that check proves a new version,
+; also after a cut: the fingerprint does not show a changed file of the same size. Each value under Folders is a folder to
 ; clear, with the place its other files return to. Damaged is the fingerprint of a
 ; new version that was not complete in its place. The complete old one then
 ; returns at once, or with the next setup if a file is held. Setup forgets a replacement
@@ -134,9 +136,9 @@
   Call evbFlushFile
 !macroend
 
-; Forgets the new version if a file of it is missing or differs. A virus scanner
-; can hold a file for a moment, so it is not decided at the first look.
-!macro evbVerifyPackage
+; A virus scanner can hold a file of the new version for a moment, so it is not
+; judged at the first look.
+!macro evbAwaitPackage
   StrCpy $R4 0
   ${Do}
     Push "$INSTDIR"
@@ -149,9 +151,6 @@
     ${endIf}
     Sleep 1000
   ${Loop}
-  ${if} $R3 != "true"
-    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
-  ${endIf}
 !macroend
 
 !macro evbPackageFile NAME SIZE HASH
@@ -185,19 +184,24 @@
 !macroend
 
 ; Sets $evbProven to "true" if the folder holds the complete old or new version.
+; The new one must pass the check of every file. The setup of another version
+; cannot do that, so for it the new one stays unproven.
 !macro evbProve FOLDER
   StrCpy $evbProven "false"
   Push "${FOLDER}"
   Call evbFingerprint
   Pop $R3
   ${if} $R3 != ""
-    ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
-    ${if} $R3 == $R4
-      StrCpy $evbProven "true"
-    ${endIf}
     ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
     ${if} $R3 == $R4
-      StrCpy $evbProven "true"
+      Push "${FOLDER}"
+      Call evbCheckPackage
+      Pop $evbProven
+    ${else}
+      ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
+      ${if} $R3 == $R4
+        StrCpy $evbProven "true"
+      ${endIf}
     ${endIf}
   ${endIf}
 !macroend
@@ -1157,13 +1161,24 @@
 
 ; Belongs before every end of a repair that keeps the record. Windows now deletes
 ; the entry that has run. If no other is written, the user must know: without /SD
-; a silent setup shows this too.
+; a silent setup shows this too. Any other silent setup that leaves no proven
+; version in place says the same.
 !macro evbGiveUp
   !ifndef BUILD_UNINSTALLER
     ${if} $evbLast == "true"
-      MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "$(evbUnfinished)$\r$\n$\r$\n$EXEPATH"
+      !insertmacro evbShowUnfinished
+    ${elseif} $evbRepair == "false"
+    ${andIf} $evbProven == "false"
+    ${andIf} ${Silent}
+      ; No version is proven in its place, and the user has seen nothing. The app that
+      ; started setup waits for its end, so Windows Explorer starts the notice.
+      ${StdUtils.ExecShellAsUser} $R0 "$EXEPATH" "open" "--evb-unfinished"
     ${endIf}
   !endif
+!macroend
+
+!macro evbShowUnfinished
+  MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "$(evbUnfinished)$\r$\n$\r$\n$EXEPATH"
 !macroend
 
 ; In every language electron-builder gives the setup. The path of the setup follows.
@@ -1201,6 +1216,7 @@
 !macro customSectionStart
   !insertmacro evbLeaveFolder
 
+  !insertmacro identify_package
   StrCpy $evbRepair "false"
   StrCpy $evbLast "false"
   StrCpy $R5 ""
@@ -1249,8 +1265,8 @@
   ${andIf} $R1 != ""
   ${andIf} $evbProven == "false"
   ${andIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
-    ; What lies in its place is a new version that an earlier setup found damaged,
-    ; or no app at all. Any other one stays until the new one is proven.
+    ; What lies in its place is a new version that does not pass the check of every
+    ; file, or no app at all. Any other one stays until the new one is proven.
     RMDir "$R0"
     ${if} ${FileExists} "$R0"
       StrCpy $R3 "none"
@@ -1260,6 +1276,10 @@
         Call evbFingerprint
         Pop $R3
         ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
+        ${if} $R3 != $R4
+          ; Cut before it was judged. Setup never finished it.
+          ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
+        ${endIf}
       ${endIf}
       ${if} $R3 != ""
       ${andIf} $R3 == $R4
@@ -1614,7 +1634,7 @@
 
   evbMoved:
   !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  !insertmacro evbVerifyPackage
+  !insertmacro evbAwaitPackage
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbProven == "false"
     ; A file was taken or changed after the move. The record tells a later setup
@@ -1628,11 +1648,6 @@
       Push "$evbAside"
       Call evbPutBack
       Pop $R0
-      ${if} $R0 == "false"
-      ${andIf} $installMode == "all"
-        ; Nothing repairs this by itself, so the user must know.
-        StrCpy $evbLast "true"
-      ${endIf}
     ${else}
       ; Nothing was replaced here.
       Rename "$INSTDIR" "$evbStage"
@@ -1743,7 +1758,7 @@
     !insertmacro evbFlushKey 0x80000001 "${UNINSTALL_REGISTRY_KEY}"
   ${endIf}
   !insertmacro evbFlushRegistry
-  !insertmacro evbVerifyPackage
+  !insertmacro evbAwaitPackage
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbFlushed == "true"
   ${andIf} $evbProven == "true"
@@ -1791,6 +1806,12 @@
 !macro preInit
   !ifndef BUILD_UNINSTALLER
     ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "--evb-unfinished" $R1
+    ${ifNot} ${errors}
+      !insertmacro evbShowUnfinished
+      !insertmacro quitSuccess
+    ${endIf}
     ClearErrors
     ${GetOptions} $R0 "--evb-user" $R1
     ${ifNot} ${errors}
