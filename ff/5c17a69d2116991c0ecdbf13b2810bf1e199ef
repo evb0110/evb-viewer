@@ -1,0 +1,21 @@
+desktop/src/viewport/controls/settings_assistant.rs
+  s_b6831f39ed218e::t_05af626aea136f 3513-3527
+desktop/src/shell/settings.rs
+  ai_agent 1999,2008,2018-2024,2026,2029-2045
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "ff5c17a69d2116991c0ecdbf13b2810bf1e199ef",
+  "prompts": {},
+  "sessions": {
+    "s_b6831f39ed218e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b8bd2e03-015d-45d8-a30b-867ffe64bf4c",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
