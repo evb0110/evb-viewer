@@ -1,6 +1,10 @@
 use crate::evaluate::{ComparableReport, HarnessReport};
+use crate::geometry::SheetGeometry;
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub fn write_reports(directory: &Path, report: &HarnessReport) -> Result<(), String> {
     fs::create_dir_all(directory)
@@ -12,6 +16,20 @@ pub fn write_reports(directory: &Path, report: &HarnessReport) -> Result<(), Str
     fs::write(directory.join("report.md"), markdown_report(report))
         .map_err(|error| format!("failed to write markdown report: {error}"))?;
     Ok(())
+}
+
+/// One sheet per line, so two builds compare with a plain diff.
+pub fn write_geometry(directory: &Path, sheets: &[SheetGeometry]) -> Result<PathBuf, String> {
+    let lines = sheets
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("failed to serialize sheet geometry: {error}"))?;
+    let path = directory.join("geometry.json");
+    fs::create_dir_all(directory)
+        .and_then(|()| fs::write(&path, format!("[\n{}\n]\n", lines.join(",\n"))))
+        .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+    Ok(path)
 }
 
 pub fn read_baseline(path: &Path) -> Result<ComparableReport, String> {
