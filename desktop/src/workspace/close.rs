@@ -22,11 +22,16 @@ pub enum Decision {
 pub enum JobKind {
     Ocr,
     Cleanup,
+    Export,
+    Print,
+    Optimize,
+    Combine,
 }
 
-/// One run of a document's long job. A later run of the same document is another decision.
+/// One run of a long job. A later run is another decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Job {
+    /// Shared document key, or 0 for a job of one view, which its run alone names.
     pub document: u64,
     pub kind: JobKind,
     pub run: u64,

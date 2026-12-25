@@ -30,6 +30,7 @@
 
 ## 4. Theme
 - Feature code reads semantic colours from `crate::shell::theme::Theme::new(dark)` (`desktop/src/shell/theme.rs`).
+- `ui::contrast::palette(dark)` is the only place that picks a palette. A Windows contrast theme replaces light and dark there, so never name `tokens::DARK` or `tokens::LIGHT` in other code.
 - Code inside `ui/` reads `cx.theme()` (`gpui_component::ActiveTheme`), which `ui/mod.rs::sync()` keeps synchronized with `Settings` (light/dark mode, locale, palette, font family, and radii) via `cx.observe_global::<Settings>(sync)`.
 
 ## 5. Strings

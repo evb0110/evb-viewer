@@ -5,13 +5,14 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use evb_updater::health::{
     CandidateStatus, HealthError, HealthStore, INSTALL_HANDOFF_GRACE_MS, LaunchReport,
     LegacyStartup, StartTicket,
 };
 use evb_updater::linux::{Problem, Reply};
+use evb_updater::successor::Native;
 use evb_updater::{
     Candidate, Channel, CheckRequest, Disposition, Identity, PublisherPolicy, PublisherVerifier,
     Refusal, ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
@@ -23,9 +24,16 @@ mod linux;
 #[cfg(target_os = "macos")]
 #[path = "updates/macos.rs"]
 mod macos;
+#[cfg(any(windows, target_os = "macos", test))]
+#[path = "updates/successor.rs"]
+mod successor;
 #[cfg(any(windows, test))]
 #[path = "updates/windows.rs"]
 mod windows;
+
+/// EVB Viewer Next writes this into its profile just before it starts EVB
+/// Viewer and quits. EVB Viewer then waits a little for that profile.
+pub const HANDOVER_FILE: &str = "handover.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Disabled {
@@ -122,6 +130,11 @@ pub enum Event {
     Refused(Refusal),
     /// The marker or handoff failed. Stay in the app.
     InstallFailed(String),
+    /// An EVB Viewer that runs is in the way of the move to it.
+    Occupied,
+    /// A move to EVB Viewer that was cut cannot be settled. The reason names what
+    /// is damaged and where another version is kept.
+    Unsettled(String),
     /// The system refused to install for a reason the user can remove. The
     /// download stays ready.
     InstallBlocked(Problem, String),
@@ -135,6 +148,77 @@ type Release = Box<dyn FnOnce() -> Result<(), String> + Send>;
 /// Can be repeated until it settles: [`PreviousHandoff::Finalizing`] and errors
 /// mean that the replaced version is still kept.
 pub type Confirmation = Box<dyn Fn() -> Result<Option<PreviousHandoff>, String> + Send>;
+
+/// One attempt to install, as its worker sees it. Cancel and the first step that
+/// cannot be taken back exclude each other: whichever comes first wins. Most
+/// installers have no such step before [`Release`], which the owner calls.
+#[derive(Clone)]
+struct Attempt {
+    live: Weak<()>,
+    gate: Arc<Gate>,
+}
+
+#[derive(Default)]
+struct Gate {
+    state: Mutex<Passage>,
+    /// Cancel has just appeared or gone.
+    changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Passage {
+    #[default]
+    Open,
+    Passed,
+    Cancelled,
+}
+
+impl Gate {
+    fn state(&self) -> Passage {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self, from: Passage, to: Passage) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let turned = *state == from;
+        if turned {
+            *state = to;
+        }
+        turned
+    }
+
+    fn tell(&self) {
+        if let Some(changed) = self.changed.get() {
+            changed();
+        }
+    }
+}
+
+impl Attempt {
+    fn cancelled(&self) -> bool {
+        self.live.strong_count() == 0 || self.gate.state() == Passage::Cancelled
+    }
+
+    /// Asked before a step that cannot be taken back. After `true` there is no
+    /// Cancel, after `false` the step must not happen.
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
+    fn proceed(&self) -> bool {
+        if self.live.strong_count() == 0 {
+            return false;
+        }
+        if self.gate.turn(Passage::Open, Passage::Passed) {
+            self.gate.tell();
+        }
+        self.gate.state() == Passage::Passed
+    }
+
+    /// That step came to nothing, and what follows can be cancelled again.
+    fn reopen(&self) {
+        if self.gate.turn(Passage::Passed, Passage::Open) {
+            self.gate.tell();
+        }
+    }
+}
 
 enum Unprepared {
     Failed(String),
@@ -173,8 +257,21 @@ trait Installer: Send + Sync {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        cancelled: &dyn Fn() -> bool,
+        attempt: &Attempt,
     ) -> Result<Release, Unprepared>;
+    /// An app that is installed already and no older than `tag`, so that nothing
+    /// has to be downloaded.
+    fn ready_made(&self, _: &ReleaseTag) -> Option<Native> {
+        None
+    }
+    /// Starts such an app and waits until it really runs.
+    fn start(&self, _: &Path, _: &Attempt) -> Result<Release, String> {
+        Err("this app only starts itself".into())
+    }
+    /// Whether another app has to quit first.
+    fn occupied(&self) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 #[derive(Clone)]
@@ -221,6 +318,7 @@ pub struct Job {
     attempt: Weak<()>,
     /// Alive until this job has given up everything it holds in staging.
     staging: Option<Arc<()>>,
+    gate: Option<Arc<Gate>>,
     work: Box<dyn FnOnce() -> Result<Done, Refusal> + Send>,
 }
 
@@ -236,16 +334,27 @@ pub struct Progress {
 }
 
 enum Done {
+    /// See [`Event::Unsettled`].
+    Unsettled(String),
     Checked(Box<Selection>),
     Retry(Box<Candidate>, Refusal),
     Staged(Box<Candidate>),
     /// The recheck could not finish. The downloaded update is still good.
     Kept(Refusal),
     Prepared(Result<Release, Unprepared>),
+    Occupied,
     Cancelled,
 }
 
 impl Job {
+    /// Calls `changed` on the worker each time [`Updates::can_cancel`] may
+    /// answer otherwise than before.
+    pub fn when_cancel_changes(&self, changed: impl Fn() + Send + Sync + 'static) {
+        if let Some(gate) = &self.gate {
+            let _ = gate.changed.set(Box::new(changed));
+        }
+    }
+
     pub fn run(self) -> Completion {
         let live = || self.attempt.strong_count() != 0;
         let mut result = if live() {
@@ -274,6 +383,8 @@ struct Health {
 pub struct Updates {
     health: Option<Health>,
     engine: Option<Engine>,
+    /// Only in EVB Viewer Next: the releases of EVB Viewer that end it.
+    successor: Option<Engine>,
     /// Holds the previous version until this one is usable. It does not depend
     /// on `engine`: a start without updates has to be confirmed too.
     unconfirmed: Option<(Arc<dyn Installer>, ReleaseTag)>,
@@ -284,6 +395,8 @@ pub struct Updates {
     /// Tracks a download or recheck until it can no longer hold the staging
     /// lock. Cancelling closes its connections, but the worker ends later.
     staging: Weak<()>,
+    /// Of the running or last attempt to install.
+    gate: Arc<Gate>,
 }
 
 impl Updates {
@@ -291,12 +404,22 @@ impl Updates {
     /// and trust policy are all build inputs. Call once before the first window.
     pub fn start(settings: Settings) -> Launch {
         let profile = settings.profile_dir.clone();
-        let launch = Self::assemble(
+        let mut launch = Self::assemble(
             compiled_admission(),
             settings,
             Updater::for_this_build,
             platform_installer,
         );
+        // On Linux the package manager replaces Next.
+        if let Launch::Run(updates) = &mut launch
+            && Identity::THIS_BUILD == Identity::Next
+            && !cfg!(target_os = "linux")
+        {
+            updates.follow(
+                Updater::for_successor(),
+                successor_installer(profile.clone()),
+            );
+        }
         if let Launch::Run(updates) = &launch
             && Identity::THIS_BUILD == Identity::Stable
             && let Some(caches) = user_caches()
@@ -312,6 +435,47 @@ impl Updates {
         launch
     }
 
+    /// Once this app is up to date, offers the app that replaces it.
+    fn follow(
+        &mut self,
+        updater: Result<Updater, Refusal>,
+        installer: Result<Arc<dyn Installer>, String>,
+    ) {
+        if self.engine.is_none() {
+            return;
+        }
+        match (updater, installer) {
+            (Ok(updater), Ok(installer)) => {
+                self.successor = Some(Engine {
+                    updater: Arc::new(updater),
+                    installer,
+                    running: evb_updater::successor::before_any(),
+                    channel: Channel::Stable,
+                    cohort: None,
+                });
+            }
+            (Err(error), _) => log::warn!("the move to EVB Viewer is unavailable: {error}"),
+            (_, Err(error)) => log::warn!("the move to EVB Viewer is unavailable: {error}"),
+        }
+    }
+
+    /// The engine that offers and installs `tag`. Both share one cohort.
+    fn engine_for(&self, tag: &ReleaseTag) -> Option<Engine> {
+        let own = self.engine.as_ref()?;
+        if tag.channel() == own.channel {
+            return Some(own.clone());
+        }
+        self.successor()
+            .filter(|other| tag.channel() == other.channel)
+    }
+
+    fn successor(&self) -> Option<Engine> {
+        Some(Engine {
+            cohort: self.engine.as_ref()?.cohort.clone(),
+            ..self.successor.clone()?
+        })
+    }
+
     fn assemble(
         admission: Result<ReleaseTag, Disabled>,
         settings: Settings,
@@ -322,11 +486,13 @@ impl Updates {
             Launch::Run(Box::new(Self {
                 health: None,
                 engine: None,
+                successor: None,
                 unconfirmed,
                 usable: false,
                 state: State::Disabled(reason),
                 attempt: Arc::new(()),
                 staging: Weak::new(),
+                gate: Arc::default(),
             }))
         };
         let running = match admission {
@@ -418,11 +584,13 @@ impl Updates {
                 report,
             }),
             engine,
+            successor: None,
             unconfirmed,
             usable: false,
             state,
             attempt: Arc::new(()),
             staging: Weak::new(),
+            gate: Arc::default(),
         }))
     }
 
@@ -479,7 +647,7 @@ impl Updates {
     /// server which has stopped sending cannot keep it alive.
     fn new_attempt(&mut self) -> Weak<()> {
         self.attempt = Arc::new(());
-        if let Some(engine) = &mut self.engine {
+        for engine in self.engine.iter_mut().chain(&mut self.successor) {
             let fresh = Arc::new(engine.updater.reconnected());
             std::mem::replace(&mut engine.updater, fresh).close();
         }
@@ -506,11 +674,28 @@ impl Updates {
         let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
+        let successor = self.successor();
         self.state = State::Checking;
         Some(Job {
             attempt,
             staging: None,
+            gate: None,
             work: Box::new(move || {
+                // A power cut can have ended the move halfway. Until the EVB
+                // Viewer it left is settled there is nothing to offer.
+                let unsettled = successor.as_ref().and_then(|successor| {
+                    match successor.installer.recover(&successor.running) {
+                        Ok(None) => None,
+                        Ok(_) => {
+                            log::info!("the last move to EVB Viewer is not finished yet");
+                            Some(Err(Refusal::Busy))
+                        }
+                        Err(error) => {
+                            log::warn!("cannot settle the last move to EVB Viewer: {error}");
+                            Some(Ok(Done::Unsettled(error)))
+                        }
+                    }
+                });
                 if open {
                     let previous = if usable {
                         engine.installer.confirm(&engine.running)
@@ -525,7 +710,24 @@ impl Updates {
                         _ => {}
                     }
                 }
-                let selection = engine.updater.check(&engine.request())?;
+                let selection = engine.updater.check(&engine.request());
+                // Only a newer Next goes first. It can bring the repair.
+                if !matches!(selection, Ok(Selection::Available(_)))
+                    && let Some(unsettled) = unsettled
+                {
+                    return unsettled;
+                }
+                let mut selection = selection?;
+                if let Selection::UpToDate { cohort, .. } = &selection
+                    && let Some(mut successor) = successor
+                {
+                    successor.cohort = cohort.clone();
+                    match successor.updater.check(&successor.request()) {
+                        Ok(offer @ Selection::Available(_)) => selection = offer,
+                        Ok(_) => {}
+                        Err(error) => log::info!("no answer about EVB Viewer: {error}"),
+                    }
+                }
                 Ok(Done::Checked(Box::new(selection)))
             }),
         })
@@ -562,7 +764,7 @@ impl Updates {
             .store
             .suppressed_version(self.engine.as_ref()?.running.version());
         let attempt = self.new_attempt();
-        let engine = self.engine.clone()?;
+        let engine = self.engine_for(&candidate.tag)?;
         let staging = self.enter_staging();
         self.state = State::Downloading {
             tag: candidate.tag.clone(),
@@ -571,7 +773,11 @@ impl Updates {
         Some(Job {
             attempt: attempt.clone(),
             staging,
+            gate: None,
             work: Box::new(move || {
+                if engine.installer.ready_made(&candidate.tag).is_some() {
+                    return Ok(Done::Staged(candidate));
+                }
                 let mut switches = 0;
                 loop {
                     let staged = engine.updater.stage(
@@ -667,6 +873,10 @@ impl Updates {
         };
         match result? {
             Done::Cancelled => Ok(Event::Stale),
+            Done::Unsettled(reason) => {
+                self.state = State::Idle;
+                Ok(Event::Unsettled(reason))
+            }
             Done::Checked(selection) => {
                 self.state = State::Idle;
                 let candidate = match *selection {
@@ -710,6 +920,13 @@ impl Updates {
                 self.state = State::Ready(tag.clone());
                 Ok(Event::Refused(refusal))
             }
+            Done::Occupied => {
+                let State::Rechecking(tag) = &self.state else {
+                    return Ok(Event::Stale);
+                };
+                self.state = State::Ready(tag.clone());
+                Ok(Event::Occupied)
+            }
             Done::Prepared(prepared) => {
                 let State::Rechecking(tag) = &self.state else {
                     return Ok(Event::Stale);
@@ -724,6 +941,15 @@ impl Updates {
                         return Ok(Event::InstallBlocked(problem, reason));
                     }
                 };
+                // The health record is about versions of this app. Its successor
+                // has a profile and a record of its own.
+                if tag.channel() != engine.channel {
+                    if let Err(reason) = release() {
+                        return Ok(Event::InstallFailed(reason));
+                    }
+                    self.state = State::Exiting(tag);
+                    return Ok(Event::Exit);
+                }
                 let commit = match health.store.commit_install(tag.version()) {
                     Ok(commit) => commit,
                     Err(error) => return Ok(Event::InstallFailed(error.to_string())),
@@ -757,13 +983,28 @@ impl Updates {
         self.begin_install()
     }
 
+    /// Whether an install that has begun can still be cancelled.
+    pub fn can_cancel(&self) -> bool {
+        match self.state {
+            State::Preserving(_) | State::Held { .. } => true,
+            State::Rechecking(_) => self.gate.state() == Passage::Open,
+            _ => false,
+        }
+    }
+
+    /// `false` leaves everything as it is: there is nothing to cancel any more.
     pub fn cancel_install(&mut self) -> bool {
         match &self.state {
             State::Preserving(tag) | State::Held { tag, .. } => {
                 self.state = State::Ready(tag.clone())
             }
             // A recheck may have discarded the stage. A fresh check can reuse verified bytes.
-            State::Rechecking(_) => self.state = State::Idle,
+            State::Rechecking(_) => {
+                if !self.gate.turn(Passage::Open, Passage::Cancelled) {
+                    return false;
+                }
+                self.state = State::Idle;
+            }
             _ => return false,
         }
         self.new_attempt();
@@ -775,7 +1016,10 @@ impl Updates {
         ticket: PreservationTicket,
         result: Result<(), String>,
     ) -> InstallStep {
-        let (State::Preserving(tag), Some(engine)) = (&self.state, self.engine.clone()) else {
+        let State::Preserving(tag) = &self.state else {
+            return InstallStep::Stale;
+        };
+        let Some(engine) = self.engine_for(tag) else {
             return InstallStep::Stale;
         };
         if !ticket.0.ptr_eq(&Arc::downgrade(&self.attempt)) {
@@ -787,13 +1031,66 @@ impl Updates {
             return InstallStep::Held;
         }
         self.state = State::Rechecking(tag.clone());
-        let attempt = ticket.0;
+        self.gate = Arc::default();
+        let gate = self.gate.clone();
+        let attempt = Attempt {
+            live: ticket.0,
+            gate: gate.clone(),
+        };
         let staging = self.enter_staging();
         InstallStep::Recheck(Job {
-            attempt: attempt.clone(),
+            attempt: attempt.live.clone(),
             staging,
+            gate: Some(gate),
             work: Box::new(move || {
+                match engine.installer.occupied() {
+                    Ok(false) => {}
+                    Ok(true) => return Ok(Done::Occupied),
+                    Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
+                }
                 let request = engine.request();
+                if let Some(native) = engine.installer.ready_made(&tag) {
+                    let reason = match engine.installer.start(&native.app, &attempt) {
+                        Ok(release) => return Ok(Done::Prepared(Ok(release))),
+                        Err(reason) => reason,
+                    };
+                    if attempt.cancelled() {
+                        return Ok(Done::Cancelled);
+                    }
+                    attempt.reopen();
+                    // It is there and does not run. Install it again, but never an older one
+                    // over it: its profile may be newer than that one can read.
+                    if native.version != Some(tag.clone()) {
+                        return Ok(Done::Prepared(Err(reason.into())));
+                    }
+                    log::warn!("the installed EVB Viewer is replaced: {reason}");
+                    match engine.installer.occupied() {
+                        Ok(false) => {}
+                        Ok(true) => return Ok(Done::Occupied),
+                        Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
+                    }
+                    let candidate = match engine.updater.check(&request) {
+                        Ok(Selection::Available(candidate)) if candidate.tag == tag => candidate,
+                        Ok(selection) => return Ok(Done::Checked(Box::new(selection))),
+                        Err(refusal) => return Ok(Done::Kept(refusal)),
+                    };
+                    let staged = engine.updater.stage(
+                        &request,
+                        &candidate,
+                        engine.installer.dir(),
+                        engine.installer.verifier(),
+                        |_| {
+                            if attempt.cancelled() {
+                                ControlFlow::Break(())
+                            } else {
+                                ControlFlow::Continue(())
+                            }
+                        },
+                    );
+                    if let Err(refusal) = staged.map(drop) {
+                        return Ok(Done::Kept(refusal));
+                    }
+                }
                 let stage = match engine.updater.recheck(
                     &request,
                     engine.installer.dir(),
@@ -816,15 +1113,13 @@ impl Updates {
                         "the staged release changed during preservation".into(),
                     ));
                 }
-                if attempt.strong_count() == 0 {
+                if attempt.cancelled() {
                     return Ok(Done::Cancelled);
                 }
                 let prepared =
                     engine
                         .installer
-                        .prepare(stage, request, engine.updater.policy(), &|| {
-                            attempt.strong_count() == 0
-                        });
+                        .prepare(stage, request, engine.updater.policy(), &attempt);
                 // The helper checks the release once more. If that is why it
                 // refused, a check now answers with another selection.
                 if matches!(prepared, Err(Unprepared::Failed(_)))
@@ -869,8 +1164,8 @@ impl Updates {
     }
 }
 
-/// Where Electron's updaters kept their downloads.
-fn user_caches() -> Option<PathBuf> {
+/// Where the updaters keep their downloads.
+pub fn user_caches() -> Option<PathBuf> {
     let caches = if cfg!(windows) {
         PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
     } else if cfg!(target_os = "macos") {
@@ -909,6 +1204,28 @@ fn platform_installer() -> Result<Arc<dyn Installer>, String> {
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
+        Err("no direct installer for this system".into())
+    }
+}
+
+fn successor_installer(profile: PathBuf) -> Result<Arc<dyn Installer>, String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let place = evb_updater::successor::beside_next()?;
+        // Not beside `profile`: Next's own folder can be a link that leads elsewhere.
+        let target = dirs::config_dir()
+            .ok_or("missing configuration folder")?
+            .join(Identity::Stable.product_name());
+        Ok(Arc::new(successor::Successor {
+            place,
+            target,
+            profile,
+            patience: successor::PATIENCE,
+        }))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = profile;
         Err("no direct installer for this system".into())
     }
 }

@@ -10,7 +10,10 @@
 //! The precedence at open (section 7.1): an explicit target, then a restored
 //! session, then this position, then the document's own opening. A personal reading
 //! position is never written into the PDF.
-use crate::{layout::Anchor, store::fsio};
+use crate::{
+    layout::Anchor,
+    store::{fsio, witness},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -23,8 +26,8 @@ use std::{
 pub const LIMIT: usize = 50;
 /// Retain reading positions for up to 200 files while showing at most `LIMIT` in Recent Files.
 pub const RETAIN_LIMIT: usize = 200;
-const FILE: &str = "recentFiles.json";
-const OLDER_FILE: &str = "recentFiles.older.json";
+pub(crate) const FILE: &str = "recentFiles.json";
+pub(crate) const OLDER_FILE: &str = "recentFiles.older.json";
 /// `RECENT_FILES_LIMIT` of Electron.
 const SHARED_LIMIT: usize = 10;
 const MAX_BYTES: u64 = 4 << 20;
@@ -57,6 +60,10 @@ struct StoredView {
     view: ReadingView,
     source_size: u64,
     source_modified_at_ms: f64,
+    /// The file version itself: another file can have the same size and time. Absent in entries of
+    /// Electron and of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_witness: Option<String>,
     /// The position beside the page, which Electron refuses in `anchor` together with the whole view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     beside_page: Option<Anchor>,
@@ -80,6 +87,7 @@ impl StoredView {
             view,
             source_size,
             source_modified_at_ms,
+            source_witness: None,
         }
     }
 }
@@ -161,7 +169,15 @@ fn now_ms() -> i64 {
 }
 
 /// The source version a view belongs to: size, and modification time in fractional milliseconds.
-fn version(path: &Path) -> Option<(u64, f64)> {
+type Version = (u64, f64);
+
+/// The version a store witness names.
+fn version_of(witness: &str) -> Option<Version> {
+    let (size, modified) = witness::size_and_mtime(witness)?;
+    Some((size, modified as f64 / 1e6))
+}
+
+fn version(path: &Path) -> Option<Version> {
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some((meta.len(), modified.as_nanos() as f64 / 1e6))
@@ -227,6 +243,43 @@ fn remove_list(path: &Path) -> io::Result<()> {
         Err(error) if !fsio::is_missing(&error) => Err(error),
         _ => Ok(()),
     }
+}
+
+/// Whether the older list of `profile` is absent or can be read.
+pub(crate) fn reads_older(profile: &Path) -> bool {
+    read(&profile.join(OLDER_FILE)).map_or_else(|error| fsio::is_missing(&error), |_| true)
+}
+
+/// Adds the files in the lists of `from` to those of `profile`, each at its place in time, and the
+/// reading positions that `profile` lacks. `None` when either list cannot be read.
+pub(crate) fn merge(from: &Path, profile: &Path) -> io::Result<Option<bool>> {
+    let (source, mut recent) = (
+        Recent::load(Some(from), false)?,
+        Recent::load(Some(profile), false)?,
+    );
+    if !source.writable || !recent.writable {
+        return Ok(None);
+    }
+    let before = recent.entries.clone();
+    for entry in source.entries {
+        let known = recent
+            .entries
+            .iter_mut()
+            .find(|known| known.original_path == entry.original_path);
+        if let Some(known) = known {
+            if known.reading_view.is_none() {
+                known.reading_view = entry.reading_view;
+            }
+            continue;
+        }
+        recent.insert_in_time(entry);
+    }
+    recent.entries.truncate(RETAIN_LIMIT);
+    if recent.entries == before {
+        return Ok(Some(false));
+    }
+    recent.save()?;
+    Ok(Some(true))
 }
 
 pub struct Recent {
@@ -381,6 +434,15 @@ impl Recent {
         Ok(true)
     }
 
+    fn insert_in_time(&mut self, entry: Entry) {
+        let place = self
+            .entries
+            .iter()
+            .position(|other| other.timestamp < entry.timestamp)
+            .unwrap_or(self.entries.len());
+        self.entries.insert(place, entry);
+    }
+
     /// Puts back what `remove_gone` took out, each at its place in time.
     pub(super) fn restore_removed(&mut self) -> io::Result<()> {
         if self.removed.is_empty() {
@@ -396,12 +458,7 @@ impl Recent {
             {
                 continue;
             }
-            let place = self
-                .entries
-                .iter()
-                .position(|other| other.timestamp < entry.timestamp)
-                .unwrap_or(self.entries.len());
-            self.entries.insert(place, entry.clone());
+            self.insert_in_time(entry.clone());
         }
         self.entries.truncate(RETAIN_LIMIT);
         if let Err(error) = self.save() {
@@ -505,9 +562,11 @@ impl Recent {
     }
 
     /// Remembers where a reader left a file already in the list; never adds one.
-    pub fn remember(&mut self, path: &Path, view: ReadingView) -> io::Result<bool> {
+    /// `left` is the store witness of the version the reader saw: a position in bytes another
+    /// program has replaced since says nothing about the file now.
+    pub fn remember(&mut self, path: &Path, left: &str, view: ReadingView) -> io::Result<bool> {
         let original = path.to_string_lossy();
-        let Some((size, modified)) = version(path) else {
+        let Some(version) = version_of(left) else {
             return Ok(false);
         };
         let Some(entry) = self
@@ -517,11 +576,28 @@ impl Recent {
         else {
             return Ok(false);
         };
-        let stored = StoredView::new(view, (size, modified));
-        if entry.reading_view.as_ref() == Some(&stored) {
+        let now = witness::path_fact(path).ok().flatten();
+        let stored = if witness::same(now.as_deref(), Some(left)) {
+            Some(StoredView {
+                source_witness: now,
+                ..StoredView::new(view, version)
+            })
+        } else if now.as_deref().and_then(version_of) == Some(version)
+            && entry
+                .reading_view
+                .as_ref()
+                .is_some_and(|stored| stored.source_witness.is_none())
+        {
+            // Another file with the same size and time, which `view` cannot tell from the one an
+            // entry without a witness was left on.
+            None
+        } else {
+            return Ok(false);
+        };
+        if entry.reading_view == stored {
             return Ok(false);
         }
-        entry.reading_view = Some(stored);
+        entry.reading_view = stored;
         self.save().map(|()| true)
     }
 
@@ -537,7 +613,19 @@ impl Recent {
         let read = stored.source_modified_at_ms;
         // The predecessor cuts the time of a DjVu to whole milliseconds.
         let cut = crate::djvu::is_djvu(path) && read == modified.trunc();
-        (stored.source_size == size && (read == modified || cut)).then(|| ReadingView {
+        if stored.source_size != size || !(read == modified || cut) {
+            return None;
+        }
+        // Another file id: another file was put here, or another disk is mounted here. A device number
+        // may change when its drive is attached again, so that alone says nothing.
+        let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
+        if let Some(left) = &stored.source_witness
+            && let Ok(Some(now)) = witness::path_fact(path)
+            && id(left) != id(&now)
+        {
+            return None;
+        }
+        Some(ReadingView {
             anchor: stored.beside_page.or(stored.view.anchor),
             ..stored.view.clone()
         })
@@ -726,6 +814,120 @@ pub(super) mod tests {
         }
     }
 
+    fn left(path: &Path) -> String {
+        witness::path_fact(path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_position_is_not_written_onto_another_file_of_the_same_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let time = fs::metadata(&file).unwrap().modified().unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        assert!(recent.remember(&file, &opened, view(3)).unwrap());
+
+        let other = dir.path().join("other.pdf");
+        fs::write(&other, "other book").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        fs::rename(&other, &file).unwrap();
+        assert_eq!(version(&file), version_of(&opened));
+
+        // The earlier position is not the new file's, before the old view closes and after.
+        assert!(Recent::view(recent.entries(), &file).is_none());
+        recent.remember(&file, &opened, view(9)).unwrap();
+        assert!(Recent::view(recent.entries(), &file).is_none());
+        let reloaded = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(reloaded.entries().len(), 1);
+        assert!(Recent::view(reloaded.entries(), &file).is_none());
+
+        // A reader of the new file is remembered, and the old view closing late takes nothing away.
+        assert!(recent.remember(&file, &left(&file), view(5)).unwrap());
+        assert!(!recent.remember(&file, &opened, view(9)).unwrap());
+        let reloaded = Recent::load(Some(dir.path()), true).unwrap();
+        for recent in [&recent, &reloaded] {
+            assert_eq!(
+                Recent::view(recent.entries(), &file).unwrap().current_page,
+                5
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_does_not_pass_to_a_file_of_the_same_size_and_time_on_another_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        recent.remember(&file, &opened, view(3)).unwrap();
+        let (device, id) = witness::file_id(&opened).unwrap();
+        let head = opened.strip_suffix(&format!(":{device}:{id}")).unwrap();
+        // The device and file id the position was left on, and whether it is still this file's.
+        for (device, id, kept) in [
+            (device, id, true),
+            (device + 1, id, true),
+            (device, id + 1, false),
+            (device + 1, id + 1, false),
+            (device + 1, 0, false),
+        ] {
+            let stored = recent.entries[0].reading_view.as_mut().unwrap();
+            stored.source_witness = Some(format!("{head}:{device}:{id}"));
+            assert_eq!(
+                Recent::view(recent.entries(), &file).is_some(),
+                kept,
+                "{device}:{id}"
+            );
+        }
+    }
+
+    /// Electron and older versions store no witness: size and time decide, as they did.
+    #[test]
+    fn a_position_without_a_witness_goes_by_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        recent.remember(&file, &opened, view(3)).unwrap();
+        let list = dir.path().join(FILE);
+        let mut stored: Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        fn strip(value: &mut Value) -> usize {
+            match value {
+                Value::Object(map) => {
+                    let own = usize::from(map.remove("sourceWitness").is_some());
+                    own + map.values_mut().map(strip).sum::<usize>()
+                }
+                Value::Array(items) => items.iter_mut().map(strip).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(strip(&mut stored), 1);
+        fs::write(&list, stored.to_string()).unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        assert_eq!(
+            Recent::view(recent.entries(), &file).unwrap().current_page,
+            3
+        );
+        // Told of another file there, it is dropped, as it may be about either.
+        let (rest, _) = opened.rsplit_once(':').unwrap();
+        assert!(
+            recent
+                .remember(&file, &format!("{rest}:1"), view(9))
+                .unwrap()
+        );
+        assert!(Recent::view(recent.entries(), &file).is_none());
+    }
+
     #[test]
     fn missing_history_entries_are_removed_by_exact_path_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -749,7 +951,7 @@ pub(super) mod tests {
             recent.entries()[1].location(recent.entries()),
             "first/Fixtures/Synthetic PDFs"
         );
-        assert!(recent.remember(&second, view(7)).unwrap());
+        assert!(recent.remember(&second, &left(&second), view(7)).unwrap());
         assert!(!is_missing(&first));
         fs::remove_file(&first).unwrap();
         assert!(recent.mark(&first.to_string_lossy(), Availability::Unreachable));
@@ -913,15 +1115,27 @@ pub(super) mod tests {
         assert_eq!(recent.entries().len(), 12);
         assert_eq!(recent.entries()[0].file_name, "book 11.pdf");
         // Reading position is still remembered past the 10-item visible Recent Files cap.
-        assert!(recent.remember(&files[0], view(3)).unwrap());
+        assert!(
+            recent
+                .remember(&files[0], &left(&files[0]), view(3))
+                .unwrap()
+        );
         assert_eq!(
             Recent::view(recent.entries(), &files[0])
                 .unwrap()
                 .current_page,
             3
         );
-        assert!(recent.remember(&files[5], view(17)).unwrap());
-        assert!(!recent.remember(&files[5], view(17)).unwrap());
+        assert!(
+            recent
+                .remember(&files[5], &left(&files[5]), view(17))
+                .unwrap()
+        );
+        assert!(
+            !recent
+                .remember(&files[5], &left(&files[5]), view(17))
+                .unwrap()
+        );
         recent.opened(&files[5]).unwrap();
         let reloaded = Recent::load(Some(&dir), true).unwrap();
         assert_eq!(reloaded.entries()[0].file_name, "book 5.pdf");
@@ -1168,7 +1382,7 @@ pub(super) mod tests {
                 let book = dir.path().join(&name);
                 fs::write(&book, b"bytes").unwrap();
                 let mut recent = stored(dir.path(), 20);
-                assert!(recent.remember(&book, view(index)).unwrap());
+                assert!(recent.remember(&book, &left(&book), view(index)).unwrap());
                 let file = dir.path().join(blocked);
                 let away = dir.path().join("away.json");
                 fs::rename(&file, &away).unwrap();
@@ -1262,18 +1476,20 @@ pub(super) mod tests {
         let dir = crate::store::testing::scratch("recent-beside");
         let book = dir.join("book.pdf");
         fs::write(&book, b"bytes").unwrap();
-        let mut left = view(3);
-        left.anchor.as_mut().unwrap().page_x_fraction = -0.25;
-        left.anchor.as_mut().unwrap().page_y_fraction = 1.125;
+        let mut beside = view(3);
+        beside.anchor.as_mut().unwrap().page_x_fraction = -0.25;
+        beside.anchor.as_mut().unwrap().page_y_fraction = 1.125;
         let mut recent = Recent::load(Some(&dir), true).unwrap();
         recent.opened(&book).unwrap();
-        recent.remember(&book, left.clone()).unwrap();
+        recent
+            .remember(&book, &left(&book), beside.clone())
+            .unwrap();
         let data: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
         let anchor = &data["files"][0]["readingView"]["anchor"];
         assert_eq!(anchor["pageXFraction"], 0.);
         assert_eq!(anchor["pageYFraction"], 1.);
         let recent = Recent::load(Some(&dir), true).unwrap();
-        assert_eq!(Recent::view(recent.entries(), &book), Some(left));
+        assert_eq!(Recent::view(recent.entries(), &book), Some(beside));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1293,7 +1509,7 @@ pub(super) mod tests {
                 .unwrap();
             let mut recent = Recent::load(Some(&dir), false).unwrap();
             recent.opened(&book).unwrap();
-            assert!(recent.remember(&book, view(1)).unwrap());
+            assert!(recent.remember(&book, &left(&book), view(1)).unwrap());
             let mut entries = recent.entries().to_vec();
             let entry = entries
                 .iter_mut()

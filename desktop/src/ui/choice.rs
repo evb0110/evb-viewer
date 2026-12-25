@@ -96,7 +96,7 @@ impl RenderOnce for Badge {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let tone_color: Hsla = match self.tone {
@@ -426,7 +426,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for RadioCardGroup<T> {
                 (settings.active.dark, settings.active.scale())
             });
         let theme = Theme::new(dark);
-        let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+        let palette = crate::ui::contrast::palette(dark);
         let s = |v: f32| px(v * scale);
 
         let field_border: Hsla = rgba(palette.field_border).into();
@@ -889,11 +889,7 @@ impl RenderOnce for ChoiceRow {
         let scale = cx.global::<Settings>().active.scale();
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
-        let colors = if theme.is_dark() {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let colors = crate::ui::contrast::palette(theme.is_dark());
         let label = self.label.clone();
         let selected = self.selected;
         let focused = self.keyboard_focus && window.last_input_was_keyboard();
@@ -993,11 +989,7 @@ impl RenderOnce for RadioGroup {
         let scale = cx.global::<Settings>().active.scale();
         let pad = |size: f32| px(size * scale);
         let theme = cx.theme();
-        let colors = if theme.is_dark() {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let colors = crate::ui::contrast::palette(theme.is_dark());
         let disabled = self.disabled;
         let is_horizontal = self.orientation == RadioOrientation::Horizontal;
         let items = self.options.into_iter().enumerate().map(|(index, option)| {

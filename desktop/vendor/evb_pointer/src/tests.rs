@@ -63,3 +63,13 @@ fn file_types_reach_only_the_dialog_they_were_offered_to() {
         ["*.[pP][nN][gG]", "*.[tT][iI][fF]"]
     );
 }
+
+#[test]
+fn a_clipboard_request_reaches_only_its_own_read() {
+    use clipboard::{Wanted, wanted};
+    assert_eq!(wanted(), Wanted::Any);
+    for request in [Wanted::Text, Wanted::Picture] {
+        assert_eq!(request.read(wanted), request);
+        assert_eq!(wanted(), Wanted::Any);
+    }
+}

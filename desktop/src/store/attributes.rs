@@ -32,7 +32,7 @@ fn is_owned_by_reader(name: &[u8]) -> bool {
 
 /// The reader's attributes of a file, by name; without a value where one is there but cannot be read.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Attributes(std::collections::BTreeMap<std::ffi::CString, Option<Vec<u8>>>);
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -97,13 +97,21 @@ pub fn keep(destination: &Path, temp: &Path) -> Attributes {
 }
 
 /// Repeats on the saved file at `destination` what the reader changed on the `displaced` one after `keep`
-/// had read its attributes.
+/// had read its attributes. Answers whether there was anything to repeat.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn follow(kept: &Attributes, displaced: &Path, destination: &Path) {
-    report((|| {
-        let now = Attributes::read(&std::fs::File::open(displaced)?)?;
-        kept.change(&now, &std::fs::File::open(destination)?)
-    })());
+pub fn follow(kept: &Attributes, displaced: &Path, destination: &Path) -> bool {
+    let now = std::fs::File::open(displaced).and_then(|file| Attributes::read(&file));
+    match now {
+        Ok(now) if now == *kept => false,
+        Ok(now) => {
+            report(std::fs::File::open(destination).and_then(|file| kept.change(&now, &file)));
+            true
+        }
+        Err(error) => {
+            report(Err(error));
+            false
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -122,7 +130,9 @@ pub fn keep(_destination: &Path, _temp: &Path) -> Attributes {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn follow(_kept: &Attributes, _displaced: &Path, _destination: &Path) {}
+pub fn follow(_kept: &Attributes, _displaced: &Path, _destination: &Path) -> bool {
+    false
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod sys {

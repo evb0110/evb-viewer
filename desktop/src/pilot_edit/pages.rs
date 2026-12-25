@@ -24,6 +24,7 @@ use crate::{
         annotations::Entity,
         pages::{PageMap, Slot as PageSlot},
     },
+    jobs::Stop,
     layout::PageBox,
     store::directory::{Change, DraftsAfter, Mutation, MutationResult, Source},
 };
@@ -389,7 +390,7 @@ impl PilotEdit {
 }
 
 impl OutputEdits {
-    pub fn apply(&self, input: &Path) -> Result<(Option<Scratch>, PathBuf), Error> {
+    pub fn apply(&self, input: &Path, stop: &Stop) -> Result<(Option<Scratch>, PathBuf), Error> {
         with_edits(
             &self.document,
             input,
@@ -397,6 +398,7 @@ impl OutputEdits {
             &self.written,
             &self.metadata,
             &self.pages,
+            Some(stop),
         )
     }
 }
@@ -410,11 +412,12 @@ fn with_edits(
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
     pages: &[PageBox],
+    stop: Option<&Stop>,
 ) -> Result<(Option<Scratch>, PathBuf), Error> {
     if deletes.is_empty() && written.is_empty() && metadata.is_empty() {
         return Ok((None, input.to_owned()));
     }
-    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot))?;
+    let (scratch, output, _) = write(input, deletes, written, metadata, pages, Some(slot), stop)?;
     Ok((Some(scratch), output))
 }
 
@@ -632,6 +635,7 @@ impl PageTicket {
             &written,
             &metadata,
             &pages,
+            None,
         )?;
         if page_count(&base)? != count {
             return Err(Error::new(

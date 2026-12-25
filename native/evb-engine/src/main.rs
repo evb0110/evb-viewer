@@ -14,15 +14,8 @@ fn emit(event: &Event) -> io::Result<()> {
 
 fn execute(json: &[u8]) -> io::Result<ExitCode> {
     let control = Control::default();
-    let event = run_with_progress(json, &control, &|completed, total, phase, page| {
-        if emit(&Event::Progress {
-            completed,
-            total,
-            phase,
-            page,
-        })
-        .is_err()
-        {
+    let event = run_with_progress(json, &control, &|event| {
+        if emit(&event).is_err() {
             control.cancel();
         }
     });
