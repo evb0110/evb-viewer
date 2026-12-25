@@ -326,6 +326,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_full_disk_leaves_no_half_whiteboard_and_the_next_one_takes_the_same_name() {
+        use crate::store::drill::testing;
+        const ENOSPC: i32 = 28;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(WHITEBOARD_DIRECTORY_NAME);
+        let first = create_whiteboard_file_at(dir.path(), 0).unwrap();
+        fs::write(&first, b"drawn on").unwrap();
+
+        testing::full_sync_answers(ENOSPC);
+        let error = create_whiteboard_file_at(dir.path(), 0).unwrap_err();
+        testing::clear();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+        let second = create_whiteboard_file_at(dir.path(), 0).unwrap();
+        let name = format!("{} (2).pdf", whiteboard_base_name_at(0));
+        assert_eq!(second, folder.join(name));
+        assert_eq!(fs::read(second).unwrap(), build_blank_pdf(1));
+        assert_eq!(fs::read(first).unwrap(), b"drawn on");
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn whiteboard_base_name_uses_local_time_across_midnight_and_dst() {
         // Subprocess probe avoids mutating process-wide TZ in parallel test threads.
         if let Ok(zone) = std::env::var("EVB_WHITEBOARD_TZ_PROBE") {
