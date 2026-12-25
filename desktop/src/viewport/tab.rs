@@ -313,6 +313,8 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// Files dropped on this view's page open in its pane, whichever window was in front.
+    Dropped(Vec<PathBuf>),
     /// A page change needs the window for the question whether to stop OCR.
     StopOcr,
     /// An explicit command such as Combine opens its result in front.
