@@ -215,8 +215,8 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string, witn
     return normalizeInstallers(installers);
 }
 
-const UPDATE_FEED = /^latest-(?:mac|win-x64|win-arm64)\.yml$/u;
-const UPDATE_PACKAGE = /-(?:arm64\.zip|(?:x64|arm64)-setup\.exe)$/u;
+const UPDATE_FEED = /^latest-(?:mac|(?:win|linux)-(?:x64|arm64))\.yml$/u;
+const UPDATE_PACKAGE = /-(?:arm64\.zip|(?:x64|arm64)-setup\.exe|(?:amd64|arm64)\.deb)$/u;
 
 /** Only digests that GitHub computed itself. A file without one is left out. */
 function toUpdateFiles(release: IGithubRelease): IUpdateFileDigest[] {

@@ -12,8 +12,8 @@ use evb_updater::health::{
     LegacyStartup, StartTicket,
 };
 use evb_updater::{
-    Candidate, Channel, CheckRequest, Disposition, PublisherPolicy, PublisherVerifier, Refusal,
-    ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
+    Candidate, Channel, CheckRequest, Disposition, Identity, PublisherPolicy, PublisherVerifier,
+    Refusal, ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
 };
 
 #[cfg(target_os = "macos")]
@@ -236,12 +236,26 @@ impl Updates {
     /// The only production constructor. The release, distribution, endpoints
     /// and trust policy are all build inputs. Call once before the first window.
     pub fn start(settings: Settings) -> Launch {
-        Self::assemble(
+        let profile = settings.profile_dir.clone();
+        let launch = Self::assemble(
             compiled_admission(),
             settings,
             Updater::for_this_build,
             platform_installer,
-        )
+        );
+        if let Launch::Run(updates) = &launch
+            && Identity::THIS_BUILD == Identity::Stable
+            && let Some(caches) = user_caches()
+        {
+            let settled = updates.startup_report().is_some_and(|report| {
+                !report
+                    .legacy
+                    .as_ref()
+                    .is_some_and(|legacy| legacy.installation_applied)
+            });
+            std::thread::spawn(move || remove_electron_updater(&caches, &profile, settled));
+        }
+        launch
     }
 
     fn assemble(
@@ -738,6 +752,31 @@ impl Updates {
             .as_ref()
             .map(|h| h.store.record_clean_shutdown(&h.ticket))
     }
+}
+
+/// Where Electron's updaters kept their downloads.
+fn user_caches() -> Option<PathBuf> {
+    let caches = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches")
+    } else {
+        return None;
+    };
+    caches.is_absolute().then_some(caches)
+}
+
+/// Removes what the updater of the Electron app left behind, some hundred
+/// megabytes. The Windows setup also keeps a copy of itself there each time it
+/// runs. A file that is still in use goes at a later start, and an Electron
+/// version creates all of it again.
+fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
+    let _ = std::fs::remove_dir_all(caches.join("evb-viewer-updater"));
+    // The macOS installer can still be finishing the update that just started us.
+    if settled {
+        let _ = std::fs::remove_dir_all(caches.join("com.evb.viewer.ShipIt"));
+    }
+    let _ = std::fs::remove_file(profile.join(".updaterId"));
 }
 
 fn platform_installer() -> Result<Arc<dyn Installer>, String> {
