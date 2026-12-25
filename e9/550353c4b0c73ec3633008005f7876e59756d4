@@ -1,0 +1,9 @@
+desktop/tests/screen_reader_press.rs
+  ai_agent 62,65-68,70-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e9550353c4b0c73ec3633008005f7876e59756d4",
+  "prompts": {}
+}
