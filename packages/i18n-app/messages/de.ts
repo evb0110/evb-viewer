@@ -2643,6 +2643,9 @@ export default {
             imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF oder BMP.',
             imageTooLarge: 'Dieses Bild ist zu groß, um es einzufügen.',
             imageBytesMissing: 'Die Bilddaten sind nicht mehr verfügbar. Das Bild bleibt ungespeichert.',
+            imageDamaged: 'Diese Bilddatei ist beschädigt und kann nicht eingefügt werden.',
+            pictureUnwritable:
+                'Das Bild auf Seite {page} ({width} × {height} Pixel) kann nicht gespeichert werden. Löschen Sie es und speichern Sie dann erneut. Ihre anderen Änderungen bleiben erhalten.',
             finishNote: 'Schließen Sie zuerst die Eingabe der Notiz ab oder brechen Sie sie ab.',
             finishPicture: 'Schließen Sie zuerst das Platzieren des Bildes ab oder brechen Sie es ab.',
             finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',

@@ -41,6 +41,12 @@ pub(crate) enum NoticeText {
     Count(&'static str, usize),
     CountTotal(&'static str, usize, usize),
     FileName(&'static str, String),
+    Picture {
+        key: &'static str,
+        page: usize,
+        width: usize,
+        height: usize,
+    },
 }
 impl NoticeText {
     pub(crate) fn key(&self) -> &'static str {
@@ -49,7 +55,8 @@ impl NoticeText {
             | Self::Limit(key, _)
             | Self::Count(key, _)
             | Self::CountTotal(key, _, _)
-            | Self::FileName(key, _) => key,
+            | Self::FileName(key, _)
+            | Self::Picture { key, .. } => key,
         }
     }
     pub(crate) fn render(&self, strings: &Strings) -> String {
@@ -65,6 +72,16 @@ impl NoticeText {
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
+            Self::Picture {
+                key,
+                page,
+                width,
+                height,
+            } => [("{page}", page), ("{width}", width), ("{height}", height)]
+                .into_iter()
+                .fold(strings.text(key).to_owned(), |text, (slot, n)| {
+                    text.replace(slot, &strings.format_uint(*n as u64))
+                }),
         }
     }
     pub(crate) fn from_error(error: &crate::engine::Error, fallback: &'static str) -> Self {
@@ -90,6 +107,17 @@ impl NoticeText {
             UserReason::ImageFormat => Self::Key("errors.annotation.imageFormat"),
             UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
             UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
+            UserReason::ImageDamaged => Self::Key("errors.annotation.imageDamaged"),
+            UserReason::PictureUnwritable {
+                page,
+                width,
+                height,
+            } => Self::Picture {
+                key: "errors.annotation.pictureUnwritable",
+                page: *page,
+                width: *width,
+                height: *height,
+            },
             UserReason::FinishNote => Self::Key("errors.annotation.finishNote"),
             UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
             UserReason::FinishPageOperation => Self::Key("errors.annotation.finishPageOperation"),
@@ -506,6 +534,12 @@ mod tests {
             UserReason::ImageFormat,
             UserReason::ImageTooLarge,
             UserReason::ImageBytesMissing,
+            UserReason::ImageDamaged,
+            UserReason::PictureUnwritable {
+                page: 3,
+                width: 640,
+                height: 480,
+            },
             UserReason::FinishNote,
             UserReason::FinishPicture,
             UserReason::FinishPageOperation,

@@ -2560,6 +2560,9 @@ export default {
             imageFormat: 'Choose a PNG, JPEG, WebP, TIFF, GIF or BMP image.',
             imageTooLarge: 'This image is too large to place.',
             imageBytesMissing: 'The image data is no longer available. The image remains unsaved.',
+            imageDamaged: 'This image file is damaged and cannot be placed.',
+            pictureUnwritable:
+                'The picture on page {page} ({width} × {height} pixels) cannot be saved. Delete it, then save again. Your other changes are kept.',
             finishNote: 'Finish or cancel the note being written first.',
             finishPicture: 'Finish or cancel the picture being placed first.',
             finishPageOperation: 'Finish the page operation before placing a picture.',

@@ -2594,6 +2594,9 @@ export default {
             imageFormat: 'Elige una imagen PNG, JPEG, WebP, TIFF, GIF o BMP.',
             imageTooLarge: 'Esta imagen es demasiado grande para insertarla.',
             imageBytesMissing: 'Los datos de la imagen ya no están disponibles. La imagen sigue sin guardarse.',
+            imageDamaged: 'Este archivo de imagen está dañado y no se puede insertar.',
+            pictureUnwritable:
+                'La imagen de la página {page} ({width} × {height} píxeles) no se puede guardar. Elimínala y vuelve a guardar. Tus demás cambios se conservan.',
             finishNote: 'Termina o cancela primero la nota que estás escribiendo.',
             finishPicture: 'Termina o cancela primero la colocación de la imagen.',
             finishPageOperation: 'Termina la operación de páginas antes de colocar una imagen.',

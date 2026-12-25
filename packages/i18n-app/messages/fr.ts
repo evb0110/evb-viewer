@@ -2626,6 +2626,9 @@ export default {
             imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF ou BMP.',
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
+            imageDamaged: 'Ce fichier image est endommagé et ne peut pas être inséré.',
+            pictureUnwritable:
+                'L’image de la page {page} ({width} × {height} pixels) ne peut pas être enregistrée. Supprimez-la, puis enregistrez à nouveau. Vos autres modifications sont conservées.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',
             finishPicture: 'Terminez ou annulez d’abord le placement de l’image en cours.',
             finishPageOperation: 'Terminez l’opération sur les pages avant de placer une image.',

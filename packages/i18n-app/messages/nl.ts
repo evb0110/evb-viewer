@@ -2609,6 +2609,9 @@ export default {
             imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF- of BMP-afbeelding.',
             imageTooLarge: 'Deze afbeelding is te groot om te plaatsen.',
             imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
+            imageDamaged: 'Dit afbeeldingsbestand is beschadigd en kan niet worden geplaatst.',
+            pictureUnwritable:
+                'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Je andere wijzigingen blijven behouden.',
             finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',

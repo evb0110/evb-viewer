@@ -3132,7 +3132,8 @@ fn write(
         map.extend(first.metadata);
     }
     let (mut scratch, mut output, mut bindings) =
-        write_batch(input, first.written, payload, pages, slot)?;
+        write_batch(input, first.written, payload, pages, slot)
+            .map_err(|error| unwritable_picture(first.written).unwrap_or(error))?;
     // Each append reads its predecessor's private PDF. Only the last one reaches
     // the store, after every batch has returned its new object references.
     for batch in batches {
@@ -3140,12 +3141,46 @@ fn write(
         if let Value::Object(map) = &mut payload {
             map.extend(batch.metadata);
         }
-        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot)?;
+        let (next, path, created) = write_batch(&output, batch.written, payload, pages, slot)
+            .map_err(|error| unwritable_picture(batch.written).unwrap_or(error))?;
         scratch = next;
         output = path;
         bindings.extend(created);
     }
     Ok((scratch, output, bindings))
+}
+
+/// Drafts can hold pictures that earlier versions placed without `save_writes`. The engine's refusal
+/// does not say which one it means.
+fn unwritable_picture(written: &[Entity]) -> Option<Error> {
+    let picture = written.iter().find(|entity| {
+        entity.kind == Kind::PlacedImage
+            && entity.identity.pdf_ref.is_none()
+            && entity.image_data_base64().is_some_and(|data| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_or(true, |bytes| {
+                        !save_writes(&bytes, entity.fields["image"]["mimeType"] == "image/jpeg")
+                    })
+            })
+    })?;
+    let side = |name: &str| picture.fields["image"][name].as_u64().unwrap_or(0) as usize;
+    let (page, width, height) = (
+        picture.page_index as usize + 1,
+        side("width"),
+        side("height"),
+    );
+    Some(
+        Error::new(
+            "image",
+            format!("The picture on page {page} ({width} x {height} pixels) cannot be saved."),
+        )
+        .with_reason(crate::engine::UserReason::PictureUnwritable {
+            page,
+            width,
+            height,
+        }),
+    )
 }
 
 fn write_batch(
@@ -3423,6 +3458,50 @@ fn gif_has_block(bytes: &[u8]) -> bool {
     matches!(bytes.get(13 + table), Some(0x21 | 0x2C | 0x3B))
 }
 
+/// Whether Save writes a PNG or JPEG as it is (`build_placed_raster_streams` in `pdf-page-ops`). It
+/// refuses the whole document for one it does not.
+fn save_writes(bytes: &[u8], jpeg: bool) -> bool {
+    if jpeg {
+        return jpeg_components(bytes).is_some_and(|count| matches!(count, 1 | 3));
+    }
+    let whole = || -> Result<(), png::DecodingError> {
+        let mut decoder = png::Decoder::new_with_limits(
+            std::io::Cursor::new(bytes),
+            png::Limits { bytes: MAX_RASTER },
+        );
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info()?;
+        while reader.next_row()?.is_some() {}
+        reader.finish()
+    };
+    whole().is_ok()
+}
+
+/// The colour components of a JPEG with 8 bits each, from its frame header.
+fn jpeg_components(bytes: &[u8]) -> Option<u8> {
+    let mut at = 2;
+    loop {
+        at += bytes.get(at..)?.iter().position(|byte| *byte == 0xFF)?;
+        at += bytes[at..].iter().position(|byte| *byte != 0xFF)?;
+        let marker = bytes[at];
+        at += 1;
+        match marker {
+            0xD9 => return None,
+            0x01 | 0xD0..=0xD8 => continue,
+            _ => {}
+        }
+        let length = usize::from(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]));
+        let segment = bytes.get(at + 2..at + length.max(2))?;
+        // Every start of a frame, but not the three tables among them.
+        if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            return (*segment.first()? == 8).then(|| segment.get(5).copied())?;
+        }
+        at += length.max(2);
+    }
+}
+
 /// Reads the picture formats `ACCEPTED_IMAGES` names and resolves EXIF orientation; those a PDF does
 /// not hold as they are become a PNG. Runs on a worker thread: conversion never blocks the UI thread.
 pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
@@ -3462,7 +3541,8 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
         return Err(too_large());
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    if let Some(mime) = direct_mime {
+    // The others become a PNG of what can be read of them.
+    if let Some(mime) = direct_mime.filter(|mime| save_writes(bytes, *mime == "image/jpeg")) {
         match orientation {
             Orientation::NoTransforms => {
                 return Ok(PreparedImage {
@@ -3491,7 +3571,10 @@ pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedImage, Error> {
             _ => {}
         }
     }
-    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| refuse())?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| {
+        Error::new("image", "This image file is damaged and cannot be placed.")
+            .with_reason(crate::engine::UserReason::ImageDamaged)
+    })?;
     decoded.apply_orientation(orientation);
     let (out_w, out_h) = (decoded.width(), decoded.height());
     if out_w == 0 || out_h == 0 || out_w > 32_768 || out_h > 32_768 {

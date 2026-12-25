@@ -60,6 +60,13 @@ pub enum UserReason {
     ImageFormat,
     ImageTooLarge,
     ImageBytesMissing,
+    ImageDamaged,
+    /// A picture Save cannot write: its page number and its size in pixels.
+    PictureUnwritable {
+        page: usize,
+        width: usize,
+        height: usize,
+    },
     FinishNote,
     FinishPicture,
     FinishPageOperation,
