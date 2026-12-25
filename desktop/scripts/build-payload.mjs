@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Build only the host's payload. Keep signing separate from compilation.
 // Usage: node desktop/scripts/build-payload.mjs --bin NEW_DIR [--fast] [--identity rehearsal --version V]
+// --drill builds EVB Viewer against the private feed (docs/release-channels.md).
 // With --fast (or EVB_FAST_PAYLOAD=1) builds with LTO=off, CGU=16, opt-level=2
 // for fast local/BGK real-input probes while leaving default release builds untouched.
 import { spawn } from 'node:child_process';
@@ -20,6 +21,7 @@ const { values } = parseArgs({
         identity: { type: 'string' },
         version: { type: 'string' },
         unsigned: { type: 'boolean', default: false },
+        drill: { type: 'boolean', default: false },
     },
 });
 if (!values.bin) {
