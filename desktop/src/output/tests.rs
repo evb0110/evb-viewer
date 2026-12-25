@@ -97,6 +97,28 @@ fn request(format: Format, pages: &[u32]) -> Export {
 }
 
 #[test]
+fn a_word_export_that_cannot_read_the_text_does_not_blame_the_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let document = root.path().join("broken.pdf");
+    fs::write(&document, b"no PDF").unwrap();
+    let request = docx::Request {
+        source: local_source(root.path(), document),
+        pages: None,
+        reviewed: Default::default(),
+        fallback_rtl: false,
+    };
+    let strings = Strings::default();
+    let path = root.path().join("text.docx");
+    let destination = request.choose(&path, &strings).unwrap();
+    let notice = request
+        .run(destination, &Stop::default(), &strings, &|_, _| {})
+        .unwrap_err();
+    assert_eq!(notice.line, strings.text("errors.ocr.exportDocx"));
+    assert!(notice.detail.is_some_and(|detail| !detail.is_empty()));
+    assert!(!path.exists());
+}
+
+#[test]
 fn djvu_conversion_presets_match_stable_strategies_and_subsamples() {
     assert_eq!(Conversion::default(), Conversion::CompactBalanced);
     let cases = [
