@@ -4,8 +4,8 @@
 //! as the next start would and checks the destination bytes, the kept files and the document's state.
 
 use super::directory::{
-    Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, MutationResult, Name,
-    RestoreResult, SaveOptions, SaveResult, Source,
+    Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation,
+    MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
 };
 use super::drill::{self, testing as hooks};
 use super::kept_notices::KeptCause;
@@ -308,7 +308,8 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
     let second = append(&mut doc, EDIT_B);
     doc.retain(&[1, first.id]).unwrap();
     assert_eq!(
-        doc.restore(Some(second.id), first.id).unwrap(),
+        doc.restore(Some(second.id), first.id, DraftsAfter::Clear)
+            .unwrap(),
         RestoreResult::Committed(Some(first.clone()))
     );
     assert_eq!(current_bytes(&doc), concat(&[ORIGINAL, EDIT_A]));
@@ -324,7 +325,7 @@ fn undo_returns_to_the_destination_and_redo_to_the_edit() {
         })
         .expect("revision 1 has a file of its own");
     assert_eq!(
-        doc.restore(Some(first.id), 1).unwrap(),
+        doc.restore(Some(first.id), 1, DraftsAfter::Clear).unwrap(),
         RestoreResult::Committed(Some(original))
     );
     assert_eq!(current_bytes(&doc), ORIGINAL);
