@@ -42,6 +42,15 @@ fn failure(error: &crate::engine::Error, options: &Options) -> &'static str {
         {
             "scanCleanup.runDisabled.allBlank"
         }
+        "encrypted" => "scanCleanup.errors.encrypted",
+        "needs-password" => "scanCleanup.errors.needsPassword",
+        "too-large" => "scanCleanup.errors.tooLarge",
+        "corrupt-xref" => "scanCleanup.errors.corruptXref",
+        "damaged-image" => "scanCleanup.errors.damagedImage",
+        "unsupported-filter" => "scanCleanup.errors.unsupportedFilter",
+        "no-pages" => "errors.file.noPages",
+        "invalid-request" => "scanCleanup.errors.invalidRequest",
+        "timeout" => "scanCleanup.errors.timeout",
         _ => "scanCleanup.errors.nativeFailure",
     }
 }
@@ -761,6 +770,29 @@ mod tests {
             failure(&no_output, &Options::default()),
             "scanCleanup.errors.nativeFailure"
         );
+    }
+
+    #[test]
+    fn scan_failure_names_its_cause_in_every_language() {
+        let options = Options::default();
+        for code in [
+            "encrypted",
+            "needs-password",
+            "too-large",
+            "corrupt-xref",
+            "damaged-image",
+            "unsupported-filter",
+            "no-pages",
+            "invalid-request",
+            "timeout",
+        ] {
+            let key = failure(&crate::engine::Error::new(code, "detail"), &options);
+            assert_ne!(key, "scanCleanup.errors.nativeFailure", "{code}");
+            for language in 0..crate::shell::catalog::LANGUAGES.len() {
+                let strings = crate::shell::catalog::Strings::new(language);
+                assert_ne!(strings.text(key), key, "{code}");
+            }
+        }
     }
 
     fn install_test_session(profile: std::path::PathBuf, cx: &mut App) {
