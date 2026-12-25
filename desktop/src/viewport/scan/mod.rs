@@ -4667,7 +4667,7 @@ mod tests {
                 assert_eq!(
                     viewer.scan_output_estimate(cx).unwrap(),
                     format!(
-                        "{} source pages → {} output pages",
+                        "Source pages: {} → output pages: {}",
                         total - 1,
                         2 * (total - 1)
                     )
