@@ -475,12 +475,6 @@ pub fn is_approved(path: &Path, version: Option<&str>) -> io::Result<bool> {
     })
 }
 
-/// Whether two approvals name the same last change, whatever file id they carry.
-pub fn same_change(left: &str, right: &str) -> bool {
-    let changed = |approval: &str| approval.split_once(CHANGED).map(|(_, at)| at.to_owned());
-    tells_last_change(left) && changed(left) == changed(right)
-}
-
 /// The metadata fact of an `approval`; `None` for a version that names no last change.
 pub fn approved_fact(version: &str) -> Option<&str> {
     version.split_once(CHANGED).map(|(fact, _)| fact)
