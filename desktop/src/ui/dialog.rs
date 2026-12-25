@@ -983,6 +983,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_dialog_its_title_and_its_description_are_readable(cx: &mut TestAppContext) {
+        let (_, cx) = setup(cx);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+        let title = "Close window with unsaved changes?";
+        let text = "There are unsaved changes.";
+        for (role, label) in [("Dialog", title), ("Heading", title), ("Label", text)] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| { node["aria"]["role"] == role && node["aria"]["label"] == label }),
+                "no {role} {label}: {nodes:#?}"
+            );
+        }
+    }
+
+    #[gpui::test]
     fn custom_panels_keep_their_original_padding_and_close_target(cx: &mut TestAppContext) {
         let (host, cx) = setup(cx);
         host.update(cx, |host, _| host.panel = true);

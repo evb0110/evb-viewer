@@ -759,7 +759,7 @@ impl Viewer {
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .aria_selected(is_active)
+                .aria_toggled(gpui::Toggled::from(is_active))
                 .keyboard_control(theme)
                 .flex()
                 .items_center()

@@ -764,7 +764,7 @@ impl Viewer {
                     .focusable()
                     .tab_stop(true)
                     .aria_label(swatch_label.clone())
-                    .aria_selected(picked)
+                    .aria_toggled(gpui::Toggled::from(picked))
                     .app_tooltip(swatch_label, "")
                     .rounded(px(swatch_radius))
                     .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, _| {
@@ -1156,7 +1156,7 @@ impl Viewer {
                 .role(Role::Button)
                 .keyboard_control(theme)
                 .aria_label(no_fill_label.clone())
-                .aria_selected(none)
+                .aria_toggled(gpui::Toggled::from(none))
                 .h(step_size)
                 .px(px(tokens::SPACE_3XL * scale))
                 .rounded(step_radius)

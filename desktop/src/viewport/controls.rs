@@ -29,6 +29,8 @@ use gpui::{
 use serde_json::json;
 use std::path::PathBuf;
 
+#[cfg(test)]
+mod a11y_tests;
 mod combine;
 mod crop;
 mod equalize;

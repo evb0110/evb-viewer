@@ -1426,6 +1426,7 @@ impl Viewer {
             .id("more-tools-list")
             .debug_selector(|| "more-tools-list".into())
             .role(Role::Menu)
+            .aria_label(title.clone())
             .flex()
             .flex_col()
             .flex_1()

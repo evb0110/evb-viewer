@@ -2750,6 +2750,51 @@ mod tests {
         cx.update(|window, _| assert!(focus.is_focused(window)));
     }
 
+    /// The row a screen reader speaks: the drawn tree's active descendant.
+    fn spoken(cx: &mut VisualTestContext) -> Option<String> {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let node = &tree["nodes"][tree["active_descendant_focus"].as_str()?];
+            node["aria"]["label"].as_str().map(str::to_owned)
+        })
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_follows_the_keys_through_a_submenu(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(cx);
+        cx.simulate_accessibility_activation();
+        open(&host, cx);
+        for (key, row) in [
+            ("down", "Open"),
+            ("down", "View"),
+            ("right", "Continuous"),
+            ("down", "Fit Width"),
+            ("left", "View"),
+            ("down", "Close"),
+        ] {
+            press(cx, key);
+            assert_eq!(spoken(cx).as_deref(), Some(row), "after {key}");
+        }
+    }
+
+    /// The pointer marks a submenu row while the parent keeps the keys. Only
+    /// one of the two rows may claim to be current.
+    #[gpui::test]
+    fn hovering_a_submenu_row_leaves_one_current_row(cx: &mut TestAppContext) {
+        let (host, cx, _) = setup(cx);
+        cx.simulate_accessibility_activation();
+        open(&host, cx);
+        for row in ["menu-row-View", "menu-row-Fit Width"] {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let center = cx.debug_bounds(row).expect(row).center();
+            cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+            assert!(spoken(cx).is_some(), "{row}");
+        }
+    }
+
     /// The owner closes the menu when its target is gone: nothing is chosen.
     #[gpui::test]
     fn closing_from_the_owner_chooses_nothing(cx: &mut TestAppContext) {
@@ -2963,7 +3008,11 @@ mod tests {
 
         // Left and right walk the icons, up and down the rows. Nothing is chosen
         // on the way.
-        press(cx, "right right down down up");
+        cx.simulate_accessibility_activation();
+        press(cx, "right right");
+        assert_eq!(spoken(cx).as_deref(), Some("Split Right"));
+        press(cx, "down down up");
+        assert_eq!(spoken(cx).as_deref(), Some("Another view of this PDF"));
         assert!(seen.borrow().is_empty());
         assert!(cx.read(|cx| host.read(cx).menu.read(cx).is_open()));
 

@@ -965,59 +965,6 @@ pub(super) mod tests {
             );
         });
     }
-
-    #[gpui::test]
-    fn rendered_surfaces_expose_accessible_names_on_all_buttons_and_tabs(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.executor().allow_parking();
-        let (_dir, view, cx) = crate::viewport::tab::tests::editable_tab("a11y-names-guard", cx);
-        cx.simulate_accessibility_activation();
-        let check_tree = |surface: &str, window: &gpui::Window| {
-            let nodes = crate::ui::a11y_nodes(window);
-            let interactive: Vec<_> = nodes
-                .values()
-                .filter(|node| {
-                    matches!(
-                        node["aria"]["role"].as_str(),
-                        Some("Button" | "Tab" | "ToggleButton" | "Switch")
-                    )
-                })
-                .collect();
-            assert!(!interactive.is_empty(), "{surface}: no buttons or tabs");
-            let unnamed: Vec<_> = interactive
-                .into_iter()
-                .filter(|node| {
-                    node["aria"]["label"]
-                        .as_str()
-                        .is_none_or(|label| label.trim().is_empty())
-                })
-                .collect();
-            assert!(
-                unnamed.is_empty(),
-                "{surface}: every button and tab needs an accessible name: {unnamed:#?}"
-            );
-        };
-
-        cx.update(|window, cx| {
-            window.activate_window();
-            view.update(cx, |viewer, cx| viewer.toggle_sidebar(window, cx));
-            window.draw(cx).clear(cx);
-            check_tree("reader+pages", window);
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
-            window.draw(cx).clear(cx);
-            check_tree("reader+search", window);
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx)
-            });
-            window.draw(cx).clear(cx);
-            check_tree("reader+bookmarks", window);
-        });
-    }
 }
 
 /// Which match of an arriving window becomes current.
