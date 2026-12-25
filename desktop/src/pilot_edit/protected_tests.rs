@@ -210,6 +210,16 @@ fn a_recovered_repair_without_a_completeness_record_needs_save_as() {
     let old = recover(&id);
     assert!(!old.needs_save_as() && !old.projection().pages_missing);
     assert_eq!(record(&id), None);
+    // The copy is the document's own file now: a plain Save writes to it.
+    {
+        let mut slot = old.document.directory.lock().unwrap();
+        let doc = slot.as_mut().unwrap();
+        let expected = doc.state().current.map(|revision| revision.id);
+        doc.mutate(expected, Mutation::new(Change::Append(b" and more")))
+            .unwrap();
+    }
+    assert!(matches!(save(&old, None), Ok(SaveResult::Saved { .. })));
+    assert!(fs::read(&copy).unwrap().ends_with(b" and edit and more"));
     old.retire(false).unwrap();
     assert_eq!(fs::read(&source).unwrap(), damaged);
 
