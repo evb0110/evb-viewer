@@ -7,6 +7,7 @@ use crate::{
 use anyhow::Result;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use evb_pointer::frames;
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
@@ -26,7 +27,7 @@ use core_foundation_sys::number::{CFBooleanGetValue, CFBooleanRef};
 use core_graphics::display::CGDirectDisplayID;
 use ctor::ctor;
 use futures::channel::oneshot;
-use gpui_platform_apple::display_link::DisplayLinkFrames;
+use gpui_platform_apple::display_link::{CADisplayLink, DisplayLinkFrames};
 use gpui_util::ResultExt;
 use objc2::{
     AnyThread, MainThreadMarker, Message, class, msg_send,
@@ -672,6 +673,8 @@ struct MacWindowState {
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
     frame_source: FrameSource,
+    /// The link inside `FrameSource::View`, which keeps it to itself.
+    view_link: Option<Retained<CADisplayLink>>,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -1048,6 +1051,7 @@ impl MacWindow {
     ) -> Result<Self> {
         autoreleasepool(|_| unsafe {
             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
+            crate::frame_log::watch(renderer.layer_ptr().cast());
             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
             if allows_automatic_window_tabbing {
                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
@@ -1140,6 +1144,7 @@ impl MacWindow {
 
             let native_view_ptr = NonNull::new_unchecked(native_view);
             let mut view_link = None;
+            let mut fresh_link = None;
             let state = Rc::new_cyclic(|weak_state| {
                 let frames = is_macos_version_at_least(NSOperatingSystemVersion {
                     majorVersion: 14,
@@ -1154,9 +1159,11 @@ impl MacWindow {
                         |target, selector| {
                             // `native_view` is a live `GPUIView` (`NSView` subclass), and
                             // `DisplayLink` supplies a target implementing `selector`.
-                            native_view
+                            let link = native_view
                                 .as_ref()
-                                .displayLinkWithTarget_selector(target, selector)
+                                .displayLinkWithTarget_selector(target, selector);
+                            fresh_link = Some(link.clone());
+                            link
                         },
                         move || {
                             if let Some(window_state) = weak_state.upgrade() {
@@ -1181,6 +1188,7 @@ impl MacWindow {
                     cursor_style: CursorStyle::Arrow,
                     cursor_visible,
                     frame_source,
+                    view_link: fresh_link.take(),
                     renderer,
                     request_frame_callback: None,
                     event_callback: None,
@@ -3296,6 +3304,9 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
             _ => {}
         }
 
+        let scrolled_at = matches!(event, PlatformInput::Scroll(_))
+            // SAFETY: AppKit owns the `NSEvent` for the whole callback.
+            .then(|| unsafe { msg_send![native_event, timestamp] });
         let mut send_offscreen_move = None;
         let mut send_mouse_exit = None;
         match &mut event {
@@ -3327,7 +3338,14 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                 if let Some(move_event) = send_offscreen_move {
                     callback(PlatformInput::MouseMove(move_event));
                 }
-                callback(event);
+                match scrolled_at {
+                    Some(stamped) => {
+                        frames::wheel(stamped, || callback(event));
+                    }
+                    None => {
+                        callback(event);
+                    }
+                }
                 if let Some(exit_event) = send_mouse_exit {
                     callback(PlatformInput::MouseExited(exit_event));
                 }
@@ -3438,8 +3456,9 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
             let native_view = lock.native_view.cast::<NSView>();
             // AppKit may call back into the view while creating the link.
             drop(lock);
-            rebuild_view_display_link(&frames, native_view);
+            let link = rebuild_view_display_link(&frames, native_view);
             lock = window_state.lock();
+            lock.view_link = link;
         }
         lock.move_traffic_light();
         lock.start_display_link();
@@ -3468,16 +3487,23 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
 /// why moving the window to another display revived it. macOS occludes windows
 /// while their display sleeps or reconnects and marks them visible once it is
 /// ready, so a link created then binds to the live display.
-fn rebuild_view_display_link(frames: &DisplayLinkFrames, native_view: NonNull<NSView>) {
+fn rebuild_view_display_link(
+    frames: &DisplayLinkFrames,
+    native_view: NonNull<NSView>,
+) -> Option<Retained<CADisplayLink>> {
+    let mut fresh = None;
     frames.rebuild(|target, selector| {
         // The window is visible, so its `GPUIView` is alive, and `DisplayLink`
         // supplies a target implementing `selector`.
-        unsafe {
+        let link = unsafe {
             native_view
                 .as_ref()
                 .displayLinkWithTarget_selector(target, selector)
-        }
+        };
+        fresh = Some(link.clone());
+        link
     });
+    fresh
 }
 
 extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
@@ -3832,11 +3858,13 @@ extern "C" fn step(view: *mut c_void) {
             |(at, source)| (Some(at), source),
         );
         drop(lock);
-        callback(RequestFrameOptions {
+        let options = RequestFrameOptions {
             signal_at,
             signal_source,
             ..Default::default()
-        });
+        };
+        // `CVDisplayLink` ticks on its own thread, so the log goes by the callback.
+        frames::frame(|| None, || callback(options));
         window_state.lock().request_frame_callback = Some(callback);
         native_views::check_pointer_after_frame(&window_state);
     }
@@ -3852,13 +3880,18 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
+    let link = lock.view_link.clone();
     drop(lock);
     frames.begin_frame();
-    callback(RequestFrameOptions {
+    let options = RequestFrameOptions {
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
-    });
+    };
+    frames::frame(
+        || crate::frame_log::tick(link.as_ref()),
+        || callback(options),
+    );
     window_state.lock().request_frame_callback = Some(callback);
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);

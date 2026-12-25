@@ -73,3 +73,58 @@ fn a_clipboard_request_reaches_only_its_own_read() {
         assert_eq!(wanted(), Wanted::Any);
     }
 }
+
+/// One test, because the log is one for the whole process.
+#[test]
+fn a_frame_log_holds_the_scroll_alone_and_only_once_started() {
+    use frames::{LIMIT, Record, Tick, applied, drawable, frame, now, scroll, shown, take, wheel};
+    let tick = Tick { at: 1., target: 2. };
+    let one = || {
+        wheel(now(), || applied([0., 7.]));
+        frame(
+            || Some(tick),
+            || {
+                scroll([0., 40.]);
+                drawable(0.001)
+            },
+        )
+    };
+    assert_eq!(one(), None);
+    assert!(take().kept.is_empty(), "nothing without --log");
+
+    frames::start();
+    // A tick at rest, and a wheel event that moved no page, are no scroll.
+    wheel(now(), || ());
+    assert_eq!(frame(|| Some(tick), || drawable(0.)), None);
+    assert!(take().kept.is_empty());
+
+    let before = now();
+    let id = one().unwrap();
+    std::thread::spawn(move || shown(id, Some(3.)))
+        .join()
+        .unwrap();
+    let [Record::Wheel(event), Record::Frame(drawn), last] = take().kept[..] else {
+        panic!("one event, its frame and its display");
+    };
+    assert_eq!(event.applied, [0., 7.]);
+    assert!(before <= event.stamped && event.stamped <= event.arrived);
+    assert_eq!((drawn.id, drawn.tick), (id, Some(tick)));
+    assert_eq!((drawn.scroll, drawn.waited), (Some([0., 40.]), Some(0.001)));
+    assert!(event.arrived <= drawn.started && drawn.started <= drawn.ended);
+    assert_eq!(last, Record::Shown { id, at: Some(3.) });
+
+    // A refresh without an event is in it too.
+    frame(|| None, || ());
+    let [Record::Frame(empty)] = take().kept[..] else {
+        panic!("the empty refresh");
+    };
+    assert_eq!((empty.id, empty.scroll, empty.waited), (id + 1, None, None));
+
+    for id in 0..LIMIT as u64 + 5 {
+        shown(id, None);
+    }
+    let full = take();
+    assert_eq!((full.kept.len(), full.dropped), (LIMIT, 5));
+    assert_eq!(full.kept.capacity(), LIMIT, "a frame never made it grow");
+    assert_eq!(take().dropped, 0);
+}

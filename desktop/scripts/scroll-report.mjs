@@ -1,0 +1,242 @@
+#!/usr/bin/env node
+// Turns the frame log of a scroll into numbers. macOS writes it with `--log FILE`, as FILE.frames:
+//   evb-viewer-next --log /tmp/scroll.log FILE.pdf
+//   node desktop/scripts/scroll-report.mjs /tmp/scroll.log.frames
+//
+// Step error: the page moves by some distance from one picture to the next. The wheel events, read
+// as one smooth line over the times the system stamped them, say how far it should have moved. The
+// difference is what an eye sees as jerks. The line is taken a fixed delay earlier, and the report
+// names the delay that fits best, because a constant one is invisible.
+import { readFileSync } from 'node:fs';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+
+/** A pause this long, in seconds, ends one scroll and starts the next. */
+const PAUSE = 0.1;
+const LONGEST_DELAY = 0.05;
+const DELAY_STEP = 0.0005;
+
+export function parse(text) {
+    const log = { wheels: [], frames: [], loads: [], dropped: 0 };
+    const shown = new Map();
+    for (const text_ of text.split('\n')) {
+        let line;
+        try {
+            line = JSON.parse(text_);
+        } catch {
+            continue; // An app that quits can leave the last line half written.
+        }
+        if (line?.event === 'wheel') {
+            log.wheels.push(line);
+        } else if (line?.event === 'frame') {
+            log.frames.push(line);
+        } else if (line?.event === 'shown') {
+            shown.set(line.id, line.at);
+        } else if (line?.event === 'load') {
+            log.loads.push(line);
+            log.dropped += line.dropped;
+        }
+    }
+    let scroll = null;
+    for (const frame of log.frames) {
+        scroll = frame.scroll ?? scroll;
+        frame.scroll = scroll;
+        frame.tick ??= frame.started;
+        // Missing: the log has no answer. Null: the display dropped it.
+        frame.shown = shown.get(frame.id);
+    }
+    return log;
+}
+
+const ms = (value) => value * 1000;
+
+function spread(values) {
+    if (values.length === 0) {
+        return null;
+    }
+    const sorted = values.toSorted((a, b) => a - b);
+    const at = (share) => sorted[Math.min(sorted.length - 1, Math.ceil(share * sorted.length) - 1)];
+    return { n: sorted.length, p50: at(0.5), p95: at(0.95), max: sorted.at(-1) };
+}
+
+/** The events of each scroll, without the pauses between them. */
+function bursts(wheels) {
+    const found = [];
+    for (const wheel of wheels) {
+        const last = found.at(-1);
+        if (last && wheel.arrived - last.at(-1).arrived < PAUSE) {
+            last.push(wheel);
+        } else {
+            found.push([wheel]);
+        }
+    }
+    return found.filter((burst) => burst.length > 2);
+}
+
+/** Travel until `time`, on straight lines between the events. */
+function travel(line, time) {
+    let low = 0;
+    let high = line.length - 1;
+    if (time <= line[0].at) {
+        return line[0].sum;
+    }
+    if (time >= line[high].at) {
+        return line[high].sum;
+    }
+    while (high - low > 1) {
+        const middle = (low + high) >> 1;
+        if (line[middle].at <= time) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    const part = (time - line[low].at) / (line[high].at - line[low].at);
+    return line[low].sum + part * (line[high].sum - line[low].sum);
+}
+
+/** Every pair of neighbouring pictures, with the time of each and the way between them. */
+function steps(scrolls, axis, time) {
+    return scrolls.flatMap(({ line, frames }) => {
+        const timed = frames.filter((frame) => typeof frame[time] === 'number' && frame.scroll);
+        return timed.slice(1).map((frame, index) => ({
+            line,
+            from: timed[index][time],
+            to: frame[time],
+            moved: frame.scroll[axis] - timed[index].scroll[axis],
+        }));
+    });
+}
+
+function errors(pairs, delay) {
+    return pairs.map(({ line, from, to, moved }) => Math.abs(moved - (travel(line, to - delay) - travel(line, from - delay))));
+}
+
+function stepError(pairs) {
+    if (pairs.length === 0) {
+        return null;
+    }
+    let best = null;
+    for (let delay = 0; delay <= LONGEST_DELAY; delay += DELAY_STEP) {
+        const found = errors(pairs, delay);
+        const sum = found.reduce((a, b) => a + b, 0);
+        if (!best || sum < best.sum) {
+            best = { sum, delay, found };
+        }
+    }
+    return { ...spread(best.found), delay: best.delay, usual: spread(pairs.map((pair) => Math.abs(pair.moved))).p50 };
+}
+
+export function report(log) {
+    const way = (axis) => log.wheels.reduce((sum, wheel) => sum + Math.abs(wheel.applied[axis]), 0);
+    const axis = way(0) > way(1) ? 0 : 1;
+    const scrolls = bursts(log.wheels).map((wheels) => {
+        let sum = 0;
+        const line = [];
+        for (const wheel of wheels) {
+            sum += wheel.applied[axis];
+            if (line.length > 0 && wheel.stamped <= line.at(-1).at) {
+                line.at(-1).sum = sum;
+            } else {
+                line.push({ at: wheel.stamped, sum });
+            }
+        }
+        const [first, last] = [wheels[0].arrived, wheels.at(-1).arrived];
+        // Only refreshes between two events count: the ends of a scroll are empty by nature.
+        const frames = log.frames.filter((frame) => frame.started >= first && frame.started <= last);
+        return { wheels, line, frames };
+    });
+    const frames = scrolls.flatMap((scroll) => scroll.frames);
+    const gaps = scrolls.flatMap(({ frames }) => frames.slice(1).map((frame, index) => frame.tick - frames[index].tick));
+    const interval = spread(gaps)?.p50 ?? null;
+    const refreshes = { total: 0, none: 0, one: 0, more: 0, skipped: 0 };
+    const waiting = { frame: [], shown: [] };
+    for (const { wheels, frames } of scrolls) {
+        let next = 0;
+        frames.forEach((frame, index) => {
+            const events = [];
+            while (next < wheels.length && wheels[next].arrived <= frame.started) {
+                events.push(wheels[next++]);
+            }
+            waiting.frame.push(...events.map((wheel) => frame.started - wheel.stamped));
+            if (typeof frame.shown === 'number') {
+                waiting.shown.push(...events.map((wheel) => frame.shown - wheel.stamped));
+            }
+            if (index === 0) {
+                return;
+            }
+            refreshes.total += 1;
+            refreshes[['none', 'one'][events.length] ?? 'more'] += 1;
+            refreshes.skipped += Math.max(0, Math.round((frame.tick - frames[index - 1].tick) / interval) - 1);
+        });
+    }
+    const drawn = frames.filter((frame) => frame.waited !== null);
+    const answered = drawn.filter((frame) => typeof frame.shown === 'number');
+    const work = frames.map((frame) => frame.ended - frame.started - (frame.waited ?? 0));
+    const shownGaps = scrolls.flatMap(({ frames }) => {
+        const seen = frames.filter((frame) => typeof frame.shown === 'number');
+        return seen.slice(1).map((frame, index) => frame.shown - seen[index].shown);
+    });
+    return {
+        scrolls: scrolls.length,
+        events: scrolls.reduce((sum, scroll) => sum + scroll.wheels.length, 0),
+        rate: interval && 1 / interval,
+        refreshes,
+        arrival: spread(scrolls.flatMap((scroll) => scroll.wheels.map((wheel) => wheel.arrived - wheel.stamped))),
+        ageAtFrame: spread(waiting.frame),
+        ageShown: spread(waiting.shown),
+        work: spread(work),
+        waited: spread(drawn.map((frame) => frame.waited)),
+        late: {
+            work: work.filter((time) => time > interval).length,
+            withWait: frames.filter((frame) => frame.ended - frame.started > interval).length,
+            shown: shownGaps.filter((gap) => gap > interval * 1.5).length,
+            dropped: drawn.filter((frame) => frame.shown === null).length,
+            of: frames.length,
+            shownOf: answered.length,
+        },
+        stepByTick: stepError(steps(scrolls, axis, 'tick')),
+        stepShown: stepError(steps(scrolls, axis, 'shown')),
+        load: spread(log.loads.map((load) => load.minute).filter((minute) => minute !== null)),
+        cores: log.loads[0]?.cores ?? null,
+        lost: log.dropped,
+    };
+}
+
+export function text(result) {
+    const line = (name, found, scale, unit) =>
+        found
+            ? `${name}: p50 ${scale(found.p50).toFixed(2)}, p95 ${scale(found.p95).toFixed(2)}, max ${scale(found.max).toFixed(2)} ${unit} (${found.n})`
+            : `${name}: not in the log`;
+    const step = (name, found) =>
+        line(name, found, (value) => value, 'pt') +
+        (found ? `; usual step ${found.usual.toFixed(2)} pt, delay ${ms(found.delay).toFixed(1)} ms` : '');
+    const { refreshes, late } = result;
+    const share = (count) => `${count} (${((100 * count) / Math.max(1, refreshes.total)).toFixed(1)} %)`;
+    return [
+        `${result.scrolls} scrolls, ${result.events} wheel events, ${late.of} frames`,
+        `link rate: ${result.rate ? `${result.rate.toFixed(1)} Hz` : 'not in the log'}, refreshes without a callback: ${refreshes.skipped}`,
+        `refreshes with 0 events: ${share(refreshes.none)}, 1: ${share(refreshes.one)}, 2 or more: ${share(refreshes.more)}`,
+        step('step error by tick', result.stepByTick),
+        step('step error as shown', result.stepShown),
+        line('event age on arrival', result.arrival, ms, 'ms'),
+        line('event age at its frame', result.ageAtFrame, ms, 'ms'),
+        line('event age when shown', result.ageShown, ms, 'ms'),
+        line('main-thread work', result.work, ms, 'ms'),
+        line('wait for a drawable', result.waited, ms, 'ms'),
+        `late frames: ${late.work} of ${late.of} by work, ${late.withWait} with the wait; ${late.shown} of ${late.shownOf} shown late, ${late.dropped} not shown`,
+        result.load
+            ? `load of the last minute: ${result.load.p50.toFixed(1)} (max ${result.load.max.toFixed(1)}) on ${result.cores} cores`
+            : 'load: not in the log',
+        ...(result.lost ? [`${result.lost} records did not fit and are missing`] : []),
+    ].join('\n');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    const path = process.argv[2];
+    if (!path) {
+        console.error('Usage: scroll-report.mjs LOG.frames');
+        process.exit(2);
+    }
+    console.log(text(report(parse(readFileSync(path, 'utf8')))));
+}

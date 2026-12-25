@@ -2647,7 +2647,12 @@ impl Viewer {
                     (-dx, -dy)
                 };
                 let notches = wheel::notches(event.delta);
+                let before = self.scroll;
                 self.scroll_delta(dx, dy, Some((now, notches)));
+                evb_pointer::frames::applied([
+                    self.scroll.left - before.left,
+                    self.scroll.top - before.top,
+                ]);
             }
         }
         cx.notify();
@@ -3096,7 +3101,11 @@ impl Viewer {
         self.sync_whiteboard_flow(cx);
         let geometry = self.fit(viewport, scale_factor);
         let now = cx.background_executor().now();
-        let driven = self.dragging_pages() || self.motion().moving;
+        let moving = self.motion().moving;
+        if moving {
+            evb_pointer::frames::scroll([self.scroll.left, self.scroll.top]);
+        }
+        let driven = self.dragging_pages() || moving;
         let (top, height) = if self.continuous {
             (self.scroll.top, geometry.content_height)
         } else {

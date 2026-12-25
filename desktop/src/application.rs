@@ -4,6 +4,8 @@
 pub(crate) mod ahead;
 #[cfg(target_os = "macos")]
 mod dock;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod frame_log;
 pub mod grant;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -718,6 +720,12 @@ pub fn run(
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
         None => None,
     };
+    #[cfg(target_os = "macos")]
+    if let Some(log) = &options.log
+        && let Err(error) = frame_log::start(log)
+    {
+        stderr_line!("evb-viewer-next: cannot write the frame log: {error}");
+    }
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
     #[cfg(windows)]
