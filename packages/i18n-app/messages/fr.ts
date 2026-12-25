@@ -2477,6 +2477,8 @@ export default {
             recoveryKeptOriginalTitle: 'Une version a été conservée à côté de ce PDF',
             recoveryKeptOriginal:
                 'Un autre programme a modifié ce PDF après qu’EVB Viewer a commencé à l’enregistrer, pendant l’enregistrement ou plus tard ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous fermiez cet avis.',
+            failedSaveKeptOriginal:
+                'L’enregistrement de ce PDF a échoué alors que le fichier avait déjà été remplacé ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous fermiez cet avis.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',
@@ -2637,6 +2639,9 @@ export default {
             finishPageOperation: 'Terminez l’opération sur les pages avant de placer une image.',
             pictureKept: 'Le document a changé. Votre image a été conservée.',
             documentNotEditable: 'Le document ne peut pas être modifié pour le moment.',
+            historyBusy: 'Le document est occupé. Réessayez dans un instant.',
+            historyAfterSave: 'Cette modification ne peut plus être annulée ni rétablie après l’enregistrement.',
+            historyFileChanged: 'Le fichier a été modifié ou déplacé hors de l’application. Utilisez « Enregistrer sous », puis réessayez.',
             bookmarkDepth: 'Cette modification porterait la profondeur du plan à plus de {limit} niveaux.',
             update: 'Impossible de modifier cette annotation.',
             history: 'Impossible d’annuler ou de rétablir cette modification.',
@@ -2725,6 +2730,8 @@ export default {
             startupSameNameComputer:
                 'Ce profil est indiqué comme ouvert, peut-être sur un autre ordinateur portant le même nom que celui-ci. Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
             startupOpenAnyway: 'Ouvrir quand même',
+            cannotDraw:
+                'L’application n’a pas pu afficher sa fenêtre, avec ou sans le pilote graphique. Redémarrez l’ordinateur. Si cela ne suffit pas, installez le dernier pilote graphique et les mises à jour de Windows, puis relancez l’application.',
             reload: 'Recharger l’application',
             copy: 'Copier les détails',
             copied: 'Copié',

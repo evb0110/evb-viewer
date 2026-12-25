@@ -70,6 +70,12 @@ impl Failure {
 pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
     let title = strings.text("errors.runtime.startupTitle");
     let description = describe(strings, error);
+    #[cfg(windows)]
+    let description = if super::graphics::software_failed() {
+        strings.text(super::graphics::CANNOT_DRAW_KEY).to_owned()
+    } else {
+        description
+    };
     stderr_line!("{title}. {description}");
     if let Some(log) = log {
         log.record(serde_json::json!({
@@ -200,20 +206,27 @@ fn dialog(title: &str, description: &str) {
     }
 }
 
+/// On a thread of its own, as the modal call would otherwise run the messages of
+/// a window that failed half way.
 #[cfg(windows)]
-fn dialog(title: &str, description: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+pub(super) fn dialog(title: &str, description: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    };
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
     let (title, description) = (wide(title), wide(description));
-    // SAFETY: both buffers are NUL terminated and live through the modal call.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            description.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR,
-        )
-    };
+    let shown = std::thread::spawn(move || {
+        // SAFETY: both buffers are NUL terminated and live through the modal call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                description.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+            )
+        };
+    });
+    let _ = shown.join();
 }
 
 #[cfg(target_os = "macos")]

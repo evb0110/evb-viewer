@@ -2456,6 +2456,8 @@ export default {
             recoveryKeptOriginalTitle: 'È stata conservata una versione accanto a questo PDF',
             recoveryKeptOriginal:
                 'Un altro programma ha modificato questo PDF dopo che EVB Viewer aveva iniziato a salvarlo, durante il salvataggio o in seguito, quindi la versione di subito prima del salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non chiudi questo avviso.',
+            failedSaveKeptOriginal:
+                'Il salvataggio di questo PDF non è riuscito dopo che il file era già stato sostituito, quindi la versione precedente al salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non chiudi questo avviso.',
             browserStorageTitle: 'Lo spazio di archiviazione del browser non è disponibile',
             browserStorageDescription: '“{name}” è aperto in memoria, ma non riapparirà dopo il ricaricamento.',
             xfaFormUnsupportedTitle: 'Modulo XFA non supportato',
@@ -2616,6 +2618,9 @@ export default {
             finishPageOperation: 'Completa l’operazione sulle pagine prima di posizionare un’immagine.',
             pictureKept: 'Il documento è cambiato. La tua immagine è stata conservata.',
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
+            historyBusy: 'Il documento è occupato. Riprova tra un momento.',
+            historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',
+            historyFileChanged: 'Il file è stato modificato o spostato fuori dall’app. Usa «Salva con nome» e riprova.',
             bookmarkDepth: 'Questa modifica porterebbe la struttura dei segnalibri oltre {limit} livelli.',
             update: 'Impossibile aggiornare questa annotazione.',
             history: 'Impossibile annullare o ripetere questa modifica.',
@@ -2704,6 +2709,8 @@ export default {
             startupSameNameComputer:
                 'Questo profilo risulta aperto, forse su un altro computer con lo stesso nome di questo. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
             startupOpenAnyway: 'Apri comunque',
+            cannotDraw:
+                'L’app non è riuscita a disegnare la finestra, né con il driver grafico né senza. Riavvia il computer. Se non basta, installa il driver grafico più recente e gli aggiornamenti di Windows, poi avvia di nuovo l’app.',
             reload: 'Ricarica app',
             copy: 'Copia dettagli',
             copied: 'Copiato',

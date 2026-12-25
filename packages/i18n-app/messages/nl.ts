@@ -2461,6 +2461,8 @@ export default {
             recoveryKeptOriginalTitle: 'Er is een versie naast deze pdf bewaard',
             recoveryKeptOriginal:
                 'Een ander programma heeft deze pdf gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
+            failedSaveKeptOriginal:
+                'Het opslaan van deze pdf is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze pdf juist, verwijder dan {path}. Deze melding komt bij elke opening van deze pdf terug totdat u deze melding sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
@@ -2620,6 +2622,9 @@ export default {
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
             pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
+            historyBusy: 'Het document is bezig. Probeer het zo opnieuw.',
+            historyAfterSave: 'Deze wijziging kan na het opslaan niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
+            historyFileChanged: 'Het bestand is buiten de app gewijzigd of verplaatst. Gebruik Opslaan als en probeer het opnieuw.',
             bookmarkDepth: 'Door deze wijziging zou de bladwijzerstructuur dieper worden dan {limit} niveaus.',
             update: 'Deze annotatie kon niet worden bijgewerkt.',
             history: 'Deze wijziging kon niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',
@@ -2707,6 +2712,8 @@ export default {
             startupSameNameComputer:
                 'Dit profiel staat gemarkeerd als geopend, mogelijk op een andere computer met dezelfde naam als deze. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
             startupOpenAnyway: 'Toch openen',
+            cannotDraw:
+                'De app kon het venster niet tekenen, met of zonder het grafische stuurprogramma. Start de computer opnieuw op. Helpt dat niet, installeer dan het nieuwste grafische stuurprogramma en de Windows-updates en start de app opnieuw.',
             reload: 'App opnieuw laden',
             copy: 'Details kopiëren',
             copied: 'Gekopieerd',

@@ -23,6 +23,7 @@ use crate::{
         Store,
         directory::DocumentDirectory,
         fsio,
+        kept_notices::KeptOriginal,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
     },
 };
@@ -383,10 +384,7 @@ impl Checkpoints {
         self.unshown_settled(named).0
     }
 
-    fn unshown_settled(
-        &self,
-        named: &BTreeSet<String>,
-    ) -> (Vec<Recovered>, Vec<(PathBuf, PathBuf)>) {
+    fn unshown_settled(&self, named: &BTreeSet<String>) -> (Vec<Recovered>, Vec<KeptOriginal>) {
         let mut found = Vec::new();
         let mut kept_originals = Vec::new();
         let dir = self.store.root().join(DOCUMENTS_DIR);
@@ -488,7 +486,7 @@ pub struct Claim {
     /// Checkpoints kept as they are because they cannot be read.
     pub unreadable: Vec<String>,
     /// Kept-original copies produced while settling pending publish receipts for unshown directories.
-    pub kept_originals: Vec<(PathBuf, PathBuf)>,
+    pub kept_originals: Vec<KeptOriginal>,
 }
 
 impl Claim {
