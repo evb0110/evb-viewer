@@ -13,7 +13,7 @@ use crate::{
     ui::{self, tokens},
     viewport::{Error, TabEvent},
     workspace::{
-        document::{self, SharedDocument},
+        document::{self, FailedSave, SharedDocument},
         session::Session,
     },
 };
@@ -74,11 +74,13 @@ impl PasswordDialog {
 }
 
 /// The Save that waits for the answer to the unprotected-save notice.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::viewport) enum Saving {
     Save,
     SaveAs,
     Repair,
+    /// A Save As whose file is already picked.
+    Picked(FailedSave),
 }
 
 pub(in crate::viewport) struct UnprotectedDialog {
@@ -593,21 +595,24 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::workspace::document::FailedSave;
-        // A Save that goes to the picker, or repeats a Save As that failed, writes a copy.
-        let copy = match saving {
-            Saving::SaveAs => true,
-            Saving::Repair => false,
-            Saving::Save => {
-                self.retained_output()
-                    || self.shared().is_some_and(|shared| {
-                        matches!(
-                            shared.read(cx).failed_save,
-                            Some(FailedSave::SaveAs { .. } | FailedSave::PickSaveAs)
-                        )
-                    })
+        // A Save that goes to the picker, or repeats a Save As that failed, writes a copy, unless the
+        // file picked was the document's own.
+        let copy = self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            let copies = |intent: &FailedSave| match intent {
+                FailedSave::SaveAs { path, .. } => !shared.is_own_file(path),
+                FailedSave::PickSaveAs => true,
+                FailedSave::Save | FailedSave::Repair => false,
+            };
+            match &saving {
+                Saving::SaveAs => true,
+                Saving::Repair => false,
+                Saving::Picked(intent) => copies(intent),
+                Saving::Save => {
+                    self.retained_output() || shared.failed_save.as_ref().is_some_and(copies)
+                }
             }
-        };
+        });
         // A clean Save writes nothing, so it has nothing to warn about.
         let asks = self.shared().is_some_and(|shared| {
             let shared = shared.read(cx);
@@ -639,7 +644,29 @@ impl Viewer {
             Saving::Save => self.save(cx),
             Saving::SaveAs => self.save_as_with_receipt(receipt, cx),
             Saving::Repair => self.repair_and_save(cx),
+            Saving::Picked(intent) => self.publish_with_receipt(intent, receipt, cx),
         }
+    }
+
+    /// The question for a Save As refused after its file was picked. The picker's answer arrives
+    /// without a window, so this finds the one that shows the view.
+    pub(in crate::viewport) fn ask_unprotected(
+        &mut self,
+        intent: FailedSave,
+        receipt: Option<super::super::editor::SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        let viewer = cx.entity();
+        cx.defer(move |cx| {
+            let asked = cx.with_window(viewer.entity_id(), |window, cx| {
+                viewer.update(cx, |viewer, cx| {
+                    viewer.save_guarded_with_receipt(Saving::Picked(intent), receipt, window, cx);
+                });
+            });
+            if asked.is_none() {
+                viewer.update(cx, |viewer, cx| viewer.settle_close(false, cx));
+            }
+        });
     }
 
     pub(super) fn unprotected_rows(&self) -> Vec<String> {
@@ -684,7 +711,7 @@ impl Viewer {
                 let saving = if save_copy {
                     Saving::SaveAs
                 } else {
-                    dialog.saving
+                    dialog.saving.clone()
                 };
                 let dont_show = dialog.dont_show;
                 let receipt = dialog.receipt.take();

@@ -871,7 +871,9 @@ impl SharedDocument {
             .with_reason(crate::engine::UserReason::FinishPicture)));
         }
         // M18: a Save of a protected PDF's decrypted copy writes it unprotected; the reader says so first.
-        if self.asks_before_save(matches!(intent, FailedSave::SaveAs { .. }), cx) {
+        // A Save As that picked the protected file itself is no copy.
+        let copy = matches!(&intent, FailedSave::SaveAs { path, .. } if !self.is_own_file(path));
+        if self.asks_before_save(copy, cx) {
             return Some(Err(Error::new(
                 "unprotected",
                 "Saving removes this PDF's password protection.",

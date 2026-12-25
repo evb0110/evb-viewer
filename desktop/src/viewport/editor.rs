@@ -1685,7 +1685,8 @@ impl Viewer {
         self.editor.feedback_error(key, &error);
     }
 
-    /// The `save-as` command: a destination from the picker, which proposes the current name.
+    /// The `save-as` command: a destination from the picker, which proposes the current name,
+    /// or a copy's name for a protected PDF.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         self.save_as_with_receipt(None, cx);
     }
@@ -1720,9 +1721,7 @@ impl Viewer {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
             .to_owned();
-        let name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
+        let name = shared.read(cx).save_as_name();
         let destination = cx.prompt_for_new_path(&directory, name.as_deref());
         self.editor.busy = Some(BusyKind::Picker);
         self.editor.feedback_key("");
@@ -1791,7 +1790,7 @@ impl Viewer {
         self.publish_with_receipt(intent, None, cx);
     }
 
-    fn publish_with_receipt(
+    pub(super) fn publish_with_receipt(
         &mut self,
         intent: FailedSave,
         mut receipt: Option<SaveAsReceipt>,
@@ -1844,6 +1843,12 @@ impl Viewer {
                 // Another view's Save runs: this close does not wait on it.
                 self.settle_close(false, cx);
                 self.editor.feedback_key("");
+                cx.notify();
+                return;
+            }
+            // The file picked for a copy is the protected original: the reader answers for that too.
+            Some(Err(error)) if error.code == "unprotected" && save_as => {
+                self.ask_unprotected(intent, receipt.take(), cx);
                 cx.notify();
                 return;
             }

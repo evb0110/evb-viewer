@@ -3,7 +3,11 @@
 //! file without its protection, so the first Save of an open session asks first
 //! (`unencryptedSaveNoticeGate`), unless the reader turned the notice off.
 use super::{SharedDocument, session};
-use crate::{pilot_edit::PilotEdit, shell::settings::Settings, store::fsio};
+use crate::{
+    pilot_edit::PilotEdit,
+    shell::settings::Settings,
+    store::{fsio, publication, signed},
+};
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
 
@@ -25,7 +29,44 @@ pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
     })
 }
 
+/// The first free "name (copy).pdf" beside `source`, then "(copy 2)" and on. `None`: the name has no room.
+pub fn copy_name(source: &Path) -> Option<String> {
+    let name = source.file_name()?.to_string_lossy();
+    (1u32..).find_map(|copy| {
+        let suffix = if copy == 1 {
+            " (copy)".to_string()
+        } else {
+            format!(" (copy {copy})")
+        };
+        match publication::name_with_suffix(&name, &suffix) {
+            Ok(name) => std::fs::symlink_metadata(source.with_file_name(&name))
+                .is_err()
+                .then_some(Some(name)),
+            Err(_) => Some(None),
+        }
+    })?
+}
+
 impl SharedDocument {
+    /// Whether `path` is this document's own file under any spelling: a link, another letter case or
+    /// a short name.
+    pub fn is_own_file(&self, path: &Path) -> bool {
+        self.published_path()
+            .is_some_and(|own| signed::is_same(path, &signed::capture(own)))
+    }
+
+    /// The name a Save As proposes. A protected PDF is saved without its protection, so its own name
+    /// would invite writing over it.
+    pub fn save_as_name(&self) -> Option<String> {
+        self.published_path()
+            .filter(|_| self.protected)
+            .and_then(copy_name)
+            .or_else(|| {
+                let name = self.destination.file_name()?;
+                Some(name.to_string_lossy().into_owned())
+            })
+    }
+
     /// Whether a Save must ask before it writes the file without its protection. `copy`: it writes
     /// another file and leaves the protected one alone.
     pub fn asks_before_save(&self, copy: bool, cx: &App) -> bool {
@@ -43,5 +84,26 @@ impl SharedDocument {
     /// The reader accepted an unprotected copy. Writing over the protected file still asks.
     pub fn allow_unprotected_copy(&mut self) {
         self.unprotected_copy_ok = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_name;
+
+    #[test]
+    fn a_copy_is_proposed_under_a_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Report.final.pdf");
+        std::fs::write(&source, b"protected").unwrap();
+        assert_eq!(
+            copy_name(&source).as_deref(),
+            Some("Report.final (copy).pdf")
+        );
+        std::fs::write(dir.path().join("Report.final (copy).pdf"), b"taken").unwrap();
+        assert_eq!(
+            copy_name(&source).as_deref(),
+            Some("Report.final (copy 2).pdf")
+        );
     }
 }

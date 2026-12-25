@@ -869,16 +869,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[gpui::test]
-    fn save_as_reports_success_only_after_copy_is_written(cx: &mut gpui::TestAppContext) {
-        use crate::viewport::tab::tests::{PAGE, install, test_tab};
-        use crate::workspace::{document::SharedDocument, session::Session};
+    /// A tab on `sample.pdf`, a real PDF of four pages, with a store to publish through.
+    fn stored_tab<'a>(
+        name: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        gpui::Entity<Viewer>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        use crate::viewport::tab::tests::{install, test_tab};
+        use crate::workspace::document::SharedDocument;
 
-        let dir = crate::store::testing::scratch("agent-save-as-copy");
+        let dir = crate::store::testing::scratch(name);
         let source = dir.join("sample.pdf");
-        let copy = dir.join("copy.pdf");
-        let original = crate::whiteboard::build_blank_pdf(4);
-        std::fs::write(&source, &original).unwrap();
+        std::fs::write(&source, crate::whiteboard::build_blank_pdf(4)).unwrap();
         let revision = crate::engine::file_revision(&source).unwrap();
         let store = crate::store::Store::open(&dir.join("store")).unwrap();
         install(cx, None, Some(store.clone()));
@@ -891,7 +896,7 @@ mod tests {
             let shared =
                 cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
             let view = cx.new(|cx| {
-                let mut viewer = test_tab("agent-save-as-copy", shared, &grant, window, cx);
+                let mut viewer = test_tab(name, shared, &grant, window, cx);
                 viewer.document.as_mut().unwrap().revision = revision.clone().into();
                 viewer
             });
@@ -900,8 +905,12 @@ mod tests {
         let view = cx.update(|_, cx| host.read(cx).viewer());
         cx.refresh().unwrap();
         cx.run_until_parked();
-        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
-        let mut wait = cx.update(|window, cx| {
+        (dir, view, cx)
+    }
+
+    /// Starts the assistant's Save As and returns its pending answer.
+    fn start_save_as(view: &gpui::Entity<Viewer>, cx: &mut gpui::VisualTestContext) -> Wait {
+        cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 match viewer
                     .agent_action("file.save_as", &Map::new(), false, window, cx)
@@ -911,7 +920,92 @@ mod tests {
                     Run::Done(value) => panic!("expected Wait, got Done({value})"),
                 }
             })
+        })
+    }
+
+    /// "Save a Copy…" spares the protected original: picking that very file, by its own name or
+    /// through a link, asks once more, and a refusal leaves it alone.
+    #[gpui::test]
+    fn a_copy_saved_over_the_protected_original_asks_first(cx: &mut gpui::TestAppContext) {
+        use crate::{store::witness::approval, workspace::session::Session};
+
+        let (dir, view, cx) = stored_tab("agent-save-as-over-protected", cx);
+        let source = dir.join("sample.pdf");
+        let original = std::fs::read(&source).unwrap();
+        let before = approval(&source).unwrap();
+        view.update(cx, |viewer, cx| {
+            viewer
+                .shared()
+                .unwrap()
+                .update(cx, |shared, _| shared.protected = true);
         });
+        let kind =
+            |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read(cx).dialog_json_kind());
+
+        // The first question is for the copy. Continue goes on to the picker.
+        let mut wait = start_save_as(&view, cx);
+        assert_eq!(kind(cx), Some("unprotected"));
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.activate_row(2, 1, window, cx)
+        });
+        let picks = [
+            source.clone(),
+            #[cfg(unix)]
+            {
+                let link = dir.join("link.pdf");
+                std::os::unix::fs::symlink(&source, &link).unwrap();
+                link
+            },
+        ];
+        for (n, picked) in picks.into_iter().enumerate() {
+            if n > 0 {
+                wait = start_save_as(&view, cx);
+            }
+            assert!(cx.did_prompt_for_new_path());
+            cx.simulate_new_path_selection(|_| Some(picked));
+            cx.run_until_parked();
+            assert_eq!(kind(cx), Some("unprotected"));
+            assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
+            view.update_in(cx, |viewer, window, cx| viewer.dismiss(window, cx));
+            cx.run_until_parked();
+            assert!(
+                cx.update(|_, cx| (wait.poll)(cx))
+                    .expect("a refusal settles")
+                    .is_err()
+            );
+            assert_eq!(kind(cx), None);
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            assert_eq!(approval(&source).unwrap(), before, "never written");
+        }
+
+        // The reader may still decide to write over it.
+        let _gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+        let mut wait = start_save_as(&view, cx);
+        cx.simulate_new_path_selection(|_| Some(source.clone()));
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.activate_row(3, 1, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(kind(cx), None);
+        assert!(
+            cx.update(|_, cx| (wait.poll)(cx))
+                .expect("publication settles")
+                .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn save_as_reports_success_only_after_copy_is_written(cx: &mut gpui::TestAppContext) {
+        use crate::{viewport::tab::tests::PAGE, workspace::session::Session};
+
+        let (dir, view, cx) = stored_tab("agent-save-as-copy", cx);
+        let source = dir.join("sample.pdf");
+        let copy = dir.join("copy.pdf");
+        let original = std::fs::read(&source).unwrap();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+        let mut wait = start_save_as(&view, cx);
         assert!(cx.did_prompt_for_new_path());
         assert!(cx.update(|_, cx| (wait.poll)(cx)).is_none());
         assert!(!copy.exists());
