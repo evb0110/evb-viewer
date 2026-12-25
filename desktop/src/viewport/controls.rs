@@ -188,6 +188,15 @@ struct ZoomPopover {
     _shown: ui::menu::Shown,
 }
 
+/// How a copied selection reads: its lines as they stand, joined into paragraphs, or joined and
+/// followed by the pages it comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CopyForm {
+    Lines,
+    Paragraphs,
+    WithPage,
+}
+
 /// Where keyboard focus goes when an inline toolbar editor or popover closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FocusReturn {
@@ -576,10 +585,44 @@ impl Viewer {
         self.opened(self.next_document, Ok(opened), cx);
     }
 
-    pub(super) fn copy_selection(&mut self, collapse_paragraphs: bool, cx: &mut Context<Self>) {
+    /// The pages the selection comes from as they are printed, in brackets for a quotation.
+    fn cited_pages(&self, cx: &App) -> Option<String> {
+        let document = self.document.as_ref()?;
+        let (first, last) = document.text.copied_pages()?;
+        let printed = |page: usize| {
+            let label = document.labels.label(page);
+            label.unwrap_or_else(|| page.to_string())
+        };
+        let strings = &cx.global::<Settings>().active.strings;
+        Some(if first == last {
+            strings
+                .text("contextMenu.citedPage")
+                .replace("{page}", &printed(first))
+        } else {
+            strings
+                .text("contextMenu.citedPages")
+                .replace("{first}", &printed(first))
+                .replace("{last}", &printed(last))
+        })
+    }
+
+    pub(super) fn copy_selection(&mut self, form: CopyForm, cx: &mut Context<Self>) {
         use crate::selection::{
             copy::{collapse_paragraphs as collapse, copy_pdf_file},
             layer::CopyPlan,
+        };
+        let collapse_paragraphs = form != CopyForm::Lines;
+        let cited = (form == CopyForm::WithPage)
+            .then(|| self.cited_pages(cx))
+            .flatten();
+        let cite = move |mut text: String| {
+            if let Some(pages) = &cited
+                && !text.is_empty()
+            {
+                text.push(' ');
+                text.push_str(pages);
+            }
+            text
         };
         let Some(document) = &self.document else {
             return;
@@ -595,7 +638,7 @@ impl Viewer {
                     text
                 };
                 if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
                 }
             }
             CopyPlan::Partial { text, failed_pages } => {
@@ -605,7 +648,7 @@ impl Viewer {
                     text
                 };
                 if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(ClipboardItem::new_string(cite(text)));
                     self.controls.copy_notice =
                         Some((NoticeText::Count("errors.copy.partial", failed_pages), None));
                 } else {
@@ -651,7 +694,13 @@ impl Viewer {
                             Ok(outcome) => {
                                 let total_pages = outcome.total_pages();
                                 if !outcome.text.is_empty() {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(outcome.text));
+                                    // Text cut short does not reach the last page.
+                                    let text = if outcome.truncated {
+                                        outcome.text
+                                    } else {
+                                        cite(outcome.text)
+                                    };
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                                 }
                                 if outcome.truncated {
                                     viewer.controls.copy_notice =
@@ -2475,7 +2524,10 @@ impl Viewer {
                 self.show_sidebar_panel(super::tab::Panel::Annotations, window, cx);
             }
             Copy => {
-                self.copy_selection(false, cx);
+                self.copy_selection(CopyForm::Lines, cx);
+            }
+            CopyAsParagraphs => {
+                self.copy_selection(CopyForm::Paragraphs, cx);
             }
             CopyPath => {
                 // GPUI's write has no result. Confirm the clipboard contains the requested path.
@@ -3095,12 +3147,49 @@ fn portioned_copy_reports_failure_even_if_tiles_change(cx: &mut gpui::TestAppCon
     view.update_in(cx, |viewer, _, cx| {
         let doc = viewer.document.as_mut().unwrap();
         assert!(doc.text.select_all_document(doc.pages.len()));
-        viewer.copy_selection(false, cx);
+        viewer.copy_selection(CopyForm::Lines, cx);
         assert!(viewer.controls.copy_task.is_some());
         viewer.generation += 1;
     });
     cx.run_until_parked();
     cx.read(|cx| assert!(view.read(cx).controls.copy_notice.is_some()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_quotation_is_copied_with_the_printed_page_it_comes_from(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = super::tab::tests::editable_tab("copy-with-page", cx);
+    let copied = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    let choose = |choice: CanvasChoice, cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_canvas_choice(choice, window, cx);
+        });
+    };
+    view.update_in(cx, |viewer, _, cx| {
+        viewer.mount_selectable_text_for_test(cx);
+    });
+    choose(CanvasChoice::CopySelectionWithPage, cx);
+    assert_eq!(copied(cx).as_deref(), Some("A😀 (p. 1)"));
+
+    view.update_in(cx, |viewer, _, _| {
+        let total = viewer.pages().len();
+        viewer.document.as_mut().unwrap().labels = crate::page_labels::PageLabels::from_ranges(
+            &[crate::history::metadata::LabelRange {
+                start_page: 1,
+                style: Some("r".into()),
+                prefix: String::new(),
+                start_number: 14,
+            }],
+            total,
+        );
+    });
+    choose(CanvasChoice::CopySelectionWithPage, cx);
+    assert_eq!(copied(cx).as_deref(), Some("A😀 (p. xiv)"));
+    choose(CanvasChoice::CopySelectionParagraphs, cx);
+    assert_eq!(copied(cx).as_deref(), Some("A😀"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
