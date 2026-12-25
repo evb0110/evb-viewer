@@ -1691,6 +1691,8 @@ fn work_the_user_went_on_with_still_counts_as_taken_over() {
             book.remove().unwrap();
         } else {
             DocumentDirectory::remove_leftover(&session, "book").unwrap();
+            // The file that held all of the document.
+            fs::write(pair.base.join("book.pdf"), b"%PDF-1.7 saved").unwrap();
         }
         if again {
             copy_tree(&backup, &pair.next);
@@ -1706,6 +1708,17 @@ fn work_the_user_went_on_with_still_counts_as_taken_over() {
 }
 
 #[test]
+fn the_next_app_stays_while_the_file_of_a_cleaned_up_document_is_gone() {
+    let pair = Pair::filled();
+    pair.run().unwrap();
+    let session = Store::open(&pair.root).unwrap();
+    DocumentDirectory::remove_leftover(&session, "book").unwrap();
+    assert!(matches!(retire(&pair), (Ok(None), 0)));
+    fs::write(pair.base.join("book.pdf"), b"%PDF-1.7 saved").unwrap();
+    assert_eq!(retire(&pair).1, 1);
+}
+
+#[test]
 fn a_document_that_came_again_and_was_lost_keeps_the_next_app() {
     let pair = Pair::filled();
     let backup = pair.base.join("backup");
@@ -1713,6 +1726,7 @@ fn a_document_that_came_again_and_was_lost_keeps_the_next_app() {
     pair.run().unwrap();
     let session = Store::open(&pair.root).unwrap();
     DocumentDirectory::remove_leftover(&session, "book").unwrap();
+    fs::write(pair.base.join("book.pdf"), b"%PDF-1.7 saved").unwrap();
     copy_tree(&backup, &pair.next);
     assert!(pair.run().unwrap());
     let documents = pair.root.join("documents");
