@@ -177,38 +177,48 @@ known-good Next build.
 ### EVB Viewer Next CI lanes, breakpoints, and Windows artifacts
 
 The declarative lane table in `scripts/ci/lanes.ts` (`CI_POLICY_MODE`,
-currently `'desktop-focus'`) is the single source of truth for per-push,
+currently `'desktop-focus'`) is the single source of truth for merge, `main`,
 breakpoint, daily, and release gates (`tests/unit/scripts/changedAreaClassifier.test.ts`
 verifies workflow drift against `lanes.ts`, and `tests/unit/scripts/waitForExactShaCi.test.ts`
 and `tests/unit/scripts/releasePolicy.test.ts` verify release-gate enforcement).
-Flip `CI_POLICY_MODE` to `'full'` to end the shortcut across PRs, `main`, and
-Stable/Android releases in one line.
+Flip `CI_POLICY_MODE` to `'full'` to run the complete set on pull requests
+again, in one line.
 
-- **Per push (PRs and `main` under `'desktop-focus'`):** platform-neutral
-  `desktop/` diffs run full Linux `fmt`/`clippy`/`test` plus a fast cached
-  Windows `cargo check` in parallel. Platform-sensitive diffs (`cfg(windows)`,
-  `cfg(target_os = "macos"/"windows")`, `desktop/vendor/gpui_platform_*`,
-  `Cargo.*`, toolchain files, `*.swift`, `desktop/scripts/package*.mjs`,
-  `windows-dll-policy.mjs`, `build-report.mjs`, `desktop/updater/**`,
-  workflow files) run all three desktop OSes plus `Desktop Native Windows Exe`.
-  `native/**` diffs run `publication_policy` and `rust` (+ `scan_cleanup_catastrophe`
-  when relevant) without pulling in Android, web/WASM, or Electron lanes.
+- **Pull requests (merge gate):** a pull request runs the lanes its paths
+  select, except those marked `afterMerge` in `lanes.ts`. Its `gates_ok` covers
+  lint, types, Rust tests, Linux desktop tests and Clippy, a Windows desktop
+  `cargo check`, unit tests, save integration and Landing. A `native/**` diff
+  runs `publication_policy` and `rust` (+ `scan_cleanup_catastrophe` when
+  relevant).
+- **`main` (complete set):** every push to `main` runs every lane its paths
+  select, over the whole range since the last green push run
+  (`scripts/ci/push-diff-base.sh`): also macOS and Windows desktop tests, the
+  Windows executable, Strict Build, Electron and browser tests, scan export
+  oracles, Windows PDF replacement and Android. Runs queue and are not
+  cancelled; a pending run that a newer push replaces is covered by the newer
+  one. A failed lane fails the run, which starts the repair agent.
+- **Complete set on a pull request:** add the `full-ci` label, then push,
+  reopen or mark the pull request ready (a label alone starts no run). For one
+  run without a label: `gh workflow run ci.yml --ref <branch>`.
+- **`gates_ok` and releases:** a pull request's `gates_ok` is not a release
+  verdict. The gate fails when any other event runs less than the complete set,
+  and the release scripts read only `push` runs on `main`
+  (`wait-for-exact-sha-ci.mjs`).
 - **Platform breakpoints (`.github/workflows/platform-breakpoint.yml`):** runs
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
-  macOS, and Windows. Triggered every 2 hours on `main` (skipped when `main`
+  macOS, and Windows. Triggered daily on `main` (skipped when `main`
   HEAD already passed green), started in parallel with Next builds by
   `cut-next.mjs --build` (and required green by `cut-next.mjs --publish`), and via `workflow_dispatch`. A red
   scheduled run syncs a public `ci-breakpoint-failure` GitHub issue and
   auto-closes it on the next green run.
-- **How to get a Windows x64 executable on a branch (D25):** apply the
-  `windows-exe` PR label or add `[windows-exe]` to the PR body (`[all-desktop-os]`
-  for the full 3-OS matrix), dispatch `gh workflow run platform-breakpoint.yml --ref <branch>`
-  to upload `evb-viewer-next-x86_64-pc-windows-msvc`, or run
+- **How to get a Windows x64 executable on a branch (D25):** dispatch
+  `gh workflow run platform-breakpoint.yml --ref <branch>` to upload
+  `evb-viewer-next-x86_64-pc-windows-msvc`, or run
   `pnpm run ci:offload -- --lane desktop-build --target win-x64`.
 - **Daily full runs and Stable/Android release safety:** Android, web/WASM, and
-  Electron lanes still run per push on their own sources, run in full daily on
+  Electron lanes run after each merge on their own sources, run in full daily on
   `main` (`ci.yml` `schedule` + `ci-nightly.yml`, syncing `ci-daily-failure`),
   and are enforced in full before any Stable, Electron Nightly, or Android
   release (`requireFullCiForDesktopFocus`). `release.yml`, `ci-nightly.yml`,
