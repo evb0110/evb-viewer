@@ -3589,9 +3589,9 @@ mod tests {
             assert_eq!(press("right", cx).1, *stop, "right to {stop}");
         }
         let left: &[usize] = if mac {
-            &[21, 11, 20, 0]
+            &[21, 3, 11, 20, 0]
         } else {
-            &[21, 12, 20, 0]
+            &[21, 3, 12, 20, 0]
         };
         for stop in left {
             assert_eq!(press("left", cx).1, *stop, "left to {stop}");
