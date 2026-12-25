@@ -1,0 +1,33 @@
+desktop/Cargo.lock
+  ai_agent 1726
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_d889e5be94113b 4,97-103,322-346
+  ai_agent 116,118
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_d889e5be94113b 6,10-11,39-45,65,191-210,213-214,221-270,333-335,340-345,353,360-361,368-369,374-375,398-399,401-402,413-414,460-463,465,468-474,479-487,649-708
+  ai_agent 415-420
+desktop/updater/Cargo.toml
+  s_1f15482e47b125::t_d889e5be94113b 29-32
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_d889e5be94113b 544
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_d889e5be94113b 18-21,113-114
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_d889e5be94113b 12,14,109,124,127-135,150-212,385,391-394
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5a4f00f21019d4c8ccf79f5437c0d0e26643f73a",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
