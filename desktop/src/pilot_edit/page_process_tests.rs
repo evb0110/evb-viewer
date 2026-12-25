@@ -280,10 +280,17 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
         doc.edits = PilotEdit::new(doc.source.clone(), Some(store()));
         doc.edits.import(before.clone(), &revision).unwrap();
         doc.edits.remove(&id).unwrap();
-        let ticket = doc
-            .edits
-            .begin_save(None, &revision, pages.clone(), rebuilt)
-            .unwrap();
+        // An optimizing Save As leaves out what nothing uses.
+        let copy = doc.source.with_file_name(format!("{name}-copy.pdf"));
+        let ticket = if rebuilt {
+            use crate::store::publication::Expected::Missing;
+            let pages = pages.clone();
+            doc.edits
+                .begin_save_with_options(Some(&copy), Missing, &revision, pages, false, true)
+        } else {
+            doc.edits.begin_save(None, &revision, pages.clone(), false)
+        }
+        .unwrap();
         if case == "during the save" {
             assert!(doc.edits.undo());
         }
@@ -293,6 +300,12 @@ fn undo_restores_a_saved_picture_after_its_deletion_was_saved() {
             done.kept_pictures.clear();
         }
         doc.edits.finish_save(done).unwrap();
+        if rebuilt {
+            doc.source = copy;
+        }
+        let written = fs::read(&doc.source).unwrap();
+        let image = written.windows(6).any(|bytes| bytes == b"/Image");
+        assert_eq!(image, !rebuilt, "{case}: the image object in the file");
         assert!(PilotEdit::read_annotations(&doc.source).unwrap().is_empty());
         if case != "during the save" {
             assert!(doc.edits.undo());
