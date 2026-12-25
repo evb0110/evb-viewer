@@ -611,7 +611,7 @@ mod platform {
             raster::resolution(&printer.paper()),
             &request.stop,
             |scratch, job| engine::run(&[path], scratch, job),
-            |png, size| printer.page(png, size),
+            |png, size, dpi| printer.page(png, size, dpi),
         )
         .and_then(|()| printer.finish())
         .inspect_err(|_| unsafe {
@@ -675,16 +675,20 @@ mod platform {
             Ok(())
         }
 
-        fn page(&self, png: &[u8], size: &raster::PageSize) -> Result<(), Error> {
+        /// Prints one page, or answers `false` if it would fill the print queue at this resolution.
+        fn page(&self, png: &[u8], size: &raster::PageSize, dpi: u32) -> Result<bool, Error> {
             let raster::Place {
                 origin: (x, y),
                 size: (w, h),
                 turned,
             } = raster::place(size, &self.paper());
             let page = raster::bitmap(png, turned)?;
+            let areas = page.areas();
+            if dpi > raster::LEAST_DPI && page.queued(&areas) > raster::QUEUE {
+                return Ok(false);
+            }
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: page.width as i32,
                 biPlanes: 1,
                 biBitCount: if page.grey { 8 } else { 24 },
                 biCompression: BI_RGB,
@@ -706,26 +710,30 @@ mod platform {
                 }
                 SetStretchBltMode(self.0, HALFTONE);
                 SetBrushOrgEx(self.0, 0, 0, ptr::null_mut());
-                // Strips meet on the same device row, so no gap shows between them.
-                let edge =
-                    |row: usize| (y + h * row as f64 / f64::from(page.height)).round() as i32;
-                for (rows, bytes) in page.strips() {
-                    let (top, bottom, count) =
-                        (edge(rows.start), edge(rows.end), rows.len() as i32);
+                // Areas meet on the same device row, so no gap shows between them.
+                let row = |at: usize| (y + h * at as f64 / f64::from(page.height)).round() as i32;
+                let column = |at: usize| (x + w * at as f64 / f64::from(page.width)).round() as i32;
+                for area in &areas {
+                    let (top, bottom) = (row(area.rows.start), row(area.rows.end));
+                    let left = column(area.columns.start);
+                    let right = column(area.columns.end).max(left + 1);
                     if bottom == top {
                         continue;
                     }
+                    let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
+                    let bytes = page.cut(area);
+                    bitmap.header.biWidth = across;
                     // Negative: rows run top-down, as the engine writes them.
                     bitmap.header.biHeight = -count;
                     let drawn = StretchDIBits(
                         self.0,
-                        x.round() as i32,
+                        left,
                         top,
-                        w.round() as i32,
+                        right - left,
                         bottom - top,
                         0,
                         0,
-                        page.width as i32,
+                        across,
                         count,
                         bytes.as_ptr().cast(),
                         ptr::from_ref(&bitmap).cast::<BITMAPINFO>(),
@@ -740,7 +748,7 @@ mod platform {
                     return Err(Error::new("printer", std::io::Error::last_os_error()));
                 }
             }
-            Ok(())
+            Ok(true)
         }
     }
 
