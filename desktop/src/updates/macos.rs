@@ -8,14 +8,14 @@ use evb_updater::macos::{
 pub(super) struct Mac {
     pub(super) dir: PathBuf,
     pub(super) verifier: MacVerifier,
-    /// A check that finds the handoff finished must not stage a download that
-    /// `confirm` then discards.
-    pub(super) settling: Mutex<()>,
+    /// Whether the earlier handoff is settled. A late `confirm` must not
+    /// discard what was downloaded since.
+    pub(super) settled: Mutex<bool>,
 }
 
 impl Mac {
-    fn settle(&self) -> MutexGuard<'_, ()> {
-        self.settling.lock().unwrap_or_else(PoisonError::into_inner)
+    fn settled(&self) -> MutexGuard<'_, bool> {
+        self.settled.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -41,7 +41,7 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
     Ok(Arc::new(Mac {
         dir: macos::staging_dir(bundle).map_err(|e| e.to_string())?,
         verifier: MacVerifier::new(bundle.to_owned()),
-        settling: Mutex::default(),
+        settled: Mutex::default(),
     }))
 }
 
@@ -71,14 +71,19 @@ impl Installer for Mac {
     }
 
     fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        let _settling = self.settle();
-        macos::recover(&self.dir)
+        let mut settled = self.settled();
+        let previous = macos::recover(&self.dir)
             .map(previous)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        *settled = previous != Some(PreviousHandoff::Finalizing);
+        Ok(previous)
     }
 
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        let _settling = self.settle();
+        let mut settled = self.settled();
+        if *settled {
+            return Ok(None);
+        }
         let previous =
             macos::acknowledge_launch(&self.dir, self.verifier.installed(), running.version())
                 .map(previous)
@@ -86,6 +91,7 @@ impl Installer for Mac {
         if matches!(previous, Some(PreviousHandoff::Mac(_))) {
             let _ = Updater::discard(&self.dir);
         }
+        *settled = previous != Some(PreviousHandoff::Finalizing);
         Ok(previous)
     }
 

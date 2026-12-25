@@ -123,7 +123,9 @@ pub enum Event {
 /// A dropped preparation must never install, including after a late completion.
 type Release = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
-pub type Confirmation = Box<dyn FnOnce() -> Result<Option<PreviousHandoff>, String> + Send>;
+/// Can be repeated until it settles: [`PreviousHandoff::Finalizing`] and errors
+/// mean that the replaced version is still kept.
+pub type Confirmation = Box<dyn Fn() -> Result<Option<PreviousHandoff>, String> + Send>;
 
 enum Unprepared {
     Failed(String),
@@ -266,6 +268,8 @@ pub struct Updates {
     /// Holds the previous version until this one is usable. It does not depend
     /// on `engine`: a start without updates has to be confirmed too.
     unconfirmed: Option<(Arc<dyn Installer>, ReleaseTag)>,
+    /// A page was drawn, so a check may confirm this start as well.
+    usable: bool,
     state: State,
     attempt: Arc<()>,
     /// Tracks a download or recheck until it can no longer hold the staging
@@ -310,6 +314,7 @@ impl Updates {
                 health: None,
                 engine: None,
                 unconfirmed,
+                usable: false,
                 state: State::Disabled(reason),
                 attempt: Arc::new(()),
                 staging: Weak::new(),
@@ -405,6 +410,7 @@ impl Updates {
             }),
             engine,
             unconfirmed,
+            usable: false,
             state,
             attempt: Arc::new(()),
             staging: Weak::new(),
@@ -488,6 +494,7 @@ impl Updates {
         }
         let finalizing =
             self.startup_report()?.previous_handoff == Some(PreviousHandoff::Finalizing);
+        let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         self.state = State::Checking;
@@ -495,14 +502,15 @@ impl Updates {
             attempt,
             staging: None,
             work: Box::new(move || {
-                if finalizing
-                    && engine
-                        .installer
-                        .recover(&engine.running)
-                        .map_err(Refusal::Storage)?
-                        == Some(PreviousHandoff::Finalizing)
-                {
-                    return Err(Refusal::Busy);
+                if finalizing {
+                    let previous = if usable {
+                        engine.installer.confirm(&engine.running)
+                    } else {
+                        engine.installer.recover(&engine.running)
+                    };
+                    if previous.map_err(Refusal::Storage)? == Some(PreviousHandoff::Finalizing) {
+                        return Err(Refusal::Busy);
+                    }
                 }
                 let selection = engine.updater.check(&engine.request())?;
                 Ok(Done::Checked(Box::new(selection)))
@@ -820,7 +828,8 @@ impl Updates {
     /// Work for a background thread at the first drawn page or Start page. Only
     /// after it does an update give up the version it replaced.
     pub fn confirm_start(&mut self) -> Option<Confirmation> {
-        let (installer, running) = self.unconfirmed.take()?;
+        self.usable = true;
+        let (installer, running) = self.unconfirmed.clone()?;
         Some(Box::new(move || installer.confirm(&running)))
     }
 

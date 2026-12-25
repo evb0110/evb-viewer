@@ -119,6 +119,7 @@ struct Probe {
     dir: PathBuf,
     releases: Arc<AtomicUsize>,
     confirmed: AtomicUsize,
+    disk_full: AtomicBool,
     refuse: AtomicBool,
     previous: Mutex<Option<PreviousHandoff>>,
     /// What `prepare` does instead of preparing, as the macOS helper can.
@@ -137,6 +138,7 @@ impl Probe {
             dir,
             releases: Arc::default(),
             confirmed: AtomicUsize::new(0),
+            disk_full: AtomicBool::new(false),
             refuse: AtomicBool::new(false),
             previous: Mutex::default(),
             unprepared: Mutex::default(),
@@ -202,6 +204,9 @@ impl Installer for Probe {
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         assert_eq!(running.version(), VERSION);
         self.confirmed.fetch_add(1, Ordering::SeqCst);
+        if self.disk_full.load(Ordering::SeqCst) {
+            return Err("no space left".into());
+        }
         Ok(None)
     }
 
@@ -925,7 +930,7 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
 
 /// The app calls `confirm_start` at its first drawn page or Start page.
 #[test]
-fn an_update_is_confirmed_once_and_only_when_asked_even_if_updates_are_unavailable() {
+fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
     let probe = Probe::new();
     for (previous, wanted) in [(None, 0), (Some(PreviousHandoff::Finalizing), 1)] {
         *probe.previous.lock().unwrap() = previous;
@@ -944,8 +949,29 @@ fn an_update_is_confirmed_once_and_only_when_asked_even_if_updates_are_unavailab
             confirm().unwrap();
         }
         assert_eq!(probe.confirmed.load(Ordering::SeqCst), wanted);
-        assert!(app.confirm_start().is_none());
     }
+}
+
+#[test]
+fn a_failed_confirmation_is_tried_again_without_a_restart() {
+    let (probe, server) = (Probe::new(), feed());
+    *probe.previous.lock().unwrap() = Some(PreviousHandoff::Finalizing);
+    probe.disk_full.store(true, Ordering::SeqCst);
+    let mut app = probe.start(&server, VERSION);
+    let confirm = app.confirm_start().unwrap();
+    assert!(confirm().is_err());
+    let job = app.check().unwrap();
+    assert!(matches!(
+        app.finish(job.run()),
+        Event::Refused(Refusal::Storage(_))
+    ));
+    assert!(server.requests().is_empty());
+
+    probe.disk_full.store(false, Ordering::SeqCst);
+    assert_eq!(confirm(), Ok(None));
+    let job = app.check().unwrap();
+    assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
+    assert_eq!(probe.confirmed.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -990,7 +1016,7 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
     let mac = Arc::new(macos::Mac {
         dir: dir.clone(),
         verifier: MacVerifier::new(target.clone()),
-        settling: Mutex::default(),
+        settled: Mutex::default(),
     });
     let _commit = probe
         .store()
@@ -1023,6 +1049,13 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
     let job = app.check().unwrap();
     assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
     assert!(!dir.join(ACK_FILE).exists(), "no page was drawn yet");
+    let confirm = app.confirm_start().unwrap();
+    // The receipt cannot be written now, but a little later it can.
+    let obstacle = dir.join(ACK_FILE).with_extension("json.tmp");
+    fs::create_dir(&obstacle).unwrap();
+    assert!(confirm().is_err());
+    assert!(!dir.join(ACK_FILE).exists());
+    fs::remove_dir(obstacle).unwrap();
     let helper = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(6);
         while !dir.join(ACK_FILE).is_file() {
@@ -1034,13 +1067,13 @@ fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes(
         fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
         drop(lock);
     });
-    let confirmed = app.confirm_start().unwrap()().unwrap();
+    let confirmed = confirm().unwrap();
     helper.join().unwrap();
     assert!(matches!(
         confirmed,
         Some(PreviousHandoff::Mac(Outcome::Installed { .. }))
     ));
-    assert!(app.confirm_start().is_none());
+    assert_eq!(confirm(), Ok(None));
     assert!(!probe.dir.join(ARTIFACT).exists());
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
@@ -1055,7 +1088,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     let mac = Arc::new(macos::Mac {
         dir: probe.dir.clone(),
         verifier: MacVerifier::new(probe.root.path().join("unused")),
-        settling: Mutex::default(),
+        settled: Mutex::default(),
     });
     let _commit = probe
         .store()

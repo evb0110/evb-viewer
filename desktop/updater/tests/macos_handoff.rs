@@ -374,6 +374,63 @@ fn a_version_that_ends_without_a_page_after_the_grace_period_is_replaced() {
     case.version(&case.target, OLD);
 }
 
+/// The helper can be stopped between its last journal entry and the removal of
+/// the other copy, and the installed app can change before the next start.
+#[test]
+fn a_finished_transaction_checks_the_installed_bundle_before_it_drops_the_copy() {
+    let mut installed = Case::updating_to(HIGHER, Edition::Electron);
+    installed.runs_ms = Some("3000");
+    let later = "0.1.3";
+    for (case, phase, there, kept) in [
+        (installed, Phase::Installed, HIGHER, OLD),
+        (Case::new(), Phase::RolledBack, OLD, NEW),
+    ] {
+        let mut child = case.start("settled");
+        decide(&mut child, "commit");
+        assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+        assert_eq!(case.phase(), phase);
+        let copy = case.stage.join("swap.app");
+        case.version(&case.target, there);
+        case.version(&copy, kept);
+
+        // Its property list still reads well.
+        let added = case.target.join("Contents/MacOS/added");
+        fs::write(&added, b"not sealed").unwrap();
+        for _ in 0..2 {
+            let error = fixture::recover(&case.stage).unwrap_err().to_string();
+            assert!(error.contains(copy.to_str().unwrap()), "{error}");
+            assert!(error.contains(kept), "{error}");
+            case.version(&copy, kept);
+        }
+
+        // Another version is intact, but nothing says yet that it runs.
+        fs::remove_dir_all(&case.target).unwrap();
+        make_bundle(&case.target, later, NATIVE);
+        assert_eq!(
+            fixture::recover(&case.stage).unwrap(),
+            Recovery::Pending { phase }
+        );
+        case.version(&copy, kept);
+        assert!(matches!(
+            acknowledge_launch(&case.stage, &case.target, later).unwrap(),
+            Recovery::Resolved(_)
+        ));
+        assert!(!copy.exists());
+        case.version(&case.target, later);
+    }
+
+    let case = Case::new();
+    let mut child = case.start("settled");
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+    assert!(matches!(
+        fixture::recover(&case.stage).unwrap(),
+        Recovery::Resolved(Outcome::RolledBack { .. })
+    ));
+    assert!(!case.stage.join("swap.app").exists());
+    case.version(&case.target, OLD);
+}
+
 /// The receipt names the code directory, which an added file does not change.
 #[test]
 fn a_receipt_releases_the_previous_bundle_only_if_the_installed_one_is_intact() {

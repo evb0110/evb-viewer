@@ -223,13 +223,30 @@ fn installed_version(bundle: &Path) -> Option<String> {
     bundle::info(bundle).ok().map(|info| info.version)
 }
 
+/// The version a finished transaction left at the target, and the other one,
+/// which lies at the swap path.
+fn settled_versions(journal: &Journal) -> (&str, &str) {
+    match journal.phase {
+        Phase::RolledBack | Phase::NotApplied => (&journal.old_version, &journal.new_version),
+        _ => (&journal.new_version, &journal.old_version),
+    }
+}
+
 /// The fixed swap path is owned by this transaction and outside selector scratch.
-/// A terminal journal must be durable before its backup or ack can disappear.
-fn cleanup(dir: &Path, journal: &Journal) {
-    if journal.phase.is_terminal() && installed_version(&journal.target).is_some() {
+/// A terminal journal must be durable before its backup or ack can disappear,
+/// and `check` must have passed the whole installed bundle just now: a journal
+/// says nothing about what happened to the bundle since.
+fn cleanup(
+    dir: &Path,
+    journal: &Journal,
+    check: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    if journal.phase.is_terminal() {
+        check()?;
         let _ = fs::remove_dir_all(dir.join(SWAP_APP));
         let _ = fs::remove_file(dir.join(ACK_FILE));
     }
+    Ok(())
 }
 
 fn remove_ack(dir: &Path) -> Result<(), Error> {
@@ -446,13 +463,22 @@ impl Session {
                 detail: error.detail,
             };
         }
-        cleanup(&self.dir, &self.journal);
+        self.clean_up();
         if let Some(launcher) = relaunch
             && self.can_replace()
         {
             let _ = launcher.launch(&self.journal.target);
         }
         Outcome::NotApplied { reason, detail }
+    }
+
+    /// A copy that stays here is dealt with, and named, by the next recovery.
+    fn clean_up(&self) {
+        #[cfg(feature = "fixture")]
+        fixture::checkpoint("settled");
+        let _ = cleanup(&self.dir, &self.journal, || {
+            self.verify_version(&self.journal.target, settled_versions(&self.journal).0)
+        });
     }
 
     fn can_replace(&self) -> bool {
@@ -591,7 +617,7 @@ impl Session {
                 detail: error.detail,
             };
         }
-        cleanup(&self.dir, &self.journal);
+        self.clean_up();
         Outcome::Installed {
             version: self.journal.new_version.clone(),
         }
@@ -640,7 +666,7 @@ impl Session {
                 detail: error.detail,
             };
         }
-        cleanup(&self.dir, &self.journal);
+        self.clean_up();
         let _ = launcher.launch(&target);
         Outcome::RolledBack { reason, detail }
     }
@@ -682,7 +708,8 @@ pub fn recover(dir: &Path) -> Result<Recovery, Error> {
 }
 
 /// The complete check of the installed bundle, which must be `version`. The
-/// previous bundle sets the requirement as long as it can still name one.
+/// previous bundle sets the requirement as long as it can still name one. After
+/// a rollback the swap path holds the refused bundle, which sets nothing.
 fn verify_installed(
     journal: &Journal,
     version: &str,
@@ -691,9 +718,12 @@ fn verify_installed(
 ) -> Result<(), Error> {
     let verifier = make_verifier(journal.target.clone());
     let trust = verifier.trust(policy)?;
-    let requirement = make_verifier(journal.staged.clone())
-        .installed_requirement()
-        .or_else(|_| verifier.installed_requirement())?;
+    let requirement = match journal.phase {
+        Phase::RolledBack | Phase::NotApplied => verifier.installed_requirement(),
+        _ => make_verifier(journal.staged.clone())
+            .installed_requirement()
+            .or_else(|_| verifier.installed_requirement()),
+    }?;
     let info = verifier.verify_bundle(&journal.target, trust, &requirement)?;
     if same_version(&info.version, version) {
         Ok(())
@@ -783,11 +813,31 @@ fn recover_with(
     let Some(mut journal) = Journal::load(dir)? else {
         return Ok(Recovery::Idle);
     };
-    if journal.phase.is_terminal() {
+    // Also reached long after the transaction ended, if it was interrupted
+    // before its last step. The target can be anything by then.
+    let settle = |journal: &Journal| -> Result<Recovery, Error> {
         if dir.join(SWAP_APP).is_dir() {
-            cleanup(dir, &journal);
+            let (settled, other) = settled_versions(journal);
+            let version = match installed_version(&journal.target) {
+                Some(found) if !same_version(&found, settled) => {
+                    if reported_start(dir, &journal.target).as_ref() != Some(&found) {
+                        return Ok(Recovery::Pending {
+                            phase: journal.phase,
+                        });
+                    }
+                    found
+                }
+                _ => settled.to_owned(),
+            };
+            cleanup(dir, journal, || {
+                verify_installed(journal, &version, make_verifier, &policy()?)
+            })
+            .map_err(|error| Error::new(Reason::Invalid, damaged(journal, other, &error)))?;
         }
-        return Ok(Recovery::Resolved(outcome_of(&journal)));
+        Ok(Recovery::Resolved(outcome_of(journal)))
+    };
+    if journal.phase.is_terminal() {
+        return settle(&journal);
     }
     let resolve = |journal: &mut Journal,
                    phase: Phase,
@@ -798,8 +848,7 @@ fn recover_with(
         journal.reason = reason;
         journal.detail = Some(detail.to_owned());
         journal.store(dir)?;
-        cleanup(dir, journal);
-        Ok(Recovery::Resolved(outcome_of(journal)))
+        settle(journal)
     };
     let interrupted = Some(Reason::Interrupted);
     let at_target = installed_version(&journal.target);
@@ -912,22 +961,21 @@ fn recover_with(
                 Ok(false) => Ok(Recovery::Pending {
                     phase: journal.phase,
                 }),
-                Err(error) => Err(Error::new(Reason::Invalid, unreadable(&journal, &error))),
+                Err(error) => Err(Error::new(
+                    Reason::Invalid,
+                    damaged(&journal, &journal.old_version, &error),
+                )),
             }
         }
     }
 }
 
 /// For the user, who has to repair this by hand.
-fn unreadable(journal: &Journal, error: &Error) -> String {
+fn damaged(journal: &Journal, version: &str, error: &Error) -> String {
     let kept = if journal.staged.is_dir() {
-        format!(
-            "version {} is kept at {}",
-            journal.old_version,
-            journal.staged.display()
-        )
+        format!("version {version} is kept at {}", journal.staged.display())
     } else {
-        "no earlier version is kept".to_owned()
+        "no other version is kept".to_owned()
     };
     format!(
         "the app at {} is missing or damaged and was not replaced ({}); {kept}",
@@ -963,11 +1011,14 @@ fn acknowledge_with(
         return Ok(Recovery::Idle);
     }
     if let Some(journal) = Journal::load(dir)?
-        && matches!(
-            journal.phase,
-            Phase::Swapping | Phase::Swapped | Phase::Launched
-        )
-        && !same_version(own_version, &journal.old_version)
+        && match journal.phase {
+            Phase::Verified | Phase::Committed => false,
+            Phase::Swapping | Phase::Swapped | Phase::Launched => {
+                !same_version(own_version, &journal.old_version)
+            }
+            // Finished, but another version at the target has to release the copy.
+            Phase::Installed | Phase::RolledBack | Phase::NotApplied => dir.join(SWAP_APP).is_dir(),
+        }
         && own_bundle
             .canonicalize()
             .is_ok_and(|own| own == journal.target)

@@ -773,16 +773,24 @@ fn confirm_start(cx: &mut App) {
     let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) else {
         return;
     };
-    cx.background_executor()
+    let executor = cx.background_executor().clone();
+    let timer = executor.clone();
+    executor
         .spawn(async move {
-            match confirm() {
-                Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
-                    "the update is not confirmed yet, so the previous version is kept",
-                ),
-                Ok(_) => {}
-                Err(error) => {
-                    crate::app_log::error(&format!("cannot confirm the update: {error}"));
+            // A full disk, for one, can have room again later.
+            let mut pause = Duration::from_secs(60);
+            loop {
+                match confirm() {
+                    Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
+                        "the update is not confirmed yet, so the previous version is kept",
+                    ),
+                    Ok(_) => return,
+                    Err(error) => {
+                        crate::app_log::error(&format!("cannot confirm the update: {error}"));
+                    }
                 }
+                timer.timer(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(60 * 60));
             }
         })
         .detach();
