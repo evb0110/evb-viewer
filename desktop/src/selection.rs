@@ -338,6 +338,26 @@ impl Inventory {
         &self.text
     }
 
+    /// The words inside PDF rectangles, in the order of the text.
+    fn words_in(&self, rects: &[[f64; 4]]) -> String {
+        let mut covered: Vec<_> = self
+            .runs
+            .iter()
+            .flat_map(|run| run.bytes_in(rects))
+            .collect();
+        covered.sort_by_key(|bytes| bytes.start);
+        let mut words = String::new();
+        let mut end = None;
+        for bytes in covered {
+            if end.is_some_and(|end| end != bytes.start) {
+                words.push(' ');
+            }
+            end = Some(bytes.end);
+            words.push_str(&self.text[bytes]);
+        }
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     pub fn incomplete(&self) -> bool {
         self.incomplete
     }

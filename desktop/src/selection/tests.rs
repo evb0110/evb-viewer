@@ -1131,9 +1131,24 @@ fn marked_inventory(entries: &[(&str, &str, f64, f64)]) -> Inventory {
     .expect("marked inventory")
 }
 
+#[test]
+fn a_mark_covers_the_words_under_it_in_text_order() {
+    let page = marked_inventory(&[
+        ("mc0", "Metric", 72.0, 660.0),
+        ("mc1", "Value", 240.0, 660.0),
+        ("mc2", "Revenue", 72.0, 635.0),
+    ]);
+    assert_eq!(page.words_in(&[[240., 655., 270., 675.]]), "Value");
+    assert_eq!(
+        page.words_in(&[[72., 630., 114., 650.], [72., 655., 270., 675.]]),
+        "Metric Value Revenue"
+    );
+    assert_eq!(page.words_in(&[]), "");
+}
+
 struct A11yProbeView {
     layer: layer::Layer,
-    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::LinkAction>>>,
+    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
 }
 
 impl gpui::Render for A11yProbeView {

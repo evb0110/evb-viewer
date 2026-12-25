@@ -1007,6 +1007,21 @@ impl Viewer {
         }
     }
 
+    /// Keyboard focus moves to one sticky note, as Tab moves it.
+    pub(super) fn focus_note_marker(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = &mut self.document {
+            doc.text.leave_link();
+        }
+        self.editor.select(Some(id.to_owned()));
+        window.focus(&self.focus, cx);
+        self.focus_note_marker_keyboard(id.to_owned(), cx);
+    }
+
     /// Keys on a selected annotation: Delete or Backspace removes it, Escape releases it, arrows move it.
     pub(super) fn annotation_key(
         &mut self,

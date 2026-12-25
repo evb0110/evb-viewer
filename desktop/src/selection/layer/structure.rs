@@ -4,7 +4,7 @@
 //! Built once per page when its text, structure tree, or links settle so
 //! per-frame `Layer::accessible()` only projects cached PDF-space bounds
 //! and emits bounded AccessKit nodes without re-walking the raw structure tree.
-use super::{Element, Link, LinkAction, LinkKey, MAX_ELEMENTS, Placement, Target, reading};
+use super::{Element, Link, LinkKey, MAX_ELEMENTS, PageAction, Placement, Press, Target, reading};
 use crate::selection::Inventory;
 use gpui::{A11ySubtreeBuilder, Role};
 use std::{
@@ -173,7 +173,11 @@ fn union_bounds(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> Option<[f64; 4]> {
     }
 }
 
-fn project_pdf_rect(rect: [f64; 4], [a, b, c, d, e, f]: [f64; 6], scale: f32) -> accesskit::Rect {
+pub(super) fn project_pdf_rect(
+    rect: [f64; 4],
+    [a, b, c, d, e, f]: [f64; 6],
+    scale: f32,
+) -> accesskit::Rect {
     let [l, bt, r, t] = rect;
     let s = f64::from(scale);
     let mut x0 = f64::INFINITY;
@@ -843,7 +847,7 @@ impl TaggedPlan {
         page_rect: accesskit::Rect,
         builder: &mut A11ySubtreeBuilder,
         selection: &mut Option<reading::Reading>,
-        actions: &mut Vec<LinkAction>,
+        actions: &mut Vec<PageAction>,
         top_children: &mut Vec<accesskit::NodeId>,
     ) {
         if self.roots.is_empty() {
@@ -910,7 +914,7 @@ impl TaggedPlan {
             if let Some(link_key) = planned.link_action {
                 node.add_action(accesskit::Action::Click);
                 node.add_action(accesskit::Action::Focus);
-                actions.push((id, link_key));
+                actions.push((id, Press::Link(link_key)));
             }
 
             if builder.push_child(id, node)

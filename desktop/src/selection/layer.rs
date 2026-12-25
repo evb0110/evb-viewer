@@ -278,7 +278,30 @@ pub(crate) struct LinkKey {
     index: usize,
 }
 
-pub(crate) type LinkAction = (accesskit::NodeId, LinkKey);
+/// What an accessible node of the page does when it is pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    Link(LinkKey),
+    /// The annotation with this id, which Tab reaches too when it is a sticky note.
+    Annotation {
+        id: String,
+        focusable: bool,
+    },
+}
+
+pub(crate) type PageAction = (accesskit::NodeId, Press);
+
+/// An annotation that is no text box, as the accessible page reads it after the page's text.
+#[derive(Clone)]
+pub(crate) struct Remark {
+    pub id: String,
+    pub page: usize,
+    pub role: Role,
+    pub name: String,
+    pub rect: [f64; 4],
+    /// Keyboard focus stands on this sticky note.
+    pub focused: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Drag {
@@ -715,6 +738,14 @@ impl Layer {
             .map(|page| page.placement)
             .find(|place| place.bounds.contains(&position))?;
         Some((place.number, place.pdf_point(position)))
+    }
+
+    /// The words of a shown page inside PDF rectangles, once its text is read.
+    pub fn words_in(&self, number: usize, rects: &[[f64; 4]]) -> String {
+        match self.pages.get(&number).map(|page| &page.state) {
+            Some(State::Ready(text)) => text.words_in(rects),
+            _ => String::new(),
+        }
     }
 
     /// Where a placed page is in the window, while it is laid out.
@@ -1330,7 +1361,8 @@ impl Layer {
 
     /// As in M03, supply real descendants for the platform accessibility
     /// interfaces. Node IDs stay stable through zoom and view rotation.
-    /// Returns each link node with the page it opens, for its action.
+    /// Each page's annotations follow its text.
+    /// Returns each link and annotation node with what it opens.
     pub fn accessible(
         &self,
         document: u64,
@@ -1338,7 +1370,7 @@ impl Layer {
         edits: NoteEdits,
         note_label: &str,
         builder: &mut A11ySubtreeBuilder,
-    ) -> Vec<LinkAction> {
+    ) -> Vec<PageAction> {
         let mut actions = Vec::new();
         let mut selection = self.reading_selection();
         let device = |px: Pixels| f64::from(f32::from(px) * scale);
@@ -1346,88 +1378,116 @@ impl Layer {
         // nested tagged tree, keeping untagged documents at zero extra work.
         let has_tagged = self.pages.values().any(|page| page.tagged_plan.is_some());
         let mut top_children = has_tagged.then(|| builder.parent_node().children().to_vec());
+        let mut focused = None;
         for (&number, page) in &self.pages {
-            let b = page.placement.bounds;
-            let page_rect = accesskit::Rect {
-                x0: device(b.left()),
-                y0: device(b.top()),
-                x1: device(b.right()),
-                y1: device(b.bottom()),
-            };
-            if let Some(plan) = &page.tagged_plan {
-                if let Some(top) = &mut top_children {
-                    plan.emit(
-                        document,
-                        number,
-                        page.placement,
-                        scale,
-                        page_rect,
-                        builder,
-                        &mut selection,
-                        &mut actions,
-                        top,
-                    );
+            'text: {
+                let b = page.placement.bounds;
+                let page_rect = accesskit::Rect {
+                    x0: device(b.left()),
+                    y0: device(b.top()),
+                    x1: device(b.right()),
+                    y1: device(b.bottom()),
+                };
+                if let Some(plan) = &page.tagged_plan {
+                    if let Some(top) = &mut top_children {
+                        plan.emit(
+                            document,
+                            number,
+                            page.placement,
+                            scale,
+                            page_rect,
+                            builder,
+                            &mut selection,
+                            &mut actions,
+                            top,
+                        );
+                    }
+                    break 'text;
                 }
-                continue;
-            }
-            let text = match &page.state {
-                State::Waiting => continue,
-                State::Ready(text) if !text.text().trim().is_empty() => Some(text),
-                _ => None,
-            };
-            if page.structure.as_ref().and_then(Option::as_ref).is_some() {
-                continue;
-            }
-            if let Some(text) = text {
-                let nodes = text.text_nodes(page.placement.matrix, scale, page_rect, MAX_ELEMENTS);
-                let id_at = |start: usize| (document, number, "text", start);
-                let mut previous = None;
-                let mut nodes = nodes.into_iter().peekable();
-                while let Some((start, mut node)) = nodes.next() {
-                    let id = builder.synthetic_node_id(id_at(start));
-                    if let Some(previous) = previous.take() {
-                        node.set_previous_on_line(previous);
-                    }
-                    if let Some((next, _)) = nodes.peek()
-                        && !text.text()[..*next].ends_with('\n')
-                    {
-                        node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
-                        previous = Some(id);
-                    }
-                    let mut mapped = selection;
-                    if let Some(range) = &mut mapped {
-                        range.run(number, id, start, node.character_lengths());
-                    }
-                    if builder.push_child(id, node) {
-                        selection = mapped;
-                        if let Some(top) = &mut top_children {
-                            top.push(id);
+                let text = match &page.state {
+                    State::Waiting => break 'text,
+                    State::Ready(text) if !text.text().trim().is_empty() => Some(text),
+                    _ => None,
+                };
+                if page.structure.as_ref().and_then(Option::as_ref).is_some() {
+                    break 'text;
+                }
+                if let Some(text) = text {
+                    let nodes =
+                        text.text_nodes(page.placement.matrix, scale, page_rect, MAX_ELEMENTS);
+                    let id_at = |start: usize| (document, number, "text", start);
+                    let mut previous = None;
+                    let mut nodes = nodes.into_iter().peekable();
+                    while let Some((start, mut node)) = nodes.next() {
+                        let id = builder.synthetic_node_id(id_at(start));
+                        if let Some(previous) = previous.take() {
+                            node.set_previous_on_line(previous);
+                        }
+                        if let Some((next, _)) = nodes.peek()
+                            && !text.text()[..*next].ends_with('\n')
+                        {
+                            node.set_next_on_line(builder.synthetic_node_id(id_at(*next)));
+                            previous = Some(id);
+                        }
+                        let mut mapped = selection;
+                        if let Some(range) = &mut mapped {
+                            range.run(number, id, start, node.character_lengths());
+                        }
+                        if builder.push_child(id, node) {
+                            selection = mapped;
+                            if let Some(top) = &mut top_children {
+                                top.push(id);
+                            }
                         }
                     }
                 }
-            }
-            // Untagged links still open their page.
-            for (index, link) in page.links.iter().enumerate() {
-                let Target::Ready(target) = &link.target else {
-                    continue;
-                };
-                let id = builder.synthetic_node_id((document, number, "link", index));
-                let mut node = accesskit::Node::new(Role::Link);
-                node.set_label(target.label());
-                node.add_action(accesskit::Action::Click);
-                node.add_action(accesskit::Action::Focus);
-                let [l, bt, r, t] = link.rect;
-                if let Some(rect) =
-                    bounds_of(&[[l, t, r, t, l, bt, r, bt]], page.placement.matrix, scale)
-                {
-                    node.set_bounds(rect);
-                }
-                actions.push((
-                    id,
-                    LinkKey {
+                // Untagged links still open their page.
+                for (index, link) in page.links.iter().enumerate() {
+                    let Target::Ready(target) = &link.target else {
+                        continue;
+                    };
+                    let id = builder.synthetic_node_id((document, number, "link", index));
+                    let mut node = accesskit::Node::new(Role::Link);
+                    node.set_label(target.label());
+                    node.add_action(accesskit::Action::Click);
+                    node.add_action(accesskit::Action::Focus);
+                    let [l, bt, r, t] = link.rect;
+                    if let Some(rect) =
+                        bounds_of(&[[l, t, r, t, l, bt, r, bt]], page.placement.matrix, scale)
+                    {
+                        node.set_bounds(rect);
+                    }
+                    let key = LinkKey {
                         page: number,
                         index,
-                    },
+                    };
+                    actions.push((id, Press::Link(key)));
+                    if builder.push_child(id, node)
+                        && let Some(top) = &mut top_children
+                    {
+                        top.push(id);
+                    }
+                }
+            }
+            let saved = page.notes.iter().filter(|note| {
+                !edits
+                    .removed
+                    .iter()
+                    .any(|(page, name)| *page == note.page && name == &note.name)
+            });
+            for note in saved.chain(edits.added.iter().filter(|note| note.page == number)) {
+                let id =
+                    builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
+                let mut node = accesskit::Node::new(Role::Note);
+                node.set_label(note_label);
+                // AT-SPI exposes a Note as a comment without the Text interface.
+                // Its description is readable independently of the page text.
+                node.set_description(note.text.clone());
+                node.set_value(note.text.clone());
+                node.set_bounds(structure::project_pdf_rect(
+                    note.rect,
+                    page.placement.matrix,
+                    scale,
                 ));
                 if builder.push_child(id, node)
                     && let Some(top) = &mut top_children
@@ -1435,59 +1495,45 @@ impl Layer {
                     top.push(id);
                 }
             }
+            for remark in edits.remarks.iter().filter(|remark| remark.page == number) {
+                let id = builder.synthetic_node_id((document, "annotation", remark.id.as_str()));
+                let mut node = accesskit::Node::new(remark.role);
+                node.set_label(remark.name.as_str());
+                node.set_bounds(structure::project_pdf_rect(
+                    remark.rect,
+                    page.placement.matrix,
+                    scale,
+                ));
+                node.add_action(accesskit::Action::Click);
+                let focusable = remark.role == Role::Button;
+                if focusable {
+                    node.add_action(accesskit::Action::Focus);
+                }
+                if builder.push_child(id, node) {
+                    if let Some(top) = &mut top_children {
+                        top.push(id);
+                    }
+                    if remark.focused {
+                        focused = Some(id);
+                    }
+                    let press = Press::Annotation {
+                        id: remark.id.clone(),
+                        focusable,
+                    };
+                    actions.push((id, press));
+                }
+            }
         }
-        if let Some((id, _)) = actions
+        let focused = actions
             .iter()
-            .find(|(_, key)| Some(*key) == self.focused_link)
-        {
-            builder.parent_node().set_active_descendant(*id);
+            .find(|(_, press)| matches!(press, Press::Link(key) if Some(*key) == self.focused_link))
+            .map(|(id, _)| *id)
+            .or(focused);
+        if let Some(id) = focused {
+            builder.parent_node().set_active_descendant(id);
         }
         if let Some(selection) = selection.and_then(reading::Reading::finish) {
             builder.parent_node().set_text_selection(selection);
-        }
-        let saved = self
-            .pages
-            .values()
-            .flat_map(|page| page.notes.iter())
-            .filter(|note| {
-                !edits
-                    .removed
-                    .iter()
-                    .any(|(page, name)| *page == note.page && name == &note.name)
-            });
-        for note in saved.chain(edits.added.iter()) {
-            let Some(page) = self.pages.get(&note.page) else {
-                continue;
-            };
-            let id = builder.synthetic_node_id((document, "note", note.page, note.name.clone()));
-            let mut node = accesskit::Node::new(Role::Note);
-            node.set_label(note_label);
-            // AT-SPI exposes a Note as a comment without the Text interface.
-            // Its description is readable independently of the page text.
-            node.set_description(note.text.clone());
-            node.set_value(note.text.clone());
-            let [l, b, r, t] = note.rect;
-            let [a, c, d, e, x, y] = page.placement.matrix;
-            // View transforms are quarter-turns. Opposite corners bound the note.
-            let device = |u, v| {
-                (
-                    (a * u + d * v + x) * f64::from(scale),
-                    (c * u + e * v + y) * f64::from(scale),
-                )
-            };
-            let (x0, y0) = device(l, b);
-            let (x1, y1) = device(r, t);
-            node.set_bounds(accesskit::Rect {
-                x0: x0.min(x1),
-                y0: y0.min(y1),
-                x1: x0.max(x1),
-                y1: y0.max(y1),
-            });
-            if builder.push_child(id, node)
-                && let Some(top) = &mut top_children
-            {
-                top.push(id);
-            }
         }
         if let Some(top) = top_children {
             builder.parent_node().set_children(top);

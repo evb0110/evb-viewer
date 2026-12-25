@@ -64,7 +64,7 @@ use crate::{
     ledger::{Ledger, Pool, Tier},
     page_labels::PageLabels,
     pilot_edit::PilotEdit,
-    selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, paint_at},
+    selection::layer::{CURRENT_MARK, Layer, MARK, PageData, Placement, Press, paint_at},
     session::{Session, TileRequest},
     shell::{settings::Settings, theme::Theme},
     tiles::{self, Delivery, PageReveal, TileKey, Tiles},
@@ -5093,15 +5093,20 @@ impl Render for Viewer {
                                 if window.is_a11y_active()
                                     && let Some(document) = &viewer.document
                                 {
+                                    let mut notes = document
+                                        .edits
+                                        .as_ref()
+                                        .map(|edits| edits.note_edits(&document.pages))
+                                        .unwrap_or_default();
+                                    notes.remarks = document.remarks(
+                                        &cx.global::<Settings>().active.strings,
+                                        viewer.editor.note_tooltip.keyboard_focused_id(),
+                                    );
                                     accessible.set(Some((
                                         document.id,
                                         scale_factor,
                                         document.text.clone(),
-                                        document
-                                            .edits
-                                            .as_ref()
-                                            .map(|edits| edits.note_edits(&document.pages))
-                                            .unwrap_or_default(),
+                                        notes,
                                     )));
                                 }
                                 let mut notices = if frame.held {
@@ -5235,11 +5240,28 @@ impl Render for Viewer {
                             viewer.paint_capture(_area, theme, dark, window);
                         }
                         // Focus and activation address the same link in this pane.
-                        for (node, key) in links.take() {
+                        for (node, press) in links.take() {
                             for action in [accesskit::Action::Focus, accesskit::Action::Click] {
                                 let entity = entity.clone();
+                                let press = press.clone();
                                 window.on_a11y_action(node, action, move |_, window, cx| {
                                     entity.update(cx, |viewer, cx| {
+                                        let key = match &press {
+                                            Press::Link(key) => *key,
+                                            Press::Annotation { id, focusable } => {
+                                                if action == accesskit::Action::Click {
+                                                    viewer.activate_note_row(
+                                                        id.clone(),
+                                                        true,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else if *focusable {
+                                                    viewer.focus_note_marker(id, window, cx);
+                                                }
+                                                return;
+                                            }
+                                        };
                                         let Some(doc) = &mut viewer.document else {
                                             return;
                                         };
