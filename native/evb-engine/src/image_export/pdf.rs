@@ -14,7 +14,6 @@ use evb_pdf_reader::{
 };
 use evb_pdf_tile::{
     ImageBudget, SinglePageSlice, TileBackground, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
-    MAX_TOTAL_IMAGE_DECODED_BYTES,
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use std::io::Write;
@@ -194,8 +193,7 @@ impl Page {
 
     /// About what `encode_page` holds at its peak: the pictures it decodes, one
     /// RGBA strip, and all of the RGB for JPEG. A scan drawn smaller than it is
-    /// decodes `picture_bytes`, not the pixels of the page. A page with more than
-    /// the limit below waits for its turn in the renderer, which reads it in bands.
+    /// decodes `picture_bytes`, not the pixels of the page.
     fn working_set(
         &self,
         options: &ExportOptions,
@@ -206,10 +204,7 @@ impl Page {
         let pixels = u64::from(size.width).saturating_mul(u64::from(size.height));
         let strip = pixels.min(u64::from(MAX_TILE_PIXELS));
         let rgb = pixels.saturating_mul(3);
-        let pictures = picture_bytes
-            .unwrap_or(0)
-            .min(MAX_TOTAL_IMAGE_DECODED_BYTES as u64)
-            .max(rgb);
+        let pictures = picture_bytes.unwrap_or(0).max(rgb);
         let buffered = match options.format {
             ExportFormat::Jpeg | ExportFormat::Zip => rgb,
             ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff => 0,
@@ -775,8 +770,8 @@ mod print_tests {
             let pictures = page_picture_bytes(&mut session, number).unwrap();
             paper.working_set(&options, 180, pictures).unwrap()
         };
-        // RGB at 1200 dpi: as much as the renderer lets a page decode without waiting.
-        assert_eq!(weigh(1), 128 * 1024 * 1024 + drawn * 4);
+        // RGB at 1200 dpi.
+        assert_eq!(weigh(1), 6600 * 9600 * 3 + drawn * 4);
         // The same scan in black and white is an eighth of a byte per pixel.
         assert_eq!(weigh(2), 6600 * 9600 / 8 + drawn * 4);
         assert_eq!(
