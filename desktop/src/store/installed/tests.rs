@@ -944,6 +944,50 @@ fn an_unusable_activation_record_is_set_aside_and_never_stops_a_start() {
     assert!(copy.record.is_file() && aside()[0].is_dir());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_linked_or_unreadable_activation_record_never_stops_a_start() {
+    use std::os::unix::fs::symlink;
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("one", &["book"]);
+    let folder = copy.record.parent().unwrap().to_owned();
+    let restored = || {
+        let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
+        receipt.restored_documents
+    };
+    copy.open().unwrap().unwrap().ready(1).unwrap();
+    // A link to a good receipt is not followed either, and its target stays as it is.
+    let other = copy.base.join("other.json");
+    fs::rename(&copy.record, &other).unwrap();
+    let before = fs::read(&other).unwrap();
+    symlink(&other, &copy.record).unwrap();
+    copy.open().unwrap().unwrap().ready(7).unwrap();
+    assert_eq!(restored(), Some(7));
+    assert!(copy.record.symlink_metadata().unwrap().is_file());
+    assert_eq!(fs::read(&other).unwrap(), before);
+
+    mode(&copy.record, 0);
+    copy.open().unwrap().unwrap().ready(8).unwrap();
+    assert_eq!(restored(), Some(8));
+
+    // Where none can be written, the start goes on without one and changes nothing there.
+    mode(&folder, 0o500);
+    fs::write(&copy.record, b"damaged").unwrap();
+    let left = copy.open();
+    mode(&folder, 0o700);
+    assert!(left.unwrap().is_none());
+    assert_eq!(fs::read(&copy.record).unwrap(), b"damaged");
+    let elsewhere = copy.base.join("elsewhere");
+    fs::rename(&folder, &elsewhere).unwrap();
+    symlink(&elsewhere, &folder).unwrap();
+    let names = fsio::list(&elsewhere).unwrap();
+    assert!(copy.open().unwrap().is_none());
+    assert_eq!(fsio::list(&elsewhere).unwrap(), names);
+    assert_eq!(fs::read(&copy.record).unwrap(), b"damaged");
+    assert!(folder.symlink_metadata().unwrap().is_symlink());
+}
+
 #[test]
 fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     let copy = Copy::new();

@@ -395,6 +395,67 @@ mod tests {
         fs::remove_dir_all(profile).unwrap();
     }
 
+    /// A process that hangs: the next connection to `endpoint` waits until these are gone. macOS
+    /// refuses it instead.
+    #[cfg(target_os = "linux")]
+    pub(super) fn full_queue(endpoint: &Path) -> (UnixListener, UnixStream) {
+        use std::os::fd::AsRawFd;
+        let listener = listen(endpoint).unwrap();
+        // SAFETY: the listener owns this socket. A second call only changes the length of the queue.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let first = UnixStream::connect(endpoint).unwrap();
+        (listener, first)
+    }
+
+    /// The answer of `work`, which must not wait for good.
+    #[cfg(target_os = "linux")]
+    pub(super) fn soon<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || tx.send(work()));
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("it waits for a process that hangs")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_start_beside_an_app_that_hangs_says_that_it_is_open() {
+        let profile = crate::store::testing::scratch("instance-hangs");
+        let lock = File::create(profile.join("native-instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let id = fsio::random_hex(16);
+        fs::write(profile.join("native-instance"), &id).unwrap();
+        let endpoint = activation_path(&id);
+        let hung = full_queue(&endpoint);
+        let start = profile.clone();
+        let error = soon(move || {
+            let (tx, _) = mpsc::unbounded();
+            Instance::claim(&start, &[], false, tx).err().unwrap()
+        });
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        drop(hung);
+        fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
+        fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_app_ends_while_its_own_queue_is_full() {
+        let profile = crate::store::testing::scratch("instance-end");
+        let endpoint = activation_path(&fsio::random_hex(16));
+        let hung = full_queue(&endpoint);
+        let owner = Instance {
+            predecessor: None,
+            lock: File::create(profile.join("native-instance.lock")).unwrap(),
+            stopping: Arc::default(),
+            ready: profile.join("native-instance"),
+            endpoint: endpoint.clone(),
+        };
+        soon(move || drop(owner));
+        assert!(!endpoint.exists());
+        drop(hung);
+        fs::remove_dir_all(profile).unwrap();
+    }
+
     #[test]
     fn a_missing_temporary_folder_is_made_again() {
         let base = crate::store::testing::scratch("temp");

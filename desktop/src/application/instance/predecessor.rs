@@ -668,6 +668,24 @@ mod posix {
             assert_eq!(fs::read(lock).unwrap(), b"not a link");
         }
 
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn an_owner_that_hangs_with_a_full_queue_is_refused_in_time() {
+            let f = Fixture::new();
+            let endpoint = activation_path(&fsio::random_hex(16));
+            let hung = instance::tests::full_queue(&endpoint);
+            let socket = f.profile.join(SOCKET);
+            symlink(&endpoint, &socket).unwrap();
+            let profile = f.profile.clone();
+            let own = f.endpoint.clone();
+            let error =
+                instance::tests::soon(move || claim(&profile, &own, &|_| true).err().unwrap());
+            assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(fs::read_link(&socket).unwrap(), endpoint);
+            drop(hung);
+            fs::remove_dir_all(endpoint.parent().unwrap()).unwrap();
+        }
+
         #[test]
         fn a_claim_left_by_a_crash_or_power_cut_never_stops_a_start() {
             let f = Fixture::new();
