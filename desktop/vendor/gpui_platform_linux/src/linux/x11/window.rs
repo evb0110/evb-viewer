@@ -230,10 +230,20 @@ fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
 }
 
 /// Whether a new window can let what is behind it show through. It takes a compositing manager,
-/// and a graphics card: Mesa's software renderer before 24.0 presents nothing into an ARGB
-/// window, so with a compositor its whole area shows the desktop, and without one it is black.
-fn can_be_transparent(compositing: bool, adapter: Option<wgpu::DeviceType>) -> bool {
-    compositing && adapter != Some(wgpu::DeviceType::Cpu)
+/// and an adapter that draws into an ARGB window: Mesa's software renderer presents nothing there
+/// before 24.0, so with a compositor the window is invisible, and without one it is black.
+fn can_be_transparent(compositing: bool, adapter: Option<&wgpu::AdapterInfo>) -> bool {
+    compositing
+        && adapter.is_none_or(|adapter| {
+            adapter.device_type != wgpu::DeviceType::Cpu
+                || mesa_major(&adapter.driver_info).is_some_and(|major| major >= 24)
+        })
+}
+
+/// 23 for "Mesa 23.2.1-1ubuntu3 (LLVM 15.0.7)", as Vulkan and OpenGL name the driver.
+fn mesa_major(driver_info: &str) -> Option<u32> {
+    let version = driver_info.split_once("Mesa ")?.1;
+    version.split('.').next()?.parse().ok()
 }
 
 /// The visual for a new window: a 32-bit ARGB one only for a window that can be transparent.
@@ -520,11 +530,9 @@ impl X11WindowState {
 
         let compositing = compositing_manager_running(xcb, x_screen_index);
         let can_be_transparent = || {
-            let adapter = gpu_context.borrow();
-            let adapter = adapter
-                .as_ref()
-                .map(|gpu| gpu.adapter.get_info().device_type);
-            can_be_transparent(compositing, adapter)
+            let gpu = gpu_context.borrow();
+            let adapter = gpu.as_ref().map(|gpu| gpu.adapter.get_info());
+            can_be_transparent(compositing, adapter.as_ref())
         };
 
         let mut bounds = params.bounds.to_device_pixels(scale_factor);
@@ -2233,7 +2241,7 @@ mod tests {
     }
 
     #[test]
-    fn transparent_visual_only_while_compositing_on_a_graphics_card() {
+    fn transparent_visual_only_where_it_is_composited_and_drawn() {
         let visual = |id| Visual {
             id,
             colormap: 0,
@@ -2247,15 +2255,31 @@ mod tests {
             black_pixel: 0,
         };
         let both = set(Some(visual(2)), Some(visual(3)));
-        let picked =
-            |compositing, adapter| pick_visual(&both, can_be_transparent(compositing, adapter)).id;
+        let picked = |compositing, adapter: Option<(wgpu::DeviceType, &str)>| {
+            let adapter = adapter.map(|(device_type, driver_info)| wgpu::AdapterInfo {
+                driver_info: driver_info.into(),
+                ..wgpu::AdapterInfo::new(device_type, wgpu::Backend::Vulkan)
+            });
+            pick_visual(&both, can_be_transparent(compositing, adapter.as_ref())).id
+        };
+        let card = wgpu::DeviceType::IntegratedGpu;
+        let software = wgpu::DeviceType::Cpu;
         // the adapter is unknown until the first window has one
-        for adapter in [None, Some(wgpu::DeviceType::IntegratedGpu)] {
+        for adapter in [
+            None,
+            Some((card, "Mesa 23.2.1-1ubuntu3.1~22.04.4")),
+            Some((software, "Mesa 24.0.5-1ubuntu1 (LLVM 17.0.6)")),
+        ] {
             assert_eq!(picked(true, adapter), 3);
             assert_eq!(picked(false, adapter), 2);
         }
-        assert_eq!(picked(true, Some(wgpu::DeviceType::Cpu)), 2);
-        assert_eq!(picked(false, Some(wgpu::DeviceType::Cpu)), 2);
+        for driver in [
+            "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)",
+            "4.5 (Core Profile) Mesa 22.3.6",
+            "",
+        ] {
+            assert_eq!(picked(true, Some((software, driver))), 2);
+        }
         // whichever there is, else the root window's
         assert_eq!(pick_visual(&set(Some(visual(2)), None), true).id, 2);
         assert_eq!(pick_visual(&set(None, Some(visual(3))), false).id, 3);
