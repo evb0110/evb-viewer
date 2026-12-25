@@ -122,9 +122,10 @@ inputs. The Store edition stays on Electron.
   older green `candidate_sha`. It signs five packages, checks all nine files and
   keeps them for seven days as `native-release-<version>-<attempt>`. It creates
   no draft or tag and writes nothing to the mirror.
-- Release: `pnpm release -- --native`, or `cut-release.yml` with
-  `desktop=native`. To resume an unpublished native tag, pass `desktop=native`
-  again; the default would rebuild it with Electron.
+- Release: the first native Stable is 0.2.0: `pnpm release -- minor --native`.
+  Without `minor` the tool takes the next patch. In `cut-release.yml` the choice
+  is `desktop=native`. To resume an unpublished native tag, pass
+  `desktop=native` again; the default would rebuild it with Electron.
 - Every native release also carries `evb-viewer-native.json`. The last EVB Viewer
   Next offers the move to EVB Viewer only from a release that has this file.
   Never add it to an Electron release or remove it from a native one.
@@ -132,11 +133,12 @@ inputs. The Store edition stays on Electron.
   was there comes back if the new one ends before its first page. On Windows the
   setup and on Linux the package manager deletes the previous version, as in
   every update there.
-- Way back: publish a higher version with `desktop=electron`. Installed native
-  apps take it from the same update files on Windows and macOS. On macOS the
-  native helper keeps the native app until Electron has run for 10 seconds,
-  because Electron cannot confirm its start. If it does not start, or closes
-  sooner, the native app comes back. From then on Electron updates itself.
+- Way back: publish a version above the installed native one with
+  `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
+  Installed native apps take it from the same update files on Windows and macOS.
+  On macOS the native helper keeps the native app until Electron has run for 10
+  seconds, because Electron cannot confirm its start. If it does not start, or
+  closes sooner, the native app comes back. From then on Electron updates itself.
   A native version is confirmed at its first drawn page or Start page. The
   previous app goes only after the new one has passed its signature check again.
   Electron tells one kept original of a PDF. The native list cannot tell whether
@@ -147,30 +149,77 @@ inputs. The Store edition stays on Electron.
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.
 
+### What is checked before users get a release
+
+For installed apps a Stable is offered once its GitHub release is public. While
+it is still a draft, `release.yml` checks the exact list of files, each update
+file (name, architecture, size, hash, oldest system), the draft's digests, and
+the mirror copy, which it downloads as an installed app would. Right after the
+promotion it does the same over GitHub and reads the website's answer. A failure
+there names the next step.
+
+The mirror keeps the four newest releases, the live one, the one before it, and
+the last release of the previous version line that was live, so 0.1.637 stays
+during 0.2.x. A release that was only staged does not count as live.
+Old releases are removed only after the new one is live.
+
+### Withdraw a release
+
+Withdraw first and look for the cause later. The example withdraws `v0.2.0` in
+favor of `v0.1.637`.
+
+1. On the landing service, in the production environment, set
+   `NUXT_RELEASE_WITHDRAWN_TAGS` to its old value plus `v0.2.0`. Set
+   `NUXT_RELEASE_STABLE_TAGS` to `v0.1.637`, and clear `NUXT_RELEASE_CANARY_TAG`
+   and `NUXT_RELEASE_CANARY_PERCENT`. `v0.1.637` must stay public and must not be
+   in the withdrawn list.
+2. Deploy the website, because it reads these values only when it is built:
+   `pnpm run deploy:landing:prod`.
+3. Check that this prints `v0.1.637` several times in a row:
+   `curl -fsS https://evb-viewer.com/api/releases/latest | jq -r .release.tag`.
+   Check the download page too.
+4. Leave the GitHub release, its files and the mirror alone. Apps ask the website
+   first, so the mirror's `stable.json` offers nothing. Deleting the release does
+   not replace step 1: the website can use a stored release list for a while.
+   Direct links to the files keep working.
+5. Release a repaired higher version, 0.2.1 or later. Then set
+   `NUXT_RELEASE_STABLE_TAGS` to that tag or clear it, keep `v0.2.0` withdrawn,
+   and deploy again.
+
+This stops new offers. Electron 0.1.637 also asks again before it installs a
+downloaded copy, and drops a withdrawn one. It still installs the copy if the
+website does not answer, or offers no release at all, which is why `v0.1.637`
+must stay eligible. An installed 0.2.0 is not called back and never goes down.
+Only the higher version reaches those users.
+
+Rehearse this with the real updater of 0.1.637 on a private feed (needs
+`node_modules` and the tag; it touches no release and closes its feed):
+`node --import tsx scripts/release/rehearsal/stableSwitchRehearsal.ts <new-dir>`.
+
 ### Update drills on a private feed
 
 A drill uses packages that trust only a feed on the same computer. They carry
-versions `0.1.60000` to `0.1.65535`, which every release path refuses, and
-released apps contain neither the address nor the certificate. Run these from a
-checkout with `node_modules` and `openssl`:
+versions `999.0.1` to `999.0.65535`, higher than any release, which every release
+path refuses, and released apps contain neither the address nor the certificate.
+Run these from a checkout with `node_modules` and `openssl`:
 
 1. Create the certificate once. It lasts 14 days and prints its public half:
    `CA=$(node --import tsx scripts/release/rehearsal/privateFeed.ts --tls <tls-dir>)`.
    Keep `<tls-dir>` private and outside the checkout.
 2. Build each version against it:
-   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f target=<win-x64|win-arm64|linux-x64|linux-arm64> -f filter=0.1.60001 -f drill_ca="$CA"`.
+   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f target=<win-x64|win-arm64|linux-x64|linux-arm64> -f filter=999.0.1 -f drill_ca="$CA"`.
    Runs for the same target cancel each other, so wait for one before the next.
    Download the artifact into a directory of its own.
 3. Write `catalog.json`, with directories relative to it:
-   `{"releases":[{"tag":"v0.1.60001","dir":"60001","publishedAt":"2026-12-25T10:00:00Z"}],"policy":{"stableTags":["v0.1.60001"]}}`.
+   `{"releases":[{"tag":"v999.0.1","dir":"1","publishedAt":"2026-12-25T10:00:00Z"}],"policy":{"stableTags":["v999.0.1"]}}`.
 4. Start the feed:
    `node --import tsx scripts/release/rehearsal/privateFeed.ts --work <new-dir> --tls <tls-dir> --catalog catalog.json --http-port 47311 --https-port 47312 --seconds 14400`.
    It listens on `127.0.0.1` only. For a test computer without a checkout, run
    it elsewhere and forward both ports under the same numbers:
    `ssh -N -R 47311:127.0.0.1:47311 -R 47312:127.0.0.1:47312 <test-host>`.
 5. Change the percentage, withdraw a release or break a source while it runs:
-   `curl -H "Authorization: Bearer $(cat <new-dir>/control.token)" -H 'Content-Type: application/json' -d '{"policy":{"canaryTag":"v0.1.60002","canaryPercent":100}}' http://127.0.0.1:47311/control/state`.
-   `{"policy":{"withdrawnTags":["v0.1.60002"]}}` withdraws one. `requests.json`
+   `curl -H "Authorization: Bearer $(cat <new-dir>/control.token)" -H 'Content-Type: application/json' -d '{"policy":{"canaryTag":"v999.0.2","canaryPercent":100}}' http://127.0.0.1:47311/control/state`.
+   `{"policy":{"withdrawnTags":["v999.0.2"]}}` withdraws one. `requests.json`
    in `<new-dir>` lists every request after the feed stops.
 
 An Electron version takes part over port 47311. Build one with
@@ -260,7 +309,8 @@ again, in one line.
 - **`main` (complete set):** every push to `main` runs every lane its paths
   select, over the whole range since the last green push run
   (`scripts/ci/push-diff-base.sh`): also macOS and Windows desktop tests, the
-  Windows executable, Strict Build, Electron and browser tests, scan export
+  Windows executable, the desktop tests that need the real engine
+  (`scripts/ci/run-desktop-engine-tests.mjs`), Strict Build, Electron and browser tests, scan export
   oracles, Windows PDF replacement and Android. Runs queue and are not
   cancelled; a pending run that a newer push replaces is covered by the newer
   one. A failed lane fails the run, which starts the repair agent.

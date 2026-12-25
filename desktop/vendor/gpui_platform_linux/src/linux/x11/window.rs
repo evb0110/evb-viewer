@@ -20,6 +20,7 @@ use x11rb::{
     errors::ConnectionError,
     properties::{WmHints, WmSizeHints, WmSizeHintsSpecification},
     protocol::{
+        randr::ConnectionExt as _,
         sync,
         xinput::{self, ConnectionExt as _},
         xproto::{self, ClientMessageEvent, ConnectionExt, TranslateCoordinatesReply},
@@ -86,6 +87,8 @@ x11rb::atom_manager! {
         _GTK_FRAME_EXTENTS,
         _GTK_EDGE_CONSTRAINTS,
         _NET_CLIENT_LIST_STACKING,
+        _NET_WORKAREA,
+        _NET_FRAME_EXTENTS,
     }
 }
 
@@ -286,6 +289,10 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
+    /// The smallest size the app asked for, in device pixels. `size_hints` holds what the
+    /// monitor leaves of it.
+    min_size: Option<(i32, i32)>,
+    size_hints: WmSizeHints,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
     renderer: Option<WgpuRenderer>,
@@ -807,9 +814,11 @@ impl X11WindowState {
             // This prevents the window from being resized larger than what the GPU can render.
             let max_texture_size = renderer.max_texture_size();
             let mut size_hints = WmSizeHints::new();
-            if let Some(size) = params.window_min_size {
-                size_hints.min_size = Some(scaled_min_size(size, scale_factor));
-            }
+            let min_size = params
+                .window_min_size
+                .map(|size| scaled_min_size(size, scale_factor));
+            size_hints.min_size =
+                min_size.map(|size| limited_min_size(xcb, atoms, visual_set.root, x_window, size));
             size_hints.max_size = Some((max_texture_size as i32, max_texture_size as i32));
             if params.kind == WindowKind::Normal {
                 // Without this hint the window manager places the window itself.
@@ -865,6 +874,8 @@ impl X11WindowState {
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
+                min_size,
+                size_hints,
                 renderer: Some(renderer),
                 gpu_context,
                 atoms: *atoms,
@@ -907,6 +918,26 @@ impl X11WindowState {
 
     fn content_size(&self) -> Size<Pixels> {
         self.bounds.size
+    }
+
+    /// Follows the window to a monitor with more or less room.
+    fn limit_min_size(
+        &mut self,
+        xcb: &Rc<XCBConnection>,
+        x_window: xproto::Window,
+    ) -> anyhow::Result<()> {
+        let Some(min_size) = self.min_size else {
+            return Ok(());
+        };
+        let limited = limited_min_size(xcb, &self.atoms, self.x_root_window, x_window, min_size);
+        if self.size_hints.min_size == Some(limited) {
+            return Ok(());
+        }
+        self.size_hints.min_size = Some(limited);
+        check_reply(
+            || "X11 change of WM_SIZE_HINTS failed.",
+            self.size_hints.set_normal_hints(xcb, x_window),
+        )
     }
 }
 
@@ -1371,6 +1402,8 @@ impl X11WindowStatePtr {
             } else {
                 state.bounds = bounds;
             }
+
+            state.limit_min_size(&self.xcb, self.x_window)?;
 
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
             if let Some(renderer) = &mut state.renderer {
@@ -2178,6 +2211,92 @@ fn scaled_min_size(size: Size<Pixels>, scale_factor: f32) -> (i32, i32) {
     (min_size.width.0, min_size.height.0)
 }
 
+/// `min_size`, or the room the window's monitor has when that is less. A larger minimum would keep
+/// a part of the window out of reach.
+fn limited_min_size(
+    xcb: &XCBConnection,
+    atoms: &XcbAtoms,
+    root: xproto::Window,
+    x_window: xproto::Window,
+    min_size: (i32, i32),
+) -> (i32, i32) {
+    match free_area(xcb, atoms, root, x_window) {
+        Ok(Some(area)) => (min_size.0.min(area.0), min_size.1.min(area.1)),
+        Ok(None) => min_size,
+        Err(error) => {
+            log::debug!("the monitor of the window is unknown: {error:#}");
+            min_size
+        }
+    }
+}
+
+/// The size a window can have on its monitor, without panels and the window manager's frame.
+fn free_area(
+    xcb: &XCBConnection,
+    atoms: &XcbAtoms,
+    root: xproto::Window,
+    x_window: xproto::Window,
+) -> anyhow::Result<Option<(i32, i32)>> {
+    let property =
+        |window, atom| xcb.get_property(false, window, atom, xproto::AtomEnum::CARDINAL, 0, 4);
+    // Sent together, so that they cost one wait.
+    let position = xcb.translate_coordinates(x_window, root, 0, 0)?;
+    let geometry = xcb.get_geometry(x_window)?;
+    let monitors = xcb.randr_get_monitors(root, true)?;
+    let work_area = property(root, atoms._NET_WORKAREA)?;
+    let frame = property(x_window, atoms._NET_FRAME_EXTENTS)?;
+
+    let numbers = |reply: xproto::GetPropertyReply| -> Option<[i32; 4]> {
+        let values: Vec<_> = reply.value32()?.map(|value| value as i32).collect();
+        values.try_into().ok()
+    };
+    let (position, geometry) = (position.reply()?, geometry.reply()?);
+    let monitors: Vec<_> = monitors
+        .reply()?
+        .monitors
+        .iter()
+        .map(|m| [m.x.into(), m.y.into(), m.width.into(), m.height.into()])
+        .collect();
+    Ok(room(
+        [
+            position.dst_x.into(),
+            position.dst_y.into(),
+            geometry.width.into(),
+            geometry.height.into(),
+        ],
+        &monitors,
+        numbers(work_area.reply()?),
+        numbers(frame.reply()?).unwrap_or_default(),
+    ))
+}
+
+/// All rectangles are `[x, y, width, height]`, `frame` is `[left, right, top, bottom]`.
+fn room(
+    window: [i32; 4],
+    monitors: &[[i32; 4]],
+    work_area: Option<[i32; 4]>,
+    frame: [i32; 4],
+) -> Option<(i32, i32)> {
+    let shared = |a: [i32; 4], b: [i32; 4]| {
+        let length = |i: usize| (a[i] + a[i + 2]).min(b[i] + b[i + 2]) - a[i].max(b[i]);
+        (length(0).max(0), length(1).max(0))
+    };
+    let monitor = *monitors.iter().max_by_key(|monitor| {
+        let (width, height) = shared(window, **monitor);
+        i64::from(width) * i64::from(height)
+    })?;
+    // One work area spans all monitors, so only its part on this one counts.
+    let (width, height) = work_area
+        .map(|area| shared(monitor, area))
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .unwrap_or((monitor[2], monitor[3]));
+    let [left, right, top, bottom] = frame;
+    Some((
+        (width - left - right).max(1),
+        (height - top - bottom).max(1),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2188,6 +2307,24 @@ mod tests {
         assert_eq!(scaled_min_size(logical, 1.0), (480, 320));
         assert_eq!(scaled_min_size(logical, 1.5), (720, 480));
         assert_eq!(scaled_min_size(logical, 2.0), (960, 640));
+    }
+
+    #[test]
+    fn a_window_has_the_room_of_the_monitor_it_is_on() {
+        let small = [0, 0, 1366, 768];
+        let large = [1366, 0, 2560, 1440];
+        let both = [small, large];
+        let work_area = Some([0, 0, 3926, 1400]);
+        let on = |window, work_area| room(window, &both, work_area, [0; 4]);
+        assert_eq!(on([10, 10, 900, 600], work_area), Some((1366, 768)));
+        assert_eq!(on([1300, 0, 900, 600], work_area), Some((2560, 1400)));
+        assert_eq!(on([1300, 0, 900, 600], None), Some((2560, 1440)));
+        // A panel at the bottom and a title bar of the window manager.
+        assert_eq!(
+            room([0; 4], &[small], Some([0, 0, 1366, 728]), [1, 1, 30, 1]),
+            Some((1364, 697))
+        );
+        assert_eq!(room([0; 4], &[], work_area, [0; 4]), None);
     }
 
     #[test]
