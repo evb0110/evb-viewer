@@ -15,7 +15,30 @@ use evb_ocr_inference::{
     Engine, ImageRef as InferenceImageRef, PageOptions,
 };
 use evb_ocr_policy::recognition;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+/// Raise this whenever the same page may be read differently, so that saved
+/// results of an older reader are not mixed with new ones.
+pub const REVISION: u32 = 2;
+
+/// Set from outside when the job is cancelled.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Stop<'a>(Option<&'a AtomicBool>);
+
+impl Stop<'_> {
+    fn check(self) -> Result<(), String> {
+        match self.0 {
+            Some(stop) if stop.load(Ordering::Relaxed) => Err("the job was cancelled".into()),
+            _ => Ok(()),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Model {
@@ -117,18 +140,6 @@ impl Image {
 }
 
 impl<'a> ImageRef<'a> {
-    fn gray(self) -> Vec<u8> {
-        match self {
-            Self::Gray { data, .. } => data.to_vec(),
-            Self::Rgb { data, .. } => data
-                .chunks_exact(3)
-                .map(|p| {
-                    let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
-                    ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16) as u8
-                })
-                .collect(),
-        }
-    }
     fn into_inference_ref(self) -> Result<(InferenceImageRef<'a>, bool), String> {
         let (w, h, data, channels) = match self {
             Self::Gray {
@@ -153,6 +164,26 @@ impl<'a> ImageRef<'a> {
         })
     }
 }
+
+impl arabic_numbers::Lines for ImageRef<'_> {
+    fn size(&self) -> [usize; 2] {
+        let (Self::Gray { width, height, .. } | Self::Rgb { width, height, .. }) = *self;
+        [width, height]
+    }
+    fn line(&self, y: usize, out: &mut Vec<u8>) {
+        out.clear();
+        match *self {
+            Self::Gray { width, data, .. } => out.extend(&data[y * width..][..width]),
+            Self::Rgb { width, data, .. } => {
+                out.extend(data[3 * y * width..][..3 * width].chunks_exact(3).map(|p| {
+                    let [r, g, b] = [p[0], p[1], p[2]].map(u32::from);
+                    ((r * 19595 + g * 38470 + b * 7471 + 0x8000) >> 16) as u8
+                }));
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Character {
     pub text: String,
@@ -189,8 +220,10 @@ pub struct Line {
 pub struct Recognizer {
     engine: MultiEngine,
     options: Options,
-    /// The Arabic model reads the page, so its digits get a second reading.
+    /// The Arabic or Persian model reads the page, so its digits get a second
+    /// reading.
     arabic: bool,
+    stop: Option<Arc<AtomicBool>>,
 }
 impl Recognizer {
     pub fn new(models: Vec<Model>, options: Options) -> Result<Self, String> {
@@ -201,7 +234,10 @@ impl Recognizer {
             return Err("invalid page segmentation mode or DPI".into());
         }
         let codes: Vec<_> = models.iter().map(|m| m.engine.code.clone()).collect();
-        let arabic = !options.characters && codes.iter().any(|code| code == "ara");
+        let arabic = !options.characters
+            && codes
+                .iter()
+                .any(|code| matches!(code.as_str(), "ara" | "fas"));
         let config = recognition::language_config(&codes, options.quality == Quality::Accurate);
         let mut langs = Vec::with_capacity(models.len());
         for Model { engine } in models {
@@ -225,7 +261,13 @@ impl Recognizer {
             engine,
             options,
             arabic,
+            stop: None,
         })
+    }
+    /// The recognizer fails soon after `stop` is set.
+    pub fn stopped_by(mut self, stop: Option<Arc<AtomicBool>>) -> Self {
+        self.stop = stop;
+        self
     }
     pub fn recognize(&self, image: Image) -> Result<Vec<Line>, String> {
         self.recognize_borrowed_with_threads(image.as_ref(), 1)
@@ -239,7 +281,6 @@ impl Recognizer {
         threads: usize,
     ) -> Result<Vec<Line>, String> {
         let (img_ref, is_binary_gray) = image.into_inference_ref()?;
-        let (ImageRef::Gray { width, height, .. } | ImageRef::Rgb { width, height, .. }) = image;
         let params = self.engine.main_params();
         let mut settings = PageOptions::from_params(params, 0);
         settings.user_dpi = self.options.dpi;
@@ -326,7 +367,8 @@ impl Recognizer {
             }
         }
         if self.arabic {
-            arabic_numbers::correct(&mut lines, readings, width, height, || image.gray());
+            let stop = Stop(self.stop.as_deref());
+            arabic_numbers::correct(&mut lines, readings, image, stop)?;
         }
         lines.retain(|line| !line.words.is_empty());
         Ok(lines)

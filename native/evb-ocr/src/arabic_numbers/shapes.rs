@@ -23,10 +23,51 @@ impl Shape {
 }
 
 pub(super) struct Ink {
+    network: &'static ArabicDigits,
     width: usize,
     height: usize,
     labels: Vec<u32>,
     pub shapes: Vec<Shape>,
+    rows: Rows,
+}
+
+/// Finds boxes by their height on the page without looking at all of them.
+pub(super) struct Rows {
+    band: f64,
+    bands: Vec<Vec<usize>>,
+}
+
+impl Rows {
+    pub fn new(boxes: &[[f64; 4]], band: f64) -> Self {
+        let mut rows = Self {
+            band: band.max(1.),
+            bands: Vec::new(),
+        };
+        for (i, b) in boxes.iter().enumerate() {
+            let (first, last) = (rows.band_of(b[1]), rows.band_of(b[3]));
+            if rows.bands.len() <= last {
+                rows.bands.resize(last + 1, Vec::new());
+            }
+            for band in &mut rows.bands[first..=last] {
+                band.push(i);
+            }
+        }
+        rows
+    }
+
+    fn band_of(&self, y: f64) -> usize {
+        (y.max(0.) / self.band) as usize
+    }
+
+    /// Boxes that may touch the rows from `top` to `bottom`, in their order.
+    pub fn between(&self, top: f64, bottom: f64) -> Vec<usize> {
+        let last = (self.band_of(bottom) + 1).min(self.bands.len());
+        let first = self.band_of(top).min(last);
+        let mut found = self.bands[first..last].concat();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
 }
 
 /// Index of a sample beyond the edge, as if the page were mirrored there.
@@ -70,7 +111,13 @@ fn ink(gray: &[u8], width: usize, height: usize) -> Vec<bool> {
 
 impl Ink {
     /// Shapes from `low` to `high` pixels large, numbered from the top.
-    pub fn new(gray: &[u8], width: usize, height: usize, low: f64, high: f64) -> Self {
+    pub fn new(
+        network: &'static ArabicDigits,
+        gray: &[u8],
+        [width, height]: [usize; 2],
+        low: f64,
+        high: f64,
+    ) -> Self {
         let dark = ink(gray, width, height);
         let mut labels = vec![0u32; width * height];
         let mut shapes = Vec::new();
@@ -84,9 +131,9 @@ impl Ink {
             let [x, y] = [(start % width) as i32, (start / width) as i32];
             let mut bbox = [x, y, x + 1, y + 1];
             labels[start] = count;
-            stack.push(start);
+            stack.push(start as u32);
             while let Some(i) = stack.pop() {
-                let (x, y) = (i % width, i / width);
+                let (x, y) = (i as usize % width, i as usize / width);
                 let [bx, by] = [x as i32, y as i32];
                 bbox = [
                     bbox[0].min(bx),
@@ -99,7 +146,7 @@ impl Ink {
                         let n = ny * width + nx;
                         if dark[n] && labels[n] == 0 {
                             labels[n] = count;
-                            stack.push(n);
+                            stack.push(n as u32);
                         }
                     }
                 }
@@ -110,22 +157,30 @@ impl Ink {
                 shapes.push(shape);
             }
         }
+        let boxes: Vec<_> = shapes.iter().map(|s| s.bbox.map(f64::from)).collect();
         Self {
+            network,
             width,
             height,
             labels,
             shapes,
+            rows: Rows::new(&boxes, high / 3.),
         }
+    }
+
+    /// Indexes of the shapes that may touch the rows from `top` to `bottom`.
+    pub fn between(&self, top: f64, bottom: f64) -> Vec<usize> {
+        self.rows.between(top, bottom)
     }
 
     /// Class probabilities of a shape seen at the digit height `h`.
     pub fn classify(&self, shape: &Shape, h: f64) -> [f32; CLASSES] {
-        ArabicDigits::global().classify(&self.window(shape, h))
+        self.network.classify(&self.window(shape, h))
     }
 
     /// Class probabilities of shapes seen at their own height.
     pub fn classify_all(&self, shapes: &[Shape]) -> Vec<[f32; CLASSES]> {
-        ArabicDigits::global().classify_all(shapes.len(), |i| {
+        self.network.classify_all(shapes.len(), |i| {
             self.window(&shapes[i], shapes[i].height())
         })
     }
@@ -212,47 +267,70 @@ fn shrink(side: usize, dark: impl Fn(usize, usize) -> bool, out: &mut [f32]) {
     }
 }
 
-/// Makes a page smaller when it is wider than `most`, by area average.
-pub(super) fn reduce(
-    gray: Vec<u8>,
-    width: usize,
-    height: usize,
-    most: usize,
-) -> (Vec<u8>, usize, usize) {
-    if width <= most {
-        return (gray, width, height);
+/// Gray samples of a page, read line by line so that a large page is never
+/// held twice.
+pub(crate) trait Lines {
+    fn size(&self) -> [usize; 2];
+    fn line(&self, y: usize, out: &mut Vec<u8>);
+}
+
+/// How many times smaller a page has to be for these limits, or 1.
+pub(super) fn reduction([width, height]: [usize; 2], widest: usize, largest: usize) -> f64 {
+    let area = (width as f64 * height as f64 / largest as f64).sqrt();
+    (width as f64 / widest as f64).max(area).max(1.)
+}
+
+/// Makes a page `scale` times smaller by area average.
+pub(super) fn reduce(page: &impl Lines, scale: f64) -> (Vec<u8>, [usize; 2]) {
+    let [width, height] = page.size();
+    let mut line = Vec::with_capacity(width);
+    if scale <= 1. {
+        let mut out = Vec::with_capacity(width * height);
+        for y in 0..height {
+            page.line(y, &mut line);
+            out.extend_from_slice(&line);
+        }
+        return (out, [width, height]);
     }
-    let (w, h) = (most, (height * most).div_ceil(width).max(1));
-    let spans = |from: usize, to: usize| -> Vec<Vec<(usize, u32)>> {
-        // Weights of the source samples in 1/256.
+    let [w, h] = [width, height].map(|n| ((n as f64 / scale).round() as usize).max(1));
+    // Weights of the source samples in 1/256.
+    let span = |from: usize, to: usize, i: usize| -> Vec<(usize, u32)> {
         let scale = from as f64 / to as f64;
-        (0..to)
-            .map(|i| {
-                let (a, b) = (i as f64 * scale, ((i + 1) as f64 * scale).min(from as f64));
-                (a as usize..(b.ceil() as usize).min(from))
-                    .map(|n| {
-                        let part = b.min((n + 1) as f64) - a.max(n as f64);
-                        (n, (part.max(0.) * 256.) as u32)
-                    })
-                    .collect()
+        let (a, b) = (i as f64 * scale, ((i + 1) as f64 * scale).min(from as f64));
+        (a as usize..(b.ceil() as usize).min(from))
+            .map(|n| {
+                let part = b.min((n + 1) as f64) - a.max(n as f64);
+                (n, (part.max(0.) * 256.) as u32)
             })
             .collect()
     };
-    let average = |span: &[(usize, u32)], at: &dyn Fn(usize) -> u8| -> u8 {
-        let total: u32 = span.iter().map(|s| s.1).sum();
-        let sum: u32 = span.iter().map(|s| s.1 * u32::from(at(s.0))).sum();
-        ((sum + total / 2) / total.max(1)) as u8
-    };
-    let across = spans(width, w);
-    let mut rows = Vec::with_capacity(w * height);
-    for line in gray.chunks_exact(width) {
-        rows.extend(across.iter().map(|span| average(span, &|x| line[x])));
-    }
+    let across: Vec<_> = (0..w).map(|x| span(width, w, x)).collect();
+    let mut last = None;
+    let mut row = vec![0u32; w];
     let mut out = Vec::with_capacity(w * h);
-    for span in spans(height, h) {
-        for x in 0..w {
-            out.push(average(&span, &|y| rows[y * w + x]));
+    for y in 0..h {
+        let mut sums = vec![0u32; w];
+        let mut total = 0;
+        for (n, weight) in span(height, h, y) {
+            // Two lines of the small page can share one of the large page.
+            if last != Some(n) {
+                page.line(n, &mut line);
+                for (value, span) in row.iter_mut().zip(&across) {
+                    let total: u32 = span.iter().map(|s| s.1).sum();
+                    let sum: u32 = span.iter().map(|s| s.1 * u32::from(line[s.0])).sum();
+                    *value = (sum + total / 2) / total.max(1);
+                }
+                last = Some(n);
+            }
+            total += weight;
+            for (sum, value) in sums.iter_mut().zip(&row) {
+                *sum += weight * value;
+            }
         }
+        out.extend(
+            sums.iter()
+                .map(|sum| ((sum + total / 2) / total.max(1)) as u8),
+        );
     }
-    (out, w, h)
+    (out, [w, h])
 }

@@ -1,5 +1,8 @@
 //! Finds numbers in Arabic-Indic digits by the shape of their signs.
-use super::shapes::{Ink, Shape};
+use super::{
+    shapes::{Ink, Rows, Shape},
+    Stop,
+};
 use evb_ml::arabic_digits::CLASSES;
 use std::collections::HashSet;
 
@@ -10,6 +13,8 @@ const SLASH: i32 = 11;
 const BRACKET: i32 = 12;
 /// A decimal or thousands comma between two digits.
 const COMMA: i32 = -1;
+/// Shapes read before the next look at the Cancel button.
+const BATCH: usize = 256;
 
 /// What stands next to a number.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,7 +32,10 @@ pub(super) enum Setting {
 
 #[derive(Clone, Debug)]
 pub(super) struct Number {
-    pub text: String,
+    /// The digits from left to right.
+    pub digits: Vec<Digit>,
+    /// How many digits stand left of each decimal or thousands comma.
+    pub commas: Vec<usize>,
     /// Certainty of the least certain digit, 0 to 1.
     pub certainty: f64,
     /// Left, top, right, bottom in pixels.
@@ -35,6 +43,20 @@ pub(super) struct Number {
     /// Height of a full digit.
     pub height: f64,
     pub setting: Setting,
+}
+
+impl Number {
+    /// Digits and commas.
+    pub fn signs(&self) -> usize {
+        self.digits.len() + self.commas.len()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Digit {
+    pub value: u8,
+    pub certainty: f64,
+    pub bbox: [f64; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -46,7 +68,7 @@ struct Sign {
 
 /// The shape that ended a number.
 #[derive(Clone, Copy)]
-struct Stop {
+struct End {
     shape: Shape,
     gap: f64,
     class: i32,
@@ -84,26 +106,33 @@ struct Growing {
     signs: Vec<Sign>,
     ignored: HashSet<u32>,
     /// Left, then right.
-    stops: [Option<Stop>; 2],
+    stops: [Option<End>; 2],
 }
 
 /// A shape of the size of a digit that no well read word covers.
-fn may_be_digit(shape: &Shape, letters: f64, sure: &[[f64; 4]]) -> bool {
+fn may_be_digit(shape: &Shape, letters: f64, sure: &[[f64; 4]], rows: &Rows) -> bool {
     let (w, h) = (shape.width(), shape.height());
     let [l, t, r, b] = shape.bbox.map(f64::from);
     let (x, y) = ((l + r) / 2., (t + b) / 2.);
     h > 0.22 * letters
         && h < 2.2 * letters
         && w < 1.3 * h
-        && !sure
-            .iter()
-            .any(|s| s[0] < x && x < s[2] && s[1] < y && y < s[3])
+        && !rows.between(y, y).into_iter().any(|i| {
+            let s = sure[i];
+            s[0] < x && x < s[2] && s[1] < y && y < s[3]
+        })
 }
 
 /// Numbers in reading direction left to right. `letters` is the usual height
 /// of a word on the page and `sure` the boxes of words that were read with
-/// good certainty and hold no digits.
-pub(super) fn find(ink: &Ink, letters: f64, sure: &[[f64; 4]]) -> Vec<Number> {
+/// good certainty and hold no digits. Looks at `stop` between batches.
+pub(super) fn find(
+    ink: &Ink,
+    letters: f64,
+    sure: &[[f64; 4]],
+    stop: Stop<'_>,
+) -> Result<Vec<Number>, String> {
+    let rows = Rows::new(sure, letters);
     let reader = Reader {
         ink,
         boxes: ink.shapes.iter().map(|s| s.bbox.map(f64::from)).collect(),
@@ -111,25 +140,30 @@ pub(super) fn find(ink: &Ink, letters: f64, sure: &[[f64; 4]]) -> Vec<Number> {
     let candidates: Vec<Shape> = ink
         .shapes
         .iter()
-        .filter(|shape| may_be_digit(shape, letters, sure))
+        .filter(|shape| may_be_digit(shape, letters, sure, &rows))
         .copied()
         .collect();
-    let mut seeds: Vec<Sign> = candidates
-        .iter()
-        .zip(ink.classify_all(&candidates))
-        .filter_map(|(shape, p)| {
+    let mut seeds = Vec::new();
+    for batch in candidates.chunks(BATCH) {
+        stop.check()?;
+        for (shape, p) in batch.iter().zip(ink.classify_all(batch)) {
             let (class, certainty) = best(&p);
-            (class > ZERO && class < SLASH && certainty >= 0.5).then_some(Sign {
-                shape: *shape,
-                class,
-                certainty,
-            })
-        })
-        .collect();
+            if class > ZERO && class < SLASH && certainty >= 0.5 {
+                seeds.push(Sign {
+                    shape: *shape,
+                    class,
+                    certainty,
+                });
+            }
+        }
+    }
     seeds.sort_by(|a, b| b.certainty.total_cmp(&a.certainty));
     let mut seen = HashSet::new();
     let mut numbers = Vec::new();
-    for seed in seeds {
+    for (i, seed) in seeds.into_iter().enumerate() {
+        if i % BATCH == 0 {
+            stop.check()?;
+        }
         if seen.contains(&seed.shape.label) {
             continue;
         }
@@ -138,7 +172,7 @@ pub(super) fn find(ink: &Ink, letters: f64, sure: &[[f64; 4]]) -> Vec<Number> {
         seen.extend(&grown.ignored);
         numbers.extend(grown.numbers());
     }
-    numbers
+    Ok(numbers)
 }
 
 impl Reader<'_> {
@@ -166,7 +200,9 @@ impl Reader<'_> {
         let h = run.height;
         let [left, _, right, _] = last.bbox.map(f64::from);
         let [_, top, _, bottom] = seed.bbox.map(f64::from);
-        (0..self.boxes.len())
+        self.ink
+            .between(top - 0.25 * h, bottom + 0.25 * h)
+            .into_iter()
             .filter_map(|i| {
                 let b = self.boxes[i];
                 let gap = if side > 0. { b[0] - right } else { left - b[2] };
@@ -194,7 +230,7 @@ impl Reader<'_> {
         let [left, top, right, bottom] = self.boxes[at];
         let [_, seed_top, _, seed_bottom] = seed.bbox.map(f64::from);
         let stop = |class: i32, bend: f64| {
-            Some(Stop {
+            Some(End {
                 shape: next,
                 gap,
                 class,
@@ -366,7 +402,7 @@ impl Growing {
     }
 }
 
-fn number(signs: &[Sign], h: f64, stops: [Option<Stop>; 2]) -> Option<Number> {
+fn number(signs: &[Sign], h: f64, stops: [Option<End>; 2]) -> Option<Number> {
     let signs = without_outer_commas(signs);
     let digits = || signs.iter().filter(|s| s.class != COMMA);
     // Dots alone are no number.
@@ -414,12 +450,16 @@ fn number(signs: &[Sign], h: f64, stops: [Option<Stop>; 2]) -> Option<Number> {
         Setting::Free
     };
     Some(Number {
-        text: signs
-            .iter()
-            .map(|s| match s.class {
-                COMMA => '\u{66b}',
-                digit => char::from_u32(0x660 + digit as u32 - 1).unwrap_or('\u{660}'),
+        digits: digits()
+            .map(|s| Digit {
+                value: (s.class - ZERO) as u8,
+                certainty: s.certainty,
+                bbox: s.shape.bbox.map(f64::from),
             })
+            .collect(),
+        commas: (0..signs.len())
+            .filter(|&i| signs[i].class == COMMA)
+            .map(|i| signs[..i].iter().filter(|s| s.class != COMMA).count())
             .collect(),
         certainty: digits().map(|s| s.certainty).fold(1., f64::min),
         bbox,

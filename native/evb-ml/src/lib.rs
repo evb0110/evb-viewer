@@ -137,89 +137,73 @@ pub struct EvbNetArchive {
 
 impl EvbNetArchive {
     pub fn from_bytes(bytes: &[u8]) -> Self {
-        assert_eq!(&bytes[0..4], b"EVBN", "invalid evbnet magic");
-        let mut cursor = 4usize;
-        let read_u32 = |c: &mut usize| -> u32 {
-            let v = u32::from_le_bytes(bytes[*c..*c + 4].try_into().expect("evbnet u32"));
-            *c += 4;
-            v
-        };
-        let version = read_u32(&mut cursor);
-        assert_eq!(version, 1, "unsupported evbnet version");
-        let base = read_u32(&mut cursor);
-        let num_tensors = read_u32(&mut cursor) as usize;
+        Self::parse(bytes).expect("valid evbnet archive")
+    }
 
-        let mut tensors: HashMap<String, Tensor> = HashMap::with_capacity(num_tensors);
-        for _ in 0..num_tensors {
-            let name_len = read_u32(&mut cursor) as usize;
-            let name = std::str::from_utf8(&bytes[cursor..cursor + name_len])
-                .expect("utf8 tensor name")
-                .to_owned();
-            cursor += name_len;
-            let dtype = bytes[cursor];
-            cursor += 1;
-            let ndim = read_u32(&mut cursor) as usize;
-            let mut shape = Vec::with_capacity(ndim);
-            let mut numel = 1usize;
-            for _ in 0..ndim {
-                let d = read_u32(&mut cursor) as usize;
-                shape.push(d);
-                numel *= d;
-            }
+    /// Nothing when the bytes are not a whole archive.
+    pub fn parse(mut bytes: &[u8]) -> Option<Self> {
+        fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+            let (head, rest) = bytes.split_at_checked(len)?;
+            *bytes = rest;
+            Some(head)
+        }
+        fn word(bytes: &mut &[u8]) -> Option<usize> {
+            let word = take(bytes, 4)?.try_into().ok()?;
+            Some(u32::from_le_bytes(word) as usize)
+        }
+        fn floats(bytes: &mut &[u8], count: usize) -> Option<Vec<f32>> {
+            let raw = take(bytes, count.checked_mul(4)?)?;
+            Some(
+                raw.chunks_exact(4)
+                    .map(|v| f32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+                    .collect(),
+            )
+        }
+
+        if take(&mut bytes, 4)? != b"EVBN" || word(&mut bytes)? != 1 {
+            return None;
+        }
+        let base = word(&mut bytes)? as u32;
+        let mut tensors = HashMap::new();
+        for _ in 0..word(&mut bytes)? {
+            let len = word(&mut bytes)?;
+            let name = std::str::from_utf8(take(&mut bytes, len)?).ok()?.to_owned();
+            let dtype = take(&mut bytes, 1)?[0];
+            let shape = (0..word(&mut bytes)?)
+                .map(|_| word(&mut bytes))
+                .collect::<Option<Vec<_>>>()?;
+            let count = shape.iter().try_fold(1usize, |n, d| n.checked_mul(*d))?;
             let data = match dtype {
-                0 => {
-                    let mut out = Vec::with_capacity(numel);
-                    for _ in 0..numel {
-                        let v = f32::from_le_bytes(
-                            bytes[cursor..cursor + 4].try_into().expect("evbnet f32"),
-                        );
-                        cursor += 4;
-                        out.push(v);
-                    }
-                    out
-                }
+                0 => floats(&mut bytes, count)?,
                 1 => {
-                    let c_out = shape[0];
-                    let inner = numel / c_out;
-                    let mut scales = Vec::with_capacity(c_out);
-                    for _ in 0..c_out {
-                        let s = f32::from_le_bytes(
-                            bytes[cursor..cursor + 4].try_into().expect("evbnet scale"),
-                        );
-                        cursor += 4;
-                        scales.push(s);
-                    }
-                    let mut out = Vec::with_capacity(numel);
-                    for &s in &scales {
-                        let row = &bytes[cursor..cursor + inner];
-                        cursor += inner;
-                        for &qb in row {
-                            out.push((qb as i8) as f32 * s);
-                        }
+                    let rows = *shape.first()?;
+                    let scales = floats(&mut bytes, rows)?;
+                    let row = count.checked_div(rows)?;
+                    let mut out = Vec::new();
+                    for scale in scales {
+                        let values = take(&mut bytes, row)?;
+                        out.extend(values.iter().map(|v| f32::from(*v as i8) * scale));
                     }
                     out
                 }
-                other => panic!("unsupported evbnet dtype {other}"),
+                _ => return None,
             };
             tensors.insert(name, Tensor { shape, data });
         }
-
-        Self { base, tensors }
+        Some(Self { base, tensors })
     }
 
     pub fn take_conv(&mut self, prefix: &str) -> ConvParams {
-        let w = self
-            .tensors
-            .remove(&format!("{prefix}.w"))
-            .unwrap_or_else(|| panic!("missing tensor {prefix}.w"));
-        let b = self
-            .tensors
-            .remove(&format!("{prefix}.b"))
-            .unwrap_or_else(|| panic!("missing tensor {prefix}.b"));
-        let c_out = w.shape[0];
-        let c_in = if w.shape.len() >= 2 { w.shape[1] } else { 1 };
-        let k = if w.shape.len() >= 3 { w.shape[2] } else { 1 };
-        ConvParams::new(w.data, b.data, c_out, c_in, k)
+        self.conv(prefix)
+            .unwrap_or_else(|| panic!("missing tensors of {prefix}"))
+    }
+
+    fn conv(&mut self, prefix: &str) -> Option<ConvParams> {
+        let w = self.tensors.remove(&format!("{prefix}.w"))?;
+        let b = self.tensors.remove(&format!("{prefix}.b"))?;
+        let size = |axis: usize| w.shape.get(axis).copied().unwrap_or(1);
+        let (c_out, c_in, k) = (*w.shape.first()?, size(1), size(2));
+        Some(ConvParams::new(w.data, b.data, c_out, c_in, k))
     }
 
     pub fn take_ds(&mut self, prefix: &str) -> DsBlockParams {

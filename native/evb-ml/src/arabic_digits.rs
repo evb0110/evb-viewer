@@ -23,16 +23,37 @@ pub struct ArabicDigits {
 }
 
 impl ArabicDigits {
-    pub fn global() -> &'static Self {
-        static MODEL: OnceLock<ArabicDigits> = OnceLock::new();
-        MODEL.get_or_init(|| {
-            let mut archive = EvbNetArchive::from_bytes(MODEL_BYTES);
-            Self {
-                convs: ["conv1", "conv2", "conv3", "conv4", "conv5"]
-                    .map(|name| archive.take_conv(name)),
-                out: archive.take_conv("fc"),
-            }
-        })
+    /// The network, or nothing when its data is damaged.
+    pub fn shared() -> Option<&'static Self> {
+        static MODEL: OnceLock<Option<ArabicDigits>> = OnceLock::new();
+        MODEL.get_or_init(|| Self::load(MODEL_BYTES)).as_ref()
+    }
+
+    fn load(bytes: &[u8]) -> Option<Self> {
+        let mut archive = EvbNetArchive::parse(bytes)?;
+        let mut channels = 2;
+        let mut conv = |name| {
+            let conv = archive.conv(name)?;
+            let fits = conv.k == 3
+                && conv.c_in == channels
+                && conv.b.len() == conv.c_out
+                && conv.all_weights_finite;
+            channels = conv.c_out;
+            fits.then_some(conv)
+        };
+        let convs = [
+            conv("conv1")?,
+            conv("conv2")?,
+            conv("conv3")?,
+            conv("conv4")?,
+            conv("conv5")?,
+        ];
+        let out = archive.conv("fc")?;
+        let fits = out.c_out == CLASSES
+            && out.b.len() == CLASSES
+            && out.w.len() == CLASSES * channels * 4 * 4
+            && out.all_weights_finite;
+        fits.then_some(Self { convs, out })
     }
 
     /// Classes of many windows. `window` makes the input with the given index.
@@ -63,5 +84,25 @@ impl ArabicDigits {
         }
         let sum: f32 = p.iter().sum();
         p.map(|v| v / sum)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_network_is_whole() {
+        assert!(ArabicDigits::shared().is_some());
+    }
+
+    #[test]
+    fn a_damaged_network_is_refused() {
+        for cut in [0, 3, 40, MODEL_BYTES.len() / 2, MODEL_BYTES.len() - 1] {
+            assert!(ArabicDigits::load(&MODEL_BYTES[..cut]).is_none());
+        }
+        let mut huge = MODEL_BYTES.to_vec();
+        huge[12..16].fill(0xff);
+        assert!(ArabicDigits::load(&huge).is_none());
     }
 }
