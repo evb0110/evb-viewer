@@ -1603,7 +1603,20 @@ impl DocumentDirectory {
                 return Err(error.into());
             }
         };
-        let unchanged = witness::same(after.as_deref(), baseline.as_deref());
+        // A program can write other bytes and put the time back: a baseline that names its content tells.
+        let unchanged = witness::same(after.as_deref(), baseline.as_deref())
+            && match baseline.as_deref().and_then(witness::content_fact) {
+                Some(content) => {
+                    match witness::content_of_path(&self.dir.join(name), created.length) {
+                        Ok(copied) => copied == content,
+                        Err(error) => {
+                            discard(self);
+                            return Err(error.into());
+                        }
+                    }
+                }
+                None => true,
+            };
         if witness::same(before.as_deref(), after.as_deref()) && (unchanged || as_it_is) {
             return Ok(Some(Created {
                 length: created.length,
