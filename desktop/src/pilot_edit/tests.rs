@@ -1300,6 +1300,152 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     );
 }
 
+/// A PNG too varied to pack: its cut end is missing pixels.
+pub(super) fn noise_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(64, 48, |x, y| {
+        let n = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+        image::Rgba([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, 255])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    png
+}
+
+/// Save refuses these pictures, and with them every other change of the document.
+#[test]
+fn a_picture_save_cannot_write_is_refused_or_written_anew_when_it_is_placed() {
+    use base64::Engine as _;
+    let whole = noise_png();
+    let placed = |bytes: &[u8]| {
+        super::prepare_image(bytes).map(|prepared| {
+            let raster = prepared.raster;
+            assert_eq!(raster["mimeType"], "image/png");
+            base64::engine::general_purpose::STANDARD
+                .decode(raster["dataBase64"].as_str().unwrap())
+                .unwrap()
+        })
+    };
+    assert_eq!(placed(&whole).unwrap(), whole, "a whole PNG stays as it is");
+
+    let cut = placed(&whole[..whole.len() / 2]);
+    assert!(cut.is_err(), "a PNG without its lower half was placed");
+    let mut changed = whole.clone();
+    changed[whole.len() / 2] ^= 0x55;
+    assert!(
+        placed(&changed).is_err(),
+        "a PNG with changed bytes was placed"
+    );
+
+    assert!(
+        placed(&whole[..whole.len() - 12]).is_err(),
+        "a PNG without the mark of its end was placed"
+    );
+
+    // Save writes grey and RGB JPEGs only. Print work often has CMYK ones.
+    let cmyk =
+        super::prepare_image(include_bytes!("../../tests/fixtures/images/cmyk.jpg")).unwrap();
+    assert_eq!(cmyk.raster["mimeType"], "image/png");
+    let [r, g, b, _] = image::load_from_memory(
+        &base64::engine::general_purpose::STANDARD
+            .decode(cmyk.raster["dataBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+    .to_rgba8()
+    .get_pixel(8, 4)
+    .0;
+    assert!(r > 180 && g < 80 && b < 80, "red became {r} {g} {b}");
+}
+
+#[test]
+fn an_icon_is_placed_as_its_largest_picture() {
+    use base64::Engine as _;
+    let pictures = [16_u32, 48].map(|side| {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(side, side, image::Rgba([10, 4 * side as u8, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        (side as u8, png)
+    });
+    let mut icon = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+    let mut at = icon.len() + 16 * pictures.len();
+    for (side, png) in &pictures {
+        icon.extend([*side, *side, 0, 0, 1, 0, 32, 0]);
+        icon.extend((png.len() as u32).to_le_bytes());
+        icon.extend((at as u32).to_le_bytes());
+        at += png.len();
+    }
+    icon.extend(pictures.iter().flat_map(|(_, png)| png));
+
+    let prepared = super::prepare_image(&icon);
+    assert!(prepared.is_ok(), "{:?}", prepared.err());
+    let raster = prepared.unwrap().raster;
+    assert_eq!(raster["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(raster["dataBase64"].as_str().unwrap())
+        .unwrap();
+    let shown = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(shown.dimensions(), (48, 48));
+    assert_eq!(shown.get_pixel(20, 20).0, [10, 192, 30, 255]);
+}
+
+/// The largest picture counts, not the one with the most colours. A depth of 0 is unknown.
+#[test]
+fn an_icon_is_placed_as_its_largest_picture_at_any_colour_depth() {
+    use base64::Engine as _;
+    // A picture without its file header: rows of palette indexes or BGRA, then the transparency mask.
+    let bitmap = |side: u32, bits: u16| {
+        let mut out = Vec::new();
+        out.extend(40_u32.to_le_bytes());
+        out.extend(side.to_le_bytes());
+        out.extend((2 * side).to_le_bytes());
+        out.extend(1_u16.to_le_bytes());
+        out.extend(bits.to_le_bytes());
+        out.extend([0; 24]);
+        if bits == 8 {
+            out.extend([30, 192, 10, 0].repeat(256));
+            out.extend(vec![0; (side * side) as usize]);
+        } else {
+            out.extend([255, 0, 0, 255].repeat((side * side) as usize));
+        }
+        out.extend(vec![0; (side.div_ceil(32) * 4 * side) as usize]);
+        out
+    };
+    let png = |side: u32| {
+        let mut out = Vec::new();
+        image::RgbImage::from_pixel(side, side, image::Rgb([10, 192, 30]))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    };
+    for (case, large, entry_depth, data) in [
+        ("48 px with 8 bits", 48, 8, bitmap(48, 8)),
+        ("256 px of unknown depth", 256, 0, png(256)),
+    ] {
+        let pictures = [(large, entry_depth, data), (16, 32, bitmap(16, 32))];
+        let mut icon = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+        let mut at = icon.len() + 16 * pictures.len();
+        for (side, depth, data) in &pictures {
+            // 256 does not fit a byte: it is written as 0.
+            icon.extend([*side as u8, *side as u8, 0, 0, 1, 0, *depth, 0]);
+            icon.extend((data.len() as u32).to_le_bytes());
+            icon.extend((at as u32).to_le_bytes());
+            at += data.len();
+        }
+        icon.extend(pictures.iter().flat_map(|(.., data)| data));
+
+        let prepared = super::prepare_image(&icon);
+        assert!(prepared.is_ok(), "{case}: {:?}", prepared.err());
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(prepared.unwrap().raster["dataBase64"].as_str().unwrap())
+            .unwrap();
+        let shown = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(shown.dimensions(), (large, large), "{case}");
+        assert_eq!(shown.get_pixel(5, 5).0, [10, 192, 30, 255], "{case}");
+    }
+}
+
 #[test]
 fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;

@@ -369,29 +369,54 @@ fn the_only_copy_of_a_result_stays_while_it_cannot_be_taken_over() {
     }
 }
 
-/// The profile is a link, so the old app's records name the result through it, and its file and folder are
-/// gone. The store has the only copy, which is still a result nobody saved.
+/// The old app's folder is reached through a link, by its records or by this app, and its results are gone,
+/// alone or with the whole folder. The store has the only copy, which is still a result nobody saved.
 #[cfg(unix)]
 #[test]
-fn the_only_copy_of_a_result_in_a_moved_profile_stays_unsaved() {
+fn the_only_copy_of_a_result_behind_a_link_stays_unsaved() {
     for case in ["clean", "edit"] {
-        let old = old(case, false);
-        let link = old.profile.with_file_name("linked");
-        std::os::unix::fs::symlink(&old.profile, &link).unwrap();
-        let documents = old.checkpoints.store.root().join("documents");
-        for record in [
-            old.checkpoint("7aa853d6-14d7-4b9a-a158-b426608d0bca"),
-            documents.join(DIRECTORY).join("manifest.json"),
-        ] {
-            let text = std::fs::read_to_string(&record).unwrap();
-            let real = format!("{}/", old.profile.display());
-            let through_link = text.replace(&real, &format!("{}/", link.display()));
-            assert_ne!(through_link, text);
-            std::fs::write(&record, through_link).unwrap();
-        }
-        std::fs::remove_dir_all(old.file.parent().unwrap()).unwrap();
-        for _ in 0..2 {
-            old.assert_unsaved(&old.start(), 1, case);
+        for (in_temp, records_name_the_link) in
+            [(false, true), (false, false), (true, true), (true, false)]
+        {
+            for whole_folder in [false, true] {
+                let name = format!("{case} {in_temp} {records_name_the_link} {whole_folder}");
+                let mut old = old(case, in_temp);
+                let place = if in_temp {
+                    &mut old.temp
+                } else {
+                    &mut old.profile
+                };
+                let real = place.clone();
+                let link = real.with_file_name("linked");
+                std::os::unix::fs::symlink(&real, &link).unwrap();
+                if !records_name_the_link {
+                    *place = link.clone();
+                }
+                let documents = old.checkpoints.store.root().join("documents");
+                for record in [
+                    old.checkpoint("7aa853d6-14d7-4b9a-a158-b426608d0bca"),
+                    documents.join(DIRECTORY).join("manifest.json"),
+                ] {
+                    let text = std::fs::read_to_string(&record).unwrap();
+                    let through_link = text.replace(
+                        &format!("{}/", real.display()),
+                        &format!("{}/", link.display()),
+                    );
+                    assert_ne!(through_link, text);
+                    if records_name_the_link {
+                        std::fs::write(&record, through_link).unwrap();
+                    }
+                }
+                let gone = if whole_folder {
+                    real.join("scan-cleanup")
+                } else {
+                    old.file.parent().unwrap().to_owned()
+                };
+                std::fs::remove_dir_all(gone).unwrap();
+                for _ in 0..2 {
+                    old.assert_unsaved(&old.start(), 1, &name);
+                }
+            }
         }
     }
 }
