@@ -558,6 +558,72 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A page move wrote a change into the working bytes; set back to the saved value, it is only in the drafts.
+#[test]
+fn metadata_set_back_after_a_page_move_comes_back_after_a_crash() {
+    use crate::history::{
+        metadata::{Metadata, Opening, normalize},
+        pages::PageMap,
+    };
+    let bookmarks = |title: &str| {
+        Some(vec![
+            json!({"title": title, "pageIndex": 2, "namedDest": null, "bold": false,
+            "italic": false, "color": null, "items": []}),
+        ])
+    };
+    let saved = Metadata {
+        labels: Some(normalize(&[], 3)),
+        bookmarks: bookmarks("Chapter"),
+        opening: Some(Opening(Some(2))),
+    };
+    let mut labels = saved.clone();
+    labels.labels.as_mut().unwrap()[0].prefix = "A-".into();
+    for changed in [
+        labels,
+        Metadata {
+            bookmarks: bookmarks("Renamed"),
+            ..saved.clone()
+        },
+        Metadata {
+            opening: Some(Opening(None)),
+            ..saved.clone()
+        },
+    ] {
+        let (root, mut edits) = recovered_working_copy();
+        // The saved file as it was read before the move.
+        edits.unpublished = false;
+        edits.import(Vec::new(), "read").unwrap();
+        edits.import_metadata(saved.clone());
+        let history = Arc::make_mut(&mut edits.history);
+        let moved = history.revision();
+        history.set_revision(moved - 1);
+        let map = PageMap::move_pages(3, &[1], 0).unwrap();
+        history
+            .record_pages(moved, map, Vec::new(), changed.clone(), None, &[])
+            .unwrap();
+        edits.unpublished = true;
+        assert!(edits.set_metadata(saved.clone()).unwrap());
+        assert!(!edits.history.dirty() && edits.history.pending());
+
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts("read", &NoteDrafts::new(), &Arc::downgrade(&permit))
+            .unwrap();
+        let store = edits.document.store.clone().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, "work").unwrap();
+        let (mut back, _) =
+            PilotEdit::recover(root.join("source.pdf"), &store, directory, "tab", |_| None)
+                .unwrap();
+        back.import(Vec::new(), "read").unwrap();
+        back.import_metadata(changed);
+        assert_eq!(*back.metadata(), saved);
+        drop(back);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// Saves into the failure `prepare` injects, then discards. Answers the files with their bytes after each
 /// of the two steps.
 fn save_fails_then_discard(prepare: impl FnOnce(&Path)) -> [Vec<(String, Vec<u8>)>; 2] {
@@ -1298,6 +1364,156 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
             && visible.top + visible.height <= 1.0 + 1e-6,
         "clamped EXIF-6 draft must stay inside page bounds: {visible:?}"
     );
+}
+
+/// A PNG too varied to pack: its cut end is missing pixels.
+pub(super) fn noise_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(64, 48, |x, y| {
+        let n = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+        image::Rgba([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, 255])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    png
+}
+
+/// Save refuses these pictures, and with them every other change of the document.
+#[test]
+fn a_picture_save_cannot_write_is_refused_or_written_anew_when_it_is_placed() {
+    use base64::Engine as _;
+    let whole = noise_png();
+    let placed = |bytes: &[u8]| {
+        super::prepare_image(bytes).map(|prepared| {
+            let raster = prepared.raster;
+            assert_eq!(raster["mimeType"], "image/png");
+            base64::engine::general_purpose::STANDARD
+                .decode(raster["dataBase64"].as_str().unwrap())
+                .unwrap()
+        })
+    };
+    assert_eq!(placed(&whole).unwrap(), whole, "a whole PNG stays as it is");
+
+    let cut = placed(&whole[..whole.len() / 2]);
+    assert!(cut.is_err(), "a PNG without its lower half was placed");
+    let mut changed = whole.clone();
+    changed[whole.len() / 2] ^= 0x55;
+    assert!(
+        placed(&changed).is_err(),
+        "a PNG with changed bytes was placed"
+    );
+
+    assert!(
+        placed(&whole[..whole.len() - 12]).is_err(),
+        "a PNG without the mark of its end was placed"
+    );
+
+    // Save writes grey and RGB JPEGs only. Print work often has CMYK ones.
+    let picture = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/images/cmyk.jpg"
+    ))
+    .unwrap();
+    let cmyk = super::prepare_image(&picture).unwrap();
+    assert_eq!(cmyk.raster["mimeType"], "image/png");
+    let [r, g, b, _] = image::load_from_memory(
+        &base64::engine::general_purpose::STANDARD
+            .decode(cmyk.raster["dataBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+    .to_rgba8()
+    .get_pixel(8, 4)
+    .0;
+    assert!(r > 180 && g < 80 && b < 80, "red became {r} {g} {b}");
+}
+
+#[test]
+fn an_icon_is_placed_as_its_largest_picture() {
+    use base64::Engine as _;
+    let pictures = [16_u32, 48].map(|side| {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(side, side, image::Rgba([10, 4 * side as u8, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        (side as u8, png)
+    });
+    let mut icon = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+    let mut at = icon.len() + 16 * pictures.len();
+    for (side, png) in &pictures {
+        icon.extend([*side, *side, 0, 0, 1, 0, 32, 0]);
+        icon.extend((png.len() as u32).to_le_bytes());
+        icon.extend((at as u32).to_le_bytes());
+        at += png.len();
+    }
+    icon.extend(pictures.iter().flat_map(|(_, png)| png));
+
+    let prepared = super::prepare_image(&icon);
+    assert!(prepared.is_ok(), "{:?}", prepared.err());
+    let raster = prepared.unwrap().raster;
+    assert_eq!(raster["mimeType"], "image/png");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(raster["dataBase64"].as_str().unwrap())
+        .unwrap();
+    let shown = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(shown.dimensions(), (48, 48));
+    assert_eq!(shown.get_pixel(20, 20).0, [10, 192, 30, 255]);
+}
+
+/// The largest picture counts, not the one with the most colours. A depth of 0 is unknown.
+#[test]
+fn an_icon_is_placed_as_its_largest_picture_at_any_colour_depth() {
+    use base64::Engine as _;
+    // A picture without its file header: rows of palette indexes or BGRA, then the transparency mask.
+    let bitmap = |side: u32, bits: u16| {
+        let mut out = Vec::new();
+        out.extend(40_u32.to_le_bytes());
+        out.extend(side.to_le_bytes());
+        out.extend((2 * side).to_le_bytes());
+        out.extend(1_u16.to_le_bytes());
+        out.extend(bits.to_le_bytes());
+        out.extend([0; 24]);
+        if bits == 8 {
+            out.extend([30, 192, 10, 0].repeat(256));
+            out.extend(vec![0; (side * side) as usize]);
+        } else {
+            out.extend([255, 0, 0, 255].repeat((side * side) as usize));
+        }
+        out.extend(vec![0; (side.div_ceil(32) * 4 * side) as usize]);
+        out
+    };
+    let png = |side: u32| {
+        let mut out = Vec::new();
+        image::RgbImage::from_pixel(side, side, image::Rgb([10, 192, 30]))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    };
+    for (case, large, entry_depth, data) in [
+        ("48 px with 8 bits", 48, 8, bitmap(48, 8)),
+        ("256 px of unknown depth", 256, 0, png(256)),
+    ] {
+        let pictures = [(large, entry_depth, data), (16, 32, bitmap(16, 32))];
+        let mut icon = vec![0, 0, 1, 0, pictures.len() as u8, 0];
+        let mut at = icon.len() + 16 * pictures.len();
+        for (side, depth, data) in &pictures {
+            // 256 does not fit a byte: it is written as 0.
+            icon.extend([*side as u8, *side as u8, 0, 0, 1, 0, *depth, 0]);
+            icon.extend((data.len() as u32).to_le_bytes());
+            icon.extend((at as u32).to_le_bytes());
+            at += data.len();
+        }
+        icon.extend(pictures.iter().flat_map(|(.., data)| data));
+
+        let prepared = super::prepare_image(&icon);
+        assert!(prepared.is_ok(), "{case}: {:?}", prepared.err());
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(prepared.unwrap().raster["dataBase64"].as_str().unwrap())
+            .unwrap();
+        let shown = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(shown.dimensions(), (large, large), "{case}");
+        assert_eq!(shown.get_pixel(5, 5).0, [10, 192, 30, 255], "{case}");
+    }
 }
 
 #[test]
@@ -2788,7 +3004,16 @@ fn undo_after_an_interrupted_save_loses_no_version() {
                     assert_eq!(std::fs::read(&working.path).unwrap(), ORIGINAL, "{case}");
                 }
                 if discard {
-                    edits.retire(true).unwrap();
+                    let told = edits.retire(true).unwrap();
+                    if points.contains(&"move-linked") {
+                        let kept = root.path().join("source (original).pdf");
+                        assert_eq!(told.len(), 1, "{case}");
+                        assert_eq!(
+                            told[0].kept.canonicalize().unwrap(),
+                            kept.canonicalize().unwrap(),
+                            "{case}"
+                        );
+                    }
                     let expected = if installed {
                         named(&[
                             ("source (original).pdf", ORIGINAL),
@@ -3021,9 +3246,9 @@ fn undo_goes_on_over_the_record_of_a_staged_copy() {
                     let refused = edits.step(Direction::Redo, false).unwrap_err();
                     assert_eq!(refused.code, "file-changed", "{case}");
                     expected = foreign;
-                    edits.retire(true).unwrap();
+                    drop(edits.retire(true).unwrap());
                 }
-                _ => edits.retire(true).unwrap(),
+                _ => drop(edits.retire(true).unwrap()),
             }
             let mut names = store::fsio::list(root.path()).unwrap();
             names.sort();

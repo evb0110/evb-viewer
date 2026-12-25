@@ -505,7 +505,10 @@ fn known(kind: Kind, key: &str) -> bool {
 }
 
 /// The record a draft holds of an entity: its canonical fields, without what only this app derives.
-fn portable(mut entity: Entity) -> Entity {
+/// A restored picture with its own copy becomes a new picture: the predecessor saves only the
+/// reference of one that has both, which fails when the file has lost the image.
+fn portable(entity: Entity) -> Entity {
+    let mut entity = super::own_picture(&entity).unwrap_or(entity);
     entity.fields.remove("source");
     entity.materialize_image_data();
     entity
@@ -681,6 +684,7 @@ pub(super) fn encode(
     }
     let token = revision.to_string();
     // M18: the metadata parts the bytes lack, as `captureRecovery` keeps them; one-based opening page.
+    // A part nobody changed is absent, a removed one is there and empty.
     let metadata = metadata_parts(edits.history.metadata().unsaved(), edits.generation);
     if entities.is_empty() && drafts.is_empty() && metadata.is_empty() {
         return Ok(None);
@@ -852,8 +856,9 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
                 && finite(fields.get("rotation")).is_some()
                 && image["byteLength"].as_u64().is_some_and(|n| n > 0)
                 && digest
-                // A new image is written from its own bytes; a saved one moves with its stored image.
-                && (raster || (stored && entity.identity.pdf_ref.is_some()))
+                // A new image is written from its own bytes; a saved one moves with its stored image, and
+                // returns with it after a saved deletion.
+                && (raster || stored)
         }
         Kind::Shape => {
             let bounds: Option<Rect> = fields

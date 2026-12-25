@@ -328,7 +328,7 @@ fn paint_dashed_rect_outline(
 pub(super) fn paint_original_overlays(
     window: &mut Window,
     cx: &App,
-    over: &Hitbox,
+    over: &Stage,
     fitted: Bounds<Pixels>,
     boxes: Option<&[BoxOverlay]>,
     cutter: Option<(f64, CutterState)>,
@@ -463,7 +463,7 @@ pub(super) fn paint_original_overlays(
                 let hovered = hovered_corner == Some(index);
                 ui::handle::paint(window, *pt, on_paper, hovered);
                 if hovered {
-                    window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), over);
+                    window.set_cursor_style(ui::handle::resize_cursor(*dx, *dy), &over.hitbox);
                 }
             }
             let watch: Vec<Point<Pixels>> = corners.iter().map(|(pt, _)| *pt).collect();
@@ -504,9 +504,16 @@ pub(super) fn cleaned_content_bounds(
     )
 }
 
+/// The preview area under the overlays. A held stage offers no grips: its tools wait.
+#[derive(Clone)]
+pub(super) struct Stage {
+    pub hitbox: Hitbox,
+    pub held: bool,
+}
+
 /// `position` while nothing covers the preview there, so a menu above it keeps its own pointer.
-fn pointer_over(over: &Hitbox, position: Point<Pixels>, window: &Window) -> Option<Point<Pixels>> {
-    over.is_hovered(window).then_some(position)
+fn pointer_over(over: &Stage, position: Point<Pixels>, window: &Window) -> Option<Point<Pixels>> {
+    (!over.held && over.hitbox.is_hovered(window)).then_some(position)
 }
 
 /// How near the pointer comes to an edge of a content box before its grips show.
@@ -593,7 +600,7 @@ fn grip_fits(sheet: Bounds<Pixels>, center: Point<Pixels>) -> bool {
 /// half of the page the box belongs to.
 fn paint_crop_outline(
     window: &mut Window,
-    over: &Hitbox,
+    over: &Stage,
     bounds: Bounds<Pixels>,
     sheet: Bounds<Pixels>,
     stroke: Hsla,
@@ -602,6 +609,7 @@ fn paint_crop_outline(
     if bounds.size.width < px(4.0) || bounds.size.height < px(4.0) {
         return;
     }
+    let active = active && !over.held;
     let feedback = move |mouse: Option<Point<Pixels>>| {
         (
             crop_grips_visible(bounds, mouse, active),
@@ -620,7 +628,7 @@ fn paint_crop_outline(
         }
     }
     if let Some(grip) = hovered {
-        window.set_cursor_style(grip_cursor(grip), over);
+        window.set_cursor_style(grip_cursor(grip), &over.hitbox);
     }
     let over = over.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
@@ -636,12 +644,12 @@ fn paint_crop_outline(
 pub(super) fn paint_spread_cutter(
     window: &mut Window,
     cx: &App,
-    over: &Hitbox,
+    over: &Stage,
     line: CutterLine,
     state: CutterState,
     colors: OverlayColors,
 ) {
-    let stage = over.bounds;
+    let stage = over.hitbox.bounds;
     let Some((y_top, y_bottom)) = line.clipped_to(stage) else {
         return;
     };
@@ -664,7 +672,7 @@ pub(super) fn paint_spread_cutter(
         window.set_window_cursor_style(cursor);
     } else {
         if hovered {
-            window.set_cursor_style(cursor, over);
+            window.set_cursor_style(cursor, &over.hitbox);
         }
         let over = over.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
@@ -1342,6 +1350,9 @@ impl Viewer {
     /// Handles a left mouse press on the Original canvas. Returns `true` if the press engaged a
     /// zone, spread cutter, or content box overlay (so zoomed panning does not fight it).
     pub(super) fn scan_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.scan_geometry_wait(cx).is_some() {
+            return false;
+        }
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
         if !self.scan_rotation_matches(&page, cx) || self.scan_awaits_detection(cx) {

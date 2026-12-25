@@ -38,6 +38,57 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// No draft is written while a Save runs, so a crash would lose an Undo done meanwhile: every view waits.
+#[gpui::test]
+fn undo_waits_in_every_view_while_a_save_runs(cx: &mut gpui::TestAppContext) {
+    use crate::history::ledger::Direction;
+    let (views, cx) = linked(cx, "history-during-save");
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let revision = crate::engine::file_revision(&dir.join("pages.pdf")).unwrap();
+    let ticket = cx.update(|_, cx| {
+        a.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            edits.set_fake_publish_for_test();
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+        });
+        shared.update(cx, |doc, cx| {
+            doc.begin_save(FailedSave::Save, &revision, [PAGE; 4].into(), cx)
+                .unwrap()
+                .unwrap()
+        })
+    });
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| {
+                viewer.history(false, cx);
+                assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+                assert_eq!(
+                    viewer.editor.feedback_state().map(|n| n.key()),
+                    Some("errors.annotation.historyBusy")
+                );
+            });
+        }
+        shared.update(cx, |doc, cx| {
+            doc.finish_save(ticket.run(), cx).unwrap();
+            let edits = doc.edits.as_mut().unwrap();
+            assert!(edits.step(Direction::Undo, false).unwrap());
+            assert_eq!(edits.live().count(), 0);
+        });
+    });
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Undo of a change of the bytes runs on a worker: the view stays usable, no second step slips in, both
 /// views follow, and an agent gets its answer when the step is done.
 #[gpui::test]
@@ -400,7 +451,7 @@ fn retry_after_failed_save_as_prompts_again_after_an_unseen_change(cx: &mut gpui
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Some volumes cannot tell when a file last changed, and on some that time moves by itself. The reader is
+/// Some volumes cannot tell when a file last changed, and a sync program can keep moving that time. The reader is
 /// asked again at most once.
 #[gpui::test]
 fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::TestAppContext) {
@@ -447,6 +498,9 @@ fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::Tes
         hooks::on("change-time", move || {
             if !moves {
                 return Err(io::Error::other(Forced));
+            }
+            if fs::read(&target)? != b"approved" {
+                return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
             let file = fs::File::options().write(true).open(&target)?;
@@ -889,7 +943,6 @@ fn draft_commands_save_from_a_sibling_keeps_the_focused_label_on_the_new_revisio
 }
 
 #[gpui::test]
-#[ignore = "requires evb-engine beside the test executable"]
 fn draft_commands_do_not_run_after_a_history_change_or_close(cx: &mut gpui::TestAppContext) {
     let (views, cx) = linked(cx, "pending-draft-command");
     let (a, b, dir) = cx.read(|cx| {

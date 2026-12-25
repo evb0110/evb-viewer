@@ -221,13 +221,15 @@ impl Viewer {
         let mut places = Vec::new();
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        let running = self.shared().is_none_or(|shared| {
+        let held = self.shared().is_none_or(|shared| {
             let document = shared.read(cx);
-            document.scan.run.is_some() || document.scan.has_queued_run()
+            document.scan.run.is_some()
+                || document.scan.has_queued_run()
+                || document.scan_geometry_held(cx)
         });
         let Some(shown) = self
             .scan_current_preview(cx)
-            .filter(|shown| !running && shown.rotation == page.rotation_degrees)
+            .filter(|shown| !held && shown.rotation == page.rotation_degrees)
             .filter(|_| !self.scan_awaits_detection(cx))
         else {
             return places;

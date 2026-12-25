@@ -45,6 +45,11 @@ gesture and returns to its start. Run the command above with the filter `pinch_t
 `text/plain;charset=utf-8` targets it advertises from the stored `UTF8_STRING`. Run the command
 above with the filter `served_format_tests`.
 
+**Wayland text copied with its picture (EVB Viewer).** `src/linux/wayland/clipboard.rs` asks the
+owner for one kind only, the one that `evb_pointer::clipboard::wanted` names, so a text field never
+waits for a picture and a picture is found beside its text. Run the command above with the filter
+`wayland::clipboard`.
+
 **X11 clipboard owner that does not answer (EVB Viewer).** `src/linux/x11/clipboard.rs` gives up
 after the first time-out (4 s) instead of asking for each of 15 formats in turn (up to a minute).
 

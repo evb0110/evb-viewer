@@ -7,8 +7,9 @@ use super::{
     ZoneDragMode, ZoneKind, ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
-        BoxOverlay, CutterLine, CutterState, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
-        paint_original_overlays, paint_spread_cutter, zone_drag_area, zone_layer_key,
+        BoxOverlay, CutterLine, CutterState, OverlayColors, Stage, ZoneOverlay,
+        paint_cleaned_overlays, paint_original_overlays, paint_spread_cutter, zone_drag_area,
+        zone_layer_key,
     },
 };
 use crate::shell::status::{Message as _, Voice};
@@ -1312,6 +1313,7 @@ impl Viewer {
             .child(page_readout);
 
         let zone_entity = entity.clone();
+        let wait = self.scan_geometry_wait(cx);
         let zone_toggle = IconButton::new(
             "scan-preview-zone-toggle",
             "ph:bounding-box",
@@ -1321,7 +1323,8 @@ impl Viewer {
         .pressed(self.scan.zone_editing)
         .size(px(control_h))
         .icon_size(px(icon_sm))
-        .disabled(options.preserve_original_quality || running)
+        .disabled(options.preserve_original_quality || running || wait.is_some())
+        .disabled_reason(wait.unwrap_or_default())
         .on_click(move |_, _, cx| {
             zone_entity.update(cx, |viewer, cx| {
                 viewer.scan.zone_editing = !viewer.scan.zone_editing;
@@ -1996,6 +1999,8 @@ impl Viewer {
             let doc = shared.read(cx);
             doc.scan.run.is_some() || doc.scan.has_queued_run()
         });
+        let wait = self.scan_geometry_wait(cx);
+        let held = wait.is_some();
         let waiting_shown = self.scan.preview.waiting_shown();
         let current_error = self.scan.shown_error(page, generation);
         let showing_original = self.scan_showing_original(&options);
@@ -2017,7 +2022,7 @@ impl Viewer {
 
         let header = self.scan_preview_header(theme, &options, running, cx);
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
-            .then(|| self.scan_zone_editor_bar(theme, &options, &own, running, cx));
+            .then(|| self.scan_zone_editor_bar(theme, &options, &own, running || held, cx));
         let (reserve_size_banner, size_banner_jump) =
             self.scan_size_review_banner_jump(&options, cx);
         let size_banner =
@@ -2189,6 +2194,7 @@ impl Viewer {
                     .id("scan-original")
                     .debug_selector(|| "scan-original".into())
                     .relative()
+                    .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                     .flex_1()
                     .min_w_0()
                     .size_full()
@@ -2197,7 +2203,7 @@ impl Viewer {
                     .when(!is_panning && can_pan && !self.scan.zone_editing, |el| {
                         el.cursor_grab()
                     })
-                    .when(self.scan.zone_editing && !is_panning, |el| {
+                    .when(self.scan.zone_editing && !is_panning && !held, |el| {
                         el.cursor(gpui::CursorStyle::Crosshair)
                     })
                     .child(
@@ -2219,6 +2225,7 @@ impl Viewer {
                                         });
                                         let over = window
                                             .insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                        let over = Stage { hitbox: over, held };
                                         (fitted, original_image, over)
                                     },
                                     move |_, (fitted, image, over), window, cx| {
@@ -2419,6 +2426,7 @@ impl Viewer {
                     .id("scan-cleaned")
                     .debug_selector(|| "scan-cleaned".into())
                     .relative()
+                    .when_some(wait.clone(), |el, wait| el.app_tooltip(wait, ""))
                     .flex_1()
                     .min_w_0()
                     .size_full()
@@ -2464,6 +2472,7 @@ impl Viewer {
                                         });
                                         let over = window
                                             .insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+                                        let over = Stage { hitbox: over, held };
                                         (half_rects, over)
                                     },
                                     move |_, (half_rects, over), window, cx| {
@@ -2569,13 +2578,15 @@ impl Viewer {
                             if let Some(focus) = viewer.scan.focus.clone() {
                                 window.focus(&focus, cx);
                             }
-                            if viewer.scan_cleaned_cutter_press(event, running, cx) {
+                            if viewer.scan_cleaned_cutter_press(event, running || held, cx) {
                                 return;
                             }
                             if event.click_count == 2 {
                                 viewer.scan_toggle_zoom(cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
                                 viewer.scan_start_pan(event.position, cx);
+                            } else if held {
+                                // A pull at a held cut or box must not move the content instead.
                             } else if let Some(half) = viewer.scan_cleaned_half_at(event.position) {
                                 viewer.scan_placement_press(half, event, cx);
                             } else if viewer.scan.active_placement.take().is_some() {
