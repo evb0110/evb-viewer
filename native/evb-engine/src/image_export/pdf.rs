@@ -955,7 +955,7 @@ mod print_tests {
                 );
             }
             let rgb = decode_png(
-                png,
+                png.as_slice(),
                 DecodeLimits {
                     max_pixels: 100_000,
                     max_dimension: 500,
