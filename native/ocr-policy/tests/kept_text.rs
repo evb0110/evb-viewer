@@ -162,3 +162,26 @@ fn a_small_painted_mark_does_not_drop_the_word_it_touches() {
         .collect();
     assert_eq!(words(&glyphs), 0);
 }
+
+#[test]
+fn a_word_with_one_readable_letter_is_not_added_again() {
+    let raster: Raster = serde_json::from_value(json!({"width": 1000, "height": 1000})).unwrap();
+    let pages = [page(vec![vec![vec![
+        word("Mountain", [100., 100., 300., 140.], 95.),
+        word("village", [320., 100., 460., 140.], 95.),
+    ]]])];
+    let words = |painted: Rect| {
+        let mut layer: Layer = build(&pages, &raster, &Default::default(), &[painted]);
+        layer.filter_partly_read(&[painted]);
+        let words = layer.blocks.iter().flat_map(|b| &b.lines);
+        words
+            .flat_map(|l| &l.words)
+            .map(|w| w.text.clone())
+            .collect::<Vec<_>>()
+    };
+    // The capital, as high as its font.
+    assert_eq!(words([0.1, 0.095, 0.13, 0.15]), ["village"]);
+    // A raised footnote mark, and a letter between the words.
+    assert_eq!(words([0.285, 0.09, 0.298, 0.115]), ["Mountain", "village"]);
+    assert_eq!(words([0.302, 0.095, 0.316, 0.15]), ["Mountain", "village"]);
+}

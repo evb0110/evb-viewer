@@ -11,11 +11,15 @@ use evb_updater::health::{
     CandidateStatus, HealthError, HealthStore, INSTALL_HANDOFF_GRACE_MS, LaunchReport,
     LegacyStartup, StartTicket,
 };
+use evb_updater::linux::{Problem, Reply};
 use evb_updater::{
     Candidate, Channel, CheckRequest, Disposition, Identity, PublisherPolicy, PublisherVerifier,
     Refusal, ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
 };
 
+#[cfg(target_os = "linux")]
+#[path = "updates/linux.rs"]
+mod linux;
 #[cfg(target_os = "macos")]
 #[path = "updates/macos.rs"]
 mod macos;
@@ -67,6 +71,8 @@ pub struct StartupReport {
 #[derive(Debug, PartialEq)]
 pub enum PreviousHandoff {
     Finalizing,
+    /// Looking at it failed, which can pass. Until then it counts as open.
+    Unsettled(String),
     Windows {
         outcome: String,
         relaunched: Option<bool>,
@@ -74,6 +80,14 @@ pub enum PreviousHandoff {
     },
     #[cfg(target_os = "macos")]
     Mac(evb_updater::macos::Outcome),
+    Linux(Reply),
+}
+
+impl PreviousHandoff {
+    /// Asked again in this session, and nothing may be staged or discarded.
+    fn is_open(&self) -> bool {
+        matches!(self, Self::Finalizing | Self::Unsettled(_))
+    }
 }
 
 pub enum Launch {
@@ -108,6 +122,9 @@ pub enum Event {
     Refused(Refusal),
     /// The marker or handoff failed. Stay in the app.
     InstallFailed(String),
+    /// The system refused to install for a reason the user can remove. The
+    /// download stays ready.
+    InstallBlocked(Problem, String),
     /// The installer has been released. Exit now.
     Exit,
 }
@@ -115,17 +132,49 @@ pub enum Event {
 /// A dropped preparation must never install, including after a late completion.
 type Release = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
+/// Can be repeated until it settles: [`PreviousHandoff::Finalizing`] and errors
+/// mean that the replaced version is still kept.
+pub type Confirmation = Box<dyn Fn() -> Result<Option<PreviousHandoff>, String> + Send>;
+
+enum Unprepared {
+    Failed(String),
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    Blocked(Problem, String),
+}
+
+impl From<String> for Unprepared {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl From<&str> for Unprepared {
+    fn from(reason: &str) -> Self {
+        Self::Failed(reason.to_owned())
+    }
+}
+
 trait Installer: Send + Sync {
     fn dir(&self) -> &Path;
     fn verifier(&self) -> &dyn PublisherVerifier;
+    /// The app finds new versions but cannot replace this installation.
+    fn by_hand(&self) -> bool {
+        false
+    }
     fn running(&self) -> bool;
+    /// Settles an earlier handoff, but never counts this start as successful.
     fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String>;
+    /// Reports that this version is usable, which can take seconds.
+    fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        Ok(None)
+    }
     fn prepare(
         &self,
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-    ) -> Result<Release, String>;
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Release, Unprepared>;
 }
 
 #[derive(Clone)]
@@ -192,7 +241,7 @@ enum Done {
     Staged(Box<Candidate>),
     /// The recheck could not finish. The downloaded update is still good.
     Kept(Refusal),
-    Prepared(Result<Release, String>),
+    Prepared(Result<Release, Unprepared>),
     Cancelled,
 }
 
@@ -225,6 +274,11 @@ struct Health {
 pub struct Updates {
     health: Option<Health>,
     engine: Option<Engine>,
+    /// Holds the previous version until this one is usable. It does not depend
+    /// on `engine`: a start without updates has to be confirmed too.
+    unconfirmed: Option<(Arc<dyn Installer>, ReleaseTag)>,
+    /// A page was drawn, so a check may confirm this start as well.
+    usable: bool,
     state: State,
     attempt: Arc<()>,
     /// Tracks a download or recheck until it can no longer hold the staging
@@ -264,10 +318,12 @@ impl Updates {
         updater: impl FnOnce() -> Result<Updater, Refusal>,
         installer: impl FnOnce() -> Result<Arc<dyn Installer>, String>,
     ) -> Launch {
-        let disabled = |reason| {
+        let disabled = |reason, unconfirmed| {
             Launch::Run(Box::new(Self {
                 health: None,
                 engine: None,
+                unconfirmed,
+                usable: false,
                 state: State::Disabled(reason),
                 attempt: Arc::new(()),
                 staging: Weak::new(),
@@ -275,7 +331,7 @@ impl Updates {
         };
         let running = match admission {
             Ok(running) => running,
-            Err(reason) => return disabled(reason),
+            Err(reason) => return disabled(reason, None),
         };
         let store = HealthStore::new(settings.profile_dir);
         let installer = installer();
@@ -290,11 +346,20 @@ impl Updates {
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
         let recovery = installer.and_then(|i| i.recover(&running).map(|previous| (i, previous)));
-        if let Ok((_, Some(PreviousHandoff::Windows { outcome, .. }))) = &recovery
-            && outcome == "replaced"
-            && let Err(error) = store.withdraw_install()
-        {
-            return disabled(Disabled::Health(error.to_string()));
+        let unconfirmed = match &recovery {
+            Ok((installer, Some(previous))) if previous.is_open() => {
+                Some((installer.clone(), running.clone()))
+            }
+            _ => None,
+        };
+        // Neither says anything about the version that was to be installed.
+        let withdrawn = match &recovery {
+            Ok((_, Some(PreviousHandoff::Windows { outcome, .. }))) => outcome == "replaced",
+            Ok((_, Some(PreviousHandoff::Linux(reply)))) => *reply != Reply::Installed,
+            _ => false,
+        };
+        if withdrawn && let Err(error) = store.withdraw_install() {
+            return disabled(Disabled::Health(error.to_string()), unconfirmed);
         }
         let mut outdated_marker = None;
         if let Ok((installer, _)) = &recovery
@@ -313,13 +378,14 @@ impl Updates {
         }
         let startup = match store.record_startup(running.version()) {
             Ok(startup) => startup,
-            Err(error) => return disabled(Disabled::Health(error.to_string())),
+            Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
         let mut previous_handoff = None;
         let handoff = recovery.map(|(installer, previous)| {
             let applied = startup.legacy.as_ref().is_some_and(|l| l.installation_applied)
+                || previous == Some(PreviousHandoff::Linux(Reply::Installed))
                 || matches!(&previous, Some(PreviousHandoff::Windows { outcome, .. }) if outcome == "installed");
-            if applied && previous != Some(PreviousHandoff::Finalizing) {
+            if applied && !previous.as_ref().is_some_and(PreviousHandoff::is_open) {
                 let _ = Updater::discard(installer.dir());
             }
             previous_handoff = previous;
@@ -352,6 +418,8 @@ impl Updates {
                 report,
             }),
             engine,
+            unconfirmed,
+            usable: false,
             state,
             attempt: Arc::new(()),
             staging: Weak::new(),
@@ -364,6 +432,29 @@ impl Updates {
 
     pub fn startup_report(&self) -> Option<&StartupReport> {
         self.health.as_ref().map(|h| &h.report)
+    }
+
+    /// Offers lead to the download page instead of to a download.
+    pub fn by_hand(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|engine| engine.installer.by_hand())
+    }
+
+    /// Where the offered release can be downloaded by hand.
+    pub fn release_page(&self) -> Option<String> {
+        let tag = match &self.state {
+            State::Available(offer) => &offer.tag,
+            State::Ready(tag) => tag,
+            _ => return None,
+        };
+        let prefix = match tag.channel() {
+            Channel::Stable => "",
+            Channel::Nightly => "next-",
+        };
+        Some(format!(
+            "https://github.com/evb0110/evb-viewer/releases/tag/{prefix}{tag}"
+        ))
     }
 
     /// Persist the latest rollout cohort with the user's track preference.
@@ -410,8 +501,9 @@ impl Updates {
         {
             return None;
         }
-        let finalizing =
-            self.startup_report()?.previous_handoff == Some(PreviousHandoff::Finalizing);
+        let open = (self.startup_report()?.previous_handoff.as_ref())
+            .is_some_and(PreviousHandoff::is_open);
+        let usable = self.usable;
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         self.state = State::Checking;
@@ -419,14 +511,19 @@ impl Updates {
             attempt,
             staging: None,
             work: Box::new(move || {
-                if finalizing
-                    && engine
-                        .installer
-                        .recover(&engine.running)
-                        .map_err(Refusal::Storage)?
-                        == Some(PreviousHandoff::Finalizing)
-                {
-                    return Err(Refusal::Busy);
+                if open {
+                    let previous = if usable {
+                        engine.installer.confirm(&engine.running)
+                    } else {
+                        engine.installer.recover(&engine.running)
+                    };
+                    match previous.map_err(Refusal::Storage)? {
+                        Some(PreviousHandoff::Finalizing) => return Err(Refusal::Busy),
+                        Some(PreviousHandoff::Unsettled(error)) => {
+                            return Err(Refusal::Storage(error));
+                        }
+                        _ => {}
+                    }
                 }
                 let selection = engine.updater.check(&engine.request())?;
                 Ok(Done::Checked(Box::new(selection)))
@@ -455,6 +552,9 @@ impl Updates {
         let State::Available(candidate) = &self.state else {
             return None;
         };
+        if self.by_hand() {
+            return None;
+        }
         let mut candidate = candidate.clone();
         let suppressed = self
             .health
@@ -618,7 +718,11 @@ impl Updates {
                 self.state = State::Idle;
                 let release = match prepared {
                     Ok(release) => release,
-                    Err(reason) => return Ok(Event::InstallFailed(reason)),
+                    Err(Unprepared::Failed(reason)) => return Ok(Event::InstallFailed(reason)),
+                    Err(Unprepared::Blocked(problem, reason)) => {
+                        self.state = State::Ready(tag);
+                        return Ok(Event::InstallBlocked(problem, reason));
+                    }
                 };
                 let commit = match health.store.commit_install(tag.version()) {
                     Ok(commit) => commit,
@@ -715,12 +819,15 @@ impl Updates {
                 if attempt.strong_count() == 0 {
                     return Ok(Done::Cancelled);
                 }
-                let prepared = engine
-                    .installer
-                    .prepare(stage, request, engine.updater.policy());
-                // The macOS helper checks the release once more. If that is why
-                // it refused, a check now answers with another selection.
-                if prepared.is_err()
+                let prepared =
+                    engine
+                        .installer
+                        .prepare(stage, request, engine.updater.policy(), &|| {
+                            attempt.strong_count() == 0
+                        });
+                // The helper checks the release once more. If that is why it
+                // refused, a check now answers with another selection.
+                if matches!(prepared, Err(Unprepared::Failed(_)))
                     && let Ok(selection) = engine.updater.check(&request)
                     && !selection.selects(&tag)
                 {
@@ -729,6 +836,14 @@ impl Updates {
                 Ok(Done::Prepared(prepared))
             }),
         })
+    }
+
+    /// Work for a background thread at the first drawn page or Start page. Only
+    /// after it does an update give up the version it replaced.
+    pub fn confirm_start(&mut self) -> Option<Confirmation> {
+        self.usable = true;
+        let (installer, running) = self.unconfirmed.clone()?;
+        Some(Box::new(move || installer.confirm(&running)))
     }
 
     pub fn record_launch(&self) -> Option<Result<LaunchReport, HealthError>> {
@@ -788,14 +903,29 @@ fn platform_installer() -> Result<Arc<dyn Installer>, String> {
     {
         macos::for_this_process()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::for_this_process()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         Err("no direct installer for this system".into())
     }
 }
 
-/// Holds the staging lock and the Windows launcher's lock. `None` while a
-/// handoff has either. A lock file that does not exist was never taken.
+/// The updater's directory in the user's cache.
+#[cfg(any(windows, target_os = "linux"))]
+fn staging_name() -> &'static str {
+    match Identity::THIS_BUILD {
+        // `evb-viewer-updater` is the Electron updater's own cache.
+        Identity::Stable | Identity::Store => "evb-viewer-native-updater",
+        Identity::Development | Identity::Next => "evb-viewer-next-updater",
+    }
+}
+
+/// Holds the staging lock and the handoff lock, which has one name on every
+/// system. `None` while a handoff has either. A lock file that does not exist
+/// was never taken.
 fn handoff_locks(dir: &Path) -> Option<Vec<StageLock>> {
     let mut locks = Vec::new();
     for name in [STAGE_LOCK_FILE, evb_updater::windows::LOCK_FILE] {
@@ -808,7 +938,6 @@ fn handoff_locks(dir: &Path) -> Option<Vec<StageLock>> {
     Some(locks)
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
 fn lock_held(path: &Path) -> bool {
     match std::fs::File::open(path) {
         Ok(file) => StageLock::try_lock(file).is_err(),

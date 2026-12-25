@@ -176,6 +176,183 @@ fn latin_words_in_a_right_to_left_cell_keep_their_order() {
     assert_eq!(cell_text(&page, 0, 0), [("תוכנת Open Office".into(), None)]);
 }
 
+/// The lines of a cell that was recognized in the given pieces.
+fn pieces(lines: Vec<LayerLine>) -> Vec<String> {
+    let mut page = layer(lines);
+    page.blocks[0].lines.push(line(
+        Direction::Ltr,
+        None,
+        vec![word("7", [210., 210., 220., 230.])],
+    ));
+    tables::apply(&mut page, &grid());
+    cell_text(&page, 0, 0).into_iter().map(|l| l.0).collect()
+}
+
+/// `תוכנת Microsoft Suite` as it stands on the page, with a gap before `Suite`.
+fn suite(y: f64) -> LayerLine {
+    line(
+        Direction::Rtl,
+        None,
+        vec![
+            word("תוכנת", [150., y, 190., y + 20.]),
+            word("Microsoft", [10., y, 60., y + 20.]),
+            word("Suite", [115., y, 145., y + 20.]),
+        ],
+    )
+}
+
+fn piece(direction: Direction, text: &str, left: f64, right: f64) -> LayerLine {
+    line(direction, None, vec![word(text, [left, 11., right, 31.])])
+}
+
+#[test]
+fn a_piece_inside_a_latin_run_of_a_right_to_left_cell_follows_that_run() {
+    use Direction::Ltr;
+    let whole = ["תוכנת Microsoft Office Suite"];
+    // The piece can come after or before the rest of the line.
+    for y in [10., 12.] {
+        assert_eq!(
+            pieces(vec![suite(y), piece(Ltr, "Office", 65., 105.)]),
+            whole
+        );
+    }
+}
+
+#[test]
+fn a_piece_at_the_edge_of_a_run_joins_the_words_of_its_script() {
+    use Direction::{Ltr, Rtl};
+    let start = || {
+        line(
+            Rtl,
+            None,
+            vec![
+                word("תוכנת", [150., 10., 190., 30.]),
+                word("Office", [60., 10., 100., 30.]),
+            ],
+        )
+    };
+    for (direction, text, left, right, whole) in [
+        (Ltr, "Suite", 105., 145., "תוכנת Office Suite"),
+        (Rtl, "של", 105., 145., "תוכנת של Office"),
+        (Ltr, "Microsoft", 10., 55., "תוכנת Microsoft Office"),
+        (Rtl, "חדשה", 10., 55., "תוכנת Office חדשה"),
+    ] {
+        assert_eq!(
+            pieces(vec![start(), piece(direction, text, left, right)]),
+            [whole]
+        );
+    }
+    let mixed = line(
+        Ltr,
+        None,
+        vec![
+            word("Say", [10., 10., 40., 30.]),
+            word("שלום", [120., 10., 150., 30.]),
+            word("רב", [50., 10., 70., 30.]),
+            word("twice", [155., 10., 190., 30.]),
+        ],
+    );
+    assert_eq!(
+        pieces(vec![mixed, piece(Rtl, "לך", 80., 110.)]),
+        ["Say שלום לך רב twice"]
+    );
+}
+
+#[test]
+fn a_piece_without_a_certain_place_stays_apart() {
+    use Direction::{Ltr, Rtl};
+    let whole = "תוכנת Microsoft Suite";
+    // A number can belong to either script, and a Hebrew word does not split a Latin run.
+    for (direction, text) in [(Ltr, "365"), (Rtl, "של")] {
+        assert_eq!(
+            pieces(vec![suite(10.), piece(direction, text, 70., 105.)]),
+            [whole, text]
+        );
+    }
+    // Nothing says which of the two scripts comes first.
+    assert_eq!(
+        pieces(vec![
+            piece(Rtl, "תוכנת", 150., 190.),
+            piece(Ltr, "Office", 60., 100.),
+        ])
+        .len(),
+        2
+    );
+    // A number beside words of one script follows them.
+    assert_eq!(
+        pieces(vec![
+            piece(Rtl, "מחיר", 150., 190.),
+            piece(Ltr, "1,250", 60., 100.),
+        ]),
+        ["מחיר 1,250"]
+    );
+}
+
+/// Every line of five words in two scripts, with one word recognized apart:
+/// the cell holds the text in its order, or the word on a line of its own.
+#[test]
+fn a_word_recognized_apart_never_changes_the_order_of_a_line() {
+    use Direction::{Ltr, Rtl};
+    const LATIN: [&str; 5] = ["one", "two", "three", "four", "five"];
+    const HEBREW: [&str; 5] = ["אחת", "שתיים", "שלוש", "ארבע", "חמש"];
+    let mut joined = 0;
+    for case in 0..64_usize {
+        let base = if case < 32 { Ltr } else { Rtl };
+        let script = |i: usize| if case >> i & 1 == 0 { Ltr } else { Rtl };
+        let text = |i: usize| {
+            if script(i) == Ltr {
+                LATIN[i]
+            } else {
+                HEBREW[i]
+            }
+        };
+        // Left to right on the page: runs in the line's direction, words in their own.
+        let mut runs: Vec<Vec<usize>> = vec![];
+        for i in 0..5 {
+            match runs.last_mut().filter(|run| script(run[0]) == script(i)) {
+                Some(run) => run.push(i),
+                None => runs.push(vec![i]),
+            }
+        }
+        for run in runs.iter_mut().filter(|run| script(run[0]) == Rtl) {
+            run.reverse();
+        }
+        if base == Rtl {
+            runs.reverse();
+        }
+        let seen = runs.concat();
+        let at = |i: usize| {
+            let x = 5. + 38. * seen.iter().position(|&s| s == i).unwrap() as f64;
+            word(text(i), [x, 10., x + 30., 30.])
+        };
+        let full = (0..5).map(text).collect::<Vec<_>>().join(" ");
+        for apart in 0..5 {
+            let rest: Vec<_> = (0..5).filter(|&i| i != apart).collect();
+            let kept = rest.iter().map(|&i| text(i)).collect::<Vec<_>>().join(" ");
+            for up in [-1., 1.] {
+                let mut lone = at(apart);
+                lone.bbox[1] += up;
+                lone.bbox[3] += up;
+                let mut got = pieces(vec![
+                    line(base, None, rest.iter().map(|&i| at(i)).collect()),
+                    line(script(apart), None, vec![lone]),
+                ]);
+                got.sort();
+                let mut separate = vec![kept.clone(), text(apart).to_string()];
+                separate.sort();
+                if got == [full.clone()] {
+                    joined += 1;
+                } else {
+                    assert_eq!(got, separate, "{base:?}: {full}");
+                }
+            }
+        }
+    }
+    // The others stay apart: a rest of one script that does not show the direction
+    // of the line, or a word that would split a run.
+    assert_eq!(joined, 560, "of 640 joined");
+}
+
 /// Two words read upwards: the first stands below the second.
 fn upwards(x: f64, first: &str, second: &str) -> LayerLine {
     line(

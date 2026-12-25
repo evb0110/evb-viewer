@@ -29,6 +29,7 @@ use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     field,
+    pilot_edit::combine::LostText,
     shell::{
         self,
         catalog::Command,
@@ -37,7 +38,10 @@ use crate::{
         settings::Settings,
         theme::{KeyboardControl, Theme},
     },
-    store::kept_notices::{self, KeptOriginal},
+    store::{
+        installed::left_out,
+        kept_notices::{self, KeptOriginal},
+    },
     ui::{
         self, TooltipExt as _,
         chrome::{self, Frame},
@@ -46,6 +50,7 @@ use crate::{
     viewport::{
         ChoiceRow, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
         TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
+        text_lost_in_files,
     },
 };
 use futures::channel::oneshot;
@@ -327,6 +332,8 @@ pub(super) struct WindowNotice {
     pub persistent: bool,
     /// If set, dismissing this notice forgets this persisted kept-original notice (ED-24).
     pub kept_original: Option<KeptOriginal>,
+    /// A copy of unsaved changes. Its notice counts as told once dismissed.
+    pub copy: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,6 +416,8 @@ pub struct WorkspaceWindow {
     toasts: Entity<ui::ToastHost>,
     /// Last document destination checked for a persisted kept-original notice per tab (ED-24).
     checked_kept_notices: HashMap<String, PathBuf>,
+    /// The documents this window has said may lack pages, by key: a dismissed notice stays away.
+    noticed_missing_pages: BTreeSet<u64>,
     split_bounds: HashMap<String, (Orientation, Bounds<Pixels>, [Pixels; 2])>,
     /// Each tab as last painted: its menu opens under it from the keyboard.
     tab_bounds: HashMap<String, Bounds<Pixels>>,
@@ -715,6 +724,7 @@ impl WorkspaceWindow {
             chrome,
             toasts,
             checked_kept_notices: HashMap::new(),
+            noticed_missing_pages: BTreeSet::new(),
             split_bounds: HashMap::new(),
             tab_bounds: HashMap::new(),
             tab_focuses: HashMap::new(),
@@ -826,13 +836,13 @@ impl WorkspaceWindow {
     }
 
     /// Brings the Combine page to the front: the active one, else another open one, else one in an empty tab, else in a new tab.
-    /// `idle` passes over a page that is making a PDF, as its list is closed.
-    fn show_combine_page(
+    /// `idle` passes over a page that is making a PDF, as its list is closed. Returns its tab.
+    pub(super) fn show_combine_page(
         &mut self,
         idle: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<Viewer>> {
+    ) -> Option<String> {
         let tabs = self.model.tabs();
         let active = self.model.active_tab().cloned();
         let open = active.iter().chain(&tabs).find(|tab| {
@@ -841,45 +851,28 @@ impl WorkspaceWindow {
         });
         if let Some(tab) = open {
             self.activate(tab, window, cx);
-            return self.tabs.get(tab).cloned();
+            return Some(tab.clone());
         }
-        let viewer = if let Some(viewer) = self.active_viewer().cloned()
-            && viewer.read(cx).vacant()
-        {
-            viewer
-        } else {
-            let tab = tabs
-                .into_iter()
-                .find(|tab| self.tabs[tab].read(cx).vacant())
-                .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
-            self.activate(&tab, window, cx);
-            self.tabs.get(&tab).cloned()?
+        let vacant = |tab: &String| {
+            self.interactive_viewer(tab)
+                .is_some_and(|viewer| viewer.read(cx).vacant())
         };
+        let tab = active
+            .filter(vacant)
+            .or_else(|| tabs.into_iter().find(vacant))
+            .unwrap_or_else(|| self.add(Seed::blank(), false, window, cx));
+        self.activate(&tab, window, cx);
+        let viewer = self.tabs.get(&tab)?;
         viewer.update(cx, |viewer, cx| viewer.open_combine_page(window, cx));
-        Some(viewer)
+        Some(tab)
     }
 
-    /// The tab of `list` while that is a Combine list that takes files.
-    pub(super) fn combine_tab(&self, list: &Entity<Viewer>, cx: &App) -> Option<String> {
-        let viewer = list.read(cx);
-        if !viewer.is_combine_page() || viewer.combine_busy() {
-            return None;
-        }
-        self.tabs
-            .iter()
-            .find_map(|(tab, viewer)| (viewer == list).then(|| tab.clone()))
-    }
-
-    /// Adds files to the Combine list and shows it. Returns the list.
-    pub(super) fn combine_files(
-        &mut self,
-        paths: Vec<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Viewer>> {
-        let viewer = self.show_combine_page(true, window, cx)?;
-        viewer.update(cx, |viewer, cx| viewer.combine_add_sent(paths, cx));
-        Some(viewer)
+    /// The Combine list in `tab` while it takes files.
+    pub(super) fn combine_list(&self, tab: &str, cx: &App) -> Option<&Entity<Viewer>> {
+        self.tabs.get(tab).filter(|viewer| {
+            let viewer = viewer.read(cx);
+            viewer.is_combine_page() && !viewer.combine_busy()
+        })
     }
 
     /// Adds a tab. `placed`: the model already names it (a restored graph).
@@ -904,6 +897,7 @@ impl WorkspaceWindow {
             let id = id.clone();
             move |workspace, _, window, cx| {
                 workspace.check_kept_notice(&id, cx);
+                workspace.check_missing_pages(&id, cx);
                 workspace.sync_toasts(cx);
                 if workspace
                     .model
@@ -918,6 +912,7 @@ impl WorkspaceWindow {
         self.subscriptions.insert(id.clone(), vec![events, changes]);
         self.tabs.insert(id.clone(), viewer);
         self.check_kept_notice(&id, cx);
+        self.check_missing_pages(&id, cx);
         if !placed || self.model.pane_of(&id).is_none() {
             self.model.insert(id.clone(), pane.as_deref(), true);
         }
@@ -1014,12 +1009,19 @@ impl WorkspaceWindow {
                         v.release_cold(cx);
                     });
                 }
-                TabTemperature::Warm => {}
+                TabTemperature::Warm => {
+                    let area = (self.model.pane_of(&id))
+                        .and_then(|pane| self.tabs.get(pane.active.as_ref()?))
+                        .and_then(|shown| shown.read(cx).drawn_area());
+                    if let Some((bounds, scale)) = area {
+                        viewer.update(cx, |v, cx| v.draw_behind(bounds, scale, cx));
+                    }
+                }
             }
         }
     }
 
-    fn moving(&self, tab: &str) -> bool {
+    pub(super) fn moving(&self, tab: &str) -> bool {
         self.outgoing.contains_key(tab) || self.incoming.contains_key(tab)
     }
 
@@ -1708,6 +1710,7 @@ impl WorkspaceWindow {
                 detail,
                 persistent: false,
                 kept_original: None,
+                copy: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
@@ -1730,6 +1733,7 @@ impl WorkspaceWindow {
                     detail: None,
                     persistent,
                     kept_original: None,
+                    copy: None,
                 };
                 self.push_window_notice_toast(&notice, cx);
                 self.notices.push(notice);
@@ -1738,19 +1742,12 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn push_djvu_source_text_omitted(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        let message = cx
-            .global::<Settings>()
-            .active
-            .strings
-            .text("djvu.sourceTextOmitted");
-        // The remaining sentences describe a standalone conversion.
-        let message = message
-            .split_inclusive(". ")
-            .next()
-            .unwrap_or(message)
-            .trim_end();
-        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, format!("DjVu · {message}"));
+    fn push_djvu_text_lost(&mut self, id: &'static str, lost: &[LostText], cx: &mut Context<Self>) {
+        if lost.is_empty() {
+            return;
+        }
+        let message = text_lost_in_files(lost, &cx.global::<Settings>().active.strings);
+        let item = ui::ToastItem::new(id, ui::ToastTone::Warning, message);
         self.toasts.update(cx, |host, cx| host.push(item, cx));
     }
 
@@ -1777,11 +1774,44 @@ impl WorkspaceWindow {
                 detail: None,
                 persistent: true,
                 kept_original: Some(kept),
+                copy: None,
             };
             self.push_window_notice_toast(&notice, cx);
             self.notices.push(notice);
         }
         session::log(json!({"event": "kept-original-notice-shown"}), cx);
+        cx.notify();
+    }
+
+    /// Names a kept copy of unsaved changes. A later notice of the same copy replaces the shown one.
+    pub(super) fn add_copy_notice(
+        &mut self,
+        key: &'static str,
+        copy: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let text = left_out::notice(&cx.global::<Settings>().active.strings, key, &copy);
+        let shown = self
+            .notices
+            .iter()
+            .position(|notice| notice.copy.as_ref() == Some(&copy));
+        let notice = WindowNotice {
+            id: shown.map_or(self.next_notice_id, |index| self.notices[index].id),
+            text,
+            detail: None,
+            persistent: true,
+            kept_original: None,
+            copy: Some(copy),
+        };
+        self.push_window_notice_toast(&notice, cx);
+        match shown {
+            Some(index) => self.notices[index] = notice,
+            None => {
+                self.next_notice_id += 1;
+                self.notices.push(notice);
+            }
+        }
+        session::log(json!({"event": "unsaved-copy-notice-shown"}), cx);
         cx.notify();
     }
 
@@ -2067,6 +2097,22 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Says once for each document that its repaired copy may lack pages, until dismissed.
+    fn check_missing_pages(&mut self, tab: &str, cx: &mut Context<Self>) {
+        let missing = self
+            .tabs
+            .get(tab)
+            .and_then(|viewer| viewer.read(cx).owner())
+            .map(|owner| owner.read(cx))
+            .filter(|document| document.pages_missing)
+            .map(|document| (document.key, document.name()));
+        if let Some((key, name)) = missing
+            && self.noticed_missing_pages.insert(key)
+        {
+            self.persistent_notice("errors.workspace.pagesMissingDescription", &name, cx);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn dismiss_notice(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.notices.get(index).map(|notice| notice.id) {
@@ -2080,6 +2126,11 @@ impl WorkspaceWindow {
     fn dismiss_notice_by_id(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(index) = self.notices.iter().position(|notice| notice.id == id) {
             let removed = self.notices.remove(index);
+            if let Some(copy) = &removed.copy
+                && let Err(error) = left_out::seen(copy)
+            {
+                stderr_line!("evb-viewer-next: a copy of unsaved changes is named again: {error}");
+            }
             if let Some(kept) = removed.kept_original
                 && let Some(profile) = session::profile(cx)
                 && let Err(error) = kept_notices::forget(&profile, &kept)
@@ -2483,7 +2534,11 @@ impl WorkspaceWindow {
                     self.remove_tab(tab, window, cx);
                 }
             }
-            TabEvent::FileOpened(path) => self.clear_open_failure(path, cx),
+            TabEvent::FileOpened(path) => {
+                self.clear_open_failure(path, cx);
+                // Once the tab in front shows its page, those kept warm behind it draw theirs.
+                self.reconcile_tab_lifecycle(cx);
+            }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::Chosen(index) => {
                 let surface = self.tabs.get(tab).map(Entity::entity_id);
@@ -2521,15 +2576,13 @@ impl WorkspaceWindow {
             }
             TabEvent::OpenDocument {
                 document,
-                source_text_not_preserved,
+                text_lost,
             } => {
                 self.open_shared(document.clone(), None, window, cx);
-                if *source_text_not_preserved {
-                    self.push_djvu_source_text_omitted("combine-djvu-text", cx);
-                }
+                self.push_djvu_text_lost("combine-djvu-text", text_lost, cx);
             }
-            TabEvent::DjvuSourceTextOmitted => {
-                self.push_djvu_source_text_omitted("insert-djvu-text", cx);
+            TabEvent::DjvuTextLost(lost) => {
+                self.push_djvu_text_lost("insert-djvu-text", lost, cx);
             }
             TabEvent::OpenView {
                 document,
@@ -2908,18 +2961,13 @@ impl WorkspaceWindow {
                 cx.spawn_in(window, async move |this, cx| {
                     let outcome = response.await;
                     let _ = this.update_in(cx, |workspace, window, cx| {
-                        if let Ok(Ok(Some(paths))) = outcome
-                            && !paths.is_empty()
-                        {
-                            workspace.split_and_open_files(
-                                &pane_id,
-                                NEW_PANE_SIDE,
-                                paths,
-                                handle,
-                                window,
-                                cx,
-                            );
-                        }
+                        workspace.open_picked_in_split(
+                            &pane_id,
+                            outcome.unwrap_or_else(|error| Err(error.into())),
+                            handle,
+                            window,
+                            cx,
+                        );
                     });
                 })
                 .detach();
@@ -3094,6 +3142,26 @@ impl WorkspaceWindow {
         }
     }
 
+    pub(super) fn open_picked_in_split(
+        &mut self,
+        target: &str,
+        picked: gpui::Result<Option<Vec<PathBuf>>>,
+        handle: WorkspaceHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match picked {
+            Ok(Some(paths)) if !paths.is_empty() => {
+                self.split_and_open_files(target, NEW_PANE_SIDE, paths, handle, window, cx);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                let strings = &cx.global::<Settings>().active.strings;
+                self.add_notices(vec![strings.text("errors.file.open").to_owned()], cx);
+            }
+        }
+    }
+
     fn split_and_open_files(
         &mut self,
         target: &str,
@@ -3165,35 +3233,52 @@ impl WorkspaceWindow {
         Some(pane)
     }
 
-    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut missing = Vec::new();
-        let mut reopened = None;
-        while let Some(entry) = session::pop_closed_tab(cx) {
-            match entry.path.metadata() {
-                Ok(metadata) if metadata.is_file() => {
-                    reopened = Some(entry);
-                    break;
-                }
-                // A folder took the name: there is no file to come back to.
-                Ok(_) => missing.push(entry.title),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    missing.push(entry.title);
-                }
-                Err(_) => {
-                    let strings = &cx.global::<Settings>().active.strings;
-                    self.add_notices(
-                        vec![format!(
-                            "{}: {}",
-                            strings.text("errors.file.open"),
-                            entry.title
-                        )],
-                        cx,
-                    );
-                    session::push_closed_tab(entry, cx);
-                    break;
+    /// Looks for the newest closed file away from the UI thread: its drive may not answer.
+    pub(super) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut missing = Vec::new();
+            let mut found = None;
+            while let Ok(Some(entry)) = this.update(cx, |_, cx| session::pop_closed_tab(cx)) {
+                let path = entry.path.clone();
+                let metadata = cx
+                    .background_executor()
+                    .spawn(async move { path.metadata() })
+                    .await;
+                match metadata {
+                    Ok(metadata) if metadata.is_file() => {
+                        found = Some((entry, true));
+                        break;
+                    }
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        found = Some((entry, false));
+                        break;
+                    }
+                    // Gone, or a folder took the name: there is no file to come back to.
+                    _ => missing.push(entry.title),
                 }
             }
-        }
+            let shown = this.update_in(cx, |workspace, window, cx| {
+                workspace.show_reopened(&missing, found.take(), window, cx);
+            });
+            // The window closed meanwhile. Another one can still reopen the tab.
+            if shown.is_err()
+                && let Some((entry, _)) = found
+            {
+                let app: &gpui::AsyncApp = cx;
+                app.update(|cx| session::push_closed_tab(entry, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// `found` is the closed tab whose file answered, and whether it can be read.
+    fn show_reopened(
+        &mut self,
+        missing: &[String],
+        found: Option<(session::ClosedTab, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !missing.is_empty() {
             let strings = &cx.global::<Settings>().active.strings;
             let notice = if missing.len() == 1 {
@@ -3207,7 +3292,12 @@ impl WorkspaceWindow {
             };
             self.add_notices(vec![notice], cx);
         }
-        if let Some(entry) = reopened {
+        if let Some((entry, false)) = found {
+            let strings = &cx.global::<Settings>().active.strings;
+            let notice = format!("{}: {}", strings.text("errors.file.open"), entry.title);
+            self.add_notices(vec![notice], cx);
+            session::push_closed_tab(entry, cx);
+        } else if let Some((entry, true)) = found {
             let reopen_path = entry.path.clone();
             let reuse_vacant = self.active_viewer().is_some_and(|v| v.read(cx).vacant());
             if reuse_vacant && let Some(viewer) = self.active_viewer().cloned() {
@@ -3781,6 +3871,7 @@ impl WorkspaceWindow {
         if self.outgoing.remove(tab).is_none() {
             return false;
         }
+        session::add_held_to_combine(tab, cx);
         if !ok {
             self.merge = None;
             self.sync_chrome(window, cx);
@@ -3823,6 +3914,7 @@ impl WorkspaceWindow {
         let Some(incoming) = self.incoming.remove(tab) else {
             return;
         };
+        session::add_held_to_combine(tab, cx);
         if let Some(viewer) = self.tabs.remove(tab) {
             self.activation_order.retain(|id| id != tab);
             self.subscriptions.remove(tab);

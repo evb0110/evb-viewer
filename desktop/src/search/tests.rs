@@ -875,11 +875,13 @@ fn djvu_character_zones_follow_raw_text_without_guessing_boxes() {
     let read = |raw| djvu_zones(&json!({"text":raw, "zones":zones}));
     let word = read("LETTER");
     assert_eq!(word.text, "LETTER");
-    assert_eq!(word.zones[2], ((2, 3), [2., 0., 3., 1.]));
-    assert_eq!(word.zones[3], ((3, 4), [3., 0., 4., 1.]));
+    let place = |zone: &super::DjvuZone| (zone.found, zone.rect);
+    assert_eq!(place(&word.zones[2]), ((2, 3), [2., 0., 3., 1.]));
+    assert_eq!(place(&word.zones[3]), ((3, 4), [3., 0., 4., 1.]));
     let spaced = read("LET TER");
     assert_eq!(spaced.text, "LET TER");
-    assert_eq!(spaced.zones[3].0, (4, 5));
+    assert_eq!(spaced.zones[3].found, (4, 5));
+    assert_eq!(spaced.zones[3].printed, 4..5);
     let mismatch = read("LETXTER");
     assert_eq!(mismatch.text, "LETXTER");
     assert!(mismatch.zones.is_empty());

@@ -100,7 +100,103 @@ fn cell_lines(words: Vec<Captured>) -> Vec<LayerLine> {
     lines
 }
 
-/// Joins upright lines that stand side by side, top to bottom.
+/// The one direction of the letters in `words`: `Ok(None)` without letters, an
+/// error when both occur.
+fn letters(words: &[LayerWord]) -> Result<Option<Direction>, ()> {
+    let mut found = None;
+    let chars = words.iter().flat_map(|w| w.text.chars());
+    for direction in chars.filter_map(Script::of).map(Script::direction) {
+        if *found.get_or_insert(direction) != direction {
+            return Err(());
+        }
+    }
+    Ok(found)
+}
+
+/// Where the words of `piece` belong among those of `line`, or `None` when the
+/// page does not tell. In a line of both directions, neighbours on the page can
+/// stand far apart in the text, and a number can belong to either side.
+fn place(line: &LayerLine, piece: &LayerLine) -> Option<usize> {
+    use Direction::{Ltr, Rtl};
+    let whole = letters(&line.words);
+    let own = letters(&piece.words).ok()?;
+    let mixed = match (whole, own) {
+        (Ok(None), Some(_)) => return None,
+        (Ok(Some(a)), Some(b)) => a != b,
+        (Ok(_), None) => false,
+        (Err(()), _) => true,
+    };
+    let direction = if mixed {
+        // Two lines of opposite scripts have to agree on which comes first.
+        if whole.is_ok() && line.direction != piece.direction {
+            return None;
+        }
+        own?
+    } else {
+        let direction = whole.ok()?.unwrap_or(line.direction);
+        // Without letters in either, only the recognized direction orders them.
+        let agree = whole != Ok(None) || piece.direction == direction;
+        if line.direction != direction || !agree {
+            return None;
+        }
+        direction
+    };
+    let of = |i: usize| {
+        if mixed {
+            letters(&line.words[i..=i]).ok().flatten()
+        } else {
+            Some(direction)
+        }
+    };
+    let center = |i: usize| (line.words[i].bbox[0] + line.words[i].bbox[2]) * 0.5;
+    let [start, _, end, _] = piece.bbox;
+    let all = 0..line.words.len();
+    if all.clone().any(|i| (start..=end).contains(&center(i))) {
+        return None;
+    }
+    let by_center = |a: &usize, b: &usize| center(*a).total_cmp(&center(*b));
+    let left = all.clone().filter(|&i| center(i) < start).max_by(by_center);
+    let right = all.filter(|&i| center(i) > end).min_by(by_center);
+    let after_left = |i: usize, d| if d == Ltr { i + 1 } else { i };
+    let before_right = |i: usize, d| if d == Ltr { i } else { i + 1 };
+    match (left, right) {
+        (Some(a), Some(b)) => {
+            let (x, y) = (of(a)?, of(b)?);
+            let (first, second) = (after_left(a, x), before_right(b, y));
+            if x != y {
+                // Between two runs: the piece goes on with the one it matches.
+                Some(if x == direction { first } else { second })
+            } else {
+                // A run of the other direction inside a line can not be split.
+                (first == second && (x == direction || x == line.direction)).then_some(first)
+            }
+        }
+        (Some(a), None) if of(a)? == direction => Some(after_left(a, direction)),
+        (None, Some(b)) if of(b)? == direction => Some(before_right(b, direction)),
+        (Some(_), None) => Some(if line.direction == Rtl {
+            0
+        } else {
+            line.words.len()
+        }),
+        (None, Some(_)) => Some(if line.direction == Rtl {
+            line.words.len()
+        } else {
+            0
+        }),
+        (None, None) => None,
+    }
+}
+
+fn insert(line: &mut LayerLine, at: usize, piece: LayerLine) {
+    line.bbox = union(line.bbox, piece.bbox);
+    if at == 0 {
+        line.paragraph_break = piece.paragraph_break;
+    }
+    line.words.splice(at..at, piece.words);
+}
+
+/// Joins upright lines that stand side by side, top to bottom. A piece whose
+/// place in its row is not certain stays a line of its own.
 fn rows(mut lines: Vec<LayerLine>) -> Vec<LayerLine> {
     lines.sort_by(|a, b| {
         a.bbox[1]
@@ -108,35 +204,36 @@ fn rows(mut lines: Vec<LayerLine>) -> Vec<LayerLine> {
             .then(a.bbox[0].total_cmp(&b.bbox[0]))
     });
     let mut rows: Vec<LayerLine> = vec![];
-    for line in lines {
+    let mut open = 0;
+    for mut line in lines {
         let holds = |a: Rect, b: Rect| (a[1]..=a[3]).contains(&((b[1] + b[3]) * 0.5));
-        let Some(row) = rows.last_mut().filter(|row| {
+        let Some(row) = rows.get_mut(open).filter(|row| {
             let (a, b) = (row.bbox, line.bbox);
-            // Words, not the whole row: a piece may fill a gap between them.
+            // Words, not whole lines: one may fill a gap in the other.
             let clear = row.words.iter().all(|w| {
-                let shared = w.bbox[2].min(b[2]) - w.bbox[0].max(b[0]);
-                shared <= 0.25 * (w.bbox[2] - w.bbox[0]).min(b[2] - b[0])
+                line.words.iter().all(|v| {
+                    let (a, b) = (w.bbox, v.bbox);
+                    let shared = a[2].min(b[2]) - a[0].max(b[0]);
+                    shared <= 0.25 * (a[2] - a[0]).min(b[2] - b[0])
+                })
             });
             row.text_angle.unwrap_or_default() == line.text_angle.unwrap_or_default()
                 && (holds(a, b) || holds(b, a))
                 && clear
         }) else {
+            open = rows.len();
             rows.push(line);
             continue;
         };
-        row.bbox = union(row.bbox, line.bbox);
-        let at = row.words.iter().position(|w| {
-            if row.direction == Direction::Rtl {
-                w.bbox[2] < line.bbox[2]
-            } else {
-                w.bbox[0] > line.bbox[0]
-            }
-        });
-        let at = at.unwrap_or(row.words.len());
-        if at == 0 {
-            row.paragraph_break = line.paragraph_break;
+        if let Some(at) = place(row, &line) {
+            insert(row, at, line);
+        } else if let Some(at) = place(&line, row) {
+            // The smaller piece came first.
+            std::mem::swap(row, &mut line);
+            insert(row, at, line);
+        } else {
+            rows.push(line);
         }
-        row.words.splice(at..at, line.words);
     }
     rows
 }

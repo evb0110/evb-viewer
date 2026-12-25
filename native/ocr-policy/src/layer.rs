@@ -117,6 +117,29 @@ impl Layer {
     }
 
     pub fn filter_painted(&mut self, boxes: &[Rect]) {
+        // Only the covered share of the word counts. A mark that lies inside a
+        // word says nothing about the word itself.
+        self.drop_words(boxes, |word| {
+            let painted = covered(word, boxes);
+            painted > 0. && painted / area(word) >= 0.35
+        });
+    }
+
+    /// On a page that can be read only in part, `boxes` can hold single letters
+    /// of a word whose others are unreadable. The word stays as it is on the
+    /// page, so OCR must not add it again. A raised mark is no letter of it.
+    pub fn filter_partly_read(&mut self, boxes: &[Rect]) {
+        self.drop_words(boxes, |word| {
+            let slack = (word[3] - word[1]) * 0.15;
+            boxes.iter().any(|b| {
+                b[1] <= word[1] + slack
+                    && b[3] >= word[3] - slack
+                    && (word[0]..=word[2]).contains(&((b[0] + b[2]) * 0.5))
+            })
+        });
+    }
+
+    fn drop_words(&mut self, boxes: &[Rect], known: impl Fn(Rect) -> bool) {
         if boxes.is_empty() {
             return;
         }
@@ -144,10 +167,7 @@ impl Layer {
                         })
                         .reduce(union)
                         .unwrap();
-                    // Only the covered share of the word counts. A mark that
-                    // lies inside a word says nothing about the word itself.
-                    let painted = covered(rect, boxes);
-                    painted <= 0. || painted / area(rect) < 0.35
+                    !known(rect)
                 });
                 !line.words.is_empty()
             });

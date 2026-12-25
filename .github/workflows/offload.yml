@@ -408,7 +408,7 @@ jobs:
       - name: Tests
         run: |
           cargo build --locked --offline --target "$TARGET" -p evb-desktop --examples
-          cargo test --locked --offline --target "$TARGET" --lib --bins --tests
+          cargo test --locked --offline --target "$TARGET" --lib --bins --tests --no-fail-fast
 
       # The released Electron app and this one read each other's interrupted work.
       # The harness needs the repository's own scripts and packages; the build stays.

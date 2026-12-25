@@ -20,7 +20,12 @@ fn has_real(object: &Object) -> bool {
 // changes Poppler's sampling of full-page scans. Recover original tokens
 // from the indexed reader only for objects containing real numbers.
 pub(super) fn spellings(bytes: &[u8], doc: &Document) -> Result<Reals> {
-    let mut objects = doc.objects.iter().filter(|(_, o)| has_real(o)).peekable();
+    // An object the repair added is in no index and keeps lopdf's numbers.
+    let mut objects = doc
+        .objects
+        .iter()
+        .filter(|(id, o)| has_real(o) && doc.reference_table.get(id.0).is_some())
+        .peekable();
     if objects.peek().is_none() {
         return Ok(Reals::new());
     }

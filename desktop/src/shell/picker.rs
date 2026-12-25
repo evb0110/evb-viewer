@@ -101,8 +101,9 @@ mod tests {
             }
             for extension in extensions {
                 let taken = if files == Files::Image {
-                    image::ImageFormat::from_extension(extension)
-                        .is_some_and(pilot_edit::places_image)
+                    extension.starts_with("svg")
+                        || image::ImageFormat::from_extension(extension)
+                            .is_some_and(pilot_edit::places_image)
                 } else {
                     combine::combinable(format!("a.{extension}").as_ref())
                 };

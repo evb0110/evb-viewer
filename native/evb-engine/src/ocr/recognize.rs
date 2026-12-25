@@ -653,6 +653,9 @@ fn finalize_page_checkpoint(
         &edits,
         &request.painted_text_boxes,
     );
+    if request.partly_readable {
+        built_layer.filter_partly_read(&request.painted_text_boxes);
+    }
 
     if let Some(layout) = &layout {
         layout.apply(&mut built_layer);

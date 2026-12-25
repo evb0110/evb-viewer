@@ -544,6 +544,72 @@ fn recovered_working_bytes_are_publishable_without_replaying_annotations() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A page move wrote a change into the working bytes; set back to the saved value, it is only in the drafts.
+#[test]
+fn metadata_set_back_after_a_page_move_comes_back_after_a_crash() {
+    use crate::history::{
+        metadata::{Metadata, Opening, normalize},
+        pages::PageMap,
+    };
+    let bookmarks = |title: &str| {
+        Some(vec![
+            json!({"title": title, "pageIndex": 2, "namedDest": null, "bold": false,
+            "italic": false, "color": null, "items": []}),
+        ])
+    };
+    let saved = Metadata {
+        labels: Some(normalize(&[], 3)),
+        bookmarks: bookmarks("Chapter"),
+        opening: Some(Opening(Some(2))),
+    };
+    let mut labels = saved.clone();
+    labels.labels.as_mut().unwrap()[0].prefix = "A-".into();
+    for changed in [
+        labels,
+        Metadata {
+            bookmarks: bookmarks("Renamed"),
+            ..saved.clone()
+        },
+        Metadata {
+            opening: Some(Opening(None)),
+            ..saved.clone()
+        },
+    ] {
+        let (root, mut edits) = recovered_working_copy();
+        // The saved file as it was read before the move.
+        edits.unpublished = false;
+        edits.import(Vec::new(), "read").unwrap();
+        edits.import_metadata(saved.clone());
+        let history = Arc::make_mut(&mut edits.history);
+        let moved = history.revision();
+        history.set_revision(moved - 1);
+        let map = PageMap::move_pages(3, &[1], 0).unwrap();
+        history
+            .record_pages(moved, map, Vec::new(), changed.clone(), None, &[])
+            .unwrap();
+        edits.unpublished = true;
+        assert!(edits.set_metadata(saved.clone()).unwrap());
+        assert!(!edits.history.dirty() && edits.history.pending());
+
+        let permit = Arc::new(());
+        edits
+            .clone()
+            .store_drafts("read", &NoteDrafts::new(), &Arc::downgrade(&permit))
+            .unwrap();
+        let store = edits.document.store.clone().unwrap();
+        drop(edits);
+        let directory = DocumentDirectory::open(&store, "work").unwrap();
+        let (mut back, _) =
+            PilotEdit::recover(root.join("source.pdf"), &store, directory, "tab", |_| None)
+                .unwrap();
+        back.import(Vec::new(), "read").unwrap();
+        back.import_metadata(changed);
+        assert_eq!(*back.metadata(), saved);
+        drop(back);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 /// Saves into the failure `prepare` injects, then discards. Answers the files with their bytes after each
 /// of the two steps.
 fn save_fails_then_discard(prepare: impl FnOnce(&Path)) -> [Vec<(String, Vec<u8>)>; 2] {
@@ -1284,6 +1350,46 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
             && visible.top + visible.height <= 1.0 + 1e-6,
         "clamped EXIF-6 draft must stay inside page bounds: {visible:?}"
     );
+}
+
+#[test]
+fn an_svg_is_placed_at_its_own_size_with_the_pixels_to_enlarge_it() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#0a0"/></svg>"##;
+    let p = page();
+    let draft = PilotEdit::image_draft(0, p, svg).unwrap();
+    assert_eq!(draft.fields["image"]["mimeType"], "image/png");
+    assert_eq!(draft.fields["image"]["width"], 2048);
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(40, 20)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let same_size = PilotEdit::image_draft(0, p, &png).unwrap();
+    for side in ["width", "height"] {
+        let of = |draft: &Entity| draft.fields["rect"][side].as_f64().unwrap();
+        assert!((of(&draft) - of(&same_size)).abs() < 1e-6, "{side}");
+    }
+    let error = super::prepare_image(b"<svg xmlns='http://www.w3.org/2000/svg'><g>")
+        .err()
+        .unwrap();
+    assert_eq!(error.message, super::ACCEPTED_IMAGES);
+    let labelled = b"<svg xmlns='http://www.w3.org/2000/svg'><foreignObject width='9' height='9'><p>A</p></foreignObject></svg>";
+    let error = super::prepare_image(labelled).err().unwrap();
+    assert_eq!(
+        error.user_reason,
+        Some(crate::engine::UserReason::ImageHtml)
+    );
+}
+
+#[test]
+fn a_long_thin_svg_keeps_its_proportions() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="1"><rect width="8000" height="1"/></svg>"##;
+    let page = page();
+    let (_, pw, ph) =
+        crate::layout::page_transform(page.view_box, page.user_unit, 1., page.rotation);
+    let draft = PilotEdit::image_draft(0, page, svg).unwrap();
+    let side = |name: &str| draft.fields["rect"][name].as_f64().unwrap();
+    let ratio = side("width") * pw / (side("height") * ph);
+    assert!((ratio - 8000.).abs() < 1., "{ratio}");
 }
 
 #[test]

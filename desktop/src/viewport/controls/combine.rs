@@ -53,7 +53,7 @@ pub(in crate::viewport) struct CombinedResult {
     edits: PilotEdit,
     name: PathBuf,
     pages: u64,
-    source_text_not_preserved: bool,
+    text_lost: Vec<combine::LostText>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,17 +109,6 @@ fn icon_svg(name: &str, size: f32, color: Hsla) -> Option<gpui::Svg> {
             .text_color(color)
             .flex_none()
     })
-}
-
-fn is_image_path(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    matches!(
-        ext.as_deref(),
-        Some("png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp" | "gif" | "bmp")
-    )
 }
 
 /// Text order in which 2 comes before 10.
@@ -195,6 +184,7 @@ impl CombinePage {
         page.next_id = self.next_id;
         page.match_widths = self.match_widths;
         page.selected = self.selected;
+        page.reordered = self.reordered;
         // The toast keeps its id, so the next one cannot take over its countdown.
         page.notice = self.notice.clone();
         page.next_notice_seq = self.next_notice_seq;
@@ -260,7 +250,7 @@ impl CombinePage {
             self.next_id += 1;
             self.files.push(CombineFile {
                 id,
-                is_image: is_image_path(&path),
+                is_image: crate::pilot_edit::combine::is_image(&path),
                 path,
                 name,
                 size,
@@ -671,7 +661,7 @@ impl Viewer {
                         edits,
                         name,
                         pages,
-                        source_text_not_preserved: combined.source_text_not_preserved,
+                        text_lost: combined.text_lost,
                     })
                 });
             let _ = tx.unbounded_send(Ran::Done(Box::new(result)));
@@ -704,7 +694,7 @@ impl Viewer {
         }
         cx.emit(super::super::TabEvent::OpenDocument {
             document: made,
-            source_text_not_preserved: pending.source_text_not_preserved,
+            text_lost: pending.text_lost,
         });
         cx.notify();
     }
@@ -1726,6 +1716,24 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_page_keeps_the_order_the_user_chose() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"picture").unwrap();
+            vec![path]
+        };
+        let strings = Strings::default();
+        let mut page = CombinePage::new();
+        page.add_sent(file("a.png"), &strings);
+        page.add_sent(file("b.png"), &strings);
+        assert!(page.move_file(1, 0, &strings));
+        let mut moved = page.moved();
+        moved.add_sent(file("c.png"), &strings);
+        assert_eq!(moved.file_names(), ["b.png", "a.png", "c.png"]);
+    }
+
+    #[test]
     fn natural_order_compares_numbers_of_any_length() {
         let sorted = [
             "",
@@ -1753,7 +1761,7 @@ mod tests {
     fn combine_queue_adds_filters_reorders_removes_and_clears() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.pdf");
-        let b = dir.path().join("b.png");
+        let b = dir.path().join("b.jp2");
         let empty = dir.path().join("empty.pdf");
         let unsupported = dir.path().join("notes.txt");
         std::fs::write(&a, b"%PDF-1.4\n").unwrap();
@@ -1767,7 +1775,7 @@ mod tests {
 
         let skipped = page.add_paths(vec![a, b, empty, unsupported], &strings);
         assert_eq!(skipped, 2, "0-byte and unsupported files must be skipped");
-        assert_eq!(page.file_names(), vec!["a.pdf", "b.png"]);
+        assert_eq!(page.file_names(), vec!["a.pdf", "b.jp2"]);
         assert!(!page.files[0].is_image);
         assert!(page.files[1].is_image);
         assert!(
@@ -1777,11 +1785,11 @@ mod tests {
 
         // Reorder and announce.
         assert!(page.move_file(1, 0, &strings));
-        assert_eq!(page.file_names(), vec!["b.png", "a.pdf"]);
+        assert_eq!(page.file_names(), vec!["b.jp2", "a.pdf"]);
         assert!(
             page.announcement
                 .as_deref()
-                .is_some_and(|s| s.contains("b.png") && s.contains('1')),
+                .is_some_and(|s| s.contains("b.jp2") && s.contains('1')),
             "reorder updates polite status announcement"
         );
 
