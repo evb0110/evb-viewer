@@ -210,6 +210,8 @@ pub(in crate::viewport) struct OptimizeDialog {
     custom_dpi_chosen: bool,
     /// The PDF/A level the copy would lose, and whether the reader accepted it.
     pdfa: Option<(String, bool)>,
+    /// The document was opened with a password. Its working bytes no longer show it.
+    protected: bool,
     /// Background inspection result (`Some(None)` when inspection failed).
     inspection: Kept<PathBuf, Option<Inspection>>,
     state: State,
@@ -340,6 +342,7 @@ impl OptimizeDialog {
             notice_details_open: false,
             custom_dpi_chosen: false,
             pdfa: None,
+            protected: false,
             inspection: Kept::new(),
             state: State::Choosing,
             _run: None,
@@ -411,6 +414,10 @@ impl OptimizeDialog {
     }
 
     fn ineligible(&self) -> Option<&'static str> {
+        // Asked first: a failed inspection says nothing, and the bytes at hand are decrypted.
+        if self.protected {
+            return Some("encrypted");
+        }
         self.inspection.shown()?.as_ref()?.ineligible
     }
 
@@ -701,6 +708,7 @@ impl Viewer {
         let Some((_, dialog)) = self.optimize_dialog() else {
             return;
         };
+        dialog.protected = protected;
         let read_path = path.clone();
         dialog.inspection.load_in(
             path,
@@ -4057,6 +4065,28 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.read(path), source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_protected_pdf_is_refused_when_its_inspection_failed(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("optimize-protected-uninspected", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().unwrap().clone();
+                for protected in [false, true] {
+                    shared.update(cx, |shared, _| shared.protected = protected);
+                    viewer.optimize_open(window, cx);
+                    let applied = viewer.optimize_apply_inspection(None, protected, window, cx);
+                    let source = shared.read(cx).view_path();
+                    let (_, dialog) = viewer.optimize_dialog().unwrap();
+                    dialog.inspection.set_ready(source, applied);
+                    assert_eq!(dialog.can_optimize(), !protected);
+                    assert_eq!(dialog.ineligible(), protected.then_some("encrypted"));
+                }
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
