@@ -44,6 +44,8 @@ pub const SIDEBAR_DOCK_THRESHOLD: f32 = 548.0;
 pub const SIDEBAR_MIN_DOCUMENT_WIDTH: f32 = 320.0;
 /// Holds a sidebar panel's heading, a piece of its list and the part below the list.
 const SIDEBAR_PANEL_MIN_HEIGHT: f32 = 220.0;
+/// The same for the Pages panel with the Number Pages form open, so that its fields keep room.
+const NUMBERING_PANEL_MIN_HEIGHT: f32 = 300.0;
 
 /// Whether a viewer pane of `pane_width` logical pixels shows the sidebar as
 /// an overlay instead of docking it beside the pages.
@@ -2260,12 +2262,17 @@ impl Viewer {
         }
 
         // Below its least height the panel scrolls as a whole, or its lower part would be out of reach.
+        let min_height = if panel == Panel::Pages && numbering_open {
+            NUMBERING_PANEL_MIN_HEIGHT
+        } else {
+            SIDEBAR_PANEL_MIN_HEIGHT
+        };
         let panel_body = div()
             .debug_selector(|| "sidebar-panel".into())
             .flex()
             .flex_col()
             .flex_1()
-            .min_h(px(SIDEBAR_PANEL_MIN_HEIGHT * scale))
+            .min_h(px(min_height * scale))
             .child(header)
             .when_some(pages, |d, (rail, footer)| {
                 d.child(

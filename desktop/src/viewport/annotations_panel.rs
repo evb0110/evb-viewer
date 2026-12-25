@@ -1605,6 +1605,12 @@ mod tests {
         let footer = cx.debug_bounds("sidebar-number-pages").unwrap();
         let area = cx.debug_bounds("sidebar-scroll").unwrap();
         assert!(footer.bottom() <= area.bottom() + px(1.0), "{footer:?}");
+
+        // The open Number Pages form keeps room for its fields.
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.toggle_sidebar_numbering(cx)));
+        cx.run_until_parked();
+        let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
+        assert!(fields.size.height >= px(64.0), "{fields:?}");
         let _ = fs::remove_dir_all(dir);
     }
 
