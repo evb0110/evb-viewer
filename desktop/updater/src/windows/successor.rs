@@ -64,38 +64,80 @@ fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
 const STABLE_KEY: &str = Identity::Stable.windows_setup_key();
 const NEXT_KEY: &str = Identity::Next.windows_setup_key();
 
-/// The EVB Viewer that the setup recorded in `root`, if it is still there.
-fn installed(root: HKEY) -> io::Result<Option<PathBuf>> {
-    let dir = registry_value(root, &format!(r"Software\{STABLE_KEY}"), "InstallLocation")?;
-    Ok(dir
-        .map(|dir| PathBuf::from(dir).join(Identity::Stable.windows_executable()))
-        .filter(|app| app.is_absolute() && app.is_file()))
+fn root(scope: Scope) -> HKEY {
+    match scope {
+        Scope::ThisUser => HKEY_CURRENT_USER,
+        Scope::AllUsers => HKEY_LOCAL_MACHINE,
+    }
 }
 
-/// The EVB Viewer that the setup is to replace. This user's own comes first,
-/// and a first installation is for this user too.
+/// The EVB Viewer that the setup recorded for `scope`, if it is still there.
+fn installed(scope: Scope) -> io::Result<Option<PathBuf>> {
+    let key = format!(r"Software\{STABLE_KEY}");
+    let Some(dir) = registry_value(root(scope), &key, "InstallLocation")? else {
+        return Ok(None);
+    };
+    let app = PathBuf::from(dir).join(Identity::Stable.windows_executable());
+    if !app.is_absolute() {
+        return Err(io::Error::other("the setup recorded no folder"));
+    }
+    Ok(app.try_exists()?.then_some(app))
+}
+
+/// The scope of the one installation that the move is about. This user's own
+/// comes first, and a first installation is for this user too. Any other
+/// installation stays as it is, whatever its version: it is not the one that
+/// this user starts.
 fn scope() -> Result<Scope, Blocked> {
-    let there = |root| {
-        installed(root).map(|app| app.is_some()).map_err(|error| {
+    let there = |scope| {
+        installed(scope).map(|app| app.is_some()).map_err(|error| {
             Blocked::new(
                 Problem::ByHand,
                 format!("reading where EVB Viewer is installed: {error}"),
             )
         })
     };
-    Ok(
-        if !there(HKEY_CURRENT_USER)? && there(HKEY_LOCAL_MACHINE)? {
-            Scope::AllUsers
-        } else {
-            Scope::ThisUser
-        },
-    )
+    Ok(if !there(Scope::ThisUser)? && there(Scope::AllUsers)? {
+        Scope::AllUsers
+    } else {
+        Scope::ThisUser
+    })
+}
+
+/// The EVB Viewer of `scope`, unless it is the Electron app, which has the same
+/// name but no launcher.
+fn native_of(scope: Scope) -> Option<Native> {
+    let app = installed(scope).ok()??;
+    app.with_file_name(LAUNCHER_EXECUTABLE)
+        .is_file()
+        .then(|| Native {
+            app,
+            version: version(scope),
+        })
 }
 
 /// The setup records the version after it has replaced the files.
-fn version(root: HKEY, key: &str) -> Option<ReleaseTag> {
-    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
-    ReleaseTag::parse_version(&registry_text(root, &key, "DisplayVersion")?)
+fn version(scope: Scope) -> Option<ReleaseTag> {
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{STABLE_KEY}");
+    ReleaseTag::parse_version(&registry_text(root(scope), &key, "DisplayVersion")?)
+}
+
+/// The app that a setup for `scope` has put in place.
+fn put_in_place(scope: Scope, tag: &ReleaseTag) -> Result<PathBuf, String> {
+    native_of(scope)
+        .filter(|native| {
+            native
+                .version
+                .as_ref()
+                .is_some_and(|version| version >= tag)
+        })
+        .map(|native| native.app)
+        .ok_or_else(|| {
+            format!(
+                "the setup finished but EVB Viewer {} is not there",
+                tag.version()
+            )
+        })
 }
 
 pub(crate) struct Successor {
@@ -134,16 +176,7 @@ impl Place for Successor {
     }
 
     fn native(&self) -> Option<Native> {
-        [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
-            .into_iter()
-            .filter_map(|root| {
-                Some(Native {
-                    app: installed(root).ok()??,
-                    version: version(root, STABLE_KEY),
-                })
-            })
-            // The Electron app has the same name but no launcher.
-            .find(|native| native.app.with_file_name(LAUNCHER_EXECUTABLE).is_file())
+        native_of(scope().ok()?)
     }
 
     /// The setup finds a running app by this name too, in any folder.
@@ -202,16 +235,7 @@ impl Place for Successor {
                 format!("the setup ended with {exit:?}"),
             ));
         }
-        let app = self
-            .native()
-            .filter(|native| native.version.as_ref().is_some_and(|v| v >= stage.tag()))
-            .ok_or_else(|| {
-                format!(
-                    "the setup finished but EVB Viewer {} is not there",
-                    stage.tag().version()
-                )
-            })?
-            .app;
+        let app = put_in_place(scope, stage.tag())?;
         if let PublisherPolicy::WindowsAuthenticode { publisher } = policy {
             WindowsPlatform.verify_publisher(&app, publisher)?;
         }
@@ -258,4 +282,132 @@ pub(crate) fn remove_next() -> io::Result<NextApp> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     Ok(NextApp::Later)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use windows_sys::Win32::System::Registry::{
+        REG_SZ, RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
+    };
+
+    fn wide(text: &str) -> Vec<u16> {
+        OsStr::new(text).encode_wide().chain([0]).collect()
+    }
+
+    /// The two roots of the registry, replaced by empty ones in this process.
+    struct Registry {
+        name: String,
+        keys: [HKEY; 2],
+    }
+
+    const ROOTS: [HKEY; 2] = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE];
+
+    impl Registry {
+        fn new() -> Self {
+            let name = format!(r"Software\evb-updater-test-{}", std::process::id());
+            let keys = ["user", "machine"].map(|root| {
+                let path = wide(&format!(r"{name}\{root}"));
+                let mut key = std::ptr::null_mut();
+                // SAFETY: a NUL-terminated name and a writable handle.
+                let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, path.as_ptr(), &mut key) };
+                assert_eq!(status, ERROR_SUCCESS);
+                key
+            });
+            for (root, key) in ROOTS.into_iter().zip(keys) {
+                // SAFETY: a predefined key and one that stays open until `drop`.
+                assert_eq!(unsafe { RegOverridePredefKey(root, key) }, ERROR_SUCCESS);
+            }
+            Self { name, keys }
+        }
+    }
+
+    impl Drop for Registry {
+        fn drop(&mut self) {
+            let name = wide(&self.name);
+            // SAFETY: the roots go back first, then the two keys are closed once.
+            unsafe {
+                for root in ROOTS {
+                    RegOverridePredefKey(root, std::ptr::null_mut());
+                }
+                for key in self.keys {
+                    RegCloseKey(key);
+                }
+                RegDeleteTreeW(HKEY_CURRENT_USER, name.as_ptr());
+            }
+        }
+    }
+
+    fn set(root: HKEY, key: &str, name: &str, value: &str) {
+        let (key, name, value) = (wide(key), wide(name), wide(value));
+        // SAFETY: NUL-terminated strings, and the size of the value in bytes.
+        let status = unsafe {
+            RegSetKeyValueW(
+                root,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                value.as_ptr().cast(),
+                size_of_val(&*value) as u32,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+    }
+
+    /// Records a copy in `dir` under `root`, as the setup does.
+    fn copy(root: HKEY, dir: &Path, version: &str, native: bool) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
+        let app = dir.join(Identity::Stable.windows_executable());
+        fs::write(&app, "app").unwrap();
+        if native {
+            fs::write(dir.join(LAUNCHER_EXECUTABLE), "launcher").unwrap();
+        }
+        let key = format!(r"Software\{STABLE_KEY}");
+        set(root, &key, "InstallLocation", dir.to_str().unwrap());
+        let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{STABLE_KEY}");
+        set(root, &key, "DisplayVersion", version);
+        app
+    }
+
+    /// One test, because the roots belong to the whole process.
+    #[test]
+    fn only_the_installation_that_this_user_starts_counts() {
+        let place = Successor {
+            staging: PathBuf::new(),
+        };
+        let found = || place.native().map(|native| native.app);
+        let offered = ReleaseTag::parse_version("0.2.0").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let (ours, shared) = (folder.path().join("ours"), folder.path().join("shared"));
+
+        // Only a copy for all users: it is started, or replaced for all users.
+        let registry = Registry::new();
+        assert_eq!((scope().unwrap(), found()), (Scope::ThisUser, None));
+        let for_all = copy(HKEY_LOCAL_MACHINE, &shared, "0.2.0", true);
+        assert_eq!(scope().unwrap(), Scope::AllUsers);
+        assert_eq!(found().as_ref(), Some(&for_all));
+
+        // This user starts an Electron app of their own. The other copy does not
+        // stand for it, neither before the setup nor after one that did nothing.
+        let own = copy(HKEY_CURRENT_USER, &ours, "0.1.637", false);
+        assert_eq!(found(), None);
+        assert_eq!(scope().unwrap(), Scope::ThisUser);
+        assert!(place.obstacle().is_none());
+        put_in_place(Scope::ThisUser, &offered).unwrap_err();
+        copy(HKEY_CURRENT_USER, &ours, "0.2.0", true);
+        assert_eq!(put_in_place(Scope::ThisUser, &offered).unwrap(), own);
+        assert_eq!(found().as_ref(), Some(&own));
+
+        // A copy that is gone is no installation.
+        fs::remove_dir_all(&ours).unwrap();
+        assert_eq!(found().as_ref(), Some(&for_all));
+
+        // Nobody can say what this names, so nothing is found or replaced.
+        let key = format!(r"Software\{STABLE_KEY}");
+        set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
+        assert_eq!(found(), None);
+        assert_eq!(place.obstacle().unwrap().problem, Problem::ByHand);
+        drop(registry);
+    }
 }

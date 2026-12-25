@@ -429,6 +429,12 @@ impl HealthStore {
         Ok(true)
     }
 
+    /// The install that was asked for last and that no start has settled yet.
+    pub fn requested_install(&self) -> Option<LegacyMarker> {
+        let _guard = self.guard();
+        self.read_legacy()
+    }
+
     /// The installer reported that it installed nothing because the release was
     /// replaced. Removes its request so that this start is not counted as a
     /// failed update. Call before [`Self::record_startup`].

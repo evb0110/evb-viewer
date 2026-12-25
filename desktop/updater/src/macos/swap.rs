@@ -56,6 +56,7 @@ const W_OK: c_int = 1 << 1;
 const R_OK: c_int = 1 << 2;
 
 const RENAME_SWAP: c_uint = 0x0000_0002;
+const RENAME_EXCL: c_uint = 0x0000_0004;
 
 // <sys/errno.h> on Darwin.
 const EPERM: i32 = 1;
@@ -93,33 +94,41 @@ pub fn can_swap(path: &Path) -> bool {
     answered && answer.valid[of] & answer.capabilities[of] & VOL_CAP_INT_RENAME_SWAP != 0
 }
 
+fn rename_with(from: &Path, to: &Path, flags: c_uint) -> io::Result<()> {
+    let to_c = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
+    let (from, to) = (to_c(from)?, to_c(to)?);
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+    if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Fails if anything has the name `to`, even if it only just appeared.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename_with(from, to, RENAME_EXCL)
+}
+
 /// Exchanges the directory entries `left` and `right` in one step: either
 /// both moved or neither did, whatever interrupts the process.
 pub(crate) fn exchange(left: &Path, right: &Path) -> Result<(), Error> {
-    let to_c = |path: &Path| {
-        CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| Error::new(Reason::Invalid, "path contains NUL"))
-    };
-    let (from, to) = (to_c(left)?, to_c(right)?);
     if fs::symlink_metadata(right).is_ok() && !can_swap(right) {
         return Err(Error::new(
             Reason::SwapUnsupported,
             format!("the volume of {} cannot swap two names", right.display()),
         ));
     }
-    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
-    if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_SWAP) } != 0 {
-        let error = io::Error::last_os_error();
-        return Err(Error::new(
+    rename_with(left, right, RENAME_SWAP).map_err(|error| {
+        Error::new(
             classify(&error),
             format!(
                 "exchanging {} and {}: {error}",
                 left.display(),
                 right.display()
             ),
-        ));
-    }
-    Ok(())
+        )
+    })
 }
 
 /// A failure here is after the swap. Keep the journal and both copies.
