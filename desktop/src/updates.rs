@@ -1260,14 +1260,14 @@ fn remove_electron_updater(caches: &Path, profile: &Path, settled: bool) {
 }
 
 fn platform_installer(profile: PathBuf, notices: Notices) -> Result<Arc<dyn Installer>, String> {
-    #[cfg(windows)]
-    {
-        windows::for_this_process(profile)
-    }
     #[cfg(not(windows))]
     let _ = profile;
     #[cfg(not(target_os = "linux"))]
     let _ = notices;
+    #[cfg(windows)]
+    {
+        windows::for_this_process(profile)
+    }
     #[cfg(target_os = "macos")]
     {
         macos::for_this_process()
