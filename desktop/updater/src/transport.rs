@@ -18,12 +18,18 @@ const USER_AGENT: &str = concat!("EVB-Viewer-Next-Updater/", env!("CARGO_PKG_VER
 pub(crate) struct Endpoints {
     /// Dedicated Next landing endpoint. No Electron channel parameters.
     pub landing_next: String,
+    /// The Stable selection that Electron reads too.
+    pub landing_latest: String,
     /// `…/repos/evb0110/evb-viewer/releases/tags/` (tag appended).
     pub github_release_by_tag: String,
     /// `https://github.com/evb0110/evb-viewer/releases/download/` (tag/name appended).
     pub github_download: String,
     /// Origins a GitHub download may redirect to, each ending in `/`.
     pub github_asset_origins: Vec<String>,
+    /// The Stable download mirror (tag/name appended). It answers with one
+    /// redirect to the same path under `mirror_objects`, plus a signature.
+    pub mirror_releases: String,
+    pub mirror_objects: String,
 }
 
 impl Endpoints {
@@ -31,6 +37,7 @@ impl Endpoints {
     pub fn production() -> Self {
         Self {
             landing_next: "https://evb-viewer.com/api/releases/next".to_owned(),
+            landing_latest: "https://evb-viewer.com/api/releases/latest".to_owned(),
             github_release_by_tag: "https://api.github.com/repos/evb0110/evb-viewer/releases/tags/"
                 .to_owned(),
             github_download: "https://github.com/evb0110/evb-viewer/releases/download/".to_owned(),
@@ -38,6 +45,12 @@ impl Endpoints {
                 "https://release-assets.githubusercontent.com/".to_owned(),
                 "https://objects.githubusercontent.com/".to_owned(),
             ],
+            // Kept equal to packages/contracts/updateMirrorDefaults.mjs.
+            mirror_releases:
+                "https://vps-420c0bae.vps.ovh.net/api/mss-backend/api/evb-viewer/releases/"
+                    .to_owned(),
+            mirror_objects: "https://mss-backend.storage.yandexcloud.net/evb-viewer/releases/"
+                .to_owned(),
         }
     }
 
@@ -45,9 +58,12 @@ impl Endpoints {
     pub fn loopback(origin: &str) -> Self {
         Self {
             landing_next: format!("{origin}/landing/api/releases/next"),
+            landing_latest: format!("{origin}/landing/api/releases/latest"),
             github_release_by_tag: format!("{origin}/api/repos/evb0110/evb-viewer/releases/tags/"),
             github_download: format!("{origin}/gh/evb0110/evb-viewer/releases/download/"),
             github_asset_origins: vec![format!("{origin}/assets/")],
+            mirror_releases: format!("{origin}/mirror/releases/"),
+            mirror_objects: format!("{origin}/objects/releases/"),
         }
     }
 }
@@ -90,6 +106,8 @@ pub(crate) struct Fetched {
     pub status: u16,
     pub body: Vec<u8>,
     pub set_cookies: Vec<String>,
+    /// The website's `x-evb-release-catalog` header.
+    pub catalog: Option<String>,
 }
 
 pub(crate) struct Transport {
@@ -127,6 +145,19 @@ impl Transport {
         Self { agent }
     }
 
+    /// The same routes and trust with connections of its own.
+    pub fn reconnected(&self) -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(self.agent.config().clone()),
+        }
+    }
+
+    /// Ends every running and later request, also one that waits for a
+    /// server which has stopped sending.
+    pub fn close(&self) {
+        self.agent.clone().shutdown();
+    }
+
     /// GETs at most `limit` bytes. Non-2xx statuses are returned, not raised,
     /// so callers can tell a paused rollout (503) from a broken one.
     pub fn get_bounded(
@@ -144,11 +175,16 @@ impl Transport {
             .iter()
             .filter_map(|value| value.to_str().ok().map(str::to_owned))
             .collect();
+        let catalog = response
+            .headers()
+            .get("x-evb-release-catalog")
+            .and_then(|value| value.to_str().ok().map(str::to_owned));
         if status != 200 {
             return Ok(Fetched {
                 status,
                 body: Vec::new(),
                 set_cookies,
+                catalog,
             });
         }
         if let Some(length) = content_length(&response)?
@@ -174,6 +210,7 @@ impl Transport {
             status,
             body,
             set_cookies,
+            catalog,
         })
     }
 

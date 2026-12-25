@@ -147,8 +147,23 @@ impl Default for Strings {
 
 impl Strings {
     pub fn new(language: usize) -> Self {
+        Self::for_product(language, crate::version::product_name())
+    }
+
+    /// The catalog names the app "EVB Viewer Next"; every other identity shows its own name.
+    fn for_product(language: usize, product: &str) -> Self {
         let reader = GzDecoder::new(CATALOGS[language]);
-        let entries = serde_json::from_reader(reader).expect("embedded desktop translations");
+        let mut entries: HashMap<String, Value> =
+            serde_json::from_reader(reader).expect("embedded desktop translations");
+        if product != crate::version::NEXT_NAME {
+            for entry in entries.values_mut() {
+                if let Value::String(text) = entry
+                    && text.contains(crate::version::NEXT_NAME)
+                {
+                    *text = text.replace(crate::version::NEXT_NAME, product);
+                }
+            }
+        }
         Self {
             language,
             entries: Arc::new(entries),
@@ -281,6 +296,13 @@ impl Strings {
             self.format_decimal(percent, max_fraction_digits),
             fmt.percent_suffix
         )
+    }
+
+    /// Formats a percentage value with exactly `fraction_digits` fractional digits, for a live
+    /// value whose width should not change.
+    pub fn format_percent_fixed(&self, percent: f64, fraction_digits: usize) -> String {
+        let suffix = self.number_format().percent_suffix;
+        format!("{}{suffix}", self.format_fixed(percent, fraction_digits))
     }
 
     /// Formats a byte count using Stable's `formatBytes` rules
@@ -466,6 +488,28 @@ fn format_grouped_digits(digits: &str, fmt: NumberFormat) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_text_names_the_app_that_shows_it() {
+        for (index, (code, _)) in LANGUAGES.iter().enumerate() {
+            let named = |product| {
+                let strings = Strings::for_product(index, product);
+                assert!(
+                    strings
+                        .text("dialogs.defaultViewer.messageNext")
+                        .contains(product),
+                    "{code}"
+                );
+                strings
+                    .entries
+                    .values()
+                    .filter(|entry| entry.to_string().contains(crate::version::NEXT_NAME))
+                    .count()
+            };
+            assert_eq!(named("EVB Viewer"), 0, "{code}");
+            assert!(named(crate::version::NEXT_NAME) > 0, "{code}");
+        }
+    }
 
     #[test]
     fn every_registered_command_has_a_label_in_every_language() {
@@ -822,6 +866,7 @@ mod tests {
         assert_eq!(de.format_decimal(f64::NAN, 1), "0");
         assert_eq!(de.format_percent_decimal(12.5, 1), "12,5\u{a0}%");
         assert_eq!(de.format_percent_decimal(12.0, 1), "12\u{a0}%");
+        assert_eq!(de.format_percent_fixed(2.0, 1), "2,0\u{a0}%");
 
         // Exact ties round away from zero (Intl.NumberFormat halfExpand),
         // matching Node's Intl.NumberFormat rather than Rust's ties-to-even.

@@ -106,6 +106,7 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
             arch: Arch::X64,
         },
         policy: PublisherPolicy::WindowsUnenrolled,
+        channel: Channel::Nightly,
     })
 }
 
@@ -673,7 +674,12 @@ fn explicit_packaging_and_version_are_both_required_before_any_io() {
         assert!(app.accepts_mutations() && app.record_launch().is_none());
         assert_eq!(fs::read_dir(probe.root.path()).unwrap().count(), 0);
     }
-    assert_eq!(admit(Some("direct"), version.clone()), Ok(version.unwrap()));
+    for pin in ["direct", "stable"] {
+        assert_eq!(
+            admit(Some(pin), version.clone()),
+            Ok(version.clone().unwrap())
+        );
+    }
 }
 
 #[test]
@@ -1004,7 +1010,7 @@ fn cancelling_a_stalled_download_does_not_offer_a_retry_against_the_held_lock() 
         .unwrap();
     assert!(lock_held(&probe.dir.join(".lock")));
     assert!(app.cancel_check());
-    let stopping = app.download_stopping();
+    let stopping = app.stopping();
     let offered_check_while_locked = app.check().is_some();
     release.send(()).unwrap();
     let completion = worker.join().unwrap();
@@ -1017,7 +1023,7 @@ fn cancelling_a_stalled_download_does_not_offer_a_retry_against_the_held_lock() 
         "the old download still owns the staging lock"
     );
     assert!(!lock_held(&probe.dir.join(".lock")));
-    assert!(!app.download_stopping());
+    assert!(!app.stopping());
     let check = app
         .check()
         .expect("the worker released the lock, before its stale reply");
@@ -1026,6 +1032,127 @@ fn cancelling_a_stalled_download_does_not_offer_a_retry_against_the_held_lock() 
     let retry = app.download(|_| {}).unwrap();
     assert_eq!(app.finish(retry.run()), Event::Ready);
     probe.uncharged();
+}
+
+/// Runs `job` until the server holds its answer back, cancels, and returns the
+/// completion once the worker ends. Far below every network timeout.
+fn cancel_stalled(
+    app: &mut Updates,
+    server: &Server,
+    path: &str,
+    job: Job,
+    cancel: fn(&mut Updates) -> bool,
+) -> Completion {
+    let reached = |server: &Server| {
+        let requests = server.requests();
+        requests.iter().filter(|(url, _)| url == path).count()
+    };
+    let before = reached(server);
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(job.run()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while reached(server) == before {
+        assert!(std::time::Instant::now() < deadline, "no request");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(cancel(app));
+    ended
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("cancelling must end a job whose server stopped sending")
+}
+
+#[test]
+fn cancelling_ends_a_download_whose_server_stopped_sending() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = offered(&probe, &server);
+    let path = format!("/assets/{ARTIFACT}");
+    server.set(&path, Response::ok(BYTES).stalled());
+    let job = app.download(|_| {}).unwrap();
+    let completion = cancel_stalled(&mut app, &server, &path, job, Updates::cancel_check);
+    assert!(!app.stopping() && !lock_held(&probe.dir.join(".lock")));
+    assert_eq!(app.finish(completion), Event::Stale);
+
+    server.set(&path, Response::ok(BYTES));
+    ready(&mut app);
+    probe.uncharged();
+}
+
+#[test]
+fn cancelling_a_restart_ends_its_stalled_recheck_and_keeps_the_download() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    server.set(LATEST, Response::ok("{").stalled());
+    let completion = cancel_stalled(&mut app, &server, LATEST, job, Updates::cancel_install);
+    assert!(!app.stopping() && !lock_held(&probe.dir.join(".lock")));
+    assert_eq!(app.finish(completion), Event::Stale);
+    assert_eq!(
+        fs::read(probe.dir.join(ARTIFACT)).unwrap(),
+        BYTES,
+        "a cancelled restart must not discard the update"
+    );
+
+    // Starting the restart again reuses the download and installs once.
+    publish(&server, VERSION);
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+    assert_eq!(probe.releases.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_recheck_that_still_runs_after_cancel_admits_no_check() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert!(app.cancel_install());
+    assert!(app.stopping() && app.check().is_none());
+    assert_eq!(app.finish(job.run()), Event::Stale);
+    assert!(!app.stopping() && app.check().is_some());
+}
+
+#[test]
+fn an_outdated_marker_is_removed_unless_a_handoff_holds_a_lock() {
+    let (probe, server) = (Probe::new(), feed());
+    fs::create_dir_all(&probe.dir).unwrap();
+    let start = |running| {
+        let app = probe.start(&server, running);
+        let report = app.startup_report().unwrap();
+        (report.legacy.is_some(), report.outdated_marker.is_some())
+    };
+    let _commit = probe.store().commit_install(VERSION).unwrap();
+    for name in [".lock", LOCK_FILE] {
+        let lock = File::create(probe.dir.join(name)).unwrap();
+        let _held = StageLock::try_lock(lock).unwrap();
+        // Not removed yet, but neither counted nor reported.
+        assert_eq!(start(NEWER), (false, false), "{name}");
+        let marker = probe.store().legacy_marker().unwrap();
+        assert_eq!(marker.startup_attempts, 0.0);
+    }
+    assert_eq!(start(NEWER), (false, true));
+    assert!(!probe.store().legacy_marker_path().exists());
+    assert_eq!(start(NEWER), (false, false));
+}
+
+#[test]
+fn a_marker_that_is_not_older_stays() {
+    let (probe, server) = (Probe::new(), feed());
+    for (pending, running) in [
+        (NEWER, VERSION),
+        ("v0.1.637+build", "0.1.637-nightly.20261223.2"),
+        ("0.1.637", "0.1.637"),
+        ("unreadable", "0.1.637"),
+    ] {
+        let _commit = probe.store().commit_install(pending).unwrap();
+        let app = probe.start(&server, running);
+        assert!(app.startup_report().unwrap().legacy.is_some(), "{pending}");
+        assert!(probe.store().legacy_marker_path().exists(), "{pending}");
+    }
 }
 
 #[test]
@@ -1107,4 +1234,53 @@ fn cancel_check_aborts_in_flight_download_and_removes_partial() {
     );
     assert!(!probe.dir.join(ARTIFACT).exists());
     probe.uncharged();
+}
+
+#[test]
+fn the_first_start_after_electron_reports_the_update_and_offers_nothing() {
+    let (probe, server) = (Probe::new(), feed());
+    // Electron's own marker, written just before it started the installer.
+    let marker = |pending: &str, attempts: u32| {
+        fs::write(
+            probe.store().legacy_marker_path(),
+            serde_json::json!({
+                "version":1, "pendingVersion":pending, "installRequestedAt":1, "startupAttempts":attempts
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    marker(VERSION, 0);
+    let mut app = probe.start(&server, VERSION);
+    let legacy = app.startup_report().unwrap().legacy.as_ref().unwrap();
+    assert!(legacy.installation_applied);
+    let check = app.check().unwrap();
+    assert!(matches!(app.finish(check.run()), Event::UpToDate(_)));
+    assert!(app.record_launch().unwrap().unwrap().legacy_cleared);
+    drop(app);
+    // An older attempt that failed for good says nothing about this version.
+    marker("0.1.630", 3);
+    let app = probe.start(&server, VERSION);
+    assert_eq!(app.startup_report().unwrap().legacy, None);
+    assert!(!probe.store().legacy_marker_path().exists());
+}
+
+#[test]
+fn only_the_files_of_the_electron_updater_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let (caches, profile) = (root.path().join("caches"), root.path().join("profile"));
+    let electron = caches.join("evb-viewer-updater");
+    let shipit = caches.join("com.evb.viewer.ShipIt");
+    let native = caches.join("evb-viewer-native-updater");
+    for dir in [&electron.join("pending"), &shipit, &native, &profile] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("file"), BYTES).unwrap();
+    }
+    fs::write(profile.join(".updaterId"), "id").unwrap();
+    remove_electron_updater(&caches, &profile, false);
+    assert!(!electron.exists() && !profile.join(".updaterId").exists());
+    assert!(shipit.exists());
+    remove_electron_updater(&caches, &profile, true);
+    assert!(!shipit.exists());
+    assert!(native.join("file").exists() && profile.join("file").exists());
 }

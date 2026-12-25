@@ -1423,6 +1423,7 @@ export default {
     menu: {
         noRecentFiles: 'Keine zuletzt verwendeten Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
+        removeUnavailableRecentFiles: 'Nicht verfügbare Dateien entfernen',
         file: 'Datei',
         openFile: 'Datei öffnen...',
         openRecent: 'Zuletzt verwendet',
@@ -1827,7 +1828,7 @@ export default {
         pageEyebrow: 'PDF-Werkzeuge',
         dropTitle: 'Dateien zum Zusammenführen ablegen',
         dropDescription:
-            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF oder APNG. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
+            'Verwenden Sie PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF oder BMP. Jede Datei wird in der angezeigten Reihenfolge Teil des Ausgabe-PDFs.',
         chooseFiles: 'Dateien auswählen',
         addMore: 'Weitere hinzufügen',
         listTitle: 'Ausgabereihenfolge',
@@ -1957,6 +1958,10 @@ export default {
         recentFiles: 'Zuletzt verwendete Dateien',
         clearRecentFiles: 'Zuletzt verwendete Dateien löschen',
         removeFromRecent: 'Aus zuletzt verwendet entfernen',
+        removeUnavailable: 'Nicht verfügbare entfernen',
+        removeUnavailableHint:
+            'Entfernt nicht mehr vorhandene Dateien aus dieser Liste. Dateien, die gerade nicht geprüft werden können, etwa auf einem getrennten Laufwerk, bleiben erhalten.',
+        unavailableRemoved: 'Nicht verfügbare Dateien wurden aus den zuletzt verwendeten Dateien entfernt',
         searchRecentFiles: 'Zuletzt verwendete Dateien suchen',
         noRecentFiles: 'Noch keine zuletzt verwendeten Dateien',
         noSearchResults: 'Keine passenden zuletzt verwendeten Dateien',
@@ -2305,7 +2310,7 @@ export default {
         performanceDescription: 'Steuern Sie, wie EVB Viewer Reaktionsfähigkeit und Hintergrundarbeit ausbalanciert.',
         performanceMode: 'Leistungsmodus',
         performanceModeDescription:
-            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten nach einem Neustart der Desktop-App oder einem Neuladen der Web-App.',
+            'Automatisch passt sich an dieses Gerät an. Manuelle Änderungen gelten ab dem nächsten Start von EVB Viewer.',
         performanceModeAuto: 'Automatisch (empfohlen)',
         performanceModeLow: 'Niedrig — Hintergrundarbeit minimieren',
         performanceModeMedium: 'Mittel — ausgewogen',
@@ -2421,6 +2426,7 @@ export default {
             clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
+            restore: 'Zuletzt verwendete Dateien konnten nicht wiederhergestellt werden',
         },
         file: {
             renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
@@ -2476,6 +2482,8 @@ export default {
             recoveryKeptOriginalTitle: 'Eine Fassung wurde neben dieser PDF aufbewahrt',
             recoveryKeptOriginal:
                 'Ein anderes Programm hat diese PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
+            failedSaveKeptOriginal:
+                'Das Speichern dieser PDF ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist diese PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieser PDF erneut, bis Sie diesen Hinweis schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2695,6 +2703,8 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            graphicsDriverFailed:
+                'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
@@ -2724,6 +2734,8 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            cannotDraw:
+                'Die App konnte ihr Fenster weder mit noch ohne den Grafiktreiber zeichnen. Starten Sie den Computer neu. Hilft das nicht, installieren Sie den neuesten Grafiktreiber und die Windows-Updates und starten Sie die App dann erneut.',
             reload: 'App neu laden',
             copy: 'Details kopieren',
             copied: 'Kopiert',
@@ -2867,7 +2879,10 @@ export default {
         restartTooltip: 'Diesen Seitenleser auf derselben Seite und Zoomstufe neu starten',
         restartBusyTooltip: 'Neustart während des Speicherns oder Änderns nicht möglich',
         total: 'Gesamt',
-        processCount: '{count} Prozesse',
+        processCount: plural({
+            one: '{count} Prozess',
+            other: '{count} Prozesse',
+        }),
         sectionTasks: 'Aktive Aufgaben',
         sectionCaches: 'Speichercaches & Grafik',
         sectionComputer: 'Computer & Modus',

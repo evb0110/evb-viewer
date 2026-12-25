@@ -5,6 +5,9 @@ pub(crate) mod ahead;
 #[cfg(target_os = "macos")]
 mod dock;
 pub mod grant;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod graphics;
 mod instance;
 pub(crate) mod shutdown;
 pub(crate) mod startup;
@@ -46,6 +49,9 @@ pub(super) fn record_panic() {
     if let Some(marker) = PANIC_MARKER.get() {
         let _ = std::fs::File::create_new(marker);
     }
+    // Our own fault, not the graphics driver's.
+    #[cfg(windows)]
+    graphics::settled();
 }
 
 pub(crate) fn take_panic(profile: &Path) -> bool {
@@ -590,6 +596,7 @@ pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
     mut paths: Vec<PathBuf>,
+    unknown_switches: Vec<String>,
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {
     let (mut tx, mut rx) = mpsc::channel(16);
@@ -611,10 +618,17 @@ pub fn run(
         profile = Some(dir);
         owner = Some(instance);
     }
+    // Only now is there a log: an app started from the desktop has no console.
+    for name in unknown_switches {
+        stderr_line!("evb-viewer-next: unknown option {name}");
+    }
     let stable_import = profile
         .as_deref()
         .map(crate::stable_import::run_sync_default);
     let settings = Settings::load(profile.as_deref());
+    crate::crash_report::obey(settings.active.error_reports);
+    let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
+    crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
         profile.as_deref(),
@@ -635,6 +649,8 @@ pub fn run(
     };
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
+    #[cfg(windows)]
+    let driver_failed = graphics::prepare(profile.as_deref(), &settings.active.strings);
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
@@ -739,6 +755,11 @@ pub fn run(
                 panic!("panic-after-start");
             }
             cx.update(|cx| {
+                #[cfg(windows)]
+                graphics::watch(driver_failed, cx);
+                if let Some(waiting) = crash_reports {
+                    crate::crash_report::watch(waiting, cx);
+                }
                 cx.global_mut::<Workspace>().presenting = false;
                 pump(cx);
             });

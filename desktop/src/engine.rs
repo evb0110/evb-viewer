@@ -22,6 +22,8 @@ use std::{
 const MAX_REPLY_BYTES: u64 = 64 << 20;
 /// How long a `run` engine may take to exit after its result.
 pub const RUN_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an engine that closed its pipe may take to leave its exit status.
+const CRASH_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -252,12 +254,12 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         return Err(Error::new("cancelled", "Cancelled"));
     }
     let (sender, events) = mpsc::channel();
-    let process = RunProcess::spawn_typed_with_budget::<R>(
+    let mut process = RunProcess::spawn_typed_with_budget::<R>(
         &engine_path()?,
         inputs,
         &scratch.0,
         &job,
-        job_budget(1),
+        run_budget(1),
         move |event| {
             let _ = sender.send(event);
         },
@@ -284,6 +286,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         Ok(_) => process.finish(RUN_EXIT_TIMEOUT)?,
         Err(error) => {
             log_failed_job(&job, error);
+            process.report_failure(&job_name(&job), error);
             process.kill()?;
         }
     }
@@ -296,15 +299,23 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
 
 /// Writes why a job failed to the app's log, whichever way it was run and whatever its caller shows.
 pub(crate) fn log_failed_job(job: &Value, error: &Error) {
-    let options = &job["options"];
-    let detail = options["operation"].as_str().or(options["kind"].as_str());
     log::warn!(
-        "Engine job {}{} failed: {}: {}",
-        job["kind"].as_str().unwrap_or("unknown"),
-        detail.map(|name| format!(" {name}")).unwrap_or_default(),
+        "Engine job {} failed: {}: {}",
+        job_name(job),
         error.code,
         error.message
     );
+}
+
+/// The kind of a job and its operation, both names of ours.
+pub(crate) fn job_name(job: &Value) -> String {
+    let options = &job["options"];
+    let detail = options["operation"].as_str().or(options["kind"].as_str());
+    format!(
+        "{}{}",
+        job["kind"].as_str().unwrap_or("unknown"),
+        detail.map(|name| format!(" {name}")).unwrap_or_default()
+    )
 }
 
 struct TypedOutcome<R> {
@@ -319,7 +330,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, job_budget(1))?;
+    let request = build_run_request(inputs, &scratch.0, &job, run_budget(1))?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;
@@ -331,6 +342,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     let result = parse_job_reply::<R>(reader, &mut |_| (), catalog_job(&job));
     if let Err(error) = &result {
         log_failed_job(&job, error);
+        engine.report_failure(&job_name(&job), error);
     }
     // A `run` engine exits after its result. Letting it, rather than closing
     // the job under it, also lets the Windows launcher exit cleanly.
@@ -378,31 +390,41 @@ pub fn job_budget_for(
 ) -> JobBudget {
     let slots = active_jobs.max(1);
     let cores = (logical_cpus.max(1) / slots).max(1);
-    let pool_bytes = available_ram_bytes
-        .filter(|&bytes| bytes > 0)
-        .or_else(|| total_ram_bytes.filter(|&bytes| bytes > 0).map(|b| b / 2))
-        .unwrap_or(2048 * 1024 * 1024);
-    let per_job_mb = (pool_bytes / (1024 * 1024)) / (slots as u64);
+    let total = total_ram_bytes.filter(|&bytes| bytes > 0);
+    let available = available_ram_bytes.map(|bytes| total.map_or(bytes, |cap| bytes.min(cap)));
+    let pool = available
+        .or_else(|| total.map(|b| b / 2))
+        .unwrap_or(2048 << 20);
+    let share = |bytes: u64| (bytes >> 20) / (slots as u64);
+    let nominal = share(pool).max(512);
     JobBudget {
         cores,
-        memory_mb: per_job_mb.max(512),
+        // Keep the usual floor unless it promises more than the known ceiling.
+        memory_mb: total.map_or(nominal, |cap| {
+            nominal.min(share(available.unwrap_or(cap)).max(1))
+        }),
     }
 }
 
-/// Live host resource budget for one `evb-engine run` process among `active_jobs`.
+/// Memory for a persistent viewing session, not a background conversion.
 pub fn job_budget(active_jobs: usize) -> JobBudget {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    let env_mem = env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(1024 * 1024));
-    let total = env_mem.or_else(crate::ledger::host_memory);
-    let available = match (env_mem, crate::ledger::host_available_memory()) {
-        (Some(cap), Some(avail)) => Some(avail.min(cap)),
-        (Some(cap), None) => Some(cap),
-        (None, avail) => avail,
+    budget(active_jobs, false)
+}
+
+pub(crate) fn run_budget(active_jobs: usize) -> JobBudget {
+    budget(active_jobs, true)
+}
+
+fn budget(active_jobs: usize, background: bool) -> JobBudget {
+    let host = crate::ledger::resources::Resources::current();
+    let available =
+        crate::ledger::host_available_memory().or_else(crate::ledger::resources::memory_override);
+    let (cpus, free) = if background {
+        host.worker(available)
+    } else {
+        (host.cpus, available)
     };
-    job_budget_for(logical_cpus, available, total, active_jobs)
+    job_budget_for(cpus, free, host.total, active_jobs)
 }
 
 /// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
@@ -437,7 +459,7 @@ impl RunProcess {
         job: &Value,
         events: impl FnMut(RunEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        Self::spawn_with_budget(engine, inputs, scratch, job, job_budget(1), events)
+        Self::spawn_with_budget(engine, inputs, scratch, job, run_budget(1), events)
     }
 
     /// Starts `engine` on one job with an explicit per-job resource `budget` (PR-P08).
@@ -486,6 +508,11 @@ impl RunProcess {
 
     pub fn id(&self) -> u32 {
         self.engine.child.id()
+    }
+
+    /// See [`Engine::report_failure`].
+    pub fn report_failure(&mut self, work: &str, error: &Error) {
+        self.engine.report_failure(work, error);
     }
 
     /// Kills the engine and returns once it is gone, with its whole job on
@@ -674,6 +701,20 @@ impl Engine {
             child: piped(command).spawn()?,
             job: Some(control),
         })
+    }
+
+    /// Reports a crash if `error`, before anything ends the engine, comes from one.
+    /// An engine that closed its pipe is given a moment to be gone.
+    fn report_failure(&mut self, work: &str, error: &Error) {
+        let mut status = None;
+        if error.code == "exited" {
+            let deadline = Instant::now() + CRASH_TIMEOUT;
+            while status.is_none() && Instant::now() < deadline {
+                status = self.child.try_wait().ok().flatten();
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        crate::crash_report::record_engine(work, error, status);
     }
 
     /// Ends the engine and returns once it is gone. On Windows the launcher
@@ -1092,6 +1133,26 @@ impl ViewProcess {
         Ok(self.stdin.flush()?)
     }
 
+    /// Ends a process that failed, and reports a crash. A process that closed
+    /// its pipe is ending by itself. How it ended is awaited on a thread, as
+    /// the caller may draw the window.
+    pub fn fail(mut self, error: &Error) {
+        let error = error.clone();
+        let exited = error.code == "exited";
+        let mut end = move || {
+            self.engine.report_failure("view", &error);
+            let _ = self.engine.kill();
+        };
+        if exited {
+            // Without a thread the process is dropped, which kills it.
+            let _ = thread::Builder::new()
+                .name("evb-view-failed".into())
+                .spawn(end);
+        } else {
+            end();
+        }
+    }
+
     /// Kills the process and returns once it is gone.
     pub fn kill(mut self) -> Result<(), Error> {
         Ok(self.engine.kill()?)
@@ -1166,6 +1227,30 @@ mod tests {
         let scratch = Scratch::create().unwrap();
         let mode = fs::metadata(scratch.path()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    /// The caller draws the window, so it must not wait for the process.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_process_that_closed_its_pipe_is_ended_without_holding_the_caller() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let process = ViewProcess {
+            stdin: BufWriter::new(child.stdin.take().unwrap()),
+            engine: Engine { child },
+        };
+        let start = Instant::now();
+        process.fail(&Error::new("exited", "closed"));
+        assert!(start.elapsed() < CRASH_TIMEOUT / 2);
+        // SAFETY: signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[cfg(unix)]
@@ -1575,6 +1660,14 @@ mod tests {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
         let error = parse_reply(&reply[..], &mut |_| ()).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
+    }
+
+    #[test]
+    fn parent_memory_ceiling_limits_the_engine_request() {
+        let budget = job_budget_for(16, Some(24 << 30), Some(2 << 30), 2);
+        assert_eq!(budget.memory_mb, 1024);
+        let tiny = job_budget_for(4, Some(1 << 30), Some(128 << 20), 1);
+        assert_eq!(tiny.memory_mb, 128);
     }
 
     #[test]

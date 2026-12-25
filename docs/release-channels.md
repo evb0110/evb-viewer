@@ -111,6 +111,56 @@ withdraw a bad release from selection and verify every active delivery path.
 Repair with a strictly newer signed build. A write gate alone does not remove
 a release that users can already download.
 
+## Desktop app of a stable release
+
+`release.yml` has a `desktop` input: `electron` (default) or `native`. Both
+publish the same nine desktop file names, update files, Android files and Store
+inputs. The Store edition stays on Electron.
+
+- Rehearse without publishing: dispatch `release.yml` on protected `main` with
+  `desktop=native`, `dry_run=true`, the `version` to package and optionally an
+  older green `candidate_sha`. It signs five packages, checks all nine files and
+  keeps them for seven days as `native-release-<version>-<attempt>`. It creates
+  no draft or tag and writes nothing to the mirror.
+- Release: `pnpm release -- --native`, or `cut-release.yml` with
+  `desktop=native`. To resume an unpublished native tag, pass `desktop=native`
+  again; the default would rebuild it with Electron.
+- Way back: publish a higher version with `desktop=electron`.
+- Unsigned packages of a topic branch, for layout and Windows or Linux tests:
+  `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
+  An installed macOS app refuses unsigned updates.
+
+### Update drills on a private feed
+
+A drill uses packages that trust only a feed on the same computer. They carry
+versions `0.1.60000` to `0.1.65535`, which every release path refuses, and
+released apps contain neither the address nor the certificate. Run these from a
+checkout with `node_modules` and `openssl`:
+
+1. Create the certificate once. It lasts 14 days and prints its public half:
+   `CA=$(node --import tsx scripts/release/rehearsal/privateFeed.ts --tls <tls-dir>)`.
+   Keep `<tls-dir>` private and outside the checkout.
+2. Build each version against it:
+   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f target=<win-x64|win-arm64|linux-x64|linux-arm64> -f filter=0.1.60001 -f drill_ca="$CA"`.
+   Runs for the same target cancel each other, so wait for one before the next.
+   Download the artifact into a directory of its own.
+3. Write `catalog.json`, with directories relative to it:
+   `{"releases":[{"tag":"v0.1.60001","dir":"60001","publishedAt":"2026-12-25T10:00:00Z"}],"policy":{"stableTags":["v0.1.60001"]}}`.
+4. Start the feed:
+   `node --import tsx scripts/release/rehearsal/privateFeed.ts --work <new-dir> --tls <tls-dir> --catalog catalog.json --http-port 47311 --https-port 47312 --seconds 14400`.
+   It listens on `127.0.0.1` only. For a test computer without a checkout, run
+   it elsewhere and forward both ports under the same numbers:
+   `ssh -N -R 47311:127.0.0.1:47311 -R 47312:127.0.0.1:47312 <test-host>`.
+5. Change the percentage, withdraw a release or break a source while it runs:
+   `curl -H "Authorization: Bearer $(cat <new-dir>/control.token)" -H 'Content-Type: application/json' -d '{"policy":{"canaryTag":"v0.1.60002","canaryPercent":100}}' http://127.0.0.1:47311/control/state`.
+   `{"policy":{"withdrawnTags":["v0.1.60002"]}}` withdraws one. `requests.json`
+   in `<new-dir>` lists every request after the feed stops.
+
+An Electron version takes part over port 47311. Build one with
+`scripts/release/rehearsal/predecessorFeedConfig.mjs build --sha v0.1.637 --version <x.y.z> --origin http://127.0.0.1:47311 --target win-x64 --work-dir <new-dir>`
+on a computer of that platform: `0.1.637` as the installed version, or a higher
+drill version to test the way back.
+
 ## Standalone EVB Viewer Next
 
 Next installs alongside the Electron app. It has its own profile and accepts

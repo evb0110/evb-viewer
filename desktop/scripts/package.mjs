@@ -25,6 +25,8 @@ const { values } = parseArgs({
         out: { type: 'string' },
         identity: { type: 'string' },
         version: { type: 'string' },
+        unsigned: { type: 'boolean', default: false },
+        drill: { type: 'boolean', default: false },
         'check-only': { type: 'boolean', default: false },
         'viewer-only': { type: 'boolean', default: false },
         'allow-debug': { type: 'boolean', default: false },
@@ -32,7 +34,7 @@ const { values } = parseArgs({
 });
 if (!values.bin || !values.out) {
     throw new Error(
-        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|store --version V] [--check-only [--viewer-only] [--allow-debug]]',
+        'usage: package.mjs --bin DIR --out NEW_DIR [--identity next|rehearsal|nightly|stable|store --version V] [--unsigned [--drill]] [--check-only [--viewer-only] [--allow-debug]]',
     );
 }
 const checkOnly = values['check-only'];
@@ -56,6 +58,7 @@ const activePlan = viewerOnly
 const { appId, productName, packageName, version, executable, prefix, identity } = plan;
 const preview = identity === 'next';
 const store = identity === 'store';
+const stable = identity === 'stable';
 const mac = process.platform === 'darwin';
 const windows = process.platform === 'win32';
 const shipping = parseYaml(readFileSync(path.join(root, 'electron-builder.yml'), 'utf8'));
@@ -97,7 +100,7 @@ try {
             license: 'MIT',
         }),
     );
-    const artwork = !store ? path.join(desktop, 'assets', 'next') : path.join(root, 'resources');
+    const artwork = stable || store ? path.join(root, 'resources') : path.join(desktop, 'assets', 'next');
     for (const icon of ['icon.icns', 'icon.ico', 'icon.png']) {
         copyFileSync(path.join(artwork, icon), path.join(stage, icon));
     }
@@ -131,7 +134,7 @@ try {
     execFileSync(process.execPath, [generator, notices], { stdio: 'inherit' });
     execFileSync(process.execPath, [generator, '--check', notices], { stdio: 'inherit' });
     if (mac) {
-        prepareMacBundle({ plan: activePlan, stage, prepackaged, resources, payload, shipping, builder });
+        prepareMacBundle({ plan: activePlan, bin, stage, prepackaged, resources, payload, shipping, builder });
     }
     if (checkOnly) {
         if (mac) {
@@ -191,7 +194,7 @@ try {
             directories: { output: installers },
             artifactName: prefix + '-${version}-${arch}.${ext}',
             publish: null,
-            ...(store && { fileAssociations: shipping.fileAssociations }),
+            ...(plan.buildsAssociations && { fileAssociations: shipping.fileAssociations }),
             mac: {
                 identity: null,
                 notarize: false,
@@ -215,7 +218,9 @@ try {
                 allowToChangeInstallationDirectory: true,
                 perMachine: false,
                 packElevateHelper: false,
-                ...(plan.direct && { include: path.join(root, shipping.nsis.include) }),
+                ...(plan.direct && {
+                    include: stable ? path.join(desktop, 'scripts/windows/stable.nsh') : path.join(root, shipping.nsis.include),
+                }),
             },
             linux: {
                 icon: 'icon.png',
@@ -224,7 +229,10 @@ try {
                 maintainer: shipping.linux.maintainer,
                 vendor: shipping.linux.vendor,
                 synopsis: shipping.linux.synopsis + (preview ? ' (native preview)' : ''),
-                desktop: shipping.linux.desktop,
+                ...(stable && { description: shipping.linux.description }),
+                // The window's app ID (Identity::package_name), so the dock groups it
+                // with this entry.
+                desktop: { entry: { ...shipping.linux.desktop.entry, StartupWMClass: packageName } },
                 // The desktop entry lists the types. Only the user sets a default.
                 mimeTypes: linuxMimeTypes(shipping),
                 target: ['deb'],
@@ -253,7 +261,7 @@ try {
             platformPackagerFactory,
         });
         checkBinaries();
-        if (mac && plan.direct) {
+        if (mac && plan.signed) {
             verifyMacPackages({ plan, installers, prepackaged, stage, root });
         }
         if (windows && plan.direct) {
@@ -279,7 +287,7 @@ try {
             }
         }
         // The Electron DMG notarizer can rewrite its own manifests. Generate
-        // Next's ZIP-only feed after every installer has its final signature.
+        // the ZIP-only feed after every installer has its final signature.
         const metadata = updateMetadata(plan, installers);
         if (metadata) {
             writeFileSync(path.join(installers, metadata.name), metadata.text, { flag: 'wx' });

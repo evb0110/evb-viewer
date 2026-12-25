@@ -84,43 +84,21 @@ pub(crate) fn parse_decimal(raw: &str) -> Option<f64> {
     ui::parse_localized_number(raw, None).filter(|value| *value > 0.0)
 }
 
-pub(crate) fn uses_decimal_comma(locale: &str) -> bool {
-    let lower = locale.to_ascii_lowercase();
-    !lower.is_empty() && lower != "en" && !lower.starts_with("en-") && !lower.starts_with("en_")
+fn decimal_separator(cx: &App) -> &'static str {
+    cx.global::<Settings>().active.strings.decimal_separator()
 }
 
-fn active_decimal_comma(cx: &App) -> bool {
-    let locale = LANGUAGES[cx.global::<Settings>().active.strings.language].0;
-    uses_decimal_comma(locale)
-}
-
-fn format_unit_number(value_pt: f64, unit: Unit, decimal_comma: bool) -> String {
-    let v = unit.points_to_unit(value_pt);
-    let raw = match unit {
-        Unit::Mm | Unit::Pt => {
-            let rounded = (v * 10.0).round() / 10.0;
-            if (rounded - rounded.round()).abs() < 0.05 {
-                format!("{:.0}", rounded.round())
-            } else {
-                format!("{rounded:.1}")
-            }
-        }
-        Unit::In => {
-            let rounded = (v * 100.0).round() / 100.0;
-            let s = format!("{rounded:.2}");
-            s.trim_end_matches('0').trim_end_matches('.').to_owned()
-        }
-    };
-    if decimal_comma {
-        raw.replace('.', ",")
-    } else {
-        raw
-    }
+fn format_unit_number(value_pt: f64, unit: Unit, decimal_sep: &str) -> String {
+    ui::format_localized_number(
+        unit.points_to_unit(value_pt),
+        unit.max_fraction_digits(),
+        decimal_sep,
+    )
 }
 
 /// The number a field shows for a length in points, rounded to the unit.
 fn shown_number(pt: Option<f64>, unit: Unit) -> Option<f64> {
-    parse_decimal(&format_unit_number(pt?, unit, false))
+    parse_decimal(&format_unit_number(pt?, unit, "."))
 }
 
 /// A length in points a page can have.
@@ -133,12 +111,12 @@ pub(crate) fn format_size_in_unit(
     height_pt: f64,
     unit: Unit,
     unit_label: &str,
-    decimal_comma: bool,
+    decimal_sep: &str,
 ) -> String {
     format!(
         "{} × {} {unit_label}",
-        format_unit_number(width_pt, unit, decimal_comma),
-        format_unit_number(height_pt, unit, decimal_comma),
+        format_unit_number(width_pt, unit, decimal_sep),
+        format_unit_number(height_pt, unit, decimal_sep),
     )
 }
 
@@ -149,17 +127,17 @@ pub(crate) fn format_size_range(
     max_h: f64,
     unit: Unit,
     unit_label: &str,
-    decimal_comma: bool,
+    decimal_sep: &str,
 ) -> String {
     if (max_w - min_w).abs() <= SIZE_TOLERANCE_PT && (max_h - min_h).abs() <= SIZE_TOLERANCE_PT {
-        format_size_in_unit(min_w, min_h, unit, unit_label, decimal_comma)
+        format_size_in_unit(min_w, min_h, unit, unit_label, decimal_sep)
     } else {
         format!(
             "{} × {} – {} × {} {unit_label}",
-            format_unit_number(min_w, unit, decimal_comma),
-            format_unit_number(min_h, unit, decimal_comma),
-            format_unit_number(max_w, unit, decimal_comma),
-            format_unit_number(max_h, unit, decimal_comma),
+            format_unit_number(min_w, unit, decimal_sep),
+            format_unit_number(min_h, unit, decimal_sep),
+            format_unit_number(max_w, unit, decimal_sep),
+            format_unit_number(max_h, unit, decimal_sep),
         )
     }
 }
@@ -628,30 +606,18 @@ pub(crate) fn equalize_error_key(error: &crate::engine::Error) -> &'static str {
 fn target_options(
     most_common: (f64, f64),
     unit: Unit,
-    decimal_comma: bool,
+    decimal_sep: &str,
     cx: &App,
 ) -> Vec<SelectOption<TargetChoice>> {
     let unit_label = text(cx, unit_label_key(unit));
-    let mc_size = format_size_in_unit(
-        most_common.0,
-        most_common.1,
-        unit,
-        &unit_label,
-        decimal_comma,
-    );
-    let a4_size = format_size_in_unit(
-        A4_PORTRAIT.0,
-        A4_PORTRAIT.1,
-        unit,
-        &unit_label,
-        decimal_comma,
-    );
+    let mc_size = format_size_in_unit(most_common.0, most_common.1, unit, &unit_label, decimal_sep);
+    let a4_size = format_size_in_unit(A4_PORTRAIT.0, A4_PORTRAIT.1, unit, &unit_label, decimal_sep);
     let letter_size = format_size_in_unit(
         LETTER_PORTRAIT.0,
         LETTER_PORTRAIT.1,
         unit,
         &unit_label,
-        decimal_comma,
+        decimal_sep,
     );
     vec![
         SelectOption::new(
@@ -684,7 +650,7 @@ impl EqualizeDialog {
 
         let locale = LANGUAGES[cx.global::<Settings>().active.strings.language].0;
         let unit = default_unit(locale);
-        let decimal_comma = uses_decimal_comma(locale);
+        let decimal_sep = decimal_separator(cx);
         let custom_pt = [Some(most_common.0), Some(most_common.1)];
         let shown = custom_pt.map(|pt| shown_number(pt, unit));
         let dimensions = [
@@ -702,7 +668,7 @@ impl EqualizeDialog {
 
         let target_locale_marker = locale.to_owned();
         let target_select = Select::new(
-            target_options(most_common, unit, decimal_comma, cx),
+            target_options(most_common, unit, decimal_sep, cx),
             Some(TargetChoice::MostCommon),
             cx,
         );
@@ -779,8 +745,8 @@ impl EqualizeDialog {
     }
 
     fn refresh_target_options(&mut self, cx: &mut App) {
-        let decimal_comma = active_decimal_comma(cx);
-        let options = target_options(self.most_common, self.unit, decimal_comma, cx);
+        let decimal_sep = decimal_separator(cx);
+        let options = target_options(self.most_common, self.unit, decimal_sep, cx);
         self.target_select
             .update(cx, |select, cx| select.set_options(options, cx));
     }
@@ -1307,7 +1273,7 @@ impl Viewer {
 
         let unit = eq.unit;
         let unit_label = text(cx, unit_label_key(unit));
-        let decimal_comma = active_decimal_comma(cx);
+        let decimal_sep = decimal_separator(cx);
         let palette = if active.dark {
             tokens::DARK
         } else {
@@ -1323,7 +1289,7 @@ impl Viewer {
             let (mc_w, mc_h) = eq.most_common_size();
             let notice = text(cx, "equalizeSizes.allEqual").replace(
                 "{size}",
-                &format_size_in_unit(mc_w, mc_h, unit, &unit_label, decimal_comma),
+                &format_size_in_unit(mc_w, mc_h, unit, &unit_label, decimal_sep),
             );
             body = body.child(
                 div()
@@ -1439,7 +1405,7 @@ impl Viewer {
                                 .child(
                                     ui::number_field(number, id, label, "", "", cx)
                                         .steppers(false)
-                                        .placeholder(format_unit_number(pt, unit, decimal_comma))
+                                        .placeholder(format_unit_number(pt, unit, decimal_sep))
                                         .invalid(admitted(custom).is_none()),
                                 )
                         },
@@ -1462,7 +1428,7 @@ impl Viewer {
                 cat.max_h,
                 unit,
                 &unit_label,
-                decimal_comma,
+                decimal_sep,
             );
             let pages_str = page_list_label(cat.page_count, &cat.sample_pages, cx);
             let category_title = text(cx, cat.kind.label_key());
@@ -1595,7 +1561,7 @@ impl Viewer {
                                         bucket.height,
                                         unit,
                                         &unit_lbl,
-                                        decimal_comma,
+                                        decimal_sep,
                                     );
                                     let cnt_s = page_count_label(bucket.pages.len(), cx);
                                     let pp_s = page_list_label(
@@ -1923,23 +1889,35 @@ mod tests {
     fn formats_compact_page_lists_and_size_ranges() {
         assert_eq!(format_page_list(&[0, 1, 2, 5, 7, 8], 5), "1–3, 6, 8–9");
         assert_eq!(format_page_list(&[0, 2, 4, 6, 8, 10], 3), "1, 3, 5, …");
-        assert!(!uses_decimal_comma("en"));
-        assert!(!uses_decimal_comma("en-US"));
-        assert!(uses_decimal_comma("ru"));
-        assert!(uses_decimal_comma("de"));
-        assert!(uses_decimal_comma("fr"));
         assert_eq!(
-            format_size_range(595.28, 595.28, 841.89, 841.89, Unit::Mm, "mm", false),
+            format_size_range(595.28, 595.28, 841.89, 841.89, Unit::Mm, "mm", "."),
             "210 × 297 mm"
         );
         assert_eq!(
-            format_size_range(595.28, 612.0, 792.0, 841.89, Unit::In, "in", false),
+            format_size_range(595.28, 612.0, 792.0, 841.89, Unit::In, "in", "."),
             "8.27 × 11 – 8.5 × 11.69 in"
         );
         assert_eq!(
-            format_size_range(594.0, 612.0, 792.0, 841.0, Unit::Mm, "мм", true),
+            format_size_range(594.0, 612.0, 792.0, 841.0, Unit::Mm, "мм", ","),
             "209,6 × 279,4 – 215,9 × 296,7 мм"
         );
+    }
+
+    #[test]
+    fn equalize_rounds_a_length_as_crop_does() {
+        let strings = crate::shell::catalog::Strings::default();
+        let crop = |pt, unit: Unit| {
+            strings.format_decimal(unit.points_to_unit(pt), unit.max_fraction_digits().into())
+        };
+        // 72.36 pt is 1.005 in, which a binary product rounds down to 1.
+        assert_eq!(format_unit_number(72.36, Unit::In, "."), "1.01");
+        // 594 pt is 209.55 mm, which the division leaves just below the half.
+        assert_eq!(crop(594.0, Unit::Mm), "209.6");
+        for unit in [Unit::Mm, Unit::In, Unit::Pt] {
+            for pt in [0.04, 72.0, 72.36, 594.0, 595.28, 841.89] {
+                assert_eq!(format_unit_number(pt, unit, "."), crop(pt, unit), "{pt}");
+            }
+        }
     }
 
     #[test]
