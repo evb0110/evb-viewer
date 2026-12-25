@@ -448,6 +448,112 @@ describe('desktop document store', () => {
         expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
     });
 
+    it.each(['before install', 'after install'] as const)('keeps the original after Save fails %s and the user discards', async (phase) => {
+        const { pdf, entry } = await openPdf();
+        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), { kind: 'rewrite', source: editedFixture }, 'write');
+        const publication = entry.doc.store.publication;
+        const real = { ...publication };
+        Object.assign(
+            publication,
+            createDesktopPublication((name) => join(tempRoot, 'store', name), {
+                windowsRetry: { platform: 'win32', delaysMs: [] },
+            }),
+        );
+        const error = Object.assign(new Error('injected replacement failure'), { code: 'EIO' });
+        let injected = false;
+        const originalOpen = vi.mocked(fsPromises.open).getMockImplementation()!;
+        const originalUnlink = fsPromises.unlink;
+        vi.mocked(fsPromises.open).mockImplementation(async (path, flags, mode) => {
+            const handle = await originalOpen(path, flags, mode);
+            if (!injected && phase === 'before install' && path === displaced(pdf)) {
+                handle.sync = async () => {
+                    injected = true;
+                    throw error;
+                };
+            }
+            return handle;
+        });
+        const unlink = vi.spyOn(fsPromises, 'unlink').mockImplementation(async (path) => {
+            if (
+                !injected &&
+                phase === 'after install' &&
+                typeof path === 'string' &&
+                /^\.[0-9a-f]{16}\.tmp$/u.test(basename(path)) &&
+                dirname(path) === tempRoot &&
+                existsSync(displaced(pdf))
+            ) {
+                injected = true;
+                throw error;
+            }
+            return originalUnlink(path);
+        });
+        try {
+            await expect(store.saveOpenDocument(entry, store.documentRevisionToken(entry))).rejects.toMatchObject({ cause: error });
+            expect(injected).toBe(true);
+            await expect(store.discardOpenDocument(entry)).resolves.toBe(true);
+            await restart();
+            expect(await readFile(pdf)).toEqual(Buffer.from(phase === 'before install' ? ORIGINAL : EDITED));
+            if (phase === 'after install') {
+                expect(await readFile(join(dirname(pdf), 'report (original).pdf'))).toEqual(Buffer.from(ORIGINAL));
+            }
+            expect(existsSync(displaced(pdf))).toBe(false);
+        } finally {
+            unlink.mockRestore();
+            vi.mocked(fsPromises.open).mockImplementation(originalOpen);
+            Object.assign(publication, real);
+        }
+    });
+
+    it.each(['staged', 'displaced', 'installed', 'exchanged'] as const)(
+        'discard after an interrupted save preserves original bytes (%s)',
+        async (phase) => {
+            const { pdf, entry } = await openPdf();
+            const copy = await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
+            if (phase === 'displaced' || phase === 'installed') {
+                await rename(pdf, displaced(pdf));
+                if (phase === 'installed') {
+                    await rename(copy, pdf);
+                }
+            } else if (phase === 'exchanged') {
+                const aside = join(tempRoot, 'exchanging');
+                await rename(pdf, aside);
+                await rename(copy, pdf);
+                await rename(aside, copy);
+            }
+
+            await expect(store.discardOpenDocument(entry)).resolves.toBe(true);
+            await restart();
+
+            const installed = phase === 'installed' || phase === 'exchanged';
+            expect(await readFile(pdf)).toEqual(Buffer.from(installed ? EDITED : ORIGINAL));
+            if (installed) {
+                expect(await readFile(join(tempRoot, 'report (original).pdf'))).toEqual(Buffer.from(ORIGINAL));
+            }
+            expect(existsSync(displaced(pdf))).toBe(false);
+            expect(existsSync(copy)).toBe(false);
+        },
+    );
+
+    it('keeps the interrupted publication journal while the destination is inaccessible', async () => {
+        const { pdf, entry } = await openPdf();
+        await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));
+        await rename(pdf, displaced(pdf));
+        const manifest = entry.doc.path('manifest.json');
+        const refuse = () => Promise.reject(new Error('destination unavailable'));
+        entry.doc.store.publication.settle = refuse;
+        await expect(store.discardOpenDocument(entry)).resolves.toBe(true);
+        expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
+        await restart();
+        store.getDocumentStore().publication.settle = refuse;
+        await store.collectStaleDocuments();
+        expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
+        expect(await readFile(displaced(pdf))).toEqual(Buffer.from(ORIGINAL));
+        await restart();
+        await store.collectStaleDocuments();
+        expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
+        expect(existsSync(displaced(pdf))).toBe(false);
+    });
+
     it('puts the PDF back when a crash left it displaced and the new bytes not yet installed', async () => {
         const { pdf, entry } = await openPdf();
         await crashDuringPublish(entry, await writeTemp('edited.pdf', EDITED));

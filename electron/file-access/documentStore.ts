@@ -1438,6 +1438,15 @@ export async function discardOpenDocument(entry: IOpenDocument) {
     await endPins((pin) => pin.entry === entry);
     const current = entry.doc.state().current;
     const quarantined = isWorkingCopyQuarantined(entry.ref) || Boolean(current && isWorkingCopyQuarantined(revisionPath(entry, current)));
+    const settled = await entry.doc.settleForDiscard().catch((error: unknown) => {
+        log.warn('Retained interrupted publication while closing', { errorMessage: getErrorMessage(error) });
+        return false;
+    });
+    if (!settled) {
+        // Keep the publication record and its witness until the destination is accessible.
+        await entry.doc.close();
+        return true;
+    }
     await removeDirectory(entry.doc, quarantined);
     return true;
 }
@@ -1629,6 +1638,9 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
                 if (isOpenOnlyManifest(manifest)) {
                     openOnlyUnsaved.add(id);
                 }
+                surviving.add(id);
+            } else if (manifest?.pendingPublish !== undefined || manifest?.unsettled !== undefined) {
+                // A publication which cannot be settled now must survive stale-directory reclamation.
                 surviving.add(id);
             } else if (!manifest || unnamed) {
                 if (referencesKnown) {
