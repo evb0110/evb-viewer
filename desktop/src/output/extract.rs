@@ -9,11 +9,13 @@ use serde_json::json;
 use std::path::PathBuf;
 
 impl Source {
+    /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.
     pub fn extract(
         &self,
         mut pages: Vec<u32>,
         path: PathBuf,
         strings: &Strings,
+        stop: &Stop,
     ) -> Result<PathBuf, Error> {
         pages.sort_unstable();
         if self.components.is_some()
@@ -26,9 +28,10 @@ impl Source {
         let failed = |error: Error| Error::new("extract", error.message);
         let copy =
             PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)?;
-        let snapshot = self.snapshot(&Stop::default())?;
+        let snapshot = self.snapshot(stop)?;
+        let stopped = || stop.stopped();
         let input = &snapshot.inputs[0];
-        if engine::read_page_sizes(input)?.page_count != self.total {
+        if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
             return Err(Error::new(
                 "revision",
                 "The document changed. Nothing was written.",
@@ -39,15 +42,15 @@ impl Source {
         let pages: Vec<_> = pages.into_iter().map(|i| i + 1).collect();
         let job = json!({"kind": "pdf-operation",
             "options": {"operation": "extractPages", "pages": pages}});
-        let output = engine::run(&[input], &scratch, job)?
+        let output = engine::run_cancellable(&[input], &scratch, job, &stopped, |_, _| {})?
             .output
             .ok_or_else(|| Error::new("extract", "No PDF was produced"))?;
-        if engine::read_page_sizes(&output)?.page_count != count {
+        if engine::read_page_sizes_cancellable(&output, &stopped)?.page_count != count {
             return Err(Error::new(
                 "extract",
                 "The new PDF did not reopen as expected",
             ));
         }
-        copy.write(&output, strings).map_err(failed)
+        copy.write_unless(stop, &output, strings).map_err(failed)
     }
 }

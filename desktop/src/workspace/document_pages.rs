@@ -4,26 +4,29 @@
 //! editing, Save, OCR adoption and draft writes of the document wait (Electron's document operation
 //! lease), so what it reads is what the history holds when it is recorded. An Undo or Redo of a page
 //! operation or an OCR result runs the same way.
-use super::{
-    SharedDocument,
-    close::{Job, JobKind},
-    session,
-};
+use super::{SharedDocument, session};
 use crate::{
     engine::Error,
     history::pages::PageMap,
+    jobs::Stop,
     layout::PageBox,
     pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
+    workspace::close::{Job, JobKind},
 };
+use futures::future::{Either, select};
 use gpui::{Context, Task};
 use serde_json::json;
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 /// How many page maps the document keeps for views that read its bytes later.
 const KEPT_MOVES: usize = 32;
+
+/// The longest that pages may take to be written into a file of their own.
+const EXTRACTION_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// The page maps from a generation to the current one are no longer all kept: where its pages went is
 /// unknown.
@@ -280,17 +283,27 @@ impl SharedDocument {
             .active
             .strings
             .clone();
+        let stop = Stop::default();
+        let running = stop.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { source.extract(pages, destination, &strings) });
+            .spawn(async move { source.extract(pages, destination, &strings, &running) });
+        let limit = cx.background_executor().timer(EXTRACTION_LIMIT);
         let job = Job {
             document: self.key,
             kind: JobKind::Export,
-            run: crate::jobs::Stop::default().run(),
+            run: stop.run(),
         };
-        session::extraction_started(job, name, cx);
+        session::extraction_started(job, name, stop.clone(), cx);
         Ok(cx.spawn(async move |this, cx| {
-            let written = task.await;
+            let written = match select(task, limit).await {
+                Either::Left((written, _)) => written,
+                // A read that hangs may never answer the stop. Nothing is published after it.
+                Either::Right(_) => {
+                    stop.stop();
+                    Err(Error::new("extract", "The extraction took too long"))
+                }
+            };
             cx.update(|cx| session::extraction_ended(job, cx));
             let _ = this.update(cx, |_, cx| {
                 session::log(

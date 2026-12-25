@@ -1,6 +1,9 @@
 //! A new PDF beside the document (Extract, Optimize), published through the shared output destination.
-use super::publication::{Destination, Failure};
-use crate::{engine::Error, shell::catalog::Strings};
+use super::{
+    publication::{Destination, Failure},
+    snapshot::check,
+};
+use crate::{engine::Error, jobs::Stop, shell::catalog::Strings};
 use std::{
     fs::File,
     io,
@@ -47,13 +50,23 @@ impl PdfCopy {
     /// Streams `output` into the guarded staging file and promotes it only if the
     /// captured target state still holds.
     pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
+        self.write_unless(&Stop::default(), output, strings)
+    }
+
+    /// As `write`. A stop before the promotion leaves the destination as it was.
+    pub(super) fn write_unless(
+        self,
+        stop: &Stop,
+        output: &Path,
+        strings: &Strings,
+    ) -> Result<PathBuf, Error> {
         let Self {
             destination,
             path,
             store,
         } = self;
         destination
-            .write(&store, &|| Ok(()), |file| {
+            .write(&store, &|| check(stop), |file| {
                 io::copy(&mut File::open(output)?, file)?;
                 Ok(())
             })
@@ -87,6 +100,39 @@ mod tests {
     impl Drop for ClearHooks {
         fn drop(&mut self) {
             testing::clear();
+        }
+    }
+
+    /// A stopped extraction leaves the destination whole: the old file, or none.
+    #[test]
+    fn a_stop_before_the_promotion_leaves_the_destination_as_it_was() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        for existed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("store");
+            let source = dir.path().join("source.pdf");
+            let candidate = dir.path().join("candidate.pdf");
+            let target = dir.path().join("copy.pdf");
+            fs::write(&source, b"source-bytes").unwrap();
+            fs::write(&candidate, b"new-bytes").unwrap();
+            if existed {
+                fs::write(&target, b"old-bytes").unwrap();
+            }
+            let copy =
+                PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
+            let stop = Stop::default();
+            let stopping = stop.clone();
+            testing::on("export-promote", move || {
+                stopping.stop();
+                Ok(())
+            });
+            assert!(copy.write_unless(&stop, &candidate, &strings).is_err());
+            testing::clear();
+            assert!(stop.stopped());
+            let left = fs::read(&target).ok();
+            assert_eq!(left.as_deref(), existed.then_some(b"old-bytes".as_slice()));
+            assert_no_stage_files(dir.path());
         }
     }
 

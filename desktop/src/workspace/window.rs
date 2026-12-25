@@ -238,6 +238,7 @@ fn open_window(
     build: impl FnOnce(Placement, &mut Window, &mut Context<WorkspaceWindow>) -> WorkspaceWindow
     + 'static,
 ) -> gpui::Task<gpui::Result<WindowHandle<ui::Root>>> {
+    session::window_opens(cx);
     // The `systemTitleBar` setting chooses how a window is built when it opens.
     let frame = Frame::chosen(cx);
     let (display_id, bounds) =
@@ -246,6 +247,8 @@ fn open_window(
     let options = window_options(frame, display_id, bounds);
     let activate = !options.show;
     cx.open_window(options, move |window, cx| {
+        // A quit can also come while the system makes the window.
+        session::window_opens(cx);
         if activate {
             window.activate_window();
         }

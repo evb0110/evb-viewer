@@ -536,7 +536,12 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(
         output_source(&check)
-            .extract(vec![0], root.join("occupied"), &Default::default())
+            .extract(
+                vec![0],
+                root.join("occupied"),
+                &Default::default(),
+                &Default::default()
+            )
             .is_err()
     );
     assert_eq!(
@@ -549,16 +554,37 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         (vec![2, 0], "both.pdf", vec!["1", "3"]),
     ] {
         let written = output_source(&check)
-            .extract(pages, root.join(name), &Default::default())
+            .extract(
+                pages,
+                root.join(name),
+                &Default::default(),
+                &Default::default(),
+            )
             .unwrap();
         assert_eq!(written.extension().unwrap(), "pdf");
         assert_eq!(numbers(&written), expected);
     }
+    // A stopped extraction writes nothing.
+    let stop = crate::jobs::Stop::default();
+    stop.stop();
+    let stopped = output_source(&check).extract(
+        vec![0],
+        root.join("stopped.pdf"),
+        &Default::default(),
+        &stop,
+    );
+    assert!(stopped.is_err());
+    assert!(!root.join("stopped.pdf").exists());
     assert_eq!(rotations(&current(&check)), [90, 0, 270]);
     // The document itself cannot be the extraction's destination.
     assert!(
         output_source(&check)
-            .extract(vec![0], check.source.clone(), &Default::default())
+            .extract(
+                vec![0],
+                check.source.clone(),
+                &Default::default(),
+                &Default::default()
+            )
             .is_err()
     );
     assert_eq!(fs::read(&check.source).unwrap(), check.original);

@@ -246,9 +246,24 @@ struct Quitting {
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
+    /// No window is left to ask in, and it waits for the pages still being extracted. A window that
+    /// opens calls it off.
+    windowless: bool,
     /// The windows closed; only the background jobs still end.
     ended: bool,
 }
+
+struct Extraction {
+    job: close::Job,
+    /// The name of the document the pages come from.
+    from: String,
+    stop: crate::jobs::Stop,
+}
+
+/// How long a quit without windows lets the extractions run, and then how long it waits for the
+/// stopped ones to end.
+const EXTRACTION_GRACE: Duration = Duration::from_secs(10);
+const EXTRACTION_STOP: Duration = Duration::from_secs(5);
 
 pub struct Session {
     writer: Option<Writer>,
@@ -269,9 +284,9 @@ pub struct Session {
     restarting: Option<Restarting>,
     /// Windows still asking which changes to keep before they close, with the answers so far.
     closing: std::collections::HashMap<WindowId, Confirmations>,
-    /// Pages being written to a file of their own, and the document each came from. They go on after
-    /// their tab closes, and only the end of the app stops them.
-    extracting: Vec<(close::Job, String)>,
+    /// Pages being written to a file of their own. They go on after their tab closes, and only the
+    /// end of the app stops them.
+    extracting: Vec<Extraction>,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
     front: Option<AnyWindowHandle>,
@@ -1279,21 +1294,72 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
+        windowless: false,
         ended: false,
     });
     cx.defer(continue_quit);
 }
 
-pub(super) fn extraction_started(job: close::Job, from: String, cx: &mut App) {
-    cx.global_mut::<Session>().extracting.push((job, from));
+pub(super) fn extraction_started(
+    job: close::Job,
+    from: String,
+    stop: crate::jobs::Stop,
+    cx: &mut App,
+) {
+    let running = Extraction { job, from, stop };
+    cx.global_mut::<Session>().extracting.push(running);
 }
 
 pub(super) fn extraction_ended(job: close::Job, cx: &mut App) {
     let session = cx.global_mut::<Session>();
-    session.extracting.retain(|(running, _)| *running != job);
-    // A quit without a window to ask in waited for it.
-    if session.quitting.is_some() && workspaces(cx).is_empty() {
+    session.extracting.retain(|running| running.job != job);
+    if session
+        .quitting
+        .as_ref()
+        .is_some_and(|quit| quit.windowless)
+    {
         cx.defer(continue_quit);
+    }
+}
+
+fn stop_extractions(cx: &App) {
+    for running in &cx.global::<Session>().extracting {
+        running.stop.stop();
+    }
+}
+
+/// Ends the extractions that a quit without windows waits for: nobody is there to end them.
+fn limit_extractions(attempt: u64, cx: &mut App) {
+    let waits = move |cx: &App| {
+        let quitting = &cx.global::<Session>().quitting;
+        quitting
+            .as_ref()
+            .is_some_and(|quit| quit.attempt == attempt && quit.windowless)
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(EXTRACTION_GRACE).await;
+        cx.update(|cx| {
+            if waits(cx) {
+                stop_extractions(cx);
+            }
+        });
+        cx.background_executor().timer(EXTRACTION_STOP).await;
+        cx.update(|cx| {
+            // A read that hangs does not answer the stop. The exit ends it.
+            if waits(cx) {
+                cx.global_mut::<Session>().extracting.clear();
+                continue_quit(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// A window opens, so the app goes on: a quit that waited without one is called off.
+pub(super) fn window_opens(cx: &mut App) {
+    let quitting = &cx.global::<Session>().quitting;
+    if quitting.as_ref().is_some_and(|quit| quit.windowless) {
+        cancel_quit(cx);
     }
 }
 
@@ -1307,14 +1373,14 @@ pub fn stopped_extractions(scope: Scope, cx: &App) -> Vec<close::Job> {
     };
     let running = &cx.global::<Session>().extracting;
     let jobs = running.iter().filter(|_| ends);
-    jobs.map(|(job, _)| *job).collect()
+    jobs.map(|running| running.job).collect()
 }
 
 /// The name of the document whose pages `job` extracts.
 pub fn extracted_from(job: &close::Job, cx: &App) -> Option<String> {
     let running = &cx.global::<Session>().extracting;
-    let found = running.iter().find(|(running, _)| running == job)?;
-    Some(found.1.clone())
+    let found = running.iter().find(|running| running.job == *job)?;
+    Some(found.from.clone())
 }
 
 pub fn confirm_quit(changes: &Changes, cx: &mut App) {
@@ -1355,7 +1421,12 @@ fn continue_quit(cx: &mut App) {
     }
     if windows.is_empty() {
         if !cx.global::<Session>().extracting.is_empty() {
+            let waited = std::mem::replace(&mut quitting.windowless, true);
+            let attempt = quitting.attempt;
             cx.global_mut::<Session>().quitting = Some(quitting);
+            if !waited {
+                limit_extractions(attempt, cx);
+            }
             return;
         }
         crate::application::shutdown::quit(cx);
@@ -1521,6 +1592,7 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
         return;
     }
     let answers = std::mem::take(&mut quitting.answers);
+    stop_extractions(cx);
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
             if clean {
