@@ -1,6 +1,4 @@
-use super::{
-    Chosen, inspection, left_out, next::*, prepare_in, resolve, space, tests::kill_child_at,
-};
+use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
     stable_import,
     store::{
@@ -1770,7 +1768,7 @@ fn behind_a_link_the_work_of_both_apps_opens_from_one_store() {
         assert_eq!(started.root, pair.root);
         assert!(started.refused.is_empty(), "{:?}", started.refused);
         assert!(pair.root.join("documents/own/manifest.json").exists());
-        assert!(left_out::untold(&pair.root).is_empty());
+        assert!(super::left_out::untold(&pair.root).is_empty());
         let other = resolve(&pair.profile, &pair.state).unwrap();
         assert!(!other.parent().unwrap().exists());
         // The next start finds the same store.
