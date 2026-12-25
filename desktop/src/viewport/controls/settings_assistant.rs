@@ -30,9 +30,8 @@ use crate::{
     ui::{self, IconButton, Switch, SwitchSize, mono_font, tokens},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba,
-    svg,
+    AnyElement, App, ClickEvent, Context, Entity, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    Role, SharedString, Toggled, Window, canvas, div, prelude::*, px, relative, rgba, svg,
 };
 use std::{rc::Rc, time::Instant};
 
