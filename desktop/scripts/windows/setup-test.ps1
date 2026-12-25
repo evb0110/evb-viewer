@@ -953,6 +953,57 @@ switch ($Part) {
         Assert ($proxy.HasExited -and $second.HasExited) 'a proxy of the new version outlived setup'
         Assert-Installed $app 'Setup beside a proxy'
 
+        # A proxy that starts right as the folder moves runs on in the folder set aside.
+        # Windows does not delete a program that runs. Nothing may lead there.
+        $setupRun = Start-Setup $Setup '--updated /S /currentuser'
+        $null = $setupRun.Handle
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $aside = [IO.Directory]::GetDirectories($root, 'app.old-*')
+            if ($aside.Length) { break }
+            Assert (-not $setupRun.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) 'setup did not move the folder'
+        }
+        $aside = $aside[0]
+        $late = Start-Proxy '--mcp-proxy' $aside
+        Assert ($setupRun.WaitForExit(180000)) 'setup beside a late proxy did not end'
+        Assert ($setupRun.ExitCode -eq 0) "setup beside a late proxy ended with $($setupRun.ExitCode)"
+        Assert (-not $late.HasExited -and (Test-Path -LiteralPath $aside)) 'the late proxy did not keep its folder'
+        function Assert-NothingLeadsAside($when) {
+            foreach ($menu in 'Desktop', 'Programs') {
+                $link = Join-Path ([Environment]::GetFolderPath($menu)) 'EVB Viewer.lnk'
+                $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+                Assert ($target -eq (Join-Path $app 'EVB Viewer.exe')) "$when has a shortcut to $target"
+            }
+            $windows = 'HKCU\Software\Microsoft\Windows\CurrentVersion'
+            foreach ($key in 'HKCU\Software\Classes', "HKCU\Software\$id", "HKCU\$uninstall", "$windows\Run", "$windows\RunOnce", "$windows\App Paths") {
+                $place = ''
+                foreach ($line in reg.exe query $key /s /f 'app.old-' 2>$null) {
+                    if ($line -match '^HKEY_') { $place = $line }
+                    # Windows notes the names of programs that ran in its own list.
+                    elseif ($line -match 'app\.old-' -and $place -notmatch 'Local Settings') { throw "Failed: $when leads aside in $place`: $line" }
+                }
+            }
+            # reg.exe ends with 1 if it finds nothing.
+            $global:LASTEXITCODE = 0
+        }
+        Assert-NothingLeadsAside 'Setup beside a late proxy'
+
+        # Two updates that give up beside the open app leave the folder to the next one.
+        $window = Start-Process -FilePath (Join-Path $app 'EVB Viewer.exe') -PassThru
+        foreach ($try in 1, 2) {
+            Invoke-Setup $Setup '--updated /S /currentuser' 32
+            Assert (-not $window.HasExited) 'setup ended the open app'
+            Assert-NothingLeadsAside "Update $try that gave up"
+        }
+        $window.Kill($true)
+        $window.WaitForExit()
+        Start-Sleep -Seconds 2
+        Write-Host "the late proxy runs before the last setup: $(-not $late.HasExited)"
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert $late.HasExited 'the late proxy outlived the last setup'
+        Assert-Installed $app 'The setup after two that gave up'
+        Write-Host 'ok: a proxy in the folder set aside'
+
         # The assistant starts its proxy again every second, also while setup runs.
         $stop = Join-Path $root 'client.stop'
         $client = Start-Job -ArgumentList (Join-Path $app 'EVB Viewer.exe'), $stop -ScriptBlock {
