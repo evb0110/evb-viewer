@@ -1214,10 +1214,7 @@ impl Viewer {
 
     fn join_pool(options: &Options, cx: &mut Context<Self>) -> Ledger {
         if !cx.has_global::<MemoryPool>() {
-            let mode = cx
-                .try_global::<Settings>()
-                .map(|settings| settings.active.performance_mode)
-                .unwrap_or_default();
+            let mode = crate::ledger::resources::start_mode();
             let host = options
                 .memory
                 .is_none()
@@ -4889,7 +4886,12 @@ impl Viewer {
         crate::assistant::runtime::sync_checking_delay(cx);
     }
 
+    #[cfg(test)]
     fn zoom_label(&self) -> String {
+        self.zoom_text(&crate::shell::catalog::Strings::new(0))
+    }
+
+    fn zoom_text(&self, strings: &crate::shell::catalog::Strings) -> String {
         if self.document.is_none() || matches!(self.status, Status::Opening) {
             return "–".into();
         }
@@ -4898,7 +4900,9 @@ impl Viewer {
         {
             return "–".into();
         }
-        format!("{}%", self.zoom_percent())
+        strings
+            .text("scanCleanup.preview.zoomValue")
+            .replace("{zoom}", &self.zoom_percent().to_string())
     }
 
     /// The zoom in whole percent, a half rounded up, as every surface shows it.
@@ -5791,6 +5795,7 @@ impl Viewer {
         if let Some(scan) = self.scan_toast(tab_id, viewer, cx) {
             items.push(scan);
         }
+        items.extend(self.scan_choices_toast(cx));
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }

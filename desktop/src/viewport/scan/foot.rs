@@ -125,7 +125,10 @@ impl Viewer {
                 filled: scan.run_filled(),
                 step: "scanCleanup.start.step",
                 counts: checking,
-                left: None,
+                left: scan
+                    .detecting
+                    .as_ref()
+                    .and_then(|detecting| detecting.estimate.left()),
                 stopping: false,
             };
         }
@@ -194,6 +197,7 @@ impl Viewer {
         let below = self.scan_foot_below(cx);
         let scope = self.scan_scope(cx);
         let state = self.scan_foot_state(cx);
+        let loading = self.scan_loading(cx);
         let label = SharedString::from(scope.label(&strings));
         let line = s(tokens::TEXT_SIZE_KICKER * tokens::LINE_HEIGHT_BODY).ceil();
 
@@ -234,7 +238,7 @@ impl Viewer {
                 )
                 .into_any_element()
         } else {
-            let ready = scope.pages > 0;
+            let ready = scope.pages > 0 && !loading;
             let hover = theme.primary.opacity(0.90);
             place
                 .id("scan-run-button")
@@ -336,6 +340,14 @@ impl Viewer {
             .items_start()
             .min_w_0();
         let lines = match state {
+            _ if loading => lines.child(quiet(
+                "scan-start-loading",
+                Voice::Status,
+                theme.text,
+                strings
+                    .text("scanCleanup.runDisabled.loadingChoices")
+                    .to_owned(),
+            )),
             _ if scope.pages == 0 && !matches!(state, State::Running { .. }) => lines.child(quiet(
                 "scan-start-empty",
                 Voice::Status,

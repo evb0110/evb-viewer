@@ -275,6 +275,17 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    /// After a copy of the words under a mark: a warning if words may be missing, else none.
+    pub(super) fn say_marked_words_copied(&mut self, partial: bool) {
+        self.copy_notice =
+            partial.then_some((NoticeText::Key("annotations.partlyReadMarks"), None));
+    }
+
+    #[cfg(test)]
+    pub(super) fn copy_notice_key(&self) -> Option<&'static str> {
+        self.copy_notice.as_ref().map(|(notice, _)| notice.key())
+    }
+
     #[cfg(test)]
     pub(super) fn recent_query(&self, cx: &App) -> String {
         let (search, _) = self.recent_search.as_ref().unwrap();

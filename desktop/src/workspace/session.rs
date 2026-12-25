@@ -26,12 +26,18 @@ use super::{
 use crate::{
     assistant::providers::store::UnreadSecrets,
     engine::Error,
-    pilot_edit::{PilotEdit, Unrecovered, recovery},
+    jobs::Stop,
+    pilot_edit::{
+        PilotEdit, Unrecovered, combine,
+        combine_progress::{self, Progress, Ran},
+        recovery,
+    },
     scan::completed::{Brought, Waiting},
     store::{Store, directory::DocumentDirectory, installed::left_out},
+    ui,
     viewport::{Opened, Options},
 };
-use futures::channel::oneshot;
+use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
 use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
@@ -40,7 +46,11 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -300,10 +310,19 @@ pub struct Session {
     held: Vec<(String, Vec<PathBuf>)>,
     /// One-time Stable-to-Next profile import state from startup.
     stable_import: Option<crate::stable_import::SyncOutcome>,
+    /// Documents whose own Scan Cleanup choices are being stored, by the write's serial. A closed
+    /// document's write outlives it.
+    scan_writes: Vec<(u64, PathBuf, ScanWrite)>,
     next_import: Option<crate::store::installed::next::Notice>,
     pub options: Options,
     pub size: Option<(f32, f32)>,
 }
+
+type ScanWrite = futures::future::Shared<oneshot::Receiver<()>>;
+
+/// The longest a quit waits for Scan Cleanup choices whose file is still being hashed. Inside the
+/// system's own clock for ending a session.
+pub(super) const SCAN_WRITES_WAIT: Duration = Duration::from_secs(3);
 
 impl Global for Session {}
 
@@ -360,6 +379,7 @@ pub fn install(
         combining: None,
         held: Vec::new(),
         stable_import: None,
+        scan_writes: Vec::new(),
         next_import: None,
         options,
         size,
@@ -603,9 +623,38 @@ pub fn write_checkpoints(cx: &mut App) {
     }
 }
 
+/// A write of one document's Scan Cleanup choices started; `done` resolves when it ends.
+pub(super) fn scan_write_started(path: PathBuf, done: oneshot::Receiver<()>, cx: &mut App) -> u64 {
+    let writes = &mut cx.global_mut::<Session>().scan_writes;
+    let serial = writes.last().map_or(0, |(last, ..)| last + 1);
+    writes.push((serial, path, done.shared()));
+    serial
+}
+
+pub(super) fn scan_write_ended(serial: u64, cx: &mut App) {
+    let writes = &mut cx.global_mut::<Session>().scan_writes;
+    writes.retain(|(started, ..)| *started != serial);
+}
+
+/// Resolves once the writes under way for the file at `path`, or for every file, have ended.
+pub(super) fn scan_writes(
+    path: Option<&Path>,
+    cx: &App,
+) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+    let writes = cx
+        .try_global::<Session>()?
+        .scan_writes
+        .iter()
+        .filter(|(_, file, _)| path.is_none_or(|path| path == file))
+        .map(|(.., done)| done.clone())
+        .collect::<Vec<_>>();
+    (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
+}
+
 /// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
-/// directories. True once all of it is on disk.
+/// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
+/// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let drafts = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
@@ -613,6 +662,10 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
         .collect::<Vec<_>>();
+    let scan_writes = scan_writes(None, cx).map(|writes| {
+        let bound = cx.background_executor().timer(SCAN_WRITES_WAIT);
+        future::select(Box::pin(writes), Box::pin(bound))
+    });
     // A native resize may precede its bounds notification. Sample before draining settings.
     for handle in workspaces(cx) {
         let _ = handle.update(cx, |workspace, window, cx| {
@@ -633,7 +686,12 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
             write_checkpoints(cx);
             checkpoints_written(cx)
         });
-        written & checkpoints.await.unwrap_or(false)
+        written &= checkpoints.await.unwrap_or(false);
+        // Last, so that no checkpoint waits for a file to be hashed.
+        if let Some(scan_writes) = scan_writes {
+            drop(scan_writes.await);
+        }
+        written
     })
 }
 
@@ -1168,41 +1226,179 @@ pub(crate) fn open_image_in(
         show_error_in("errors.file.open", Some(path), target, cx);
         return;
     };
-    let image = path.clone();
-    let task = cx.background_executor().spawn(async move {
-        let (_scratch, pdf, _) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
-        let name = crate::pilot_edit::combine::combined_name(std::slice::from_ref(&image));
-        crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &pdf)
-            .map(|edits| (edits, name))
-    });
+    let (reporter, events) = combine_progress::reports(cx.background_executor().clone());
+    let stop = Stop::default();
+    let (image, stopped) = (path.clone(), stop.clone());
+    cx.background_executor()
+        .spawn(async move {
+            let made = || {
+                let sources = std::slice::from_ref(&image);
+                let (_scratch, pdf, _) =
+                    combine::one_pdf_reporting(sources, &stopped, &mut |progress| {
+                        reporter.progress(progress)
+                    })?;
+                let name = combine::combined_name(sources);
+                let edits = PilotEdit::generated_in(&store, name.clone(), &pdf).map_err(Some)?;
+                Ok((edits, name))
+            };
+            let made = made();
+            reporter.done(made);
+        })
+        .detach();
+    follow_image(path, target, stop, events, cx);
+}
+
+/// An image that is still being read after this long says so.
+const IMAGE_NOTICE: Duration = Duration::from_millis(400);
+
+type ImageRan = Ran<Result<(PilotEdit, PathBuf), Option<Error>>>;
+
+/// Shows where the conversion of `path` is, with Cancel, and opens what it made.
+fn follow_image(
+    path: PathBuf,
+    mut target: Option<crate::application::OpenTarget>,
+    stop: Stop,
+    events: impl Stream<Item = ImageRan> + Unpin + 'static,
+    cx: &mut App,
+) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = format!("open-image-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
-        let made = task.await;
-        cx.update(|cx| match made {
-            Ok((edits, name)) => {
-                log(
-                    json!({"event": "image-opened", "name": name.file_name().unwrap_or_default().to_string_lossy()}),
-                    cx,
-                );
-                let document = super::document::recovered(name, edits, Default::default(), cx);
-                open_shared_in(document, &path, target, cx);
+        let mut events = events.fuse();
+        let mut wait = executor.timer(IMAGE_NOTICE).fuse();
+        let mut progress = Progress::new(1);
+        // The window that shows the notice, and the empty tab of a window opened only for it.
+        let mut shown: Option<WorkspaceHandle> = None;
+        let mut blank = None;
+        let mut due = false;
+        let made = loop {
+            futures::select_biased! {
+                event = events.next() => match event {
+                    Some(Ran::Progress(at)) => progress = at,
+                    Some(Ran::Done(made)) => break made,
+                    None => break Err(Some(Error::new("protocol", "The conversion ended without a result"))),
+                },
+                _ = wait => {
+                    due = true;
+                    if cx.update(|cx| target_window(target.as_ref(), cx).0.is_none()) {
+                        let (ready, opened) = oneshot::channel();
+                        cx.update(|cx| {
+                            let options = cx.global::<Session>().options.clone();
+                            window::open(options, vec![Seed::blank()], Some(ready), cx);
+                        });
+                        // The picture belongs to this window, whichever is in front by now.
+                        if let Ok(window) = opened.await {
+                            cx.update(|cx| {
+                                let Ok(workspace) = window.read(cx) else { return };
+                                let Some((tab, pane, ..)) = workspace.agent_tabs().1.first().copied()
+                                else {
+                                    return;
+                                };
+                                blank = Some((window, tab.to_owned()));
+                                target = Some(crate::application::OpenTarget {
+                                    window,
+                                    pane: pane.to_owned(),
+                                });
+                            });
+                        }
+                    }
+                }
             }
-            Err(error) => {
-                crate::app_log::error(&format!(
-                    "cannot open image {}: [{}] {}",
-                    path.display(),
-                    error.code,
-                    error.message
-                ));
-                log(json!({"event": "open-failed", "error": error.code}), cx);
-                let key = crate::application::open_error_key(&error.code, Some(&path));
-                let reason = format!("[{}] {}", error.code, error.message);
-                with_front_window(cx, move |cx| {
-                    show_error_with_reason(key, Some(path), Some(reason), target, cx)
+            if due && !stop.stopped() {
+                cx.update(|cx| {
+                    if shown.is_none_or(|window| !workspaces(cx).contains(&window)) {
+                        shown = target_window(target.as_ref(), cx).0;
+                    }
+                    if let Some(toasts) = shown.and_then(|window| toasts_of(window, cx)) {
+                        let item = image_notice(&id, &path, &progress, &stop, toasts.clone(), cx);
+                        toasts.update(cx, |host, cx| host.push(item, cx));
+                    }
                 });
+            }
+        };
+        cx.update(|cx| {
+            if let Some(toasts) = shown.and_then(|window| toasts_of(window, cx)) {
+                toasts.update(cx, |host, cx| host.remove(&id, cx));
+            }
+            match made {
+                // A Cancel that came while the result was being kept still wins: nothing opens.
+                Ok((edits, _)) if stop.stopped() => {
+                    let _ = edits.retire(true);
+                }
+                Ok((edits, name)) => {
+                    log(
+                        json!({"event": "image-opened", "name": name.file_name().unwrap_or_default().to_string_lossy()}),
+                        cx,
+                    );
+                    let document = super::document::recovered(name, edits, Default::default(), cx);
+                    open_shared_in(document, &path, target, cx);
+                    if let Some((window, tab)) = blank {
+                        let _ = window.update(cx, |workspace, window, cx| {
+                            workspace.close_vacant_tab(&tab, window, cx)
+                        });
+                    }
+                }
+                // Nor does a failure that came after the Cancel speak up.
+                Err(_) if stop.stopped() => log(json!({"event": "image-cancelled"}), cx),
+                Err(None) => {}
+                Err(Some(error)) => {
+                    crate::app_log::error(&format!(
+                        "cannot open image {}: [{}] {}",
+                        path.display(),
+                        error.code,
+                        error.message
+                    ));
+                    log(json!({"event": "open-failed", "error": error.code}), cx);
+                    let key = crate::application::open_error_key(&error.code, Some(&path));
+                    let reason = format!("[{}] {}", error.code, error.message);
+                    with_front_window(cx, move |cx| {
+                        show_error_with_reason(key, Some(path), Some(reason), target, cx)
+                    });
+                }
             }
         });
     })
     .detach();
+}
+
+fn toasts_of(window: WorkspaceHandle, cx: &App) -> Option<Entity<ui::ToastHost>> {
+    window.read(cx).ok().map(|workspace| workspace.toasts())
+}
+
+fn image_notice(
+    id: &str,
+    path: &Path,
+    progress: &Progress,
+    stop: &Stop,
+    toasts: Entity<ui::ToastHost>,
+    cx: &App,
+) -> ui::ToastItem {
+    let strings = &cx
+        .global::<crate::shell::settings::Settings>()
+        .active
+        .strings;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let title = strings
+        .text("emptyState.openingFile")
+        .replace("{name}", &name);
+    let (stop, own) = (stop.clone(), id.to_owned());
+    let cancel = ui::ToastAction::new(
+        "open-image-cancel",
+        strings.text("common.cancel").to_owned(),
+        move |_, cx| {
+            stop.stop();
+            toasts.update(cx, |host, cx| host.remove(&own, cx));
+        },
+    );
+    let mut item = ui::ToastItem::new(id.to_owned(), ui::ToastTone::Info, title)
+        .description(progress.line(strings))
+        .lifetime(ui::ToastLifetime::Persistent)
+        .dismissible(false)
+        .action(cancel);
+    item.spinning = true;
+    item.progress_percent = progress.fraction().map(|fraction| (fraction * 100.) as u8);
+    item
 }
 
 /// A document the application made opens in a new tab of the target pane (or front window), else in a new window.
@@ -1306,6 +1502,24 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
         let _ = handle.update(cx, |workspace, _, cx| {
             workspace.add_error_notice(notice, detail, cx)
         });
+    }
+}
+
+/// ED-24: persists kept-original notices and surfaces them until dismissed.
+pub fn remember_kept_originals(
+    notices: Vec<crate::store::kept_notices::KeptOriginal>,
+    cx: &mut App,
+) {
+    for notice in notices {
+        if let Some(profile) = profile(cx)
+            && let Err(error) = crate::store::kept_notices::remember(&profile, &notice)
+        {
+            stderr_line!(
+                "evb-viewer-next: could not persist kept-original notice for {}: {error}",
+                notice.original.display()
+            );
+        }
+        add_kept_notice(notice, cx);
     }
 }
 

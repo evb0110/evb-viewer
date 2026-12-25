@@ -1,20 +1,28 @@
 //! Unsaved work through the app's own history and drafts. The table in
 //! `scripts/release/roundtrip/work.ts` says what to do and what both apps must show.
-use super::{Sandbox, writer};
+use super::{Sandbox, reader::Mode, writer};
 use crate::{
     engine,
     history::{
         annotations::{Entity, Kind},
-        metadata::{LabelRange, Metadata, Opening},
+        metadata::{Metadata, Opening},
     },
     layout::PageBox,
     pilot_edit::{NoteDraft, NoteDrafts, PilotEdit, geometry::Rect},
-    store::directory::{DocumentDirectory, Init, Name},
+    store::{
+        directory::{Change, DocumentDirectory, Init, Mutation, Name, Source},
+        manifest::PreparedOpen,
+    },
+    workspace::checkpoint::{Checkpoints, Stored, TabState, Workspace},
 };
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 const TAB: &str = "tab-1";
 const PAGE: PageBox = PageBox {
@@ -61,41 +69,53 @@ struct Added {
     fields: Map<String, Value>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Parts {
-    bookmarks: Vec<Value>,
-    page_labels: Vec<LabelRange>,
-    opening_page: u32,
-}
+/// Bookmarks, page labels and the opening page by name; a part that is not there is not touched.
+pub(super) type Parts = Map<String, Value>;
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum Rewrite {
     Before,
     Recognized,
+    Decrypted,
 }
 
-/// What a read of the opaque document reports beside the saved notes.
-fn read_metadata() -> Metadata {
-    Metadata {
-        labels: Some(vec![LabelRange {
-            start_page: 1,
-            style: Some("D".into()),
-            prefix: String::new(),
-            start_number: 1,
-        }]),
-        bookmarks: Some(Vec::new()),
-        opening: Some(Opening(None)),
+fn with_parts(mut metadata: Metadata, parts: &Parts) -> Metadata {
+    for (key, value) in parts {
+        let given = value.clone();
+        match key.as_str() {
+            "bookmarks" => metadata.bookmarks = Some(serde_json::from_value(given).unwrap()),
+            "pageLabels" => metadata.labels = Some(serde_json::from_value(given).unwrap()),
+            "openingPage" => {
+                let page: Option<u32> = serde_json::from_value(given).unwrap();
+                metadata.opening = Some(Opening(page.map(|page| page - 1)));
+            }
+            _ => panic!("unknown part {key}"),
+        }
     }
+    metadata
 }
 
-fn read_document(edits: &mut PilotEdit, saved: &Value, revision: u64) {
-    let saved: Vec<Entity> = serde_json::from_value(saved.clone()).unwrap();
-    edits
-        .import_with_pages(saved, &revision.to_string(), &[PAGE; 5])
-        .unwrap();
-    edits.import_metadata(read_metadata());
+/// What a read of the opaque document reports.
+pub(super) struct Read {
+    annotations: Vec<Entity>,
+    metadata: Metadata,
+}
+
+impl Read {
+    pub(super) fn new(annotations: Value, metadata: &Parts) -> Self {
+        Self {
+            annotations: serde_json::from_value(annotations).unwrap(),
+            metadata: with_parts(Metadata::default(), metadata),
+        }
+    }
+
+    fn import(&self, edits: &mut PilotEdit, revision: u64) {
+        edits
+            .import_with_pages(self.annotations.clone(), &revision.to_string(), &[PAGE; 5])
+            .unwrap();
+        edits.import_metadata(self.metadata.clone());
+    }
 }
 
 fn number(fields: &Map<String, Value>, key: &str) -> f64 {
@@ -216,35 +236,95 @@ fn add(edits: &mut PilotEdit, added: &Added, typing: bool) -> Option<NoteDraft> 
     None
 }
 
-/// Does the work on `original` and leaves it as a crash would: in the drafts only.
+/// The protected file at `original` as its open leaves it: the decrypted copy is the working revision.
+fn open_decrypted(sandbox: &Sandbox, original: &Path, decrypted: &str) -> DocumentDirectory {
+    let mut doc = DocumentDirectory::create(
+        &sandbox.store,
+        Name::File("report.pdf"),
+        None,
+        Init::Prepared(original, PreparedOpen::Decrypted),
+    )
+    .unwrap();
+    let copy = Change::Rewrite {
+        source: Source::Bytes(decrypted.as_bytes()),
+        imported: false,
+        open_only: true,
+        destination: None,
+    };
+    doc.mutate(None, Mutation::new(copy)).unwrap();
+    doc
+}
+
+/// The record of a window that shows the document in one tab, as the app writes it.
+pub(super) fn show(sandbox: &Sandbox, id: &str, original: &Path, protected: bool) {
+    let tab = TabState {
+        file_name: Some("report.pdf".into()),
+        source_ref: Some(original.to_str().unwrap().into()),
+        was_encrypted: Some(protected),
+        ..TabState::blank(TAB.into(), None)
+    };
+    let stored = Stored {
+        directories: [(TAB.into(), id.into())].into(),
+        workspace: Workspace {
+            native_placement: None,
+            version: 1,
+            captured_at: 1,
+            active_pane_id: None,
+            active_tab_id: Some(TAB.into()),
+            layout: None,
+            panes: Vec::new(),
+            tabs: vec![tab],
+            not_reopened: None,
+            restoring: false,
+        },
+    };
+    Checkpoints::new(sandbox.store.clone())
+        .write("webcontents-7", &stored)
+        .unwrap();
+}
+
+/// Does the work on `original` and leaves it as a crash would: in the drafts only. Whether the app
+/// then holds the file as one with a password goes into its window's record.
 pub(super) fn record(
     sandbox: &Sandbox,
     original: &Path,
     work: &Work,
-    saved: &Value,
+    read: &Read,
     edited: &str,
-) -> String {
+) -> (String, bool) {
     let pages = |index: u32| (index < 5).then_some(PAGE);
     let mut revision = 1;
-    let mut edits = if work.rewrite == Some(Rewrite::Before) {
-        let mut doc = DocumentDirectory::create(
-            &sandbox.store,
-            Name::File("report.pdf"),
-            None,
-            Init::Destination(original),
-        )
-        .unwrap();
-        revision = writer::rewrite(&mut doc, edited);
-        PilotEdit::recover(original.to_owned(), &sandbox.store, doc, TAB, pages)
-            .unwrap()
-            .0
-    } else {
-        PilotEdit::new(original.to_owned(), Some(sandbox.store.clone()))
+    let rewritten = match work.rewrite {
+        Some(Rewrite::Before) => {
+            let mut doc = DocumentDirectory::create(
+                &sandbox.store,
+                Name::File("report.pdf"),
+                None,
+                Init::Destination(original),
+            )
+            .unwrap();
+            revision = writer::rewrite(&mut doc, edited);
+            Some(doc)
+        }
+        Some(Rewrite::Decrypted) => {
+            let doc = open_decrypted(sandbox, original, edited);
+            revision = doc.snapshot().current.as_ref().unwrap().id;
+            Some(doc)
+        }
+        Some(Rewrite::Recognized) | None => None,
+    };
+    let mut edits = match rewritten {
+        Some(doc) => {
+            PilotEdit::recover(original.to_owned(), &sandbox.store, doc, TAB, pages)
+                .unwrap()
+                .0
+        }
+        None => PilotEdit::new(original.to_owned(), Some(sandbox.store.clone())),
     };
     edits.set_author(work.added.iter().find_map(|added| added.author.clone()));
-    read_document(&mut edits, saved, revision);
-    for (note, contents) in saved.as_array().unwrap().iter().zip(&work.saved) {
-        let id = note["identity"]["id"].as_str().unwrap();
+    read.import(&mut edits, revision);
+    for (note, contents) in read.annotations.iter().zip(&work.saved) {
+        let id = note.identity.id.as_str();
         match contents {
             Some(contents) => {
                 let mut patch = Map::new();
@@ -295,11 +375,7 @@ pub(super) fn record(
         }
     }
     if let Some(parts) = &work.metadata {
-        let next = Metadata {
-            labels: Some(parts.page_labels.clone()),
-            bookmarks: Some(parts.bookmarks.clone()),
-            opening: Some(Opening(Some(parts.opening_page - 1))),
-        };
+        let next = with_parts(edits.metadata().clone(), parts);
         assert!(edits.set_metadata(next).unwrap());
     }
     let file = engine::file_revision(original).unwrap();
@@ -310,13 +386,15 @@ pub(super) fn record(
         edits
             .adopt_ocr(&basis, &file, &candidate, &notes, &|| false)
             .unwrap();
-        return edits.directory_id().unwrap();
+        return (edits.directory_id().unwrap(), edits.opened_decrypted());
     }
+    let decrypted = edits.opened_decrypted();
     let permit = Arc::new(());
-    edits
+    let id = edits
         .store_drafts(&file, &notes, &Arc::downgrade(&permit))
         .unwrap()
-        .unwrap()
+        .unwrap();
+    (id, decrypted)
 }
 
 /// Whether the drafts hold replayable work; the store scenarios write an opaque draft.
@@ -326,17 +404,75 @@ pub(super) fn recorded(doc: &DocumentDirectory) -> bool {
         .is_some_and(|drafts| drafts["annotationRecovery"]["artifactId"] == "document-drafts")
 }
 
-/// What the app shows after it reopens the document and replays the drafts over the same read.
-pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
+/// The annotation and the typed text of every editor the record holds. The one of a comment on a markup lies in its
+/// annotation in this app's own records, which name no working copy; the released app has no such place.
+fn stored_editors(record: &Value) -> Vec<(String, String)> {
+    let payload = &record["payload"];
+    let folded = payload["entities"].as_array().unwrap().iter();
+    let folded = folded
+        .map(|entity| &entity["identity"]["draftEditor"]["draft"])
+        .filter(|draft| record["workingCopyRef"].is_null() && draft.is_object());
+    let drafts = payload["drafts"].as_array().unwrap().iter();
+    let word = |value: &Value| value.as_str().unwrap().to_owned();
+    drafts
+        .chain(folded)
+        .map(|draft| (word(&draft["annotationId"]), word(&draft["text"])))
+        .collect()
+}
+
+/// The field a note's editor writes.
+fn text_key(entity: &Entity) -> &'static str {
+    match entity.kind {
+        Kind::TextBox => "text",
+        _ => "contents",
+    }
+}
+
+fn reported(mut entity: Entity) -> Value {
+    entity.materialize_image_data();
+    json!(entity)
+}
+
+/// What the app shows after it reopens the document and replays the drafts over the same read. To claim, it then
+/// stores the work again; to cancel, it closes every open editor without its text first.
+pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory, mode: Mode) -> Value {
     let inputs: Value = serde_json::from_str(&std::env::var("RT_INPUTS").unwrap()).unwrap();
-    let source = doc.snapshot().destination.as_deref().unwrap().into();
+    let read = Read::new(inputs["saved"].clone(), inputs["read"].as_object().unwrap());
+    let record = doc.drafts().unwrap().unwrap()["annotationRecovery"].take();
+    let recorded = &record["payload"]["metadata"];
+    let id = doc.id().to_owned();
+    let source: PathBuf = doc.snapshot().destination.as_deref().unwrap().into();
+    let file = engine::file_revision(&source);
     let revision = doc.snapshot().current.as_ref().map_or(1, |r| r.id);
     let pages = |index: u32| (index < 5).then_some(PAGE);
     let (mut edits, mut notes) =
         PilotEdit::recover(source, &sandbox.store, doc, TAB, pages).unwrap();
     assert!(!edits.changed_since_crash());
-    read_document(&mut edits, &inputs["saved"], revision);
+    read.import(&mut edits, revision);
     edits.reconcile_recovered_notes(&mut notes, &[PAGE; 5]);
+    let lost = stored_editors(&record)
+        .into_iter()
+        .filter(|(id, text)| {
+            let open = notes
+                .values()
+                .any(|note| note.id() == id && note.text == *text);
+            let accepted = edits.live().any(|entity| {
+                entity.identity.id == *id && entity.fields[text_key(entity)] == **text
+            });
+            !open && !accepted
+        })
+        .count();
+    if mode == Mode::Cancel {
+        // As `cancel_note` in the view does.
+        notes.clear();
+    }
+    let editors = notes
+        .values()
+        .map(|note| {
+            let accepted = edits.get(note.id()).cloned().map(reported);
+            json!({"annotationId": note.id(), "accepted": accepted})
+        })
+        .collect::<Vec<_>>();
     let mut shown = edits
         .live()
         .cloned()
@@ -346,10 +482,9 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
         let entity = shown
             .entry(note.id().to_owned())
             .or_insert_with(|| note.annotation().clone());
-        let label = entity.kind == Kind::TextBox;
-        let key = if label { "text" } else { "contents" };
+        let key = text_key(entity);
         entity.fields.insert(key.into(), json!(note.text));
-        if label {
+        if entity.kind == Kind::TextBox {
             entity
                 .fields
                 .insert("rect".into(), json!(note.marker().unwrap()));
@@ -359,22 +494,31 @@ pub(super) fn replay(sandbox: &Sandbox, doc: DocumentDirectory) -> Value {
             }
         }
     }
-    let annotations = shown
-        .into_values()
-        .map(|mut entity| {
-            entity.materialize_image_data();
-            json!(entity)
-        })
-        .collect::<Vec<_>>();
-    let read = read_metadata();
+    let annotations = shown.into_values().map(reported).collect::<Vec<_>>();
+    // A part the draft repeats counts as changed too, so that nobody records what the user left alone.
     let now = edits.metadata();
+    let mut metadata = Parts::new();
+    if recorded.get("bookmarks").is_some() || now.bookmarks != read.metadata.bookmarks {
+        metadata.insert("bookmarks".into(), json!(now.bookmarks));
+    }
+    if recorded.get("pageLabels").is_some() || now.labels != read.metadata.labels {
+        metadata.insert("pageLabels".into(), json!(now.labels));
+    }
+    if recorded.get("openingPage").is_some() || now.opening != read.metadata.opening {
+        let page = now.opening.unwrap().0.map(|index| index + 1);
+        metadata.insert("openingPage".into(), json!(page));
+    }
+    if matches!(mode, Mode::Claim | Mode::Cancel) {
+        let permit = Arc::new(());
+        let stored = edits
+            .store_drafts(&file.unwrap(), &notes, &Arc::downgrade(&permit))
+            .unwrap();
+        assert_eq!(stored, Some(id));
+    }
     json!({
         "annotations": annotations,
-        "metadata": {
-            "bookmarks": (now.bookmarks != read.bookmarks).then(|| json!(now.bookmarks)),
-            "pageLabels": (now.labels != read.labels).then(|| json!(now.labels)),
-            "openingPage": now.opening.and_then(|opening| opening.0).map(|index| index + 1),
-        },
-        "lostEditors": 0,
+        "editors": editors,
+        "metadata": metadata,
+        "lostEditors": lost,
     })
 }

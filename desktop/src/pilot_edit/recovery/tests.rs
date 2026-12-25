@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    history::annotations::Identity,
     pilot_edit::{Binding, Settled, kinds},
     store::{
         Store, directory::DocumentDirectory, installed::left_out, manifest::Revision,
@@ -1112,11 +1113,15 @@ fn a_new_image_without_its_bytes_or_on_a_missing_page_stays_behind_alone() {
         .unwrap()
     };
     let left_behind = |image: Recovered| image.unread && image.entities.len() == 7;
-    let whole = image(raster.clone(), 0);
-    assert!(!whole.unread && whole.entities.len() == 8);
-    // A stored image's reference alone cannot create a new annotation: its bytes are unresolved.
+    let whole = |image: Recovered| !image.unread && image.entities.len() == 8;
+    assert!(whole(image(raster.clone(), 0)));
+    // A saved picture whose saved deletion was undone has only its reference. The engine finds that
+    // image in the file and refuses one with another length or digest.
     let stored = json!({"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "a".repeat(64)});
-    assert!(left_behind(image(stored, 0)));
+    assert!(whole(image(stored.clone(), 0)));
+    let mut no_object = stored;
+    no_object["objectNumber"] = json!(0);
+    assert!(left_behind(image(no_object, 0)));
     let mut without_bytes = raster.clone();
     without_bytes.as_object_mut().unwrap().remove("dataBase64");
     assert!(left_behind(image(without_bytes, 0)));
@@ -1133,6 +1138,32 @@ fn a_new_image_without_its_bytes_or_on_a_missing_page_stays_behind_alone() {
         left_behind(image(raster, 3)),
         "a page the document does not have"
     );
+}
+
+/// The predecessor skips a copy beside a reference, and refuses the whole Save when the file has lost
+/// the image. A restored picture with its own copy goes into the draft as a new picture instead.
+#[test]
+fn a_restored_picture_goes_into_the_draft_as_a_picture_of_its_own() {
+    let raster = crate::pilot_edit::raster(&tiny_png()).unwrap();
+    let restored = Entity {
+        kind: Kind::PlacedImage,
+        identity: Identity {
+            id: "restored".into(),
+            pdf_ref: None,
+        },
+        page_index: 0,
+        revision: 3,
+        persisted_revision: -1,
+        deleted: false,
+        author: None,
+        materialized: false,
+        image_data: raster["dataBase64"].as_str().map(Arc::from),
+        fields: Map::from_iter([(
+            "image".to_owned(),
+            json!({"objectNumber": 12, "generationNumber": 0, "byteLength": 8, "sha256": "a".repeat(64)}),
+        )]),
+    };
+    assert_eq!(portable(restored).fields["image"], raster);
 }
 
 /// The real capture with open editors on a saved note and a saved label (no changed fields), and a new
@@ -1392,6 +1423,47 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     beside["annotationRecovery"]["payload"]["metadata"] = json!({});
     let replayed = decode(&beside, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
+}
+
+#[test]
+fn a_draft_leaves_out_the_metadata_nobody_changed_and_keeps_what_was_removed() {
+    use crate::history::metadata::{Metadata, Opening, normalize};
+    let read = Metadata {
+        labels: Some(normalize(&[], 4)),
+        bookmarks: Some(vec![
+            json!({"title": "Chapter", "pageIndex": 2, "items": []}),
+        ]),
+        opening: Some(Opening(Some(1))),
+    };
+    let parts = |edits: &PilotEdit| {
+        encode(edits, &NoteDrafts::new(), "book", 2)
+            .unwrap()
+            .map(|draft| draft["annotationRecovery"]["payload"]["metadata"].clone())
+    };
+    // After a restart on bytes a page change rewrote, nothing says what the saved file held.
+    let mut edits = PilotEdit::new("book.pdf".into(), None);
+    edits.unpublished = true;
+    edits.import(Vec::new(), "2").unwrap();
+    edits.import_metadata(read.clone());
+    assert_eq!(parts(&edits), None);
+    let without_bookmarks = Metadata {
+        bookmarks: Some(Vec::new()),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(without_bookmarks).unwrap());
+    let kept = parts(&edits).unwrap();
+    assert_eq!(kept.as_object().unwrap().len(), 1);
+    assert_eq!(kept["bookmarks"]["items"], json!([]));
+    let without_opening_page = Metadata {
+        opening: Some(Opening(None)),
+        ..read.clone()
+    };
+    assert!(edits.set_metadata(without_opening_page).unwrap());
+    let kept = parts(&edits).unwrap();
+    assert_eq!(kept.as_object().unwrap().len(), 1);
+    assert_eq!(kept["openingPage"]["page"], Value::Null);
+    assert!(edits.set_metadata(read).unwrap());
+    assert_eq!(parts(&edits), None);
 }
 
 #[test]

@@ -787,7 +787,8 @@ impl Viewer {
         if self.editor.busy() || !self.can_annotate() {
             return false;
         }
-        let Some(item) = cx.read_from_clipboard() else {
+        let wanted = evb_pointer::clipboard::Wanted::Picture;
+        let Some(item) = wanted.read(|| cx.read_from_clipboard()) else {
             return false;
         };
         let image = item.entries().iter().find_map(|entry| match entry {
@@ -820,8 +821,13 @@ impl Viewer {
     }
 }
 
+/// Runs that file's tests with ours, on every system: a dependency's own are not run.
+#[cfg(test)]
+#[path = "../../vendor/gpui_platform_windows/src/clipboard_data.rs"]
+mod windows_clipboard_data;
+
 /// The picture formats Paste Image accepts, best first.
-const PASTED: [gpui::ImageFormat; 7] = [
+const PASTED: [gpui::ImageFormat; 8] = [
     gpui::ImageFormat::Png,
     gpui::ImageFormat::Jpeg,
     gpui::ImageFormat::Webp,
@@ -829,6 +835,7 @@ const PASTED: [gpui::ImageFormat; 7] = [
     gpui::ImageFormat::Gif,
     gpui::ImageFormat::Bmp,
     gpui::ImageFormat::Svg,
+    gpui::ImageFormat::Ico,
 ];
 
 /// GPUI reads only the text when a picture was copied with its address or caption, as

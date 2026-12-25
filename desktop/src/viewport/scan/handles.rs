@@ -221,10 +221,10 @@ impl Viewer {
         let mut places = Vec::new();
         let options = self.scan_options(cx);
         let page = options.page(self.scan.page);
-        let running = self.scan_run_in_progress(cx);
+        let held = self.scan_stage_held(cx);
         let Some(shown) = self
             .scan_current_preview(cx)
-            .filter(|shown| !running && shown.rotation == page.rotation_degrees)
+            .filter(|shown| !held && shown.rotation == page.rotation_degrees)
             .filter(|_| !self.scan_awaits_detection(cx))
         else {
             return places;
