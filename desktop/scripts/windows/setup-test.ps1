@@ -501,14 +501,22 @@ switch ($Part) {
             Remove-ItemProperty -LiteralPath $runOnce -Name $name
             Assert (-not (Compare-Object $before (Get-Names $aside))) "the repair $name took files from an app that runs"
         }
-        $running.Dispose()
+        # The fifth one is the last: it leaves the record and no entry.
+        Assert ((Value "HKCU:\$record" Tries) -eq '2') 'the repairs are not counted'
+        Set-ItemProperty -LiteralPath "HKCU:\$record" -Name Tries -Value '4'
         $entry = Value $runOnce "!$id-setup"
         Assert ($entry -match '^"(.+?)" (.+)$') 'the second repair wrote no entry'
-        Invoke-Setup $Matches[1] $Matches[2]
-        Assert-Installed $app 'The third repair'
-        Assert-UserFiles $app 'The third repair'
+        Invoke-Setup $Matches[1] $Matches[2] 2
+        Remove-ItemProperty -LiteralPath $runOnce -Name "!$id-setup"
+        Assert-NoEntry 'The fifth repair'
+        Assert ((Value "HKCU:\$record" Folder) -eq $app) 'the fifth repair forgot the record'
+        Assert (-not (Compare-Object $before (Get-Names $aside))) 'the fifth repair took files from an app that runs'
+        $running.Dispose()
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after five repairs'
+        Assert-UserFiles $app 'The setup after five repairs'
         Assert ($shell.CreateShortcut($link).TargetPath -eq (Join-Path $app 'EVB Viewer.exe')) 'the shortcut still leads to the folder set aside'
-        Write-Host 'ok: a repair that gives up runs again'
+        Write-Host 'ok: a repair that gives up runs again, five times in all'
     }
 
     'all-cut' {

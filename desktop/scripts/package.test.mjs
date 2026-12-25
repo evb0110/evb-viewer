@@ -167,7 +167,9 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'Call evbCheckPackage',
             '${if} $R0 != "true"\n    Goto evbUnpackFailed',
             'evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"',
-            '${if} $installMode != "all"\n    !insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"\n',
+            '${if} $installMode != "all"\n  ${andIf} $evbRepair == "false"',
+            'DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries',
+            '!insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"\n',
             '!insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "false"',
             'Goto evbNotArmed',
@@ -416,18 +418,21 @@ test('setup deletes nothing beside a program that runs, and asks to close it', (
     }
 });
 
-test('a repair that gives up runs again at the next sign-in', () => {
+test('a repair that gives up runs again at the next sign-in, five times in all', () => {
     for (const macros of setupMacros()) {
         // Windows deletes the entry that has run, so the next one has the other name.
         inOrder(macros.customSectionStart, [
+            'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries "$R4"',
             '"--evb-again"',
             '${if} $installMode == "all"',
+            '${elseif} $R4 >= ${EVB_REPAIR_TRIES}',
             '${elseif} ${errors}',
             'evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"',
             'evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"',
             '!insertmacro evbFlushRegistry',
             'Rename "$R1" "$R0"',
         ]);
+        assert.match(macros.evbForgetRepair, /EVB_REPAIR_KEY\}" Tries/u);
     }
 });
 

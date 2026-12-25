@@ -50,7 +50,8 @@
 ; sign-in. Windows keeps an entry whose name starts with "!" until its command has
 ; ended, so a second cut is covered too. It deletes the entry even if the command
 ; has given up, so a repair first writes the next one, under the other of two
-; names. For all users the entry would run with
+; names. The fifth repair writes none: then the record waits for the next setup
+; that somebody starts, as it does for all users. For all users the entry would run with
 ; administrator rights without a question, so there is none: the record stays, and
 ; the next setup that somebody starts repairs first.
 ;
@@ -77,6 +78,7 @@
 !define EVB_BACK_KEY "${EVB_REPAIR_KEY}\Back"
 !define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
+!define EVB_REPAIR_TRIES 5
 !define EVB_AGAIN_ENTRY "${EVB_REPAIR_ENTRY}-again"
 !define EVB_AGAIN_ARGUMENTS "--evb-again ${EVB_REPAIR_ARGUMENTS}"
 ; Earlier test builds wrote this one, and the entry above for all users.
@@ -197,6 +199,7 @@
 
 !macro evbForgetRepair
   !insertmacro evbForgetEntries
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
@@ -1004,10 +1007,15 @@
   ${GetOptions} $R2 "--evb-repair" $R3
   ${ifNot} ${errors}
     StrCpy $evbRepair "true"
+    ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries
+    IntOp $R4 $R4 + 1
+    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries "$R4"
     ClearErrors
     ${GetOptions} $R2 "--evb-again" $R3
     ${if} $installMode == "all"
       ; Nothing starts by itself for all users.
+    ${elseif} $R4 >= ${EVB_REPAIR_TRIES}
+      ; This was the last one.
     ${elseif} ${errors}
       !insertmacro evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"
     ${else}
@@ -1284,8 +1292,11 @@
   ${endIf}
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"
 
-  ; Without a repair on the disk, an installed version is not touched.
+  ; Without a repair on the disk, an installed version is not touched. In a repair,
+  ; Windows keeps the entry it runs until setup has ended.
   ${if} $installMode != "all"
+  ${andIf} $evbRepair == "false"
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries
     !insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"
   ${endIf}
   !insertmacro evbFlushRegistry
