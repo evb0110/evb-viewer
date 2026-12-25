@@ -3,6 +3,7 @@
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::engine::XfaForm;
+use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
     icons, reveal,
@@ -2899,7 +2900,6 @@ impl Viewer {
             let retry_text = text(cx, "common.retry");
             div()
                 .id("recent-load-error")
-                .role(Role::Alert)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -2911,7 +2911,12 @@ impl Viewer {
                 .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.warning)
-                .child(err_text)
+                .child(
+                    div()
+                        .id("recent-load-error-text")
+                        .message(Voice::Alert, err_text.clone())
+                        .child(err_text),
+                )
                 .child(
                     div()
                         .id("recent-retry")
@@ -2937,7 +2942,7 @@ impl Viewer {
             };
             div()
                 .id("recent-empty")
-                .role(Role::Status)
+                .message(Voice::Status, text(cx, empty_key))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -3557,12 +3562,19 @@ impl Viewer {
                         div()
                             .id("update-dialog-status")
                             .debug_selector(|| "update-dialog-status".into())
-                            .role(if presentation.error {
-                                Role::Alert
-                            } else {
-                                Role::Status
-                            })
-                            .aria_label(SharedString::from(presentation.description.clone()))
+                            .message(
+                                if presentation.error {
+                                    Voice::Alert
+                                } else if update::status_presentation(cx)
+                                    .is_some_and(|status| status.announcement.is_some())
+                                {
+                                    // The status bar speaks this stage, without each percent.
+                                    Voice::Quiet
+                                } else {
+                                    Voice::Status
+                                },
+                                presentation.description.clone(),
+                            )
                             .text_size(px(tokens::FONT_SIZE_SM * scale))
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                             .text_color(if presentation.error {
@@ -3648,8 +3660,7 @@ impl Viewer {
                         div()
                             .id("print-warning")
                             .debug_selector(|| "print-warning".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(format!("{title_text}: {warning}")))
+                            .message(Voice::Alert, format!("{title_text}: {warning}"))
                             .flex()
                             .flex_none()
                             .flex_col()
@@ -3871,6 +3882,18 @@ impl Viewer {
     }
 }
 
+/// "120 of 500 pages are done."
+fn pages_done((done, total): (u32, u32), cx: &App) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    crate::ocr::session::fill(
+        strings.text("tabs.jobPagesDone"),
+        &[
+            ("done", strings.format_uint(u64::from(done))),
+            ("total", strings.format_uint(u64::from(total))),
+        ],
+    )
+}
+
 /// Spinner, label and, while files are queued, Cancel.
 fn opening_status(
     label: String,
@@ -3885,8 +3908,6 @@ fn opening_status(
         .when(cfg!(test), |el| {
             el.debug_selector(|| "opening-document".into())
         })
-        .role(Role::Status)
-        .aria_label(label.clone())
         .flex()
         .items_center()
         .gap_2()
@@ -3895,6 +3916,8 @@ fn opening_status(
         .child(spinner)
         .child(
             div()
+                .id("opening-document-text")
+                .message(Voice::Status, label.clone())
                 .min_w_0()
                 .truncate()
                 .text_ellipsis_middle()
@@ -3952,18 +3975,6 @@ fn recent_reveal_presentation(
 #[cfg(test)]
 #[path = "chrome_layout_tests.rs"]
 mod chrome_layout_tests;
-
-/// "120 of 500 pages are done."
-fn pages_done((done, total): (u32, u32), cx: &App) -> String {
-    let strings = &cx.global::<Settings>().active.strings;
-    crate::ocr::session::fill(
-        strings.text("tabs.jobPagesDone"),
-        &[
-            ("done", strings.format_uint(u64::from(done))),
-            ("total", strings.format_uint(u64::from(total))),
-        ],
-    )
-}
 
 #[cfg(test)]
 mod tests {

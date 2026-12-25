@@ -5,6 +5,7 @@
 //! view empty. The typed password lives in a `Secret`: the field shows a dot per character, and
 //! neither the log nor the agent snapshot ever sees it.
 use super::{AfterOcr, Dialog, Panel, Status, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     field::{CancelPassword, CommitPassword, Field},
     pilot_edit::{MAX_PASSWORD_BYTES, PilotEdit, Secret, Unlock, opens_prepared},
@@ -17,8 +18,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Subscription, Window,
+    div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -565,8 +566,8 @@ impl Viewer {
             let shared = shared.read(cx);
             !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
-        // The question before a close has already said that OCR stops.
-        if writes && self.ocr_reading(cx) && self.controls.closing.is_none() {
+        // The question before a close can have said already that this run stops.
+        if writes && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
             return self.show_stop_ocr(window, cx);
         }
@@ -645,7 +646,8 @@ impl Viewer {
                     Settings::suppress_unencrypted_notice(cx);
                 }
                 self.record(json!({"event": "unprotected-accepted", "dontShow": dont_show}));
-                self.run_save(saving, receipt, cx);
+                // OCR can have begun in another pane while this question was open.
+                self.save_guarded_with_receipt(saving, receipt, window, cx);
             }
             _ => self.dismiss(window, cx),
         }
@@ -728,8 +730,7 @@ impl Viewer {
             div()
                 .id("password-error")
                 .debug_selector(|| "password-error".into())
-                .role(Role::Alert)
-                .aria_label(SharedString::from(err.clone()))
+                .message(Voice::Alert, err.clone())
                 .mt(pad(tokens::SPACE_3XL))
                 .text_size(pad(tokens::FONT_SIZE_SM))
                 .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))

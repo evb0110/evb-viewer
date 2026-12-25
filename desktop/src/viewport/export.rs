@@ -2,6 +2,7 @@
 //! dialog, the text from the bytes the view shows with the text review's drafts, and a status line
 //! reports pages read with Cancel, then the outcome.
 use super::Viewer;
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::Error,
     jobs::{Stop, eta::Estimate},
@@ -810,8 +811,6 @@ impl Viewer {
             div()
                 .id("djvu-banner")
                 .debug_selector(|| "djvu-banner".into())
-                .role(Role::Status)
-                .aria_label(SharedString::from(hint.clone()))
                 .occlude()
                 .w_full()
                 .flex()
@@ -834,6 +833,7 @@ impl Viewer {
                             div()
                                 .id("djvu-banner-text")
                                 .debug_selector(|| "djvu-banner-text".into())
+                                .message(Voice::Status, hint.clone())
                                 .flex_1()
                                 .min_w_0()
                                 .py(px(tokens::SPACE_2XS * scale))
@@ -852,8 +852,6 @@ impl Viewer {
             div()
                 .id("djvu-banner")
                 .debug_selector(|| "djvu-banner".into())
-                .role(Role::Status)
-                .aria_label(SharedString::from(hint.clone()))
                 .occlude()
                 .max_w_full()
                 .flex()
@@ -872,6 +870,7 @@ impl Viewer {
                     div()
                         .id("djvu-banner-text")
                         .debug_selector(|| "djvu-banner-text".into())
+                        .message(Voice::Status, hint.clone())
                         .min_w_0()
                         .flex_shrink(1.0)
                         .truncate()

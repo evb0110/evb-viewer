@@ -1020,7 +1020,7 @@ impl Viewer {
                     strings.text("taskManager.inTheApp").to_owned()
                 } else {
                     row.cpu_percent
-                        .map(|v| format!("{v:.1}%"))
+                        .map(|v| strings.format_percent_fixed(v, 1))
                         .unwrap_or_else(|| "-".into())
                 };
                 let numeric_muted = row.descriptor.in_process || row.memory_bytes.is_none();
@@ -1226,16 +1226,12 @@ impl Viewer {
             .unwrap_or_else(|| "-".into());
         let total_cpu_text = snapshot_opt
             .as_ref()
-            .and_then(|snap| snap.total_cpu_percent.map(|v| format!("{v:.1}%")))
+            .and_then(|snap| snap.total_cpu_percent)
+            .map(|v| strings.format_percent_fixed(v, 1))
             .unwrap_or_else(|| "-".into());
         let total_proc_text = snapshot_opt
             .as_ref()
-            .map(|snap| {
-                fill_placeholders(
-                    strings.text("taskManager.processCount"),
-                    &[("count", snap.total_process_count.to_string())],
-                )
-            })
+            .map(|snap| strings.count("taskManager.processCount", snap.total_process_count))
             .unwrap_or_default();
 
         let table_footer = div()
@@ -1373,7 +1369,9 @@ impl Viewer {
                 div()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .justify_between()
+                    .gap_x(s(8.0))
                     .child(
                         div()
                             .text_size(s(tokens::FONT_SIZE_XS))
@@ -1585,7 +1583,6 @@ mod tests {
             "taskManager.end",
             "taskManager.restart",
             "taskManager.total",
-            "taskManager.processCount",
             "taskManager.sectionTasks",
             "taskManager.sectionCaches",
             "taskManager.sectionComputer",
@@ -1630,6 +1627,10 @@ mod tests {
                 assert_ne!(value, *key, "missing translation {code}.{key}");
                 assert!(!value.trim().is_empty(), "empty translation {code}.{key}");
             }
+            let count = |n| strings.count("taskManager.processCount", n);
+            assert!(count(1).starts_with("1 "), "{code}: {}", count(1));
+            // French writes both forms alike.
+            assert_eq!(count(1)[1..] == count(5)[1..], *code == "fr", "{code}");
             if *code == "en" {
                 for key in visible_keys {
                     let lower = strings.text(key).to_ascii_lowercase();
