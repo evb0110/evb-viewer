@@ -4517,6 +4517,8 @@ impl Viewer {
             }
             self.rested_unavailable = true;
             self.rested = true;
+            // The engine answered and its card is painted, so this app works.
+            crate::application::update::page_ready(cx);
             self.record(json!({"event": "unavailable", "page": self.page}));
             self.advance_script(cx);
             return;

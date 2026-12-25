@@ -291,6 +291,7 @@ impl Viewer {
                     let dialog = PasswordDialog::new(path, window, cx);
                     let focus = dialog.field.focus_handle(cx);
                     self.show_panel(Panel::Password(dialog), window, cx);
+                    crate::application::update::card_shown(cx);
                     window.focus(&focus, cx);
                 }
             }

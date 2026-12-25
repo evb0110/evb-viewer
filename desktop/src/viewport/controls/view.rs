@@ -2740,7 +2740,8 @@ impl Viewer {
                 occurred_at,
                 retry,
             } => {
-                let description = update::format_error_text(key, version.as_deref(), strings);
+                let description =
+                    update::format_error_text(key, version.as_deref(), Some(&reason), strings);
                 let details =
                     update::format_error_details(&reason, version.as_deref(), step, &occurred_at);
                 let mut err = ToastItem::error(
