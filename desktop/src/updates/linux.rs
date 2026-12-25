@@ -254,7 +254,7 @@ impl Installer for Linux {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
-        cancelled: &dyn Fn() -> bool,
+        attempt: &Attempt,
     ) -> Result<Release, Unprepared> {
         let failed = |e: io::Error| Unprepared::Failed(e.to_string());
         let handoff = self
@@ -290,7 +290,7 @@ impl Installer for Linux {
             io::copy(&mut deb.take(size), &mut stdin)?;
             Ok(stdin)
         });
-        let (line, stdout) = first_line(stdout, cancelled)?;
+        let (line, stdout) = first_line(stdout, &|| attempt.cancelled())?;
         let Ok(line) = line else {
             return Err(installing.refusal());
         };
@@ -311,7 +311,7 @@ impl Installer for Linux {
         let output = child.stdout.take();
         let waiter = Started(Some(child));
         let output = output.ok_or("the restart helper has no pipe")?;
-        let (line, confirmation) = first_line(output, cancelled)?;
+        let (line, confirmation) = first_line(output, &|| attempt.cancelled())?;
         let line = line.map_err(|_| "the restart helper ended without an answer")?;
         expect_ready(&line)?;
 

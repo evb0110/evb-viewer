@@ -1,8 +1,10 @@
 //! EVB Viewer as an update of EVB Viewer Next. It installs beside Next while
 //! Next still runs, so until its first start nothing about Next has changed.
-//! Next quits only once that EVB Viewer has claimed its own profile.
+//! Next quits only once that EVB Viewer has claimed its own profile. It cannot
+//! wait for a page: EVB Viewer first takes over Next's work, which needs Next's
+//! profile to itself. On macOS the update helper watches from then on.
 use super::*;
-use evb_updater::successor::Place;
+use evb_updater::successor::{Open, Place};
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -48,6 +50,28 @@ impl Successor {
         }
         false
     }
+
+    /// Runs while Next accepts no changes, away from its windows.
+    fn hand_over(&self, open: Open) -> Result<Release, String> {
+        let handover = self.profile.join(HANDOVER_FILE);
+        let before = self.claimant();
+        fs::write(&handover, "{}").map_err(|error| error.to_string())?;
+        let started = open().and_then(|()| {
+            if self.comes_alive(before.as_deref()) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "EVB Viewer did not start within {} seconds",
+                    self.patience.as_secs()
+                ))
+            }
+        });
+        if let Err(reason) = started {
+            let _ = fs::remove_file(&handover);
+            return Err(reason);
+        }
+        Ok(Box::new(|| Ok(())))
+    }
 }
 
 impl Installer for Successor {
@@ -64,15 +88,15 @@ impl Installer for Successor {
     }
 
     fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        Ok(None)
+        Ok((!self.place.recover()?).then_some(PreviousHandoff::Finalizing))
     }
 
     fn prepare(
         &self,
         stage: VerifiedStage,
-        _: CheckRequest<'_>,
+        request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        attempt: &Attempt,
     ) -> Result<Release, Unprepared> {
         // It can have been updated since the check.
         if let Some(native) = self.ready_made(stage.tag())
@@ -80,15 +104,10 @@ impl Installer for Successor {
         {
             return Err("a newer EVB Viewer is installed already".into());
         }
-        let app = self.place.install(&stage, policy)?;
-        if self.ready_made(stage.tag()).is_none() {
-            return Err(format!(
-                "the setup finished but EVB Viewer {} is not there",
-                stage.tag().version()
-            )
-            .into());
-        }
-        Ok(self.start(&app)?)
+        let open = self
+            .place
+            .install(stage, request.cohort, policy, &|| attempt.proceed())?;
+        Ok(self.hand_over(open)?)
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {
@@ -100,26 +119,12 @@ impl Installer for Successor {
         })
     }
 
-    /// Runs while Next accepts no changes, away from its windows.
-    fn start(&self, app: &Path) -> Result<Release, String> {
-        let handover = self.profile.join(HANDOVER_FILE);
-        let before = self.claimant();
-        fs::write(&handover, "{}").map_err(|error| error.to_string())?;
-        let started = self.place.launch(app).and_then(|()| {
-            if self.comes_alive(before.as_deref()) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "EVB Viewer did not start within {} seconds",
-                    self.patience.as_secs()
-                ))
-            }
-        });
-        if let Err(reason) = started {
-            let _ = fs::remove_file(&handover);
-            return Err(reason);
+    fn start(&self, app: &Path, attempt: &Attempt) -> Result<Release, String> {
+        if !attempt.proceed() {
+            return Err("the move was cancelled".into());
         }
-        Ok(Box::new(|| Ok(())))
+        let (place, app) = (self.place.clone(), app.to_owned());
+        self.hand_over(Box::new(move || place.launch(&app)))
     }
 
     /// An EVB Viewer that holds its profile would only bring its own window up.

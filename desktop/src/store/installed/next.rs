@@ -8,7 +8,9 @@
 use super::{Chosen, inspection, left_out, space};
 use crate::{
     assistant::secrets,
+    jobs::scratch,
     ocr::registry,
+    output::{Recovered, recover},
     stable_import,
     store::{
         drill, fsio, kept_notices, lease,
@@ -44,6 +46,8 @@ const SETTLED: Duration = Duration::from_secs(10 * 60);
 const ADOPTED: &str = "next-imports";
 /// A whiteboard on its way. Always this name, so that the next import removes what a cut one left.
 const PART: &str = ".evb-next-import.tmp";
+/// Where both the store and the profile record their unfinished exports.
+const EXPORTS: &str = "export-recovery";
 /// What a copy must leave free on the disk.
 const RESERVE: u64 = 64 << 20;
 const JOURNAL: &str = ".evb-atomic-replace.json";
@@ -469,6 +473,10 @@ fn work(next: &Path) -> io::Result<String> {
             let file = real.join(&name);
             let path = format!("{dir}/{name}");
             add(&path);
+            // A record of an export is no work of the store, and settling it takes it away.
+            if name == EXPORTS && dir == "document-store" {
+                continue;
+            }
             if kind.is_dir() {
                 dirs.push(path);
             } else if kind.is_file() {
@@ -530,14 +538,36 @@ fn next_profile() -> io::Result<PathBuf> {
     beside(&crate::application::profile_spelling()?)
 }
 
-/// Runs under this profile's instance claim, before anything reads its settings or store.
-pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> Option<Notice> {
-    let moved = next_profile().and_then(|next| run_in(&next, profile, chosen, space::available));
-    moved.unwrap_or_else(|error| {
+/// Runs under this profile's instance claim, before anything reads its settings or store. Also
+/// answers what became of the exports that Next did not finish.
+pub(crate) fn run(profile: &Path, chosen: &mut Chosen) -> (Option<Notice>, Recovered) {
+    let mut exports = Recovered::default();
+    let moved = next_profile()
+        .and_then(|next| run_in(&next, profile, chosen, space::available, &mut exports));
+    let notice = moved.unwrap_or_else(|error| {
         log::warn!("taking over EVB Viewer Next waits for the next start: {error}");
         Some(match error.kind() {
             io::ErrorKind::StorageFull => Notice::Full,
             _ => Notice::Later,
+        })
+    });
+    (notice, exports)
+}
+
+/// Settles the exports that this profile of Next did not finish. `exports` outlives a failure of
+/// the import, because the record of a kept original is gone then. A record that cannot be settled
+/// yet stays, goes with the profile when that is set aside, and gets another try at every start.
+fn settle_exports(next: &Path, exports: &mut Recovered) {
+    let store = next.join("document-store");
+    exports.extend(recover([store.as_path(), next]));
+}
+
+/// Whether this store or profile may still record an export that is not settled.
+fn holds_exports(dir: &Path) -> bool {
+    files_in(&dir.join(EXPORTS)).map_or(true, |records| {
+        records.keys().any(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            name != scratch::OWNER_FILE && !is_leftover(name)
         })
     })
 }
@@ -547,8 +577,13 @@ pub(super) fn run_in(
     profile: &Path,
     chosen: &mut Chosen,
     free: fn(&Path) -> io::Result<u64>,
+    exports: &mut Recovered,
 ) -> io::Result<Option<Notice>> {
-    let pending: Vec<_> = receipts(profile)?
+    let receipts = receipts(profile)?;
+    for receipt in &receipts {
+        settle_exports(&aside(next, &receipt.id), exports);
+    }
+    let pending: Vec<_> = receipts
         .into_iter()
         .filter(|receipt| !receipt.placed)
         .collect();
@@ -617,10 +652,12 @@ pub(super) fn run_in(
         log::warn!("{} leads to a folder of both apps", path.display());
         return Ok(Some(Notice::Shared(path)));
     }
+    settle_exports(next, exports);
     let id = fsio::random_hex(8);
     let receipt = prepare(next, profile, &root, &staging.join(&id), id.clone(), free)
         .and_then(|receipt| commit(next, &id, lock).map(|()| receipt))
         .inspect_err(|_| discard(next, profile, &staging, &id))?;
+    exports.follow(next, &aside(next, &id));
     drill::point("next-committed")?;
     if !finish(receipt, profile, &staging, &root)? {
         return Ok(Some(Notice::Unfinished(aside(next, &id))));
@@ -1277,7 +1314,9 @@ fn entries(dir: &Path, left: &mut Vec<String>) -> io::Result<BTreeMap<String, fs
 /// Names what the profile holds beyond the things this import carries and the ones only Next needs.
 fn leave_unknown(next: &Path, left: &mut Vec<String>) -> io::Result<()> {
     for (name, kind) in entries(next, left)? {
-        if ["document-store", WHITEBOARD_DIRECTORY_NAME].contains(&name.as_str()) {
+        if ["document-store", WHITEBOARD_DIRECTORY_NAME].contains(&name.as_str())
+            || (name == EXPORTS && !holds_exports(next))
+        {
             continue;
         }
         if kind.is_dir() && ["assistant", "agent-mcp", "tessdata"].contains(&name.as_str()) {
@@ -1826,6 +1865,7 @@ fn copy_store(
     for (name, _) in entries(from, left)? {
         if ![DOCUMENTS_DIR, signed::DIR, WORKSPACES_DIR].contains(&name.as_str())
             && !is_leftover(&name)
+            && (name != EXPORTS || holds_exports(from))
         {
             left.push(format!("document-store/{name}"));
         }
