@@ -513,8 +513,15 @@ fn docx_request(input: &Path) -> crate::output::docx::Request {
 }
 
 fn export_docx(input: &Path, out: &Path) -> (crate::output::docx::Outcome, Option<String>) {
-    let outcome = docx_request(input)
-        .run(out, &jobs::Stop::default(), &Default::default(), &|_, _| {})
+    let request = docx_request(input);
+    let chosen = request.choose(out, &Default::default()).unwrap();
+    let outcome = request
+        .run(
+            chosen,
+            &jobs::Stop::default(),
+            &Default::default(),
+            &|_, _| {},
+        )
         .unwrap();
     let xml = out.exists().then(|| {
         let bytes = fs::read(out).unwrap();
@@ -695,8 +702,10 @@ fn a05_exports_columns_and_right_to_left_and_a_stop_publishes_nothing() {
     // A stop before publication leaves no file and no private copy.
     let stopped = root.join("a05-stopped.docx");
     let stop = jobs::Stop::default();
-    let outcome = docx_request(&pdf)
-        .run(&stopped, &stop, &Default::default(), &|_, _| stop.stop())
+    let request = docx_request(&pdf);
+    let chosen = request.choose(&stopped, &Default::default()).unwrap();
+    let outcome = request
+        .run(chosen, &stop, &Default::default(), &|_, _| stop.stop())
         .unwrap();
     assert_eq!(outcome, Outcome::Cancelled);
     assert!(!stopped.exists());

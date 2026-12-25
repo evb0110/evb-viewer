@@ -1695,6 +1695,7 @@ dependencies = [
  "reflink-copy",
  "regex",
  "regex-syntax",
+ "resvg",
  "rustls",
  "serde",
  "serde_json",

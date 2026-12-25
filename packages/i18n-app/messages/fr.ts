@@ -466,6 +466,7 @@ export default {
         },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
+        notSavedYet: 'Pas encore enregistré.',
         openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
@@ -898,8 +899,8 @@ export default {
         saveOptions: 'Options d’enregistrement',
         print: 'Imprimer',
         printCurrentPage: 'Imprimer la page actuelle',
-        exportDocx: 'Exporter DOCX',
-        cancelDocxExport: 'Annuler l’export DOCX',
+        exportDocx: 'Exporter un document Word',
+        cancelDocxExport: 'Annuler l’export Word',
         undo: 'Annuler',
         redo: 'Rétablir',
         navigateBack: 'Précédent',
@@ -1325,8 +1326,9 @@ export default {
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
         noPagesToProcess: 'Aucune page ne nécessitait d’OCR',
-        exportDocx: 'Exporter DOCX',
+        exportDocx: 'Exporter un document Word',
         start: 'Lancer l’OCR',
+        keepReading: 'Vous pouvez fermer cette fenêtre et continuer à lire ou à ajouter des notes.',
         cancel: 'Annuler l’OCR',
         stillRunning: {
             title: 'L’OCR est encore en cours',
@@ -2556,6 +2558,8 @@ export default {
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
             signedOriginal:
                 'Ce fichier est un original signé. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
+            incompleteOriginal:
+                'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
             reservedTarget:
                 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier. Vos modifications restent disponibles dans l’éditeur.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
@@ -2563,6 +2567,8 @@ export default {
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
             savedWithoutRecovered:
                 'Enregistré, sauf les modifications récupérées des signets, des libellés de page ou de la page d’ouverture. Ce PDF n’a pas pu être lu entièrement. Ces modifications sont conservées et une nouvelle tentative aura lieu au prochain démarrage.',
+            savedWithoutLeftOut:
+                'Enregistré, sauf les modifications récupérées qui n’ont pas pu être lues. Une copie complète est conservée dans {path}.',
             savedLostRights:
                 'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
@@ -2694,8 +2700,9 @@ export default {
             inkTooShort: 'Tracez un trait plus long.',
             inkTooComplex: 'Ce dessin est trop complexe. Divisez-le en plusieurs traits.',
             markupFragments: 'Ce surlignage couvre trop de fragments de texte (maximum {limit}). Divisez-le en surlignages plus petits.',
-            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
+            imageHtml: 'Ce SVG contient du texte HTML qui ne peut pas être inséré. Exportez-le en image PNG.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',
             finishPicture: 'Terminez ou annulez d’abord le placement de l’image en cours.',
@@ -2743,6 +2750,8 @@ export default {
             sessionRestoreDescription:
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
+            changesLeftOut:
+                'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
@@ -2753,6 +2762,8 @@ export default {
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
+            pagesMissingDescription:
+                '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',

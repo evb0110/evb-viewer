@@ -672,6 +672,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
+                marks: Vec::new(),
                 zoom: false,
                 pressed: false,
                 deadline: None,
@@ -692,6 +693,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
+                marks: Vec::new(),
                 zoom: false,
                 pressed: false,
                 deadline: None,

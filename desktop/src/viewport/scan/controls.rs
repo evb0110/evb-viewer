@@ -533,6 +533,135 @@ fn format_thickness(thickness: i8) -> String {
     }
 }
 
+/// Every document setting that differs from its default, as the reader sees it
+/// (`resolveScanCleanupNonDefaultSettings`, `formatScanCleanupSettingsBadge`).
+fn changed_settings(options: &Options, strings: &Strings) -> Vec<String> {
+    let defaults = Options::default();
+    let item = |key, value: &str| strings.text(key).replace("{value}", value);
+    let on = |value: bool| {
+        strings.text(if value {
+            "scanCleanup.settingsBadges.values.enabled"
+        } else {
+            "scanCleanup.settingsBadges.values.disabled"
+        })
+    };
+    let margins = options.margins_mm;
+    let pages = options.page_overrides.len()
+        + usize::from(options.page_override_defaults != defaults.page_override_defaults);
+    [
+        (
+            options.preserve_original_quality != defaults.preserve_original_quality,
+            item(
+                "scanCleanup.settingsBadges.items.preserveOriginalQuality",
+                on(options.preserve_original_quality),
+            ),
+        ),
+        (
+            options.layout_mode != defaults.layout_mode,
+            item(
+                "scanCleanup.settingsBadges.items.layoutMode",
+                strings.text(layout_key(options.layout_mode)),
+            ),
+        ),
+        (
+            options.binarization != defaults.binarization,
+            item(
+                "scanCleanup.settingsBadges.items.binarization",
+                strings.text(binarization_key(options.binarization)),
+            ),
+        ),
+        (
+            options.normalize_illumination != defaults.normalize_illumination,
+            item(
+                "scanCleanup.settingsBadges.items.normalizeIllumination",
+                on(options.normalize_illumination),
+            ),
+        ),
+        (
+            options.reading_order != defaults.reading_order,
+            item(
+                "scanCleanup.settingsBadges.items.readingOrder",
+                strings.text(match options.reading_order {
+                    ReadingOrder::Ltr => "scanCleanup.layout.leftToRight",
+                    ReadingOrder::Rtl => "scanCleanup.layout.rightToLeft",
+                }),
+            ),
+        ),
+        (
+            options.thickness != defaults.thickness,
+            item(
+                "scanCleanup.settingsBadges.items.thickness",
+                &format_thickness(options.thickness),
+            ),
+        ),
+        (
+            options.crop != defaults.crop,
+            item("scanCleanup.settingsBadges.items.crop", on(options.crop)),
+        ),
+        (
+            options.match_page_size != defaults.match_page_size,
+            item(
+                "scanCleanup.settingsBadges.items.matchPageSize",
+                on(options.match_page_size),
+            ),
+        ),
+        (
+            options.page_alignment != defaults.page_alignment,
+            item(
+                "scanCleanup.settingsBadges.items.pageAlignment",
+                strings.text(alignment_key(options.page_alignment)),
+            ),
+        ),
+        (
+            margins != defaults.margins_mm,
+            strings
+                .text("scanCleanup.settingsBadges.items.marginsMm")
+                .replace("{left}", &strings.format_decimal(margins.left_mm, 1))
+                .replace("{top}", &strings.format_decimal(margins.top_mm, 1))
+                .replace("{right}", &strings.format_decimal(margins.right_mm, 1))
+                .replace("{bottom}", &strings.format_decimal(margins.bottom_mm, 1)),
+        ),
+        (
+            options.despeckle_level != defaults.despeckle_level,
+            item(
+                "scanCleanup.settingsBadges.items.despeckleLevel",
+                strings.text(despeckle_key(options.despeckle_level)),
+            ),
+        ),
+        (
+            options.auto_dewarp != defaults.auto_dewarp
+                || options.auto_dewarp_depth != defaults.auto_dewarp_depth,
+            item(
+                "scanCleanup.settingsBadges.items.autoDewarp",
+                on(options.auto_dewarp),
+            ),
+        ),
+        (
+            options.skip_blank_pages != defaults.skip_blank_pages,
+            item(
+                "scanCleanup.settingsBadges.items.skipBlankPages",
+                on(options.skip_blank_pages),
+            ),
+        ),
+        (
+            options.output_mode != defaults.output_mode,
+            item(
+                "scanCleanup.settingsBadges.items.outputMode",
+                strings.text(output_key(options.output_mode)),
+            ),
+        ),
+        (
+            pages > 0,
+            strings
+                .text("scanCleanup.settingsBadges.items.pageOverrides")
+                .replace("{count}", &strings.format_uint(pages as u64)),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(differs, text)| differs.then_some(text))
+    .collect()
+}
+
 fn doc_output_options(strings: &Strings) -> Vec<SelectOption<DocOutputChoice>> {
     DocOutputChoice::ALL
         .iter()
@@ -3485,6 +3614,18 @@ impl Viewer {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "scan-doc-reset-changes".into())
+                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                            .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                            .text_color(theme.muted)
+                            .whitespace_normal()
+                            .child(t("scanCleanup.settings.changedFromDefaults").replace(
+                                "{settings}",
+                                &changed_settings(options, strings).join(", "),
+                            )),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .items_center()
                             .justify_end()
@@ -4624,6 +4765,43 @@ mod tests {
             text_axis_sideways: false,
             suggested_keep_half: None,
         }
+    }
+
+    #[test]
+    fn a_reset_names_every_changed_setting_in_every_language() {
+        let mut options = Options {
+            output_mode: OutputMode::Bw,
+            thickness: 2,
+            crop: false,
+            margins_mm: Margins {
+                left_mm: 7.5,
+                ..Margins::default()
+            },
+            ..Options::default()
+        };
+        options.page_overrides.insert(3, PageOverride::default());
+        for language in 0..crate::shell::catalog::LANGUAGES.len() {
+            let strings = Strings::new(language);
+            assert!(changed_settings(&Options::default(), &strings).is_empty());
+            let changed = changed_settings(&options, &strings);
+            assert_eq!(changed.len(), 5, "{changed:?}");
+            assert!(
+                changed
+                    .iter()
+                    .all(|text| !text.contains('{') && !text.contains("scanCleanup.")),
+                "{changed:?}"
+            );
+        }
+        assert_eq!(
+            changed_settings(&options, &Strings::default()),
+            [
+                "B&W threshold: +2",
+                "Crop: disabled",
+                "Margins: L 7.5 / T 5 / R 5 / B 5 mm",
+                "Output: Black and white",
+                "Page overrides: 1",
+            ]
+        );
     }
 
     #[test]

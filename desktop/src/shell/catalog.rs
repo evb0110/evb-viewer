@@ -89,6 +89,7 @@ impl NoticeText {
             }
             UserReason::ImageFormat => Self::Key("errors.annotation.imageFormat"),
             UserReason::ImageTooLarge => Self::Key("errors.annotation.imageTooLarge"),
+            UserReason::ImageHtml => Self::Key("errors.annotation.imageHtml"),
             UserReason::ImageBytesMissing => Self::Key("errors.annotation.imageBytesMissing"),
             UserReason::FinishNote => Self::Key("errors.annotation.finishNote"),
             UserReason::FinishPicture => Self::Key("errors.annotation.finishPicture"),
@@ -549,6 +550,7 @@ mod tests {
             UserReason::MarkupFragments(128),
             UserReason::ImageFormat,
             UserReason::ImageTooLarge,
+            UserReason::ImageHtml,
             UserReason::ImageBytesMissing,
             UserReason::FinishNote,
             UserReason::FinishPicture,
@@ -578,6 +580,7 @@ mod tests {
                 NoticeText::Key("errors.annotation.notePageUnavailable"),
                 NoticeText::Key("errors.annotation.previewFailed"),
                 NoticeText::Key("errors.save.signedOriginal"),
+                NoticeText::Key("errors.save.incompleteOriginal"),
                 NoticeText::Key("errors.save.reservedTarget"),
                 NoticeText::Key("errors.save.chooseName"),
                 NoticeText::Key("errors.save.noPendingEdits"),
@@ -596,6 +599,10 @@ mod tests {
                 NoticeText::FileName("errors.save.savedOtherKept", "sample.pdf".into()),
                 NoticeText::FileName(
                     "errors.workspace.recoveryProtectionHint",
+                    "sample.pdf".into(),
+                ),
+                NoticeText::FileName(
+                    "errors.workspace.pagesMissingDescription",
                     "sample.pdf".into(),
                 ),
                 NoticeText::Count("errors.file.renderMemoryTiles", 7),

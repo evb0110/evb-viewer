@@ -470,6 +470,7 @@ export default {
         },
         completedTitle: 'Limpeza de digitalização concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
+        notSavedYet: 'Ainda não foi salvo.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
         outputClosedBeforeSaveAs:
             'Salvar como não está mais disponível nesta notificação. Use Salvar como na aba do PDF limpo ou reabra o PDF.',
@@ -900,8 +901,8 @@ export default {
         saveOptions: 'Opções de salvamento',
         print: 'Imprimir',
         printCurrentPage: 'Imprimir Página Atual',
-        exportDocx: 'Exportar DOCX',
-        cancelDocxExport: 'Cancelar exportação DOCX',
+        exportDocx: 'Exportar documento do Word',
+        cancelDocxExport: 'Cancelar exportação para Word',
         undo: 'Desfazer',
         redo: 'Refazer',
         navigateBack: 'Voltar',
@@ -1324,8 +1325,9 @@ export default {
         partialComplete: 'OCR concluído com avisos',
         existingTextKept: 'Páginas que mantiveram o texto existente: {count}',
         noPagesToProcess: 'Nenhuma página precisava de OCR',
-        exportDocx: 'Exportar DOCX',
+        exportDocx: 'Exportar documento do Word',
         start: 'Iniciar OCR',
+        keepReading: 'Você pode fechar esta janela e continuar lendo ou adicionando notas.',
         cancel: 'Cancelar OCR',
         stillRunning: {
             title: 'O OCR ainda está em andamento',
@@ -2539,12 +2541,16 @@ export default {
             readingAnnotations: 'Aguarde o término da leitura das anotações antes de salvar.',
             applyingOperation: 'Uma operação ainda está aplicando alterações. Tente salvar novamente em instantes.',
             signedOriginal: 'Esse arquivo é um original assinado. Escolha outro nome. Suas alterações continuam abertas aqui.',
+            incompleteOriginal:
+                'Esse arquivo está danificado e ainda pode conter páginas que faltam aqui. Escolha outro nome. Suas alterações continuam abertas aqui.',
             reservedTarget: 'Não é possível salvar o arquivo nesse local. Escolha outra pasta. Suas alterações continuam abertas aqui.',
             chooseName: 'Escolha um novo nome de arquivo para salvar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para salvar.',
             reopenFailed: 'O arquivo foi salvo, mas não foi possível reabri-lo. Suas alterações continuam abertas aqui.',
             savedWithoutRecovered:
                 'O arquivo foi salvo, exceto as alterações recuperadas nos marcadores, rótulos de página ou página inicial. Não foi possível ler este PDF por completo. Essas alterações foram mantidas e haverá uma nova tentativa na próxima inicialização.',
+            savedWithoutLeftOut:
+                'O arquivo foi salvo, exceto as alterações recuperadas que não foi possível ler. Uma cópia completa foi mantida em {path}.',
             savedLostRights:
                 'O arquivo foi salvo. Não foi possível manter os direitos de acesso dele. Agora ele tem os direitos de acesso da pasta.',
             savedOtherKept:
@@ -2675,8 +2681,9 @@ export default {
             inkTooShort: 'Faça um traço mais longo.',
             inkTooComplex: 'Este desenho é complexo demais. Divida-o em traços separados.',
             markupFragments: 'Este destaque abrange fragmentos de texto demais (máximo: {limit}). Divida-o em destaques menores.',
-            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Escolha uma imagem PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Esta imagem é grande demais para ser inserida.',
+            imageHtml: 'Este SVG contém texto HTML que não pode ser inserido. Exporte-o como imagem PNG.',
             imageBytesMissing: 'Os dados da imagem não estão mais disponíveis. A imagem continua sem ser salva.',
             finishNote: 'Primeiro, conclua ou cancele a nota que está sendo escrita.',
             finishPicture: 'Primeiro, conclua ou cancele a inserção da imagem.',
@@ -2722,6 +2729,8 @@ export default {
             }),
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
+            changesLeftOut:
+                'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
             protectionLeftOut:
@@ -2731,6 +2740,8 @@ export default {
             graphicsDriverFailed:
                 'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
+            pagesMissingDescription:
+                '{fileName} está danificado ou incompleto. Uma cópia reparada está aberta e podem faltar páginas nela. Salve-a com um novo nome. O arquivo original não será alterado.',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
             workingCopyLostTitle: 'Alterações não salvas não encontradas',
