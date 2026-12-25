@@ -53,7 +53,7 @@ import {
     setAssistantTurnSuccessorListener,
 } from '@electron/features/agent/assistantMcpSessionScope';
 import { normalizeOutgoingMessageRequest } from '@electron/features/agent/assistantOutgoingMessage';
-import { resolveAssistantPresetInstructions } from '@electron/features/agent/assistantPresetWorkflows';
+import { resolveAssistantPresetInstructions } from '@contracts/mcp/assistantPresetWorkflows';
 import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
 import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
 import { isCodexAppServerRequestTimeoutError } from '@electron/features/agent/codexAppServerClient';

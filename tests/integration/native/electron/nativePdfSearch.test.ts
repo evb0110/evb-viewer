@@ -1,4 +1,4 @@
-import golden from '../../../native/protocol-fixtures/search.json';
+import golden from '../../../../native/protocol-fixtures/search.json';
 import { execFileSync } from 'node:child_process';
 import { encodePdfSearchPagesPayload } from '@contracts/searchIndexWire';
 import { renameSync } from 'node:fs';
