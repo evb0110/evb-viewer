@@ -122,9 +122,10 @@ export interface ICombinePdfFilesOptions {
 }
 
 function emitCompleteProgress(options: ICombinePdfFilesOptions, previousProgress?: IDocumentsBatchProgress | null) {
+    const total = previousProgress && previousProgress.total > 0 ? previousProgress.total : options.files.length;
     options.onProgress?.({
-        processed: options.files.length,
-        total: options.files.length,
+        processed: total,
+        total,
         percent: 100,
         elapsedMs: previousProgress?.elapsedMs ?? 0,
         estimatedRemainingMs: null,

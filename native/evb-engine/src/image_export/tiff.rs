@@ -2,7 +2,7 @@
 //! from actual strip sizes, then emit IFDs with their final absolute offsets.
 use super::{ExportOptions, ExportReport, RasterSize, Result};
 use evb_native_support::job::Host;
-use evb_raster_io::{encode_tiff_strip_deflate, inflate_tiff_strip};
+use evb_raster_io::{encode_tiff_raw_strip_deflate, encode_tiff_strip_deflate, inflate_tiff_strip};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 
@@ -152,6 +152,14 @@ struct Strips {
     lengths: Vec<u32>,
     #[serde(default)]
     samples: Samples,
+    // Existing ordinary checkpoints serialize exactly as before. Exact scan
+    // frames carry native rational DPI and bounded rows-per-strip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    density: Option<[[u32; 2]; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rows_per_strip: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bits_per_component: Option<u8>,
 }
 
 pub(super) struct StripEncoder {
@@ -231,15 +239,11 @@ impl StripEncoder {
             size: self.size,
             lengths,
             samples: self.samples,
+            density: None,
+            rows_per_strip: None,
+            bits_per_component: None,
         };
-        let mut bytes = Vec::new();
-        if self.single {
-            bytes.extend_from_slice(HEADER);
-            strips.write(&mut bytes, HEADER.len() as u32, 0)?;
-        } else {
-            serde_json::to_writer(&mut bytes, &strips)?;
-            bytes.push(b'\n');
-        }
+        let mut bytes = strips.frame_header(self.single)?;
         bytes.extend_from_slice(&data);
         Ok(bytes)
     }
@@ -247,7 +251,6 @@ impl StripEncoder {
 
 pub(super) struct Frame {
     name: String,
-    strips: Strips,
     start: usize,
     length: u32,
 }
@@ -256,6 +259,168 @@ pub(super) fn encode(size: RasterSize, rgba: &[u8], single: bool) -> Result<Vec<
     let mut encoder = StripEncoder::new(size, single);
     encoder.push_rgba_rows(rgba)?;
     encoder.finish()
+}
+
+/// A TIFF Resolution is an unsigned numerator/denominator pair. Select
+/// the first round-trip-equivalent continued fraction, or the closest
+/// bounded convergent/semiconvergent when the exact ratio cannot be stored.
+fn rational_dpi(dpi: f64) -> Result<[u32; 2]> {
+    let limit = u64::from(u32::MAX);
+    if !(1.0 / limit as f64..=limit as f64).contains(&dpi) {
+        return Err("Exact scan resolution cannot be represented in TIFF".into());
+    }
+    let (mut p0, mut q0, mut p1, mut q1) = (0u64, 1u64, 1u64, 0u64);
+    let mut remainder = dpi;
+    loop {
+        let p_cap = (limit - p0).checked_div(p1).unwrap_or(limit);
+        let q_cap = (limit - q0).checked_div(q1).unwrap_or(limit);
+        let cap = p_cap.min(q_cap);
+        let integer = remainder.floor();
+        if integer > cap as f64 {
+            let (p2, q2) = (p0 + cap * p1, q0 + cap * q1);
+            let error = |p: u64, q: u64| {
+                if p == 0 || q == 0 {
+                    f64::INFINITY
+                } else {
+                    (p as f64 / q as f64 - dpi).abs()
+                }
+            };
+            let (p, q) = if error(p1, q1) <= error(p2, q2) {
+                (p1, q1)
+            } else {
+                (p2, q2)
+            };
+            return Ok([u32::try_from(p)?, u32::try_from(q)?]);
+        }
+        let a = integer as u64;
+        let (p, q) = (p0 + a * p1, q0 + a * q1);
+        if p != 0 && q != 0 && (p as f64 / q as f64 - dpi).abs() <= f64::EPSILON * dpi * 2.0 {
+            return Ok([u32::try_from(p)?, u32::try_from(q)?]);
+        }
+        let fraction = remainder - integer;
+        if fraction == 0.0 {
+            return Ok([u32::try_from(p)?, u32::try_from(q)?]);
+        }
+        (p0, q0, p1, q1) = (p1, q1, p, q);
+        remainder = 1.0 / fraction;
+    }
+}
+
+/// Maximum compressed payload and standalone/checkpoint header allocation.
+/// Each independently deflated strip has its own framing and rounding.
+pub(super) fn exact_tiff_output_bounds(row_bytes: u64, height: u32) -> Option<(u64, u64)> {
+    if row_bytes == 0 || row_bytes > 1024 * 1024 || height == 0 {
+        return None;
+    }
+    let rows = (1024 * 1024 / row_bytes).clamp(1, u64::from(ROWS));
+    let strips = u64::from(height).div_ceil(rows);
+    let raw = row_bytes.checked_mul(u64::from(height))?;
+    let payload = raw
+        .checked_add(raw.div_ceil(16384).checked_mul(5)?)?
+        .checked_add(strips.checked_mul(128)?)?;
+    let header = 1024u64.checked_add(strips.checked_mul(16)?)?;
+    Some((payload, header))
+}
+
+pub(super) fn exact_tiff_writer_peak(row_bytes: u64, height: u32) -> Option<u64> {
+    let (payload, header) = exact_tiff_output_bounds(row_bytes, height)?;
+    let raw = row_bytes.checked_mul(u64::from(height))?;
+    let rows = (1024 * 1024 / row_bytes).clamp(1, u64::from(ROWS));
+    let strips = u64::from(height).div_ceil(rows);
+    raw.checked_add(payload)?
+        .checked_add(header.checked_mul(3)?)?
+        .checked_add(strips.checked_mul(4)?)?
+        .checked_add(4 * 1024 * 1024)
+}
+
+pub(super) fn encode_exact(
+    scan: &evb_pdf_page_ops::ExactScanRaster,
+    row_bytes: usize,
+    single: bool,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    let samples = match (scan.bits_per_component, scan.components) {
+        (1, 1) => Samples::Binary,
+        (2 | 4 | 8 | 16, 1) => Samples::Gray,
+        (8 | 16, 3) => Samples::Rgb,
+        _ => return Err("Unsupported exact TIFF sample layout".into()),
+    };
+    let density = Some([rational_dpi(scan.dpi_x)?, rational_dpi(scan.dpi_y)?]);
+    let rows = (1024 * 1024 / row_bytes).clamp(1, ROWS as usize);
+    let stride = row_bytes
+        .checked_mul(rows)
+        .ok_or("Exact TIFF strip size overflow")?;
+    let (payload_bound, header_bound) =
+        exact_tiff_output_bounds(u64::try_from(row_bytes)?, scan.height)
+            .ok_or("Exact TIFF output limits exceeded")?;
+    let allocation = usize::try_from(
+        payload_bound
+            .checked_add(header_bound)
+            .ok_or("Exact TIFF output allocation overflow")?,
+    )?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(allocation)?;
+    let mut lengths = Vec::new();
+    lengths.try_reserve_exact((scan.height as usize).div_ceil(rows))?;
+    for chunk in scan.data.chunks(stride) {
+        cancel()?;
+        let strip = if matches!(scan.bits_per_component, 1 | 8) {
+            encode_tiff_strip_deflate(
+                scan.width as usize,
+                chunk.len() / row_bytes,
+                samples.channels(),
+                samples == Samples::Binary,
+                chunk,
+            )?
+        } else {
+            encode_tiff_raw_strip_deflate(row_bytes, chunk.len() / row_bytes, chunk)?
+        };
+        lengths.push(u32::try_from(strip.len())?);
+        let end = bytes
+            .len()
+            .checked_add(strip.len())
+            .ok_or("Exact TIFF payload length overflow")?;
+        if u64::try_from(end)? > payload_bound {
+            return Err("Exact TIFF payload exceeds admitted bound".into());
+        }
+        bytes.extend_from_slice(&strip);
+    }
+    // RasterSize remains the legacy integer protocol shape. TIFF serialization
+    // uses the exact density above; old checkpoint readers never see new names.
+    let size = RasterSize {
+        width: scan.width,
+        height: scan.height,
+        dpi_x: scan.dpi_x.round().max(1.0) as u32,
+        dpi_y: scan.dpi_y.round().max(1.0) as u32,
+    };
+    let strips = Strips {
+        size,
+        lengths,
+        samples,
+        density,
+        rows_per_strip: Some(rows as u32),
+        bits_per_component: Some(scan.bits_per_component),
+    };
+    let total = bytes.len();
+    let padding = total % 2;
+    let header = strips.frame_header(single)?;
+    let extra = header
+        .len()
+        .checked_add(padding)
+        .ok_or("Exact TIFF header length overflow")?;
+    let end = total
+        .checked_add(extra)
+        .ok_or("Exact TIFF payload length overflow")?;
+    cancel()?;
+    if u64::try_from(extra)? > header_bound || end > allocation {
+        return Err("Exact TIFF header exceeds admitted bound".into());
+    }
+    bytes.resize(end, 0);
+    // Only the small header is separate; move the compressed stream in place.
+    bytes.copy_within(..total, header.len());
+    bytes[..header.len()].copy_from_slice(&header);
+    cancel()?;
+    Ok(bytes)
 }
 
 impl Frame {
@@ -272,7 +437,6 @@ impl Frame {
             .ok_or("A single page exceeds the TIFF offset limit")?;
         Ok(Self {
             name,
-            strips,
             start,
             length,
         })
@@ -280,6 +444,18 @@ impl Frame {
 }
 
 impl Strips {
+    fn frame_header(&self, single: bool) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if single {
+            bytes.extend_from_slice(HEADER);
+            self.write(&mut bytes, HEADER.len() as u32, 0)?;
+        } else {
+            serde_json::to_writer(&mut bytes, self)?;
+            bytes.push(b'\n');
+        }
+        Ok(bytes)
+    }
+
     fn field_count(&self) -> u16 {
         14 + u16::from(self.samples.alpha())
     }
@@ -319,10 +495,16 @@ impl Strips {
             offsets + 4 * n
         };
         let channels = self.samples.channels() as u32;
+        let bpc = u32::from(self.bits_per_component.unwrap_or(
+            if self.samples == Samples::Binary {
+                1
+            } else {
+                8
+            },
+        ));
         let bits = match self.samples {
-            Samples::Binary => 1 << 16,
-            Samples::Gray => 8 << 16,
-            Samples::GrayAlpha => 0x00080008,
+            Samples::Binary | Samples::Gray => bpc << 16,
+            Samples::GrayAlpha => (bpc << 16) | bpc,
             _ => extra,
         };
         let fields: [(u16, u16, u32, u32); 14] = [
@@ -342,22 +524,18 @@ impl Strips {
             ),
             (273, 4, n, offsets),
             (277, 3, 1, channels << 16),
-            (278, 4, 1, ROWS.min(self.size.height)),
+            (
+                278,
+                4,
+                1,
+                self.rows_per_strip.unwrap_or(ROWS).min(self.size.height),
+            ),
             (279, 4, n, counts),
             (282, 5, 1, rationals),
             (283, 5, 1, rationals + 8),
             (284, 3, 1, 1 << 16),
             (296, 3, 1, 2 << 16),
-            (
-                317,
-                3,
-                1,
-                if self.samples == Samples::Binary {
-                    1 << 16
-                } else {
-                    2 << 16
-                },
-            ),
+            (317, 3, 1, if bpc == 8 { 2 << 16 } else { 1 << 16 }),
         ];
         out.write_all(&self.field_count().to_be_bytes())?;
         let alpha = self
@@ -372,17 +550,23 @@ impl Strips {
         }
         out.write_all(&next.to_be_bytes())?;
         if self.samples.color() {
-            out.write_all(&0x00080008u32.to_be_bytes())?;
+            let pair = (bpc << 16) | bpc;
+            out.write_all(&pair.to_be_bytes())?;
             out.write_all(
                 &(if self.samples.alpha() {
-                    0x00080008u32
+                    pair
                 } else {
-                    0x00080000u32
+                    bpc << 16
                 })
                 .to_be_bytes(),
             )?;
         }
-        for word in [self.size.dpi_x, 1, self.size.dpi_y, 1] {
+        for word in self
+            .density
+            .unwrap_or([[self.size.dpi_x, 1], [self.size.dpi_y, 1]])
+            .into_iter()
+            .flatten()
+        {
             out.write_all(&word.to_be_bytes())?;
         }
         if n > 1 {
@@ -444,10 +628,21 @@ pub(super) fn combine(
         let mut at = HEADER.len() as u32;
         for (i, frame) in frames[start..end].iter().enumerate() {
             let next = at + frame.length;
-            frame
-                .strips
-                .write(out, at, if start + i + 1 == end { 0 } else { next })?;
+            // Keep only the frame offset plan across the book. Strip tables
+            // are read one frame at a time with the already-checkpointed payload.
             let bytes = host.scratch(&frame.name)?.ok_or("Missing TIFF page")?;
+            let header = bytes
+                .get(..frame.start)
+                .ok_or("Incomplete TIFF checkpoint")?;
+            let strips: Strips = serde_json::from_slice(header)?;
+            if strips
+                .header_len()
+                .checked_add(u32::try_from(bytes.len() - frame.start)?)
+                != Some(frame.length)
+            {
+                return Err("TIFF checkpoint size changed".into());
+            }
+            strips.write(out, at, if start + i + 1 == end { 0 } else { next })?;
             out.write_all(&bytes[frame.start..])?;
             at = next;
             host.progress(
@@ -586,21 +781,185 @@ mod tests {
                 },
                 lengths: vec![payload - 1, 1],
                 samples: Samples::Gray,
+                density: None,
+                rows_per_strip: None,
+                bits_per_component: None,
             };
             Frame {
                 name: String::new(),
                 start: 0,
                 length: strips.header_len() + payload,
-                strips,
             }
         };
         let first = frame(1 << 31);
-        let second = frame(u32::MAX - 8 - first.length - first.strips.header_len() - 1);
+        let header_len = first.length - (1 << 31);
+        let second = frame(u32::MAX - 8 - first.length - header_len - 1);
         let tiny = frame(2);
         assert_eq!(
             part_end(&[first, second, tiny], u32::MAX),
             (2, u32::MAX - 1)
         );
+    }
+
+    fn assert_exact_tiff_frames(bytes: &[u8], scans: &[evb_pdf_page_ops::ExactScanRaster]) {
+        assert_eq!(&bytes[..4], b"MM\0*");
+        let word = |at: usize| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
+        let long = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let mut at = long(4) as usize;
+        for scan in scans {
+            assert_ne!(at, 0);
+            let count = word(at) as usize;
+            let tags: HashMap<_, _> = (0..count)
+                .map(|i| {
+                    let pos = at + 2 + 12 * i;
+                    (word(pos), pos)
+                })
+                .collect();
+            let value = |tag: u16| long(tags[&tag] + 8);
+            let short = |tag: u16| word(tags[&tag] + 8);
+            assert_eq!((value(256), value(257)), (scan.width, scan.height));
+            assert_eq!(short(259), 8);
+            assert_eq!(short(262), if scan.components == 3 { 2 } else { 1 });
+            assert_eq!(short(277), u16::from(scan.components));
+            assert_eq!(short(284), 1);
+            assert_eq!(short(296), 2);
+            let predictor = if scan.bits_per_component == 8 { 2 } else { 1 };
+            assert_eq!(short(317), predictor);
+            let bits_pos = tags[&258];
+            assert_eq!(long(bits_pos + 4), u32::from(scan.components));
+            let bits_start = if scan.components > 2 {
+                value(258) as usize
+            } else {
+                bits_pos + 8
+            };
+            for i in 0..usize::from(scan.components) {
+                assert_eq!(word(bits_start + 2 * i), u16::from(scan.bits_per_component));
+            }
+            for (tag, dpi) in [(282, scan.dpi_x), (283, scan.dpi_y)] {
+                let pos = value(tag) as usize;
+                let (num, den) = (long(pos), long(pos + 4));
+                assert_ne!(den, 0);
+                assert!((f64::from(num) / f64::from(den) - dpi).abs() <= 1e-10);
+            }
+            let rows = value(278) as usize;
+            let n = long(tags[&273] + 4) as usize;
+            assert_eq!(long(tags[&279] + 4) as usize, n);
+            assert_eq!(n, (scan.height as usize).div_ceil(rows));
+            let stride = (scan.width as usize
+                * usize::from(scan.components)
+                * usize::from(scan.bits_per_component))
+            .div_ceil(8);
+            let mut row = 0usize;
+            for i in 0..n {
+                let off = if n == 1 {
+                    value(273)
+                } else {
+                    long(value(273) as usize + i * 4)
+                } as usize;
+                let len = if n == 1 {
+                    value(279)
+                } else {
+                    long(value(279) as usize + i * 4)
+                } as usize;
+                let nr = rows.min(scan.height as usize - row);
+                let data = inflate_tiff_strip(
+                    &bytes[off..off + len],
+                    stride,
+                    nr,
+                    usize::from(scan.components),
+                    predictor == 1,
+                )
+                .unwrap();
+                assert_eq!(data, &scan.data[row * stride..(row + nr) * stride]);
+                row += nr;
+            }
+            assert_eq!(row, scan.height as usize);
+            at = long(at + 2 + 12 * count) as usize;
+        }
+        assert_eq!(at, 0);
+    }
+
+    #[test]
+    fn exact_tiff_writer_keeps_per_ifd_depth_density_and_pixels() {
+        let scans: Vec<_> = [(1u8, 1u8), (2, 1), (4, 1), (8, 1), (16, 1), (16, 3)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (bits, components))| {
+                let (width, height) = (5u32, 129u32);
+                let stride =
+                    (width as usize * usize::from(bits) * usize::from(components)).div_ceil(8);
+                let mut data: Vec<u8> = (0..stride * height as usize)
+                    .map(|x| (x * 13 % 256) as u8)
+                    .collect();
+                let used = (width * u32::from(bits) * u32::from(components)) % 8;
+                if used != 0 {
+                    for row in data.chunks_exact_mut(stride) {
+                        row[stride - 1] &= 0xffu8 << (8 - used);
+                    }
+                }
+                evb_pdf_page_ops::ExactScanRaster {
+                    width,
+                    height,
+                    dpi_x: if i == 0 { 1624.125 } else { 282.125 },
+                    dpi_y: 299.52,
+                    bits_per_component: bits,
+                    components,
+                    data,
+                }
+            })
+            .collect();
+        let mut checkpoints = HashMap::new();
+        let mut frames = Vec::new();
+        for (i, scan) in scans.iter().enumerate() {
+            let stride = scan.data.len() / scan.height as usize;
+            let single = encode_exact(scan, stride, true, || Ok(())).unwrap();
+            assert_exact_tiff_frames(&single, std::slice::from_ref(scan));
+            let bytes = encode_exact(scan, stride, false, || Ok(())).unwrap();
+            let name = i.to_string();
+            frames.push(Frame::from_checkpoint(name.clone(), &bytes).unwrap());
+            checkpoints.insert(name, bytes);
+        }
+        let options = serde_json::from_value(serde_json::json!({
+            "source":"pdf","format":"multipage-tiff","desktop":true
+        }))
+        .unwrap();
+        let mut output = Vec::new();
+        combine(
+            &Checkpoints(checkpoints),
+            &options,
+            &frames,
+            &mut output,
+            &mut ExportReport::default(),
+        )
+        .unwrap();
+        assert_exact_tiff_frames(&output, &scans);
+    }
+
+    #[test]
+    fn exact_tiff_writer_legacy_checkpoint_header_remains_unchanged() {
+        let size = RasterSize {
+            width: 5,
+            height: 1,
+            dpi_x: 300,
+            dpi_y: 301,
+        };
+        let pixels = vec![255; 20];
+        let bytes = encode(size, &pixels, false).unwrap();
+        let end = bytes.iter().position(|&b| b == b'\n').unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes[..end]).unwrap();
+        let strips: Strips = serde_json::from_slice(&bytes[..end]).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "size":size,"lengths":strips.lengths,"samples":"Binary"
+            })
+        );
+        assert_eq!(serde_json::to_vec(&strips).unwrap(), bytes[..end]);
+        let frame = Frame::from_checkpoint("legacy".into(), &bytes).unwrap();
+        let mut output = Vec::new();
+        strips.write(&mut output, 8, 0).unwrap();
+        output.extend_from_slice(&bytes[frame.start..]);
+        assert_eq!(frame.length as usize, output.len());
     }
 
     #[test]

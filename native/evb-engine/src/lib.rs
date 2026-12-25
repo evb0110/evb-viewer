@@ -107,6 +107,31 @@ impl Host for Context<'_> {
         Ok(())
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn input_stamp(&self, index: usize) -> io::Result<Option<evb_native_support::job::InputStamp>> {
+        self.files.input_stamp(index).map(Some)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn worker_reader(
+        &self,
+        index: usize,
+    ) -> io::Result<Option<Box<dyn evb_native_support::job::ReadSeek + Send>>> {
+        self.files.worker_reader(index).map(Some)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn worker_spool(
+        &self,
+        name: &str,
+    ) -> io::Result<Option<Box<dyn evb_native_support::job::ReadWriteSeek + Send>>> {
+        self.files.worker_spool(name).map(Some)
+    }
+
+    fn cancellation(&self) -> Option<std::sync::Arc<AtomicBool>> {
+        Some(std::sync::Arc::clone(&self.control.cancelled))
+    }
+
     fn workers(&self) -> usize {
         match self.control.limit.load(Ordering::Relaxed) {
             0 => self.workers,
@@ -397,4 +422,113 @@ fn non_resumable_jobs_skip_input_hash_and_use_result_scratch() {
         Some("result/output"),
         "images-to-pdf must not hash inputs into a content-addressed scratch dir"
     );
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn combine_plan_rejects_replaced_native_tiff_at_same_length() {
+    use std::{
+        fs,
+        time::{Duration, UNIX_EPOCH},
+    };
+    // Two benign 1x1 strips and a complete IFD per frame. The one-frame
+    // version has its first next-IFD link cleared, but identical file length.
+    const IFD: usize = 2 + 9 * 12 + 4;
+    const FRAME: usize = IFD + 2;
+    let mut two = b"II*\0".to_vec();
+    two.extend_from_slice(&8u32.to_le_bytes());
+    for frame in 0..2 {
+        let offset = 8 + FRAME * frame;
+        two.extend_from_slice(&9u16.to_le_bytes());
+        for (tag, kind, value) in [
+            (256u16, 4u16, 1u32),
+            (257, 4, 1),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, (offset + IFD) as u32),
+            (277, 3, 1),
+            (278, 4, 1),
+            (279, 4, 1),
+        ] {
+            two.extend_from_slice(&tag.to_le_bytes());
+            two.extend_from_slice(&kind.to_le_bytes());
+            two.extend_from_slice(&1u32.to_le_bytes());
+            two.extend_from_slice(&value.to_le_bytes());
+        }
+        two.extend_from_slice(
+            &(if frame == 0 {
+                (offset + FRAME) as u32
+            } else {
+                0
+            })
+            .to_le_bytes(),
+        );
+        two.extend_from_slice(&[77, 0]);
+    }
+    let mut one = two.clone();
+    one[8 + IFD - 4..8 + IFD].fill(0);
+    let root = std::env::temp_dir().join(format!("evb-combine-replaced-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let a = root.join("a.tiff");
+    let b = root.join("b.tiff");
+    fs::write(&a, &one).unwrap();
+    fs::write(&b, &two).unwrap();
+    let old_time = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    let new_time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let inputs = [
+        a.to_string_lossy().into_owned(),
+        b.to_string_lossy().into_owned(),
+    ];
+    let control = Control::default();
+    let notify = |_: u32, _: u32, _: Option<&'static str>, _: Option<u32>| {};
+    let host = Context {
+        files: Files::new(&inputs, root.to_str().unwrap()),
+        control: &control,
+        notify: &notify,
+        workers: 2,
+        memory_mb: Some(2048),
+    };
+    let names = ["a.tiff".into(), "b.tiff".into()];
+    let plan = evb_pdf_image_combine::job::plan_images(&host, &names, 0, 2).unwrap();
+    assert_eq!(plan.total(), 3);
+    // B was the last preflight source, so A's native handle is no longer pinned.
+    fs::rename(&a, root.join("old.tiff")).unwrap();
+    fs::write(&a, &two).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(new_time)
+        .unwrap();
+    assert_eq!(one.len(), two.len());
+    let mut output = Vec::new();
+    let error = evb_pdf_image_combine::job::write_images_planned(
+        &host,
+        &mut output,
+        &names,
+        0,
+        &plan,
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    drop(host);
+    fs::remove_dir_all(&root).unwrap();
+    let input: serde_json::Value =
+        serde_json::from_str(error.strip_prefix("EVB_COMBINE_INPUT\n").unwrap()).unwrap();
+    assert_eq!(input["input"], 0);
+    assert_eq!(input["name"], "a.tiff");
+    assert_eq!(input["page"], 1);
+    assert!(input["detail"]
+        .as_str()
+        .unwrap()
+        .contains("changed after metadata preflight"));
+    assert!(output.is_empty());
 }

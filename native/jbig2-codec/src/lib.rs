@@ -181,6 +181,15 @@ pub fn decode_pdf_generic_source(
     segments::decode(data, limits, false)
 }
 
+/// Validates the supported generic envelope and dimensions without allocating
+/// or decoding its bitmap. Arithmetic/MMR payload validation remains decode's job.
+pub fn inspect_pdf_generic_source(
+    data: &[u8],
+    limits: DecodeLimits,
+) -> Result<(u32, u32), Jbig2Error> {
+    segments::inspect_source(data, limits)
+}
+
 /// Encodes and immediately decodes one page, returning an error unless every
 /// declared pixel is identical.
 pub fn encode_pdf_generic_verified(image: Bilevel<'_>) -> Result<Vec<u8>, Jbig2Error> {

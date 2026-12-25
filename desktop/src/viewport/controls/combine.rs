@@ -629,9 +629,8 @@ impl Viewer {
         };
         let stop = Stop::default();
         let files: Vec<PathBuf> = page.files.iter().map(|f| f.path.clone()).collect();
-        let total = files.len() as u32;
         let match_widths = page.match_widths;
-        page.running = Some((stop.clone(), 0, total));
+        page.running = Some((stop.clone(), 0, 0));
         page.notice = None;
         self.record(
             json!({"event": "combine-started", "files": files.len(), "matchWidths": match_widths}),
@@ -730,15 +729,26 @@ impl Viewer {
                     Err(Some(error)) => {
                         let detail = format!("[{}] {}", error.code, error.message);
                         crate::app_log::error(&format!("combine failed: {detail}"));
-                        let (file, size) = match error.code.as_str() {
-                            "input" => match error.message.split_once('\n') {
-                                Some((file, size)) => (Some(file.to_owned()), Some(size)),
-                                None => (Some(error.message.clone()), None),
-                            },
-                            "too-large" => (None, Some(error.message.as_str())),
-                            _ => (None, None),
-                        };
-                        let toast_detail = file.is_none().then_some(detail);
+                        let input = combine::input_failure(&error);
+                        let file = input.as_ref().map(|failure| {
+                            let strings = &cx.global::<Settings>().active.strings;
+                            if let Some(page) = failure.page {
+                                let label = strings
+                                    .text("search.page")
+                                    .replace("{page}", &strings.format_uint(u64::from(page)));
+                                format!("{} ({label})", failure.name)
+                            } else {
+                                failure.name.clone()
+                            }
+                        });
+                        let size = (error.code == "too-large").then(|| {
+                            input
+                                .as_ref()
+                                .map_or(error.message.as_str(), |failure| failure.detail.as_str())
+                        });
+                        let toast_detail = Some(input.as_ref().map_or(detail, |failure| {
+                            format!("[{}] {}", error.code, failure.detail)
+                        }));
                         let reason = size
                             .map(|size| {
                                 let strings = &cx.global::<Settings>().active.strings;
@@ -1376,14 +1386,14 @@ impl Viewer {
 
             // Progress bar (only while combining).
             let progress_el = page.running.as_ref().map(|(_, done, total)| {
-                let pct = if *total > 0 {
-                    (*done as f32 / *total as f32).clamp(0.0, 1.0)
+                let pct = (*total > 0).then(|| (*done as f32 / *total as f32).clamp(0.0, 1.0));
+                let detail = if *total > 0 {
+                    t("combinePdf.progressDetail")
+                        .replace("{processed}", &done.to_string())
+                        .replace("{total}", &total.to_string())
                 } else {
-                    0.0
+                    String::new()
                 };
-                let detail = t("combinePdf.progressDetail")
-                    .replace("{processed}", &done.to_string())
-                    .replace("{total}", &total.to_string());
                 div()
                     .id("combine-progress")
                     .message(
@@ -1408,13 +1418,8 @@ impl Viewer {
                             .child(div().text_color(theme.muted).child(detail)),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .h(px(6.0 * scale))
-                            .rounded_full()
-                            .bg(theme.border)
-                            .overflow_hidden()
-                            .child(div().h_full().w(relative(pct)).bg(theme.primary)),
+                        ui::ProgressBar::new("combine-progress-bar", t("combinePdf.progressTitle"))
+                            .value(pct),
                     )
             });
 
@@ -2402,6 +2407,49 @@ mod tests {
         wheel(cx, inside, 1.);
         assert_eq!(handle.offset().y, px(0.));
         assert!(cx.debug_bounds("combine-file-list").unwrap().top() > list.top());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn combined_input_error_names_failed_frame_and_keeps_queue(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("combine-frame-failure", cx);
+        let paths = [dir.join("first.pdf"), dir.join("broken.tif")];
+        for path in &paths {
+            std::fs::write(path, b"generated").unwrap();
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.document = None;
+                viewer.status = crate::viewport::Status::Empty;
+                viewer.open_combine_page(window, cx);
+                viewer.combine_add_paths(paths.to_vec(), cx);
+                viewer.controls.combine_page.as_mut().unwrap().running =
+                    Some((Stop::default(), 5, 9));
+                let marker = format!(
+                    "EVB_COMBINE_INPUT\n{}",
+                    json!({"input":1,"name":"broken.tif","page":7,"detail":"bad strip"})
+                );
+                viewer.combine_event(
+                    Ran::Done(Box::new(Err(Some(Error::new("native-failure", marker))))),
+                    cx,
+                );
+                let page = viewer.controls.combine_page.as_ref().unwrap();
+                assert!(page.running.is_none());
+                assert_eq!(page.file_names(), vec!["first.pdf", "broken.tif"]);
+                let label = text(cx, "search.page").replace(
+                    "{page}",
+                    &cx.global::<Settings>().active.strings.format_uint(7),
+                );
+                assert_eq!(
+                    page.notice.as_ref().unwrap().message,
+                    format!(
+                        "{} broken.tif ({label})",
+                        text(cx, "combinePdf.combineFailed")
+                    )
+                );
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 

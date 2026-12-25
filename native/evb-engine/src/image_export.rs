@@ -304,7 +304,16 @@ pub(super) fn export_encoded_batched<T: Send>(
             max_workers,
             budget_bytes,
             |(index, page)| {
-                let name = format!("image-{page}");
+                let name = if matches!(options.source, ExportSource::Pdf)
+                    && !options.is_print()
+                    && matches!(
+                        options.format,
+                        ExportFormat::Png | ExportFormat::Tiff | ExportFormat::MultipageTiff
+                    ) {
+                    format!("image-exact-v1-{page}")
+                } else {
+                    format!("image-{page}")
+                };
                 let suffix = options.suffix(index, page, pages.len());
                 if let Some(bytes) = host.scratch(&name)? {
                     return Ok(BatchStep::Ready((index, name, suffix, bytes)));
@@ -366,6 +375,166 @@ pub(super) fn export_encoded_batched<T: Send>(
     }
     output.flush()?;
     Ok(report)
+}
+
+fn exact_png_output_bound(row_bytes: u64, height: u32) -> Option<u64> {
+    if row_bytes == 0 || row_bytes > 1024 * 1024 || height == 0 {
+        return None;
+    }
+    // One filter byte per row, zlib framing, default 4 KiB IDAT chunks.
+    let filtered = row_bytes.checked_add(1)?.checked_mul(u64::from(height))?;
+    let payload = filtered
+        .checked_add(filtered.div_ceil(16384).checked_mul(5)?)?
+        .checked_add(128)?;
+    payload
+        .checked_add(payload.div_ceil(4096).checked_mul(12)?)?
+        .checked_add(1024)
+}
+
+fn exact_png_ppm(dpi: f64) -> Option<u32> {
+    let value = (dpi / 0.0254).round();
+    (20.0..=f64::from(u32::MAX))
+        .contains(&value)
+        .then_some(value as u32)
+}
+
+/// Writer-side memory and metadata eligibility, checked before choosing the
+/// source-exact route. Source decode/orientation admission remains independent.
+pub(super) fn exact_scan_writer_peak(
+    options: &ExportOptions,
+    row_bytes: u64,
+    height: u32,
+    dpi_x: f64,
+    dpi_y: f64,
+) -> Option<u64> {
+    if options.is_print() || !matches!(options.source, ExportSource::Pdf) {
+        return None;
+    }
+    match options.format {
+        ExportFormat::Png => {
+            exact_png_ppm(dpi_x)?;
+            exact_png_ppm(dpi_y)?;
+            let bound = exact_png_output_bound(row_bytes, height)?;
+            row_bytes
+                .checked_mul(u64::from(height))?
+                .checked_add(bound)?
+                .checked_add(4 * 1024 * 1024)
+        }
+        ExportFormat::Tiff | ExportFormat::MultipageTiff => {
+            let limit = f64::from(u32::MAX);
+            if ![dpi_x, dpi_y]
+                .into_iter()
+                .all(|dpi| (1.0 / limit..=limit).contains(&dpi))
+            {
+                return None;
+            }
+            tiff::exact_tiff_writer_peak(row_bytes, height)
+        }
+        _ => None,
+    }
+}
+
+struct ExactPngOutput<'a> {
+    bytes: &'a mut Vec<u8>,
+    limit: usize,
+}
+impl Write for ExactPngOutput<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() > self.limit - self.bytes.len() {
+            return Err(std::io::Error::other(
+                "Exact PNG exceeds admitted output bound",
+            ));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Exact image export is a private path for a validated, physically upright
+/// opaque scan from the source paint owner. No render DPI or RGBA conversion.
+pub(super) fn encode_exact_scan(
+    options: &ExportOptions,
+    scan: &evb_pdf_page_ops::ExactScanRaster,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    if options.is_print() || !matches!(options.source, ExportSource::Pdf) {
+        return Err("Exact scan encoding requires PDF picture export".into());
+    }
+    let (depth, color) = match (scan.bits_per_component, scan.components) {
+        (1, 1) => (png::BitDepth::One, png::ColorType::Grayscale),
+        (2, 1) => (png::BitDepth::Two, png::ColorType::Grayscale),
+        (4, 1) => (png::BitDepth::Four, png::ColorType::Grayscale),
+        (8, 1) => (png::BitDepth::Eight, png::ColorType::Grayscale),
+        (16, 1) => (png::BitDepth::Sixteen, png::ColorType::Grayscale),
+        (8, 3) => (png::BitDepth::Eight, png::ColorType::Rgb),
+        (16, 3) => (png::BitDepth::Sixteen, png::ColorType::Rgb),
+        _ => return Err("Unsupported exact scan sample layout".into()),
+    };
+    let row_bytes = usize::try_from(
+        (u64::from(scan.width) * u64::from(scan.bits_per_component) * u64::from(scan.components))
+            .div_ceil(8),
+    )?;
+    let pixels = u64::from(scan.width) * u64::from(scan.height);
+    if row_bytes == 0
+        || scan.height == 0
+        || row_bytes.checked_mul(scan.height as usize) != Some(scan.data.len())
+        || (scan.bits_per_component == 1
+            && (pixels > 512_000_000 || scan.data.len() > 64 * 1024 * 1024))
+    {
+        return Err("Invalid exact scan dimensions or data".into());
+    }
+    cancel()?;
+    match options.format {
+        ExportFormat::Png => {
+            let limit = usize::try_from(
+                exact_png_output_bound(u64::try_from(row_bytes)?, scan.height)
+                    .ok_or("Exact PNG output limits exceeded")?,
+            )?;
+            let mut output = Vec::new();
+            output.try_reserve_exact(limit)?;
+            let sink = ExactPngOutput {
+                bytes: &mut output,
+                limit,
+            };
+            let mut encoder = png::Encoder::new(sink, scan.width, scan.height);
+            encoder.set_pixel_dims(Some(png::PixelDimensions {
+                xppu: exact_png_ppm(scan.dpi_x)
+                    .ok_or("Exact scan resolution cannot be represented in PNG pHYs")?,
+                yppu: exact_png_ppm(scan.dpi_y)
+                    .ok_or("Exact scan resolution cannot be represented in PNG pHYs")?,
+                unit: png::Unit::Meter,
+            }));
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            encoder.set_filter(png::Filter::Up);
+            let mut writer = encoder.write_header()?;
+            let mut stream = writer.stream_writer()?;
+            // A row is the indivisible packed image unit; otherwise bound
+            // cancellation work to chunks of at most 1 MiB.
+            let rows = (1024 * 1024 / row_bytes).max(1);
+            let chunk = row_bytes
+                .checked_mul(rows)
+                .ok_or("Exact PNG row size overflow")?;
+            for bytes in scan.data.chunks(chunk) {
+                cancel()?;
+                stream.write_all(bytes)?;
+            }
+            stream.finish()?;
+            writer.finish()?;
+            cancel()?;
+            Ok(output)
+        }
+        ExportFormat::Tiff | ExportFormat::MultipageTiff => tiff::encode_exact(
+            scan,
+            row_bytes,
+            options.format == ExportFormat::Tiff,
+            cancel,
+        ),
+        _ => Err("Exact scan encoding requires PNG or TIFF".into()),
+    }
 }
 
 fn encode(options: &ExportOptions, size: RasterSize, mut rgba: Vec<u8>) -> Result<Vec<u8>> {
