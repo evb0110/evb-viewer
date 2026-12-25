@@ -394,18 +394,15 @@ fn reject_the_entire_plan_when_one_record_cannot_be_replayed() {
 }
 
 #[test]
-fn only_the_next_reader_upgrades_the_old_native_envelope() {
+fn the_old_native_envelope_is_read_in_every_product() {
     let legacy_record = json!({"annotationRecovery":{
         "workingByteRevision":"native", "documentInstanceId":"",
         "payload":{"native":1,"entities":[],"noteDraft":{"page":1,"rect":[30.,90.,110.,100.],"text":"legacy"}}
     }});
-    assert!(
-        decode(&legacy_record, &directory(), &manifest(), "tab", |_| Some(
-            page(0)
-        ))
-        .is_err()
-    );
-    let recovered = legacy(&legacy_record, "tab", |_| Some(page(0))).unwrap();
+    let recovered = decode(&legacy_record, &directory(), &manifest(), "tab", |_| {
+        Some(page(0))
+    })
+    .unwrap();
     let edits = PilotEdit::new("unused.pdf".into(), None);
     let output = encode(&edits, &recovered.notes, "book", 2)
         .unwrap()
@@ -877,6 +874,11 @@ fn metadata_drafts_replay_their_parts_and_the_encoder_writes_them_back() {
     );
     let replayed = decode(&output, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
     assert_eq!(replayed.metadata, recovered.metadata);
+    // What a Save leaves of parts it could not write, for the revision it commits.
+    let left = encode_waiting(recovered.metadata.clone(), 7, "book", 2);
+    let replayed = decode(&left, &directory(), &manifest(), "tab", |_| Some(page(0))).unwrap();
+    assert_eq!(replayed.metadata, recovered.metadata);
+    assert!(replayed.entities.is_empty() && replayed.notes.is_empty());
     // Native versions up to 25 December 2026 wrote it beside the envelope.
     let mut beside = output;
     beside["metadata"] = beside["annotationRecovery"]["payload"]["metadata"].take();

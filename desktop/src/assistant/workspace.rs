@@ -36,6 +36,8 @@ pub struct TabView {
     pub kind: Kind,
     pub dirty: bool,
     pub saving: bool,
+    /// Counts the Saves that left out recovered metadata: the tab stays `dirty` after those.
+    pub partial_saves: u64,
     pub opening: bool,
     pub open_error: bool,
     pub current_page: Option<u64>,
@@ -421,6 +423,7 @@ pub mod double {
             kind: Kind::Pdf,
             dirty: false,
             saving: false,
+            partial_saves: 0,
             opening: false,
             open_error: false,
             current_page: Some(1),

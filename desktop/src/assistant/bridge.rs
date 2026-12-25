@@ -17,7 +17,7 @@ use crate::{
     pilot_edit::Commit,
     viewport::{
         AgentSaveAnswer,
-        agent::{Poll, Run, Wait},
+        agent::{Poll, Run, Wait, saved_in_part},
     },
     workspace::{session, window::WorkspaceHandle},
 };
@@ -45,7 +45,12 @@ const RESOURCES: &[&str] = &[
 
 /// What a command leaves to finish after its UI step.
 enum Follow {
-    Save(u64, String),
+    Save {
+        window: u64,
+        tab: String,
+        /// `TabView::partial_saves` before it.
+        partial_saves: u64,
+    },
     /// An action that runs on: polled until it answers.
     Wait(Started, Wait),
     /// Nothing ran yet: the user is asked whether these removals may go into the file.
@@ -180,6 +185,7 @@ pub fn view_of(handle: WorkspaceHandle, cx: &App) -> Result<(WorkspaceView, Read
             kind,
             dirty: state.dirty,
             saving: state.saving,
+            partial_saves: state.partial_saves,
             opening: state.opening,
             open_error: state.failed,
             current_page: state.current_page,
@@ -401,7 +407,11 @@ fn run(
                     result: json!({"ok": true, "saved": true, "tabId": id}),
                     successor: None,
                 },
-                Some(Follow::Save(workspace, id)),
+                Some(Follow::Save {
+                    window: workspace,
+                    tab: id,
+                    partial_saves: tab.partial_saves,
+                }),
             ))
         }
     };
@@ -463,6 +473,27 @@ impl Bridge {
     }
 }
 
+/// What a Save that began at `partial_saves` answers, once `tab` shows that it ended. `stopped`: it was
+/// seen running, or had time to start.
+fn save_ended(
+    saved: &Value,
+    tab: &TabView,
+    partial_saves: u64,
+    stopped: bool,
+) -> Option<Result<Value, String>> {
+    if tab.saving {
+        None
+    } else if tab.partial_saves != partial_saves {
+        Some(Ok(saved_in_part(saved.clone())))
+    } else if !tab.dirty {
+        Some(Ok(saved.clone()))
+    } else {
+        stopped.then(|| {
+            Err("The Save did not complete; re-read the document before reporting it saved.".into())
+        })
+    }
+}
+
 /// The text of one page from the engine's text query, in reading order.
 fn page_text(data: &serde_json::Value) -> String {
     let mut text = String::new();
@@ -520,10 +551,14 @@ impl Workspace for Bridge {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        let (window, tab) = match follow {
+        let (window, tab, partial_saves) = match follow {
             None => return Ok(outcome),
             Some(Follow::Ask(..)) => unreachable!("answered above"),
-            Some(Follow::Save(window, tab)) => (window, tab),
+            Some(Follow::Save {
+                window,
+                tab,
+                partial_saves,
+            }) => (window, tab, partial_saves),
             Some(Follow::Wait(started, wait)) => {
                 let answer = self.wait(
                     started.window,
@@ -540,7 +575,8 @@ impl Workspace for Bridge {
             }
         };
         // A Save runs on its own, and changes nothing the document says.
-        // Clean and idle: it landed. Still dirty once it stopped (or after a
+        // Clean and idle: it landed. One more partial Save: it landed without the recovered metadata,
+        // which leaves the document dirty. Still dirty once it stopped (or after a
         // second without starting): it was refused or failed.
         let deadline = Instant::now() + SAVE_TIMEOUT;
         let begun = Instant::now();
@@ -553,17 +589,12 @@ impl Workspace for Bridge {
                 .cloned()
                 .ok_or("The saved tab closed before its Save finished.")?;
             seen_saving |= current.saving;
-            if !current.saving && !current.dirty {
-                return Ok(Outcome {
-                    result: outcome.result,
+            let stopped = seen_saving || begun.elapsed() > Duration::from_secs(1);
+            if let Some(result) = save_ended(&outcome.result, &current, partial_saves, stopped) {
+                return result.map(|result| Outcome {
+                    result,
                     successor: None,
                 });
-            }
-            if !current.saving && (seen_saving || begun.elapsed() > Duration::from_secs(1)) {
-                return Err(
-                    "The Save did not complete; re-read the document before reporting it saved."
-                        .into(),
-                );
             }
             if Instant::now() > deadline {
                 return Err(
@@ -921,6 +952,27 @@ mod tests {
             {"str": "Ab", "hasEOL": false}, {"str": "laut", "hasEOL": true}, {"type": "beginMarkedContent"},
             {"str": "Zweite", "hasEOL": false}]}});
         assert_eq!(super::page_text(&data), "Ablaut\nZweite");
+    }
+
+    #[test]
+    fn a_save_without_the_recovered_metadata_is_neither_a_failure_nor_a_whole_save() {
+        let saved = json!({"ok": true, "saved": true});
+        let mut tab = crate::assistant::workspace::double::tab("tab-a", "a.pdf", "r1");
+        (tab.dirty, tab.saving) = (true, true);
+        assert_eq!(save_ended(&saved, &tab, 0, true), None);
+        tab.saving = false;
+        assert_eq!(save_ended(&saved, &tab, 0, false), None);
+        assert!(save_ended(&saved, &tab, 0, true).unwrap().is_err());
+        // Written in part, and too quick for this caller to see it running.
+        tab.partial_saves = 1;
+        let part = save_ended(&saved, &tab, 0, false).unwrap().unwrap();
+        assert_eq!(part["saved"], true);
+        assert_eq!(part["pendingChangesAfterSave"], true);
+        assert_eq!(part["recoveredChangesNotWritten"], true);
+        // A later Save that fails does not count as that one.
+        assert!(save_ended(&saved, &tab, 1, true).unwrap().is_err());
+        tab.dirty = false;
+        assert_eq!(save_ended(&saved, &tab, 1, true), Some(Ok(saved)));
     }
 
     #[test]

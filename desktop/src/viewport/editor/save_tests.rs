@@ -1,4 +1,5 @@
 use super::{Action, Command, FailedSave, NoteDraft, PilotEdit, Tool};
+use crate::pilot_edit::Saved;
 use crate::shell::commands::Origin;
 use crate::viewport::tab::tests::{PAGE, editable_tab, linked};
 use std::fs;
@@ -527,6 +528,130 @@ fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) 
         .collect();
     assert_eq!(texts.len(), LANGUAGES.len());
     assert!(!texts.contains(key));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Bookmarks recovered after a crash, on a PDF whose own cannot be read: Save says that they are not in the
+/// file, and a close that follows leaves them stored without asking again.
+#[gpui::test]
+fn a_close_after_a_save_keeps_recovered_bookmarks_it_could_not_write(
+    cx: &mut gpui::TestAppContext,
+) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered", false, || Saved::Done);
+}
+
+/// With newer work the close asks, and the answer counts for the bookmarks too.
+#[gpui::test]
+fn newer_work_after_such_a_save_is_asked_about(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-newer", true, || Saved::Done);
+}
+
+/// What else the Save has to say does not hide it: the close asks nothing here either.
+#[gpui::test]
+fn a_save_with_another_notice_still_tells_of_the_bookmarks(cx: &mut gpui::TestAppContext) {
+    close_after_a_save_that_left_bookmarks(cx, "save-leaves-recovered-rights", false, || {
+        Saved::LostRights
+    });
+}
+
+fn close_after_a_save_that_left_bookmarks(
+    cx: &mut gpui::TestAppContext,
+    name: &str,
+    newer: bool,
+    outcome: fn() -> Saved,
+) {
+    use crate::{
+        history::metadata::Recovered,
+        workspace::{
+            checkpoint::holds_unsaved_work,
+            close::{Confirmations, Decision, Scope},
+        },
+    };
+    let (views, cx) = linked(cx, name);
+    let (a, b, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (
+            views.a.clone(),
+            views.b.clone(),
+            views.shared.clone(),
+            views.dir.clone(),
+        )
+    });
+    let source = dir.join("pages.pdf");
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    let mut edits = PilotEdit::new(source, Some(store.clone()));
+    edits.import(Vec::new(), &revision).unwrap();
+    edits.recover_metadata_for_test(Recovered {
+        bookmarks: Some(vec![serde_json::json!({"title": "Mine", "items": []})]),
+        ..Recovered::default()
+    });
+    edits.import_metadata(Default::default());
+    edits.fake_publish_as_for_test(outcome);
+    let permit = std::sync::Arc::new(());
+    let id = edits
+        .clone()
+        .store_drafts(
+            &revision,
+            &Default::default(),
+            &std::sync::Arc::downgrade(&permit),
+        )
+        .unwrap()
+        .unwrap();
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.commit_edits(edits, cx)));
+    cx.run_until_parked();
+
+    let ask = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            a.update(cx, |viewer, cx| {
+                let answers = Confirmations::default();
+                let decision = viewer.may_close(Scope::Tab, false, &answers, window, cx);
+                viewer.dismiss(window, cx);
+                decision
+            })
+        })
+    };
+    // Before any Save the reader is asked.
+    assert_eq!(ask(cx), Decision::Prompted);
+    let before = cx.read(|cx| a.read(cx).agent_tab(cx));
+    assert!(
+        cx.read(|cx| a.read(cx).agent_repaired(&before, cx))
+            .is_err()
+    );
+    cx.update(|_, cx| a.update(cx, |viewer, cx| viewer.save(cx)));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let viewer = a.read(cx);
+        let told = viewer.editor.feedback_state().map(|n| n.key());
+        let other = (outcome() == Saved::LostRights).then_some("errors.save.savedLostRights");
+        assert_eq!(told, other);
+        let toasts = viewer.collect_toasts("tab-1", &a, cx);
+        let shown = |id: &str| toasts.iter().any(|toast| toast.id.as_ref() == id);
+        assert!(shown("viewer-recovered-tab-1"));
+        assert_eq!(shown("viewer-editor-tab-1"), other.is_some());
+        // An assistant that waits for a repair Save learns the same.
+        assert!(viewer.agent_tab(cx).dirty);
+        let answer = viewer.agent_repaired(&before, cx).unwrap();
+        assert_eq!(answer["recoveredChangesNotWritten"], true);
+    });
+    assert_eq!(ask(cx), Decision::Ready);
+    if newer {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, _| {
+                let edits = doc.edits.as_mut().unwrap();
+                edits.accept_sticky(sticky("Newer")).unwrap();
+            });
+        });
+        assert_eq!(ask(cx), Decision::Prompted);
+    }
+    cx.update(|_, cx| {
+        for view in [&a, &b] {
+            view.update(cx, |viewer, cx| viewer.close_confirmed(cx));
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| shared.read(cx).views()), 0);
+    assert_eq!(holds_unsaved_work(store.root(), &id), !newer);
     fs::remove_dir_all(dir).unwrap();
 }
 

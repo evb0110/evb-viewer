@@ -168,10 +168,12 @@ pub(crate) fn read_inventory(
             .run(spec, stop, &mut |_, _| {})
             .map_err(|error| error.unwrap_or_else(cancelled))
     };
-    // An unreadable catalog must remain unavailable for editing.
-    let metadata = run(super::metadata::catalog_job())
-        .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
-        .unwrap_or_default();
+    let catalog = || {
+        run(super::metadata::catalog_job())
+            .and_then(|(_, report)| super::metadata::from_report(&report, total_pages as u32))
+    };
+    // A failure can pass. A catalog that stays unreadable must remain unavailable for editing.
+    let metadata = catalog().or_else(|_| catalog()).unwrap_or_default();
     let (output, _) = run(annotation_job())?;
     let output = output.ok_or_else(|| Error::new("protocol", "Missing annotation parse"))?;
     let (entities, inventory) = parse_bounded_stream(
