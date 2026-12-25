@@ -284,8 +284,8 @@ pub(super) fn may_have_left(destination: &str, temp: Option<&str>) -> bool {
             || backup.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
     };
     // A folder that is away or cannot be read says nothing.
-    fs::read_dir(folder).map_or(true, |entries| {
-        entries.into_iter().any(|entry| {
+    fs::read_dir(folder).map_or(true, |mut entries| {
+        entries.any(|entry| {
             entry.map_or(true, |entry| {
                 is_moved_aside(&entry.file_name().to_string_lossy())
             })
