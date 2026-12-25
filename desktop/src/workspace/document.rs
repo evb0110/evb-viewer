@@ -266,8 +266,9 @@ impl SharedDocument {
             )),
             None => self
                 .scan
-                .has_queued_run()
-                .then(|| (job(JobKind::Cleanup, 0), None)),
+                .queued_run
+                .as_ref()
+                .map(|queued| (job(JobKind::Cleanup, queued.serial), None)),
         };
         ocr.into_iter().chain(cleanup).collect()
     }
