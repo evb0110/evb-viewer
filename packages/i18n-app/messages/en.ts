@@ -2606,6 +2606,7 @@ export default {
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
+            storeLeftOut: 'Work from an earlier session is also in a second place, which the app did not open. It is kept in {path}.',
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
             documentNotReopenedTitle: 'Document not reopened',
@@ -2646,6 +2647,9 @@ export default {
                 'There is not enough free space on the disk to start the app. Free some space, then start it again. Your unsaved work is kept.',
             startupNoAccess:
                 'The app cannot read or change its own files. Make sure that your account may change this folder and everything in it, then start the app again: {path}',
+            startupOtherComputer:
+                'This profile is marked as open on another computer, “{name}”. If EVB Viewer is still open there, close it first. Using the profile on two computers at once can damage saved work.',
+            startupOpenAnyway: 'Open anyway',
             reload: 'Reload App',
             copy: 'Copy details',
             copied: 'Copied',

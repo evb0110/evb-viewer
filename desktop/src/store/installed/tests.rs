@@ -50,14 +50,19 @@ impl Copy {
     }
 
     fn start(&self) -> io::Result<(BTreeSet<String>, Option<Activation>)> {
-        let (root, refused, activation) = prepare_in(
+        let prepared = self.prepare(None)?;
+        assert_eq!(prepared.root, self.root);
+        Ok((prepared.refused, prepared.activation))
+    }
+
+    fn prepare(&self, spelled: Option<PathBuf>) -> io::Result<Prepared> {
+        prepare_in(
             &self.profile,
+            spelled,
             &self.state,
             &ReleaseTag::parse_version(VERSION).unwrap(),
             space::available,
-        )?;
-        assert_eq!(root, self.root);
-        Ok((refused, activation))
+        )
     }
 
     /// The app starts, and only `id` is left alone: opening it changes nothing in its directory.
@@ -147,11 +152,87 @@ fn no_space_or_unavailable_volume_prevents_an_intent_and_state_creation() {
         (full, io::ErrorKind::StorageFull),
         (denied, io::ErrorKind::PermissionDenied),
     ] {
-        let result = prepare_in(&copy.profile, &copy.state, &build, free);
+        let result = prepare_in(&copy.profile, None, &copy.state, &build, free);
         assert_eq!(result.err().unwrap().kind(), kind);
         assert!(!copy.record.exists());
         assert!(!copy.state.exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_behind_a_link_opens_the_store_that_holds_the_work() {
+    let mut copy = Copy::new();
+    let spelled = copy.base.join("linked");
+    std::os::unix::fs::symlink(&copy.profile, &spelled).unwrap();
+    let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
+    let resolved = copy.root.clone();
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    assert_ne!(resolved, electron);
+    let notices = |root: &Path| {
+        let strings = crate::shell::catalog::Strings::new(0);
+        left_out::untold(root).unwrap().notices(root, &strings)
+    };
+    let used = |document: &Path, hour: u64| {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + hour * 3600);
+        for path in [document.join("manifest.json"), document.to_owned()] {
+            fs::File::open(path).unwrap().set_modified(at).unwrap();
+        }
+    };
+    // Nothing anywhere: the name both apps share.
+    assert_eq!(start(&copy), electron);
+    // Only an earlier native build left work.
+    let old = copy.document("old");
+    assert_eq!(start(&copy), resolved);
+    assert!(notices(&resolved).is_empty());
+    // Both hold work: the newer one opens, and the other is named once.
+    copy.root = electron.clone();
+    let new = copy.document("new");
+    used(&old, 1);
+    used(&new, 2);
+    let before = fs::read(old.join("r2.pdf")).unwrap();
+    assert_eq!(start(&copy), electron);
+    let told = notices(&electron);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(resolved.to_str().unwrap()), "{told:?}");
+    left_out::untold(&electron)
+        .unwrap()
+        .told(&electron)
+        .unwrap();
+    assert_eq!(start(&copy), electron);
+    assert!(notices(&electron).is_empty());
+    assert_eq!(fs::read(old.join("r2.pdf")).unwrap(), before);
+    used(&old, 3);
+    assert_eq!(start(&copy), resolved);
+    assert!(notices(&resolved)[0].contains(electron.to_str().unwrap()));
+    assert!(new.join("manifest.json").exists());
+    // One that cannot be examined is named too, and stops nothing.
+    let marker = resolved.parent().unwrap().join(OWNER);
+    fs::write(&marker, br#"{"namespace":"other","userDataPath":"/"}"#).unwrap();
+    fs::remove_dir_all(electron.join("left-out")).unwrap();
+    assert_eq!(start(&copy), electron);
+    assert_eq!(notices(&electron).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_profile_link_does_not_open_a_store_twice() {
+    use std::os::unix::fs::symlink;
+    let mut copy = Copy::new();
+    let spelled = copy.base.join("linked");
+    symlink(&copy.profile, &spelled).unwrap();
+    let running = copy.prepare(Some(spelled.clone())).unwrap();
+    // The user moves the profile while the app runs.
+    let moved = copy.base.join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::remove_file(&spelled).unwrap();
+    symlink(&moved, &spelled).unwrap();
+    copy.profile = moved;
+    let refused = copy.prepare(Some(spelled.clone())).err().unwrap();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+    let root = running.root.clone();
+    drop(running);
+    assert_eq!(copy.prepare(Some(spelled)).unwrap().root, root);
 }
 
 #[test]

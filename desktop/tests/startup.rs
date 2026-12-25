@@ -37,3 +37,35 @@ fn startup_failure_without_a_dialog_helper_reaches_stderr_and_the_log() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_profile_link_into_a_closed_folder_is_named_to_the_user() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        process::Command,
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let closed = home.path().join("closed");
+    fs::create_dir_all(closed.join("config")).unwrap();
+    let link = home.path().join("linked-config");
+    symlink(closed.join("config"), &link).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root may enter every folder, so nothing would refuse the start.
+    let refuses = fs::read_dir(&closed).is_err();
+    let output = refuses.then(|| {
+        Command::new(env!("CARGO_BIN_EXE_evb-viewer-next"))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", home.path())
+            .env("XDG_CONFIG_HOME", &link)
+            .output()
+            .unwrap()
+    });
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    let Some(output) = output else { return };
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(link.to_str().unwrap()), "{stderr}");
+}

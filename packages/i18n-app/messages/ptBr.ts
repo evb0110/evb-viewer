@@ -2656,6 +2656,8 @@ export default {
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
             windowLeftOut: 'Não foi possível reabrir as abas de uma janela anterior. Os dados delas foram mantidos em {path}.',
+            storeLeftOut:
+                'Há trabalho de uma sessão anterior também em um segundo local, que o aplicativo não abriu. Ele foi mantido em {path}.',
             graphicsDriverFailed:
                 'O driver de vídeo falhou e o aplicativo agora desenha sem ele. Seus documentos não são afetados, mas a rolagem pode ficar mais lenta. Atualizar o driver de vídeo costuma ajudar.',
             documentNotReopenedTitle: 'Documento não reaberto',
@@ -2697,6 +2699,9 @@ export default {
                 'Não há espaço livre suficiente no disco para iniciar o aplicativo. Libere espaço e abra-o novamente. O trabalho não salvo é mantido.',
             startupNoAccess:
                 'O aplicativo não consegue ler ou alterar os próprios arquivos. Verifique se a sua conta pode alterar esta pasta e tudo o que há nela e abra o aplicativo novamente: {path}',
+            startupOtherComputer:
+                'Este perfil está marcado como aberto em outro computador, “{name}”. Se o EVB Viewer ainda estiver aberto nele, feche-o primeiro. Usar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho salvo.',
+            startupOpenAnyway: 'Abrir mesmo assim',
             reload: 'Recarregar aplicativo',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

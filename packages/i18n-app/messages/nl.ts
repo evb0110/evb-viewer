@@ -2659,6 +2659,8 @@ export default {
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
+            storeLeftOut:
+                'Werk uit een eerdere sessie staat ook op een tweede plek, die de app niet heeft geopend. Het is bewaard in {path}.',
             graphicsDriverFailed:
                 'Het grafische stuurprogramma werkte niet meer, dus de app tekent nu zonder. Je documenten zijn niet geraakt, maar scrollen kan trager zijn. Het grafische stuurprogramma bijwerken helpt vaak.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
@@ -2700,6 +2702,9 @@ export default {
                 'Er is niet genoeg vrije schijfruimte om de app te starten. Maak ruimte vrij en start de app opnieuw. Je niet-opgeslagen werk blijft bewaard.',
             startupNoAccess:
                 'De app kan de eigen bestanden niet lezen of wijzigen. Controleer of je account deze map en alles erin mag wijzigen en start de app opnieuw: {path}',
+            startupOtherComputer:
+                'Dit profiel staat gemarkeerd als geopend op een andere computer, ‘{name}’. Als EVB Viewer daar nog open is, sluit het dan eerst. Als je het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
+            startupOpenAnyway: 'Toch openen',
             reload: 'App opnieuw laden',
             copy: 'Details kopiëren',
             copied: 'Gekopieerd',

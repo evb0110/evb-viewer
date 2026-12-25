@@ -2643,6 +2643,8 @@ export default {
                 'No se pudieron volver a abrir las pestañas de tu última sesión. Se conservaron sus datos de recuperación.',
             documentLeftOut: 'No se pudo recuperar un documento de una sesión anterior. Sus archivos se conservan en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
+            storeLeftOut:
+                'Hay trabajo de una sesión anterior también en otro lugar, que la aplicación no ha abierto. Se conserva en {path}.',
             graphicsDriverFailed:
                 'El controlador de gráficos ha fallado y la aplicación ahora dibuja sin él. Tus documentos no se ven afectados, pero el desplazamiento puede ser más lento. Actualizar el controlador de gráficos suele ayudar.',
             documentNotReopenedTitle: 'Documento no reabierto',
@@ -2683,6 +2685,9 @@ export default {
                 'No hay suficiente espacio libre en el disco para iniciar la aplicación. Libera espacio y vuelve a abrirla. Tu trabajo sin guardar se conserva.',
             startupNoAccess:
                 'La aplicación no puede leer o modificar sus propios archivos. Comprueba que tu cuenta pueda modificar esta carpeta y todo su contenido, y vuelve a abrir la aplicación: {path}',
+            startupOtherComputer:
+                'Este perfil figura como abierto en otro equipo, «{name}». Si EVB Viewer sigue abierto allí, ciérralo primero. Usar el perfil en dos equipos a la vez puede dañar el trabajo guardado.',
+            startupOpenAnyway: 'Abrir de todos modos',
             reload: 'Recargar aplicación',
             copy: 'Copiar detalles',
             copied: 'Copiado',

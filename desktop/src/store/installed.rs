@@ -3,10 +3,16 @@
 //! profile comes from a live Instance, never a command-line argument.
 mod inspection;
 pub(crate) mod left_out;
+pub(super) mod lock;
 pub(super) mod space;
 #[cfg(test)]
 mod tests;
-use super::{drill, fsio, guard, witness};
+use super::{
+    drill, fsio, guard,
+    manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
+    witness,
+};
+use crate::workspace::checkpoint::WORKSPACES_DIR;
 use evb_updater::{Channel, ReleaseTag};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,9 +20,11 @@ use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 const OWNER: &str = ".evb-app-temp-owner.json";
+const STORE: &str = "document-store";
 
 /// Available bytes on the volume holding `path` (or its nearest existing ancestor).
 pub(crate) fn available_space(path: &Path) -> io::Result<u64> {
@@ -64,16 +72,78 @@ fn electron_spelling(profile: &Path, spelled: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| profile.to_owned())
 }
 
-fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
-    let profile = electron_spelling(profile, crate::application::profile_spelling().ok());
+/// The store root for `profile`, and a second store with work which this session does not open.
+///
+/// Earlier native builds named the store after the resolved profile, so
+/// a profile behind a link can have one store under each name.
+fn choose(
+    profile: &Path,
+    spelled: Option<PathBuf>,
+    state: &Path,
+) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    let spelled = electron_spelling(profile, spelled);
+    let root = resolve(&spelled, state)?;
+    if spelled == profile {
+        return Ok((root, None));
+    }
+    let other = store_dir(profile, state)?.0.join(STORE);
+    let work = match resolve(profile, state).and_then(|other| last_work(&other)) {
+        Ok(None) => return Ok((root, None)),
+        Ok(Some(work)) => work,
+        Err(error) => {
+            stderr_line!("evb-viewer-next: a second document store is left alone: {error}");
+            return Ok((root, Some(other)));
+        }
+    };
+    let dir = root.parent().expect("namespace contains document-store");
+    Ok(
+        match last_work(&root).map_err(|error| fsio::at(dir, error))? {
+            None => (other, None),
+            Some(own) if work > own => (other, Some(root)),
+            Some(_) => (root, Some(other)),
+        },
+    )
+}
+
+/// When a store that holds documents was last used.
+fn last_work(root: &Path) -> io::Result<Option<SystemTime>> {
+    let documents = root.join(DOCUMENTS_DIR);
+    let windows = root.join(WORKSPACES_DIR);
+    fsio::assert_no_symlink(&documents)?;
+    fsio::assert_no_symlink(&windows)?;
+    let mut last = None;
+    for id in fsio::list(&documents)? {
+        let dir = documents.join(&id);
+        let meta = dir.symlink_metadata()?;
+        if manifest::is_store_id(&id) && meta.is_dir() {
+            last = last.max(Some(meta.modified()?));
+            if let Ok(meta) = dir.join(MANIFEST_NAME).symlink_metadata() {
+                last = last.max(Some(meta.modified()?));
+            }
+        }
+    }
+    if last.is_some() {
+        for name in fsio::list(&windows)? {
+            last = last.max(Some(windows.join(name).symlink_metadata()?.modified()?));
+        }
+    }
+    Ok(last)
+}
+
+/// The folder of the store for one spelling of a profile, and its namespace.
+fn store_dir(profile: &Path, state: &Path) -> io::Result<(PathBuf, String)> {
     let profile = profile
         .to_str()
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| fsio::invalid("invalid installed profile path"))?;
     let namespace = namespace(profile, &user_id(), cfg!(windows));
-    let dir = state.join(format!("evb-viewer-{namespace}"));
+    Ok((state.join(format!("evb-viewer-{namespace}")), namespace))
+}
+
+fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
+    let (dir, namespace) = store_dir(profile, state)?;
     let marker = dir.join(OWNER);
-    let root = dir.join("document-store");
+    let root = dir.join(STORE);
     let in_store = |error| fsio::at(&dir, error);
     fsio::assert_no_symlink(&marker)?;
     fsio::assert_no_symlink(&root)?;
@@ -85,7 +155,7 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
             if stored.is_ok_and(|stored| {
                 stored.namespace != namespace
                     || normalize(&stored.user_data_path, cfg!(windows))
-                        != normalize(profile, cfg!(windows))
+                        != normalize(&profile.to_string_lossy(), cfg!(windows))
             }) {
                 return Err(fsio::invalid(
                     "the document store belongs to another profile",
@@ -101,15 +171,22 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
-/// The store root, the documents this session must not open, and the activation still to record.
-type Prepared = (PathBuf, BTreeSet<String>, Option<Activation>);
+pub(super) struct Prepared {
+    pub(super) root: PathBuf,
+    /// The documents this session must not open.
+    pub(super) refused: BTreeSet<String>,
+    /// Still to record.
+    pub(super) activation: Option<Activation>,
+    pub(super) lock: lock::StoreLock,
+}
 
 pub(super) fn prepare(profile: &Path) -> io::Result<Prepared> {
     let state = guard::installed_state(&guard::Environment::current())
         .ok_or_else(|| fsio::invalid("no local application state folder"))?;
     let build = ReleaseTag::this_build()
         .ok_or_else(|| fsio::invalid("missing installed release version"))?;
-    prepare_in(profile, &state, &build, space::available)
+    let spelled = crate::application::profile_spelling().ok();
+    prepare_in(profile, spelled, &state, &build, space::available)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -151,14 +228,18 @@ impl Activation {
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
+    spelled: Option<PathBuf>,
     state: &Path,
     build: &ReleaseTag,
     free: fn(&Path) -> io::Result<u64>,
 ) -> io::Result<Prepared> {
-    let root = resolve(profile, state)?;
+    let (root, aside) = choose(profile, spelled, state)?;
     let namespace = root.parent().expect("namespace contains document-store");
     // An error without a folder is about the profile.
     let in_store = |error| fsio::at(namespace, error);
+    // Another process may not write between the inspection and the session. A
+    // store without a folder has nothing to inspect and is locked once it is made.
+    let lock = lock::StoreLock::of_existing(namespace).map_err(in_store)?;
     let path = profile
         .join("native-migration")
         .join(format!("{}.json", build.version()));
@@ -237,6 +318,10 @@ fn prepare_in(
             fs::set_permissions(namespace, fs::Permissions::from_mode(0o700)).map_err(in_store)?;
         }
     }
+    let lock = match lock {
+        Some(lock) => lock,
+        None => lock::StoreLock::new(namespace).map_err(in_store)?,
+    };
     fsio::ensure_dir(&root).map_err(in_store)?;
     drill::point("profile-prepared")?;
     let activation = receipt
@@ -245,9 +330,19 @@ fn prepare_in(
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
     let mut refused = checked.refused;
-    let kept = left_out::keep(&root, &checked.left_out, &checked.unread_windows);
+    let kept = left_out::keep(
+        &root,
+        &checked.left_out,
+        &checked.unread_windows,
+        aside.as_deref(),
+    );
     refused.extend(kept.map_err(in_store)?);
-    Ok((root, refused, activation))
+    Ok(Prepared {
+        root,
+        refused,
+        activation,
+        lock,
+    })
 }
 
 #[cfg(test)]

@@ -2,7 +2,8 @@
 //! takes it, and the reader is told once.
 //!
 //! `left-out.json` names documents whose directory has no manifest, which stay where they are. A
-//! window record that cannot be read is moved into the folder, so it never stops another start.
+//! window record that cannot be read is moved into the folder, so it never stops another start. A second store of
+//! the same profile stays in its own place, and only its path is noted.
 use crate::{
     shell::catalog::Strings,
     store::{
@@ -33,6 +34,8 @@ pub(super) enum Notice {
 struct LeftOut {
     documents: BTreeMap<String, Notice>,
     told_windows: BTreeSet<String>,
+    /// Other stores of this profile with work in them.
+    stores: BTreeMap<PathBuf, Notice>,
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -71,16 +74,20 @@ pub(super) fn keep(
     root: &Path,
     documents: &BTreeMap<String, Notice>,
     windows: &[PathBuf],
+    store: Option<&Path>,
 ) -> io::Result<BTreeSet<String>> {
     let mut left = load(root).or_else(|error| {
         stderr_line!("evb-viewer-next: the list of what was left out is made anew: {error}");
         rebuilt(root)
     })?;
-    let known = left.documents.len();
+    let known = (left.documents.len(), left.stores.len());
     for (id, notice) in documents {
         left.documents.entry(id.clone()).or_insert(*notice);
     }
-    if left.documents.len() != known {
+    if let Some(store) = store {
+        left.stores.entry(store.to_owned()).or_insert(Notice::Due);
+    }
+    if (left.documents.len(), left.stores.len()) != known {
         save(root, &left)?;
     }
     for window in windows {
@@ -101,6 +108,7 @@ pub(super) fn keep(
 pub(crate) struct Untold {
     documents: Vec<String>,
     windows: Vec<String>,
+    stores: Vec<PathBuf>,
 }
 
 pub(crate) fn untold(root: &Path) -> io::Result<Untold> {
@@ -118,12 +126,18 @@ pub(crate) fn untold(root: &Path) -> io::Result<Untold> {
             .filter(|(_, notice)| *notice == Notice::Due)
             .map(|(id, _)| id)
             .collect(),
+        stores: left
+            .stores
+            .into_iter()
+            .filter(|(_, notice)| *notice == Notice::Due)
+            .map(|(path, _)| path)
+            .collect(),
     })
 }
 
 impl Untold {
     pub(crate) fn is_empty(&self) -> bool {
-        self.documents.is_empty() && self.windows.is_empty()
+        self.documents.is_empty() && self.windows.is_empty() && self.stores.is_empty()
     }
 
     pub(crate) fn notices(&self, root: &Path, strings: &Strings) -> Vec<String> {
@@ -142,7 +156,11 @@ impl Untold {
             .windows
             .iter()
             .map(|name| text("errors.workspace.windowLeftOut", dir(root).join(name)));
-        documents.chain(windows).collect()
+        let stores = self
+            .stores
+            .iter()
+            .map(|store| text("errors.workspace.storeLeftOut", store.clone()));
+        documents.chain(windows).chain(stores).collect()
     }
 
     /// Called once the notices are on screen.
@@ -152,6 +170,9 @@ impl Untold {
             left.documents.insert(id, Notice::Settled);
         }
         left.told_windows.extend(self.windows);
+        for store in self.stores {
+            left.stores.insert(store, Notice::Settled);
+        }
         save(root, &left)
     }
 }

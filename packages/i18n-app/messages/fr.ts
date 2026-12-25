@@ -2676,6 +2676,8 @@ export default {
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
+            storeLeftOut:
+                'Du travail d’une session précédente se trouve aussi à un second emplacement, que l’application n’a pas ouvert. Il est conservé dans {path}.',
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
@@ -2718,6 +2720,9 @@ export default {
                 'L’espace libre sur le disque est insuffisant pour démarrer l’application. Libérez de l’espace, puis relancez-la. Votre travail non enregistré est conservé.',
             startupNoAccess:
                 'L’application ne peut pas lire ou modifier ses propres fichiers. Vérifiez que votre compte peut modifier ce dossier et tout son contenu, puis relancez l’application : {path}',
+            startupOtherComputer:
+                'Ce profil est indiqué comme ouvert sur un autre ordinateur, « {name} ». Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
+            startupOpenAnyway: 'Ouvrir quand même',
             reload: 'Recharger l’application',
             copy: 'Copier les détails',
             copied: 'Copié',

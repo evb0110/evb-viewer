@@ -2694,6 +2694,8 @@ export default {
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            storeLeftOut:
+                'Arbeit aus einer früheren Sitzung liegt noch an einem zweiten Ort, den die App nicht geöffnet hat. Sie bleibt erhalten in {path}.',
             graphicsDriverFailed:
                 'Der Grafiktreiber ist ausgefallen, deshalb zeichnet die App jetzt ohne ihn. Ihre Dokumente sind nicht betroffen, das Scrollen kann aber langsamer sein. Oft hilft es, den Grafiktreiber zu aktualisieren.',
             documentNotReopenedTitle: 'Dokument nicht wieder geöffnet',
@@ -2736,6 +2738,9 @@ export default {
                 'Auf dem Datenträger ist nicht genug Speicherplatz frei, um die App zu starten. Geben Sie Speicherplatz frei und starten Sie die App erneut. Ihre nicht gespeicherte Arbeit bleibt erhalten.',
             startupNoAccess:
                 'Die App kann ihre eigenen Dateien nicht lesen oder ändern. Prüfen Sie, ob Ihr Konto diesen Ordner und alles darin ändern darf, und starten Sie die App erneut: {path}',
+            startupOtherComputer:
+                'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupOpenAnyway: 'Trotzdem öffnen',
             reload: 'App neu laden',
             copy: 'Details kopieren',
             copied: 'Kopiert',

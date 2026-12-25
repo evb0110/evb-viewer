@@ -126,6 +126,8 @@ pub struct Store {
 }
 
 struct Ownership {
+    // Released before the profile, so the next start finds both free.
+    _store: Option<installed::lock::StoreLock>,
     _instance: crate::application::Instance,
     activation: Option<installed::Activation>,
 }
@@ -147,15 +149,15 @@ impl Store {
     /// Only the application instance owns a live profile. Diagnostics have
     /// no instance and can write only through Next's ordinary isolated store.
     pub fn for_session(owner: Option<crate::application::Instance>) -> io::Result<Option<Self>> {
-        let (mut store, activation) =
+        let (mut store, activation, lock) =
             if let Some(profile) = owner.as_ref().and_then(|owner| owner.installed_profile()) {
-                let (root, refused, activation) = installed::prepare(profile)?;
+                let prepared = installed::prepare(profile)?;
                 let store = Self {
-                    root,
-                    refused: refused.into(),
+                    root: prepared.root,
+                    refused: prepared.refused.into(),
                     owner: None,
                 };
-                (store, activation)
+                (store, prepared.activation, Some(prepared.lock))
             } else if crate::version::product_name() == crate::version::NEXT_NAME {
                 let packaged = crate::version::is_packaged();
                 if packaged && owner.is_none() {
@@ -167,12 +169,13 @@ impl Store {
                     .map(PathBuf::from)
                     .filter(|dir| dir.is_absolute())
                     .unwrap_or(crate::application::profile_root()?.join("document-store"));
-                (Self::open(&root).map_err(io::Error::other)?, None)
+                (Self::open(&root).map_err(io::Error::other)?, None, None)
             } else {
                 return Ok(None);
             };
         store.owner = owner.map(|instance| {
             std::sync::Arc::new(Ownership {
+                _store: lock,
                 _instance: instance,
                 activation,
             })

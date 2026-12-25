@@ -41,6 +41,8 @@ fn describe(strings: &Strings, error: &io::Error) -> String {
     let folder = fsio::folder_of(error)
         .map(Path::to_owned)
         .or_else(|| super::profile_root().ok())
+        // The folder a link leads to can be the one that refuses.
+        .or_else(|| super::profile_spelling().ok())
         .map(|folder| present(&folder).display().to_string())
         .unwrap_or_default();
     format!(
@@ -75,6 +77,92 @@ pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
         }));
     }
     dialog(title, &description);
+}
+
+/// Asks whether to open a profile that another computer may still use.
+#[cfg(unix)]
+pub(super) fn open_anyway(computer: &str) -> bool {
+    let strings = saved_language();
+    let question = strings
+        .text("errors.runtime.startupOtherComputer")
+        .replace("{name}", computer);
+    stderr_line!("{question}");
+    confirm(
+        crate::version::product_name(),
+        &question,
+        strings.text("errors.runtime.startupOpenAnyway"),
+        strings.text("menu.quit"),
+    )
+}
+
+/// The lock on Windows is an open file handle, so it never outlives its owner.
+#[cfg(windows)]
+pub(super) fn open_anyway(_: &str) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
+    use std::process::Command;
+    let ask = |program: &str, args: &[&str]| {
+        let code = Command::new(program).args(args).status().ok()?.code()?;
+        // Any other code is a helper that failed, not an answer.
+        (code <= 1).then_some(code == 0)
+    };
+    ask(
+        "kdialog",
+        &[
+            "--title",
+            title,
+            "--yes-label",
+            open,
+            "--no-label",
+            quit,
+            "--warningyesno",
+            question,
+        ],
+    )
+    .or_else(|| {
+        ask(
+            "zenity",
+            &[
+                "--question",
+                "--no-markup",
+                "--default-cancel",
+                "--title",
+                title,
+                "--ok-label",
+                open,
+                "--cancel-label",
+                quit,
+                "--text",
+                question,
+            ],
+        )
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn confirm(title: &str, question: &str, open: &str, quit: &str) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSApplication};
+    use objc2_foundation::NSString;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    objc2::rc::autoreleasepool(|_| {
+        // The application singleton does not yet exist this early.
+        let _app = NSApplication::sharedApplication(main);
+        let alert = NSAlert::new(main);
+        alert.setAlertStyle(NSAlertStyle::Warning);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(question));
+        // Return presses the first button.
+        alert.addButtonWithTitle(&NSString::from_str(quit));
+        alert.addButtonWithTitle(&NSString::from_str(open));
+        alert.runModal() == NSAlertSecondButtonReturn
+    })
 }
 
 #[cfg(target_os = "linux")]

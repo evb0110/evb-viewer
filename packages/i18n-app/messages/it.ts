@@ -2657,6 +2657,8 @@ export default {
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
+            storeLeftOut:
+                'Il lavoro di una sessione precedente si trova anche in un secondo percorso, che l’app non ha aperto. È conservato in {path}.',
             graphicsDriverFailed:
                 'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
             documentNotReopenedTitle: 'Documento non riaperto',
@@ -2697,6 +2699,9 @@ export default {
                 'Sul disco non c’è abbastanza spazio libero per avviare l’app. Libera spazio e avviala di nuovo. Il lavoro non salvato viene conservato.',
             startupNoAccess:
                 'L’app non può leggere o modificare i propri file. Verifica che il tuo account possa modificare questa cartella e tutto il suo contenuto, poi avvia di nuovo l’app: {path}',
+            startupOtherComputer:
+                'Questo profilo risulta aperto su un altro computer, “{name}”. Se EVB Viewer è ancora aperto lì, chiudilo prima. L’uso del profilo su due computer contemporaneamente può danneggiare il lavoro salvato.',
+            startupOpenAnyway: 'Apri comunque',
             reload: 'Ricarica app',
             copy: 'Copia dettagli',
             copied: 'Copiato',
