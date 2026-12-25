@@ -1475,6 +1475,38 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
     Some(c)
 }
 
+/// The digit Ctrl reaches on a layout that types digits with Shift, such as French AZERTY.
+/// Minus, plus and equals keep their own shortcuts.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn shortcut_digit(
+    state: &State,
+    modifiers: gpui::Modifiers,
+    keycode: Keycode,
+    key_sym: Keysym,
+) -> Option<char> {
+    const NUMBER_ROW: std::ops::RangeInclusive<u32> = 10..=19;
+    if !modifiers.control
+        || modifiers.alt
+        || modifiers.shift
+        || !NUMBER_ROW.contains(&keycode.raw())
+        || matches!(key_sym, Keysym::minus | Keysym::plus | Keysym::equal)
+    {
+        return None;
+    }
+    let layout = state.key_get_layout(keycode);
+    let digit = |level| {
+        let keymap = state.get_keymap();
+        let [symbol] = keymap.key_get_syms_by_level(keycode, layout, level) else {
+            return None;
+        };
+        char::from_u32(xkb::keysym_to_utf32(*symbol)).filter(char::is_ascii_digit)
+    };
+    if digit(0).is_some() {
+        return None;
+    }
+    digit(1)
+}
+
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn keystroke_from_xkb(
     state: &State,
@@ -1579,6 +1611,8 @@ pub(super) fn keystroke_from_xkb(
             }
         }
     };
+    let key =
+        shortcut_digit(state, modifiers, keycode, key_sym).map_or(key, |digit| digit.to_string());
 
     if modifiers.shift {
         // we only include the shift for upper-case letters by convention,
