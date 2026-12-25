@@ -331,6 +331,10 @@ pub fn install_with(
         }
     })
     .detach();
+    cx.on_window_closed(|cx, window_id| {
+        super::panel::retire_guide(window_id.as_u64(), cx);
+    })
+    .detach();
     schedule_usage(cx);
     cx.on_app_quit(|cx| {
         shutdown(cx);
