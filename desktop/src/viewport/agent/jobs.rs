@@ -819,8 +819,10 @@ mod tests {
     fn a_refused_ocr_request_leaves_the_users_settings(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("agent-ocr-refused-settings", cx);
-        let input = object(json!({"pageSegmentationMode": 11, "qualityProfile": "accurate",
-            "preprocessingMode": "clean", "supersessionPolicy": "missing-only", "open": false}));
+        let input = object(
+            json!({"pageSegmentationMode": 11, "qualityProfile": "accurate",
+            "preprocessingMode": "clean", "supersessionPolicy": "missing-only", "open": false}),
+        );
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 let shared = viewer.shared().cloned().unwrap();
