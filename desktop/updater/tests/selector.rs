@@ -562,23 +562,24 @@ fn refuses_untrusted_tls_and_unsupported_distribution_or_policy() {
         Updater::for_this_build(),
         Err(Refusal::UnsupportedTarget(_))
     ));
-    assert!(matches!(
-        Updater::fixture(config(&release.server, MAC, UNSIGNED)),
-        Err(Refusal::UnsupportedTrustPath(_))
-    ));
-    for os in [Os::Linux, Os::MacOs] {
+    for (target, policy) in [
+        (MAC, UNSIGNED),
+        (LINUX, UNSIGNED),
+        (WIN, PublisherPolicy::LinuxPackage),
+    ] {
         assert!(matches!(
-            Updater::fixture(config(
-                &release.server,
-                Target {
-                    os,
-                    arch: Arch::X64
-                },
-                UNSIGNED
-            )),
-            Err(Refusal::UnsupportedTarget(_))
+            Updater::fixture(config(&release.server, target, policy)),
+            Err(Refusal::UnsupportedTrustPath(_))
         ));
     }
+    let old_mac = Target {
+        arch: Arch::X64,
+        ..MAC
+    };
+    assert!(matches!(
+        Updater::fixture(config(&release.server, old_mac, UNSIGNED)),
+        Err(Refusal::UnsupportedTarget(_))
+    ));
 }
 
 #[test]
