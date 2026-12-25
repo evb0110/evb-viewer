@@ -1,0 +1,23 @@
+desktop/scripts/windows/setup-test.ps1
+  s_e99045235de072::t_7764fdf301dc33 6-13,26-32,118-134,137,140-146,163-171,176-192,194-198,200-427,429-551
+  s_e99045235de072::t_01bf65f888d500 428
+.github/workflows/offload.yml
+  s_e99045235de072::t_4cc2981f18c2bb 600
+  s_e99045235de072::t_01bf65f888d500 596-599,601-630,634-637
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "14bd2afe7ec1bf552fb529270c37b62e90c5992c",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
