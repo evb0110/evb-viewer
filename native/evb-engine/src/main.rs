@@ -1,3 +1,6 @@
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+mod system_fonts;
+
 use evb_engine::{run_with_progress, Control, Event};
 use std::{
     env, fs,
@@ -28,6 +31,10 @@ fn execute(json: &[u8]) -> io::Result<ExitCode> {
 }
 
 fn main() -> io::Result<ExitCode> {
+    // Before any page is drawn: this process serves the screen, previews, print
+    // and every job, which must all show the same text.
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+    system_fonts::install();
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [command] if command == "--version" => {

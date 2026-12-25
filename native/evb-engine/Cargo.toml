@@ -52,6 +52,7 @@ flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] 
 rayon.workspace = true
 
 [target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
+memmap2 = "0.9"
 evb-pdf-search = { version = "0.1.0", path = "../pdf-search", features = ["job"] }
 
 [target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dev-dependencies]
