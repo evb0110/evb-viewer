@@ -5,12 +5,15 @@ use crate::edge_artifacts::side_edge_rails;
 use crate::mode_select::{BLANK_EDGE_BAND_FRACTION, BLANK_EDGE_DIFFERENCE};
 use scan_primitives::{BinaryImage, Component, ComponentMap, GrayImage};
 
-/// Global coverage is intentionally not sufficient to erase a page: a short
-/// word or page number can occupy less than the blank-coverage hysteresis. This
-/// retains compact, connected dark-side edge structures while ignoring
-/// isolated sensor noise. It is relative to neighbouring pixels, so changing
-/// the paper from light gray to dark gray does not change the verdict.
-pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
+/// Step that marks a faint stroke at half the analysis scale. Print of the
+/// reverse page up to about 18 levels deep stays below it.
+const FAINT_LINE_EDGE_DIFFERENCE: u8 = 8;
+const FAINT_LINE_MIN_MARK_AREA: usize = 8;
+const FAINT_LINE_MIN_MARKS: usize = 5;
+
+/// Pixels on the dark side of a step of at least `difference` levels between
+/// neighbours.
+fn dark_side_edges(image: &GrayImage, difference: u8) -> BinaryImage {
     let mut edges = BinaryImage::new(image.width(), image.height());
     for y in 0..image.height() {
         for x in 0..image.width() {
@@ -18,7 +21,7 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
             let neighbors = [(x > 0).then(|| (x - 1, y)), (y > 0).then(|| (x, y - 1))];
             for (neighbor_x, neighbor_y) in neighbors.into_iter().flatten() {
                 let neighbor = image.get(neighbor_x, neighbor_y);
-                if value.abs_diff(neighbor) >= BLANK_EDGE_DIFFERENCE {
+                if value.abs_diff(neighbor) >= difference {
                     if value <= neighbor {
                         edges.set(x, y, true);
                     } else {
@@ -28,6 +31,84 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
             }
         }
     }
+    edges
+}
+
+/// Soft pencil has no step of `BLANK_EDGE_DIFFERENCE` between neighbouring
+/// pixels, so its strokes are invisible to `has_coherent_edge_structure`. At
+/// half the analysis scale the same slope is twice as steep. Only a row of
+/// similar marks beside each other counts: a crease is one tall line or a
+/// column of fragments, dust stands alone, and the scattered light of the
+/// reverse page's print rises more slowly than a stroke on this side.
+pub(crate) fn has_faint_written_line(
+    image: &GrayImage,
+    (left, top, right, bottom): (usize, usize, usize, usize),
+) -> bool {
+    let mut half = GrayImage::new((right - left) / 2, (bottom - top) / 2, 255);
+    for y in 0..half.height() {
+        let upper = &image.row(top + 2 * y)[left..right];
+        let lower = &image.row(top + 2 * y + 1)[left..right];
+        for ((target, a), b) in half
+            .row_mut(y)
+            .iter_mut()
+            .zip(upper.as_chunks::<2>().0)
+            .zip(lower.as_chunks::<2>().0)
+        {
+            let sum = a
+                .iter()
+                .chain(b)
+                .map(|&value| u16::from(value))
+                .sum::<u16>();
+            *target = ((sum + 2) / 4) as u8;
+        }
+    }
+    let maximum_height = half.height() / 20;
+    let edges = dark_side_edges(&half, FAINT_LINE_EDGE_DIFFERENCE);
+    let components = ComponentMap::from_binary(&edges);
+    let mut marks = components
+        .components()
+        .iter()
+        .filter(|mark| {
+            let height = mark.bottom - mark.top + 1;
+            mark.right > mark.left
+                && (3..=maximum_height).contains(&height)
+                && mark.area >= FAINT_LINE_MIN_MARK_AREA
+        })
+        .collect::<Vec<_>>();
+    marks.sort_unstable_by_key(|mark| mark.left);
+    (0..marks.len()).any(|start| {
+        let mut last = marks[start];
+        let mut length = 1;
+        for &next in &marks[start + 1..] {
+            let last_height = last.bottom - last.top + 1;
+            if next.left > last.right + 1 + maximum_height * 4 {
+                break;
+            }
+            let next_height = next.bottom - next.top + 1;
+            let tallest = last_height.max(next_height);
+            if next.left > last.right
+                && next.left - last.right - 1 <= tallest * 4
+                && tallest <= last_height.min(next_height) * 2
+                && (next.top + next.bottom).abs_diff(last.top + last.bottom) <= tallest
+            {
+                last = next;
+                length += 1;
+                if length == FAINT_LINE_MIN_MARKS {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
+/// Global coverage is intentionally not sufficient to erase a page: a short
+/// word or page number can occupy less than the blank-coverage hysteresis. This
+/// retains compact, connected dark-side edge structures while ignoring
+/// isolated sensor noise. It is relative to neighbouring pixels, so changing
+/// the paper from light gray to dark gray does not change the verdict.
+pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
+    let edges = dark_side_edges(image, BLANK_EDGE_DIFFERENCE);
 
     let minimum_height = ((image.height() as f64 * 0.003).round() as usize).clamp(2, 6);
     let minimum_area = minimum_height.saturating_mul(3);
@@ -192,6 +273,51 @@ pub(crate) fn has_coherent_edge_structure(image: &GrayImage) -> bool {
 mod tests {
     use crate::mode_select::is_blank_scan_candidate;
     use scan_primitives::GrayImage;
+
+    /// Slanted strokes whose sides fall by `step` levels a pixel to `depth`
+    /// below the paper, over a paper grain of one level.
+    fn pencil_page(depth: i32, step: i32) -> GrayImage {
+        let mut gray = GrayImage::new(1_240, 1_754, 225);
+        for y in 0..gray.height() {
+            for x in 0..gray.width() {
+                gray.set(x, y, 224 + ((x * 7 + y * 13) % 3) as u8);
+            }
+        }
+        for line in 0..2 {
+            for stroke in 0..20 {
+                for y in 0..18usize {
+                    let middle = 250 + stroke * 18 + (18 - y) / 3;
+                    for x in middle - 5..=middle + 5 {
+                        let darker = depth - step * x.abs_diff(middle) as i32;
+                        if darker > 0 {
+                            gray.set(x, 460 + line * 55 + y, (225 - darker) as u8);
+                        }
+                    }
+                }
+            }
+        }
+        gray
+    }
+
+    #[test]
+    fn a_page_with_only_soft_pencil_lines_is_not_a_blank_candidate() {
+        let page = pencil_page(24, 10);
+        assert!(!super::has_coherent_edge_structure(&page));
+        assert!(
+            !is_blank_scan_candidate(&page, None),
+            "two soft pencil lines were taken for an empty page",
+        );
+    }
+
+    #[test]
+    fn scattered_print_of_the_reverse_page_stays_a_blank_candidate() {
+        for depth in [0, 8, 14] {
+            assert!(
+                is_blank_scan_candidate(&pencil_page(depth, 3), None),
+                "depth {depth}",
+            );
+        }
+    }
 
     #[test]
     fn a_rule_with_stacked_numerals_beside_it_is_not_a_blank_candidate() {
