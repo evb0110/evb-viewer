@@ -11,6 +11,15 @@ mod pictures;
 mod recovery;
 mod scan_results;
 
+/// Deletes the folder of a session whose windows are still open. The checkpoint thread would
+/// otherwise write into it while it goes.
+fn delete_profile(root: &Path, cx: &mut gpui::TestAppContext) {
+    let written = cx.update(|cx| checkpoints_written(cx));
+    // Whether the writes succeeded does not matter: one test makes them fail.
+    futures::executor::block_on(written).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
     crate::field::install(cx);
     cx.set_global(Settings::load(None));
@@ -1514,7 +1523,7 @@ fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppC
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
 }
 
 /// A draft that is there but cannot be read is not lost, and the reader learns where it is.
@@ -1616,7 +1625,7 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
         assert_eq!(text.contains("as last saved"), saved, "{text}");
     }
     assert_eq!(std::fs::read(manifest).unwrap(), b"{ not json");
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
 }
 
 /// W08: a failed session claim (e.g., unreadable workspaces path) is reported at startup instead
@@ -1676,7 +1685,7 @@ fn failed_session_claim_surfaces_session_restore_notice(cx: &mut gpui::TestAppCo
         notices.contains(&expected),
         "expected session restore notice in {notices:?}"
     );
-    std::fs::remove_dir_all(root).unwrap();
+    delete_profile(&root, cx);
 }
 
 /// ED-24: a persisted kept-original notice reappears when the document opens and is forgotten on
