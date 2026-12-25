@@ -118,7 +118,7 @@ impl SplitOwner<'_> {
         if self.note || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return holds_centre(kept, placed);
         }
-        annotation_meets_view(self.source, self.owner, matrix, rect, kept)
+        annotation_meets_view(self.source, self.owner, matrix, placed, kept)
     }
 
     /// How far the owner's centre lies, in source units, from what `output` shows.
