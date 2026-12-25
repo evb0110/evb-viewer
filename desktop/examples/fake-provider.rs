@@ -260,6 +260,10 @@ fn spawn_child() {
 
 /// Streams the reply in pieces; `slow` keeps going until interrupted.
 fn stream_reply(reply: &str, stop: &AtomicBool, mut delta: impl FnMut(&str)) -> bool {
+    if reply.contains("[exit-mid-answer]") {
+        delta("Partial answer");
+        std::process::exit(4);
+    }
     if behavior("slow") || reply.contains("[slow]") {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {

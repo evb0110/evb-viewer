@@ -2344,12 +2344,19 @@ export default {
         noNewerVersionWithLatestDescription: 'Aucune version plus récente n’est disponible. Dernière version publiée : {version}.',
         errorTitle: 'Échec de la vérification des mises à jour',
         errorDescription: 'Impossible de vérifier les mises à jour : {message}',
-        checkFailed: 'La recherche de mises à jour a échoué. Réessayez plus tard.',
+        checkFailed:
+            'La recherche de mises à jour a échoué, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
         checkTimedOut: 'Le délai de recherche des mises à jour est dépassé. Réessayez plus tard.',
-        networkUnavailable: 'Le service de mise à jour est inaccessible. Vérifiez votre connexion Internet et réessayez.',
+        networkUnavailable:
+            'Le service de mise à jour est inaccessible, mais votre version actuelle continue de fonctionner : vérifiez votre connexion Internet et réessayez.',
         feedUnavailable: 'La version {version} ne dispose pas de flux de mise à jour. Téléchargez cette version manuellement.',
-        downloadFailed: 'Le téléchargement de la mise à jour a échoué. Réessayez de la télécharger.',
+        downloadFailed:
+            'La mise à jour n’a pas pu être téléchargée, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes.',
+        downloadStorageFailed:
+            'La mise à jour n’a pas pu être enregistrée, mais votre version actuelle continue de fonctionner : libérez de l’espace disque et réessayez.',
         installFailed: 'La mise à jour n’a pas pu être installée. Téléchargez la version manuellement.',
+        installNotConfirmed:
+            'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
             'Vous n’avez pas l’autorisation de mettre à jour cette application. Demandez à votre administrateur d’installer la mise à jour ou utilisez une copie dans votre dossier Applications.',
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
@@ -2489,6 +2496,8 @@ export default {
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
+            savedLostRights:
+                'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
                 'Enregistré. Un autre programme a modifié le fichier entre-temps ; sa version a été conservée sous le nom {fileName}.',
             savedUnacknowledged: 'Enregistré. Le suivi de l’enregistrement a échoué ; il sera vérifié à nouveau au prochain démarrage.',
@@ -2663,6 +2672,8 @@ export default {
             }),
             sessionRestoreDescription:
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
+            documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
+            windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             documentNotReopenedTitle: 'Document non rouvert',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',

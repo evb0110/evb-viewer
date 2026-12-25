@@ -12,12 +12,15 @@ pub enum Unit {
 }
 
 impl Unit {
+    /// A length to show. The division leaves 594 pt a hair under its 209.55 mm,
+    /// which would then round down, so digits past the ninth are dropped.
     pub fn points_to_unit(self, pts: f64) -> f64 {
-        match self {
-            Self::Pt => pts,
+        let value = match self {
+            Self::Pt => return pts,
             Self::Mm => pts / POINTS_PER_MM,
             Self::In => pts / POINTS_PER_INCH,
-        }
+        };
+        (value * 1e9).round() / 1e9
     }
 
     pub fn unit_to_points(self, value: f64) -> f64 {

@@ -35,6 +35,130 @@ pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
 }
 
 #[gpui::test]
+fn assistant_provider_notice_never_covers_input_or_send_at_minimum_window(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::assistant::{
+        panel,
+        providers::{Driver, Instance},
+        runtime::{self, Assistant, Catalog},
+    };
+    use crate::shell::settings::PreferenceEdit;
+    use gpui::EntityInputHandler;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("document.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
+        assert!(runtime::enabled(cx));
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(480.), gpui::px(320.)));
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(Vec::new());
+            assistant.selected = None;
+            assistant.instances_error = Some(
+                "The selected provider could not connect. Check its configuration and try again. "
+                    .repeat(6),
+            );
+            cx.refresh_windows();
+        })
+        .unwrap();
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let status = visual.debug_bounds("status-bar").expect("status bar");
+    let input = visual
+        .debug_bounds("assistant-composer-input")
+        .expect("input");
+    let send = visual.debug_bounds("assistant-send").expect("Send");
+    assert!(
+        input.bottom() <= status.top() + gpui::px(1.),
+        "input {input:?} overlaps status {status:?}"
+    );
+    assert!(
+        send.bottom() <= status.top() + gpui::px(1.),
+        "Send {send:?} overlaps status {status:?}"
+    );
+    assert!(input.size.height > gpui::px(0.) && send.size.height > gpui::px(0.));
+    let check_button = |window: &gpui::Window, cx: &App, key: &'static str, disabled: bool| {
+        let label = cx.global::<Settings>().active.strings.text(key);
+        let nodes = crate::ui::a11y_nodes(window);
+        let node = nodes
+            .values()
+            .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == label)
+            .expect("Send accessibility node");
+        // The debug tree leaves out the disabled mark, but a disabled button has no Click action.
+        let clickable = node["aria"]["on_action"].to_string().contains("Click");
+        assert_eq!(!clickable, disabled, "{node:?}");
+    };
+    visual.update(|window, cx| check_button(window, cx, "assistant.instanceMissing", true));
+
+    // Same real view, now a ready synthetic provider: empty input is disabled;
+    // a draft is enabled, not just an aria label change. No provider is launched.
+    visual.update(|window, cx| {
+        let assistant = cx.global_mut::<Assistant>();
+        assistant.instances = Some(vec![Instance {
+            id: "test-provider".into(),
+            driver: Driver::Codex,
+            display_name: "Test provider".into(),
+            accent_color: None,
+            enabled: true,
+            binary_path: None,
+            home_path: None,
+            shadow_home_path: None,
+            launch_args: None,
+            launch_args_secret: false,
+            launch_args_blob: false,
+            environment: vec![],
+            custom_models: vec![],
+            hidden_models: vec![],
+            customized: true,
+        }]);
+        assistant.selected = Some("test-provider".into());
+        assistant
+            .catalogs
+            .insert("test-provider".into(), Catalog::Ready(Vec::new()));
+        for panel in assistant.panels.values_mut() {
+            panel.instance = None;
+        }
+        cx.refresh_windows();
+        window.draw(cx).clear(cx);
+        check_button(window, cx, "assistant.emptyDraft", true);
+        let field = cx
+            .global::<Assistant>()
+            .panels
+            .values()
+            .find(|p| p.open)
+            .unwrap()
+            .field
+            .clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "a draft", window, cx)
+        });
+        window.draw(cx).clear(cx);
+        check_button(window, cx, "assistant.send", false);
+    });
+}
+
+#[gpui::test]
 fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
     use crate::assistant::{
         panel,
@@ -613,6 +737,39 @@ fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestApp
         assert_eq!(viewer.note_draft(cx).unwrap().text, "Label text");
         assert_eq!(shared.read(cx).edits.as_ref().unwrap().live().count(), 0);
     });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The view being moved owns its export: letting the tab go would end it without a word.
+#[gpui::test]
+fn a_tab_with_a_running_export_stays_in_its_window(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("moving-export");
+    let (sender, _writes) = mpsc::channel();
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+        let (seed, _) = noted_tab(&root.join("moving.pdf"), "Label text", true, cx);
+        window::open(options, vec![Seed::blank(), seed], None, cx);
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    for (exporting, windows) in [(true, 1), (false, 2)] {
+        source
+            .update(cx, |workspace, window, cx| {
+                let viewer = workspace.active_viewer().unwrap().clone();
+                viewer.update(cx, |viewer, _| viewer.set_exporting_for_test(exporting));
+                let tab = workspace.agent_tabs().0.unwrap().clone();
+                workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| workspaces(cx).len()), windows);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3921,6 +4078,9 @@ fn files_dropped_on_a_tab_strip_open_in_its_pane(cx: &mut gpui::TestAppContext) 
         let path = root.join(format!("dropped-{index}.pdf"));
         let mut paths = gpui::ExternalPaths(Default::default());
         paths.0.push(path.clone());
+        // The key press before the drag must not hide the drop target.
+        view.simulate_keystrokes("down");
+        assert!(view.update(|window, _| window.last_input_was_keyboard()));
         view.simulate_event(gpui::FileDropEvent::Entered { position, paths });
         view.simulate_event(gpui::FileDropEvent::Submit { position });
         let queued = view.update(|_, cx| crate::application::queued_for_test(cx));
@@ -7509,8 +7669,8 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
         assert!(
             item.description
                 .as_deref()
-                .is_some_and(|d| d.contains("EVB Viewer Next")),
-            "toast description must name EVB Viewer Next: {:?}",
+                .is_some_and(|d| d.contains(crate::version::product_name())),
+            "toast description must name the app: {:?}",
             item.description
         );
         assert_eq!(item.actions.len(), 2);

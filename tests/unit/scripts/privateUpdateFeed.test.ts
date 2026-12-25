@@ -49,7 +49,7 @@ describe('private release rehearsal', () => {
                 env: { ...process.env, GITHUB_REF_PROTECTED: 'false' },
                 timeout: 10000,
             }),
-        ).rejects.toThrow(/requires the exact protected Nightly checkout on a hosted runner/u);
+        ).rejects.toThrow(/requires a protected release run on a hosted runner/u);
     }, 15000);
 
     it('scrubs signing secrets while keeping package rejection reasons visible', () => {

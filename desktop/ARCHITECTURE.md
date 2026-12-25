@@ -58,7 +58,7 @@ A save can change the bytes both panes read while the user continues editing.
 - `history::document::DocumentHistory` orders commands through `history::ledger::Ledger` over annotations, metadata and file checkpoints. Use `history::pages::PageMap` for structural changes. Apply undo once to the shared history.
 - `PilotEdit::dirty` includes unpublished work. `SharedDocument::unsaved` includes note drafts too. Close accounts for the particular note and surviving views. Never infer changed state from the tab title.
 - `SharedDocument::begin_save` captures a `pilot_edit::SaveTicket`. Settle `SaveDone` through `finish_save` against the captured frontier. Later changes stay dirty. Preserve Save versus Save As on failure.
-- `store::Store` opens the profile. `store::directory::DocumentDirectory` owns the revision transaction and recovery. Use `store::lease`, `witness`, `signed`, `publication` and `replace` for file authority and publication. Distinguish a committed change with a warning from a failed write.
+- `store::Store` opens the profile. `store::directory::DocumentDirectory` owns the revision transaction and recovery. Use `store::lease`, `witness`, `signed`, `publication` and `replace` for file authority and publication. Distinguish a committed change with a warning from a failed write. `publication` alone decides whether a file a Save replaced may be deleted: only when its bytes are the ones the document knows.
 - `SharedDocument` coalesces draft writes and exposes `flush_drafts`. `workspace::session::Session` owns the checkpoint writer and startup restore through `workspace::checkpoint::Checkpoints` and `Claim`. A workspace checkpoint records where to resume. The directory holds recoverable document work.
 
 ## Adding a document operation

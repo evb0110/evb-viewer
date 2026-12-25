@@ -194,7 +194,7 @@ Stable routes shortcuts through Electron menu accelerators (`electron/menu.ts:37
 | Rotate | Reading page kept | Centre anchor (`viewport.rs:1197`); white until tiles arrive (R08) | Continues | — |
 | Sidebar (Cmd/Ctrl+B), fullscreen | Resize path (L03) | Per-frame recapture (L03) | Continues | — |
 | Ctrl+Tab, Cmd/Ctrl+W mid-coast | Not verified where the coast goes | The coast goes to the next shown tab | Redirected in Next | — |
-| Held PageDown, Space, arrows | PageUp/PageDown/Home/End step from `navigationPage`, the pending target, so a held key composes (`usePageShortcuts.ts:41-46`, `:243-275`); arrows and Space are native browser scrolling | `turn` sets `self.page` synchronously, so repeats compose by row (`viewport.rs:1224-1232`). Arrows move 40 px per repeat (`ARROW_STEP`), with no smoothing. Space turns a page instead of scrolling a screen (`viewport.rs:1518`) | A coast in progress keeps moving the view after each turn (I01) | Next requires the viewer to have focus (`viewport.rs:1436-1438`) |
+| Held PageDown, Space, arrows | PageUp/PageDown/Home/End step from `navigationPage`, the pending target, so a held key composes (`usePageShortcuts.ts:41-46`, `:243-275`); arrows and Space are native browser scrolling | `turn` sets `self.page` synchronously, so repeats compose by row (`viewport.rs:1224-1232`). Arrows move 40 px per repeat (`ARROW_STEP`), with no smoothing. Space scrolls one screen as in Stable, and turns a page that is shown whole (`scroll_screen`) | A coast in progress keeps moving the view after each turn (I01) | Next requires the viewer to have focus (`viewport.rs:1436-1438`) |
 
 ### 5b. Context menus during fast scroll
 

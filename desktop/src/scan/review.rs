@@ -913,6 +913,8 @@ mod tests {
             total,
             phase: Some("converting".into()),
             page: Some(page),
+            input: None,
+            pages: None,
         }
     }
 
@@ -959,6 +961,8 @@ mod tests {
                 total: 1,
                 phase: Some("converting".into()),
                 page: None,
+                input: None,
+                pages: None,
             }
         ));
         assert!(review.processed_pages.is_empty());

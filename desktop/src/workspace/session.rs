@@ -30,7 +30,7 @@ use crate::{
         combine_progress::{self, Progress, Ran},
         recovery,
     },
-    store::{Store, directory::DocumentDirectory},
+    store::{Store, directory::DocumentDirectory, installed::left_out},
     ui,
     viewport::{Opened, Options},
 };
@@ -1106,7 +1106,7 @@ fn follow_image(
                 event = events.next() => match event {
                     Some(Ran::Progress(at)) => progress = at,
                     Some(Ran::Done(made)) => break made,
-                    None => break Err(None),
+                    None => break Err(Some(Error::new("protocol", "The conversion ended without a result"))),
                 },
                 _ = wait => {
                     due = true;
@@ -1160,7 +1160,9 @@ fn follow_image(
                         });
                     }
                 }
-                Err(None) => log(json!({"event": "image-cancelled"}), cx),
+                // Nor does a failure that came after the Cancel speak up.
+                Err(_) if stop.stopped() => log(json!({"event": "image-cancelled"}), cx),
+                Err(None) => {}
                 Err(Some(error)) => {
                     crate::app_log::error(&format!(
                         "cannot open image {}: [{}] {}",
@@ -1204,7 +1206,7 @@ fn image_notice(
     let (stop, own) = (stop.clone(), id.to_owned());
     let cancel = ui::ToastAction::new(
         "open-image-cancel",
-        strings.text("common.cancel"),
+        strings.text("common.cancel").to_owned(),
         move |_, cx| {
             stop.stop();
             toasts.update(cx, |host, cx| host.remove(&own, cx));
@@ -2045,6 +2047,36 @@ pub async fn start(
             }
         });
     }
+    let store_root = cx.update(|cx| {
+        let store = cx.global::<Session>().store.as_ref();
+        store.map(|store| store.root().to_owned())
+    });
+    let untold = match store_root {
+        Some(root) => {
+            cx.background_executor()
+                .spawn(async move {
+                    match left_out::untold(&root) {
+                        Ok(untold) if !untold.is_empty() => Some((root, untold)),
+                        Ok(_) => None,
+                        Err(error) => {
+                            stderr_line!("evb-viewer-next: what was left out: {error}");
+                            None
+                        }
+                    }
+                })
+                .await
+        }
+        None => None,
+    };
+    if let Some((root, untold)) = &untold {
+        cx.update(|cx| {
+            let strings = &cx
+                .global::<crate::shell::settings::Settings>()
+                .active
+                .strings;
+            startup_notices.extend(untold.notices(root, strings));
+        });
+    }
     if session_restore_issue {
         cx.update(|cx| {
             let text = cx
@@ -2074,7 +2106,7 @@ pub async fn start(
         });
     }
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
-        cx.update(|cx| {
+        let shown = cx.update(|cx| {
             let profile = profile(cx);
             for (original, kept) in &kept_originals {
                 if let Some(profile) = &profile
@@ -2087,17 +2119,28 @@ pub async fn start(
                     );
                 }
             }
-            if let Some(handle) = front(cx) {
-                let _ = handle.update(cx, |workspace, _, cx| {
-                    if !startup_notices.is_empty() {
-                        workspace.add_persistent_notices(startup_notices, cx);
-                    }
-                    for (original, kept) in kept_originals {
-                        workspace.add_kept_notice(original, &kept, cx);
-                    }
-                });
-            }
+            front(cx).is_some_and(|handle| {
+                handle
+                    .update(cx, |workspace, _, cx| {
+                        if !startup_notices.is_empty() {
+                            workspace.add_persistent_notices(startup_notices, cx);
+                        }
+                        for (original, kept) in kept_originals {
+                            workspace.add_kept_notice(original, &kept, cx);
+                        }
+                    })
+                    .is_ok()
+            })
         });
+        if shown && let Some((root, untold)) = untold {
+            let written = cx
+                .background_executor()
+                .spawn(async move { untold.told(&root) })
+                .await;
+            if let Err(error) = written {
+                stderr_line!("evb-viewer-next: what was left out is told again: {error}");
+            }
+        }
     }
     finish_stable_import(cx);
     empty_start

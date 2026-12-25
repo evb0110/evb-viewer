@@ -121,7 +121,12 @@ export type OptimizeDiagnostics = { replacedPages: number, recompressedImages: n
 
 export type OptimizeMode = "lossless" | "lossy";
 
-export type OptimizeOptions = { preset: OptimizePreset, settings?: OptimizeOverrides, removePdfa?: boolean, };
+export type OptimizeOptions = { preset: OptimizePreset, settings?: OptimizeOverrides, removePdfa?: boolean,
+/**
+ * Original document bytes when the supplied input is a repaired copy.
+ * Only the smaller-than-original comparison uses this value.
+ */
+comparisonBytes?: number, };
 
 export type OptimizeOutcome = "ready" | "not-smaller" | "invalid";
 
