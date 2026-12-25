@@ -4002,6 +4002,9 @@ fn work_opens_and_saves_elsewhere_while_the_drive_of_its_file_is_silent() {
 
 /// A Save of `edits` that adds nothing to the working copy.
 fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String> {
+    let mut history = edits.history.clone();
+    let pending = Arc::make_mut(&mut history).begin_save(None);
+    let during = DuringSave::new(edits.clone());
     let mut slot = edits.document.directory.lock().unwrap();
     let (_, result, _) = publish(
         slot.as_mut().unwrap(),
@@ -4012,7 +4015,7 @@ fn save_as_it_is(edits: &PilotEdit, save_as: Option<&Path>) -> Result<(), String
         (&[], &mut Vec::new()),
         &[],
         &serde_json::Map::new(),
-        None,
+        (&pending, &during),
         &[],
         false,
         false,

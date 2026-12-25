@@ -11694,7 +11694,7 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
         }
 
         // There is no engine here to read the pages.
-        let mut restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+        let mut restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
             Box::new(move |_| Some(page))
         })
         .unwrap();
@@ -11787,7 +11787,7 @@ fn a_note_written_during_a_save_as_of_an_unchanged_document_comes_back() {
             drop(edits);
 
             // There is no engine here to read the pages.
-            let restored = claim_reading(&checkpoints, &Waiting::default(), |_| {
+            let restored = claim_reading(&checkpoints, &Waiting::default(), move |_| {
                 Box::new(move |_| Some(page))
             })
             .unwrap();
@@ -11836,7 +11836,7 @@ fn a_note_written_during_a_save_outlives_a_start_on_a_full_disk() {
     drop(edits);
 
     let start = || {
-        claim_reading(&checkpoints, &Waiting::default(), |_| {
+        claim_reading(&checkpoints, &Waiting::default(), move |_| {
             Box::new(move |_| Some(page))
         })
         .unwrap()
