@@ -239,6 +239,9 @@ pub struct DocumentDirectory {
     kept_originals: Vec<KeptOriginal>,
     /// The drafts file this process wrote or read last, by name, and the hash of its bytes.
     drafts_seen: Option<(String, [u8; 32])>,
+    /// The `witness::approval` of every revision file as this process wrote or found it, by name. Only in
+    /// memory: the next process finds the files anew.
+    files_seen: BTreeMap<String, String>,
 }
 
 fn extension_of(name: &str) -> String {
@@ -276,6 +279,7 @@ impl DocumentDirectory {
             leases: Leases::default(),
             kept_originals: Vec::new(),
             drafts_seen: None,
+            files_seen: BTreeMap::new(),
         }
     }
 
@@ -495,6 +499,7 @@ impl DocumentDirectory {
                 fsio::sync_file(&file)?;
             }
         }
+        self.see_new_files();
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
         // The copy of a takeover that was under way stays: it can be the only one.
         let mut keep = self.manifest.named_files();
@@ -551,11 +556,12 @@ impl DocumentDirectory {
                 manifest::encode_bytes(&recorded) == manifest::encode_bytes(manifest)
             })
             && match (&manifest.current, &manifest.destination) {
-                (Some(current), _) => file_len(&self.dir.join(&current.file))
-                    .is_ok_and(|length| length >= current.length),
+                (Some(current), _) => self.holds_revision(current).unwrap_or(false),
                 // The drafts belong to one version of the person's own file, as a Save does.
                 (None, Some(destination)) => manifest.baseline.as_deref().is_some_and(|baseline| {
-                    witness::holds_version(Path::new(destination), baseline)
+                    let destination = Path::new(destination);
+                    witness::holds_version(destination, baseline)
+                        && fsio::retry_windows(|| File::open(destination)).is_ok()
                 }),
                 (None, None) => false,
             }
@@ -566,6 +572,62 @@ impl DocumentDirectory {
                             .is_ok_and(|bytes| Sha256::digest(&bytes).as_slice() == hash)
                 })
             })
+    }
+
+    /// Whether the file of `revision` opens and still has the bytes this process knows. A file that nothing
+    /// changed is not read. One that was touched proves itself by its content, where the store noted that.
+    fn holds_revision(&self, revision: &Revision) -> io::Result<bool> {
+        let mut file = fsio::retry_windows(|| File::open(self.dir.join(&revision.file)))?;
+        if file.metadata()?.len() < revision.length {
+            return Ok(false);
+        }
+        let found = witness::approval_of_file(&file)?;
+        if self
+            .files_seen
+            .get(&revision.file)
+            .is_some_and(|seen| witness::proves_unchanged(seen, &found))
+        {
+            return Ok(true);
+        }
+        let noted = revision.witness.as_deref();
+        let content = noted
+            .and_then(witness::content_fact)
+            .or_else(|| revision.taken_content())
+            .or_else(|| {
+                self.known_content()
+                    .filter(|_| witness::same(noted, self.manifest.baseline.as_deref()))
+            });
+        Ok(match content {
+            Some(content) => witness::content_of_file(&mut file, revision.length)? == content,
+            None => false,
+        })
+    }
+
+    /// Notes the revision files the manifest names now and did not name before. One it named before keeps
+    /// its note: an undo back to a file that another program changed must not approve the change.
+    fn see_new_files(&mut self) {
+        let files: BTreeSet<String> = self
+            .manifest
+            .history
+            .iter()
+            .filter_map(HistoryRevision::as_file)
+            .chain(&self.manifest.current)
+            .map(|revision| revision.file.clone())
+            .collect();
+        self.files_seen.retain(|name, _| files.contains(name));
+        for name in files {
+            if !self.files_seen.contains_key(&name) {
+                self.see_file(name);
+            }
+        }
+    }
+
+    /// Notes a revision file this process just wrote. Without a note only its content can prove it.
+    fn see_file(&mut self, name: String) {
+        match witness::approval(&self.dir.join(&name)) {
+            Ok(Some(approval)) => self.files_seen.insert(name, approval),
+            _ => self.files_seen.remove(&name),
+        };
     }
 
     pub fn state(&self) -> State {
@@ -696,6 +758,8 @@ impl DocumentDirectory {
                 file.write_all(bytes)?;
                 drill::point("s2-appended")?;
                 fsio::sync_file(&file)?;
+                drop(file);
+                self.see_file(extended.file.clone());
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: extended.ocr_applied,
@@ -706,6 +770,7 @@ impl DocumentDirectory {
                 let path = self.dir.join(&extended.file);
                 let file = open_rw(&path)?;
                 fsio::sync_file(&file)?;
+                self.see_file(extended.file.clone());
                 Revision {
                     text_identity: Some(text_identity),
                     ocr_applied: ocr_applied || extended.ocr_applied,
@@ -971,6 +1036,7 @@ impl DocumentDirectory {
         let path = self.dir.join(&current.file);
         if file_len(&path)? > current.length {
             open_rw(&path)?.set_len(current.length)?;
+            self.see_file(current.file.clone());
         }
         Ok(Some(current))
     }
@@ -2266,6 +2332,7 @@ impl DocumentDirectory {
             failure = Some(error);
         }
         self.manifest = next;
+        self.see_new_files();
         if !initial {
             self.record_revision_change(&before);
         }

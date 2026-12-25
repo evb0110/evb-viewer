@@ -2239,3 +2239,123 @@ fn a_share_without_a_full_sync_takes_a_save_and_a_disk_error_stops_it() {
     );
     hooks::clear();
 }
+
+/// Puts `bytes` into the file at `path` and its modification time back, as a backup does.
+fn put_back(path: &Path, bytes: &[u8]) {
+    let written = fs::metadata(path).unwrap().modified().unwrap();
+    // A volume's clock moves in steps.
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(path, bytes).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(written).unwrap();
+}
+
+/// How often the first bytes of a file were read for their content since the last call.
+fn whole_reads() -> impl Fn() -> u32 {
+    let count = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = count.clone();
+    hooks::on("whole-read", move || {
+        seen.set(seen.get() + 1);
+        Ok(())
+    });
+    move || count.take()
+}
+
+#[test]
+fn unsaved_work_counts_in_the_file_this_process_wrote_without_reading_it() {
+    let fixture = Fixture::new("held-identity");
+    let source = fixture.file("output.pdf", ORIGINAL);
+    let doc = DocumentDirectory::generated(&fixture.store, "New.pdf", Some("doc".into()), &source)
+        .unwrap();
+    let file = doc.path(&doc.state().current.unwrap().file);
+    let reads = whole_reads();
+    assert!(doc.holds_unsaved_work());
+    drop(doc);
+    let doc = fixture.reopen();
+    assert!(doc.holds_unsaved_work());
+    assert_eq!(reads(), 0, "a file nobody changed is not read");
+
+    put_back(&file, &vec![b' '; ORIGINAL.len()]);
+    assert!(!doc.holds_unsaved_work());
+    hooks::clear();
+}
+
+#[test]
+fn a_touched_file_with_unsaved_work_proves_itself_by_its_noted_content() {
+    let fixture = Fixture::new("held-content");
+    let mut doc = DocumentDirectory::create(
+        &fixture.store,
+        Name::Ext("pdf"),
+        Some("doc".into()),
+        Init::Source {
+            source: Source::Bytes(ORIGINAL),
+            imported: true,
+            open_only: false,
+            destination: None,
+        },
+    )
+    .unwrap();
+    doc.set_drafts(Some(1), Some(json!({"note": 1})), DraftGuard::default())
+        .unwrap();
+    let file = doc.path(&doc.state().current.unwrap().file);
+    let reads = whole_reads();
+    assert!(doc.holds_unsaved_work());
+    assert_eq!(reads(), 0);
+    put_back(&file, ORIGINAL);
+    assert!(doc.holds_unsaved_work());
+    assert_eq!(reads(), 1);
+    put_back(&file, &vec![b' '; ORIGINAL.len()]);
+    assert!(!doc.holds_unsaved_work());
+    hooks::clear();
+}
+
+#[test]
+fn unsaved_work_in_a_file_that_does_not_open_does_not_count() {
+    let fixture = Fixture::new("held-unreadable");
+    let source = fixture.file("output.pdf", ORIGINAL);
+    let doc = DocumentDirectory::generated(&fixture.store, "New.pdf", Some("doc".into()), &source)
+        .unwrap();
+    let file = doc.path(&doc.state().current.unwrap().file);
+    assert!(doc.holds_unsaved_work());
+    std::thread::sleep(Duration::from_millis(50));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, PermissionsExt::from_mode(0)).unwrap();
+    }
+    #[cfg(windows)]
+    let _alone = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap()
+    };
+    assert!(!doc.holds_unsaved_work());
+}
+
+/// An undo makes an older file current again, but does not approve what another program put into it.
+#[test]
+fn an_undo_does_not_approve_a_changed_file() {
+    let fixture = Fixture::new("held-undo");
+    let source = fixture.file("output.pdf", ORIGINAL);
+    let mut doc =
+        DocumentDirectory::generated(&fixture.store, "New.pdf", Some("doc".into()), &source)
+            .unwrap();
+    doc.retain(&[1]).unwrap();
+    let first = doc.path(&doc.state().current.unwrap().file);
+    let rewrite = Change::Rewrite {
+        source: Source::Bytes(EXTERNAL),
+        imported: false,
+        open_only: false,
+        destination: None,
+    };
+    let committed = doc.mutate(Some(1), Mutation::new(rewrite)).unwrap();
+    assert!(matches!(committed, MutationResult::Committed(_)));
+    put_back(&first, &vec![b' '; ORIGINAL.len()]);
+    assert!(doc.holds_unsaved_work(), "only the current file counts");
+    let restored = doc.restore(Some(2), 1, DraftsAfter::Keep).unwrap();
+    assert!(matches!(restored, RestoreResult::Committed(_)));
+    assert!(!doc.holds_unsaved_work());
+}

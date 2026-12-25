@@ -513,31 +513,54 @@ fn the_restart_writes_a_draft_again_that_the_disk_lost(cx: &mut gpui::TestAppCon
     }
 }
 
-/// Bytes that only the disk held cannot be written again: the window stays and asks.
+/// Bytes that only the disk held cannot be written again: the window stays and asks, also where a backup
+/// put back a file of the same length and time.
 #[gpui::test]
 fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::TestAppContext) {
-    let profile = Profile::new("w45-lost-copy");
-    let (writes, shared) = cx.update(|cx| {
-        let (options, writes) = profile.app(cx);
-        let (shared, seed) = profile.unnamed("Combined.pdf", cx);
-        window::open(options, vec![seed], None, cx);
-        (writes, shared)
-    });
-    settle(&writes, &profile.checkpoints, cx);
-    let copy = cx.read(|cx| shared.read(cx).view_path());
-    let bytes = std::fs::read(&copy).unwrap();
-    std::fs::write(&copy, &bytes[..bytes.len() / 2]).unwrap();
+    let kinds = ["untouched", "cut short", "other bytes", "unreadable"];
+    for (index, kind) in kinds.into_iter().enumerate() {
+        if kind == "unreadable" && !cfg!(unix) {
+            continue;
+        }
+        let profile = Profile::new(&format!("w45-lost-copy-{index}"));
+        let mut before = cx.new_app();
+        let (writes, shared) = before.update(|cx| {
+            let (options, writes) = profile.app(cx);
+            let (shared, seed) = profile.unnamed("Combined.pdf", cx);
+            window::open(options, vec![seed], None, cx);
+            (writes, shared)
+        });
+        settle(&writes, &profile.checkpoints, &mut before);
+        let copy = before.read(|cx| shared.read(cx).view_path());
+        let bytes = std::fs::read(&copy).unwrap();
+        let written = std::fs::metadata(&copy).unwrap().modified().unwrap();
+        // A volume's clock moves in steps.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        match kind {
+            "cut short" => std::fs::write(&copy, &bytes[..bytes.len() / 2]).unwrap(),
+            "other bytes" => {
+                std::fs::write(&copy, vec![b' '; bytes.len()]).unwrap();
+                let file = std::fs::File::options().write(true).open(&copy).unwrap();
+                file.set_modified(written).unwrap();
+            }
+            #[cfg(unix)]
+            "unreadable" => {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&copy, PermissionsExt::from_mode(0)).unwrap();
+            }
+            _ => {}
+        }
 
-    let ready = ask_restart(cx);
-    settle(&writes, &profile.checkpoints, cx);
-    assert_eq!((ready.get(), dialogs(cx)), (None, 1));
-    cx.update(cancel_update_restart);
-
-    std::fs::write(&copy, &bytes).unwrap();
-    let ready = ask_restart(cx);
-    settle(&writes, &profile.checkpoints, cx);
-    assert_eq!((ready.get(), dialogs(cx)), (Some(true), 0));
-    std::fs::remove_dir_all(profile.root).unwrap();
+        let ready = ask_restart(&mut before);
+        settle(&writes, &profile.checkpoints, &mut before);
+        let expected = if kind == "untouched" {
+            (Some(true), 0)
+        } else {
+            (None, 1)
+        };
+        assert_eq!((ready.get(), dialogs(&mut before)), expected, "{kind}");
+        std::fs::remove_dir_all(profile.root).unwrap();
+    }
 }
 
 /// On a disk that cannot clone, the drafts lie on the person's own file. On other bytes they are not
