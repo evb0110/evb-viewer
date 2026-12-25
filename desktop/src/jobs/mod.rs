@@ -12,11 +12,12 @@
 //! proven stays locked until this process ends, and the next start's sweep
 //! removes it.
 pub mod checkpoint;
+pub mod eta;
 pub mod scratch;
 pub mod shutdown;
 
 use crate::engine::{
-    Error, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, job_budget,
+    Error, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, run_budget,
 };
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
 use scratch::OwnedScratch;
@@ -238,25 +239,17 @@ pub fn native_process_capacity_for(
     }
 }
 
-fn host_memory_bytes() -> Option<u64> {
-    env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(MIB))
-        .or_else(crate::ledger::host_memory)
-}
-
 /// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
 pub fn host_tier() -> HostTier {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    detect_host_tier(logical_cpus, host_memory_bytes())
+    let host = crate::ledger::resources::Resources::current();
+    detect_host_tier(host.cpus, host.scheduling_memory())
 }
 
 /// Engines that may run at once across all windows, bounded by both cores and
 /// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
 pub fn native_process_capacity() -> usize {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    native_process_capacity_for(logical_cpus, host_memory_bytes(), None)
+    let host = crate::ledger::resources::Resources::current();
+    native_process_capacity_for(host.cpus, host.scheduling_memory(), None)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -279,6 +272,8 @@ pub struct JobSummary {
     pub phase: Phase,
     pub engine_pid: Option<u32>,
     pub progress: Option<(u32, u32)>,
+    /// Seconds left, once the job has run long enough to tell.
+    pub left: Option<u64>,
 }
 
 /// The worker's ending, judged by the supervisor.
@@ -306,6 +301,7 @@ struct Job {
     phase: Phase,
     engine_pid: Option<u32>,
     progress: Option<(u32, u32)>,
+    estimate: eta::Estimate,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
 }
@@ -401,6 +397,7 @@ impl Supervisor {
             phase: Phase::Queued,
             engine_pid: None,
             progress: None,
+            estimate: Default::default(),
             updates,
             control: None,
         };
@@ -451,6 +448,7 @@ impl Supervisor {
         job.phase = Phase::Queued;
         job.engine_pid = None;
         job.progress = None;
+        job.estimate = Default::default();
         state.queue.push_back(id);
         self.shared.admit(&mut state);
         Ok(attempt)
@@ -524,6 +522,7 @@ impl Supervisor {
                 phase: job.phase,
                 engine_pid: job.engine_pid,
                 progress: job.progress,
+                left: job.estimate.left(),
             })
             .collect();
         out.sort_by_key(|j| j.id);
@@ -717,7 +716,10 @@ impl Shared {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
                 match &report {
                     Report::Started { engine, .. } => job.engine_pid = Some(*engine),
-                    Report::Progress(p) => job.progress = Some((p.completed, p.total)),
+                    Report::Progress(p) => {
+                        job.progress = Some((p.completed, p.total));
+                        job.estimate.observe(p.completed, p.total);
+                    }
                     _ => {}
                 }
                 Self::send_to(id, job, report)
@@ -789,7 +791,7 @@ impl Shared {
         let resumed = slot.as_ref().is_some_and(|slot| slot.resumed);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
-        let budget = job_budget(active_jobs);
+        let budget = run_budget(active_jobs);
         let process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,

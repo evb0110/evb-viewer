@@ -25,7 +25,9 @@ use std::fmt;
 use std::path::Path;
 
 pub use identity::Identity;
-pub use selector::{Candidate, CheckRequest, Selection, StageLock, Updater, VerifiedStage};
+pub use selector::{
+    Candidate, CheckRequest, STAGE_LOCK_FILE, Selection, StageLock, Updater, VerifiedStage,
+};
 pub use version::{APP_VERSION, Channel, ReleaseTag};
 
 /// Package verification runs this before signing and again on the installed

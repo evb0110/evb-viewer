@@ -40,8 +40,10 @@ mod output;
 mod protected;
 mod settings_page;
 mod status_bar;
+mod stop_ocr;
 mod task_manager_page;
 mod view;
+pub(super) use stop_ocr::AfterOcr;
 
 /// Stable's Annotate dropdown, also reachable through More when the toolbar folds.
 const ANNOTATE_MENU: &[Action] = {
@@ -137,6 +139,8 @@ enum Panel {
     },
     /// A12 (M20): OCR of the document.
     Ocr(Box<ocr::OcrDialog>),
+    /// A page change or a Save would waste the OCR that runs.
+    StopOcr(stop_ocr::StopOcrDialog),
     /// A03 (M18): crop margins and the pages they apply to.
     Crop(crop::CropDialog),
     /// D49 (Next only): Make Pages the Same Size.
@@ -232,6 +236,8 @@ pub(super) struct Controls {
     copy_task: Option<gpui::Task<()>>,
     /// A close waiting on the Save its question chose: it goes on once the Save publishes.
     pub(super) closing: Option<(Scope, Changes)>,
+    /// What waits for the window to ask whether to stop OCR.
+    after_ocr: Option<stop_ocr::AfterOcr>,
     /// Settings rendered as a page inside this tab (C8, W25).
     settings_page: Option<settings_page::SettingsPage>,
     /// Combine Files to PDF rendered as a page inside this tab.
@@ -281,6 +287,7 @@ impl Controls {
             copy_notice: None,
             copy_task: None,
             closing: None,
+            after_ocr: None,
             settings_page: None,
             combine_page: None,
             task_manager_page: None,
@@ -333,6 +340,7 @@ impl Controls {
             Panel::Optimize(_) => "optimize",
             Panel::MoreTools(_) => "more-tools",
             Panel::ConfirmClose { .. } => "confirm-close",
+            Panel::StopOcr(_) => "stop-ocr",
             _ => "other",
         })
     }
@@ -939,6 +947,11 @@ impl Viewer {
             note: self
                 .unsaved_note_draft(cx)
                 .map(|note| (self.tab.id.clone(), note)),
+            job: self
+                .shared()
+                .filter(|_| !survives)
+                .and_then(|shared| shared.read(cx).running_job())
+                .map(|(job, _)| job),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
@@ -948,7 +961,11 @@ impl Viewer {
         // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard(cx) && changes.document.is_some() && changes.note.is_none() {
+        if self.is_whiteboard(cx)
+            && changes.document.is_some()
+            && changes.note.is_none()
+            && changes.job.is_none()
+        {
             if self.editor.composing() {
                 self.cancel_note(window, cx);
             }
@@ -994,6 +1011,7 @@ impl Viewer {
                 | Panel::Output(_)
                 | Panel::PrintConfirm { .. }
                 | Panel::Unprotected(_)
+                | Panel::StopOcr(_)
                 | Panel::MoreTools(_) => false,
             }
     }
@@ -1565,6 +1583,7 @@ impl Viewer {
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
+                Panel::StopOcr(question) => self.controls.dialog = question.into_under(),
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.hidden_optimize = Some(dialog);
                 }
@@ -1983,6 +2002,7 @@ impl Viewer {
             Panel::Optimize(_) => ("optimize", self.optimize_rows()),
             Panel::MoreTools(sheet) => ("more-tools", sheet.row_ids()),
             Panel::ConfirmClose { .. } => ("confirm-close", Vec::new()),
+            Panel::StopOcr(_) => ("stop-ocr", Vec::new()),
             _ => ("other", Vec::new()),
         };
         json!({"panel": kind, "rows": rows, "selected": dialog.selected})
@@ -2514,7 +2534,7 @@ impl Viewer {
             }
             Reader(CaptureRegion) => self.arm_capture(window, cx),
             Reader(Print) | ExportImages | ExportTiff | ConvertDjvu => {
-                self.open_output(action, window, cx)
+                self.open_output_on(action, pages, window, cx)
             }
             Reader(PrintCurrentPage) => self.start_print(
                 crate::output::Print::default(),
@@ -2664,6 +2684,8 @@ impl Viewer {
             Panel::Equalize(_) => return,
             Panel::Password(_) => return self.password_row(index, window, cx),
             Panel::Unprotected(_) => return self.unprotected_row(index, window, cx),
+            Panel::StopOcr(_) if index == 1 => return self.stop_ocr_and_go_on(window, cx),
+            Panel::StopOcr(_) => return self.dismiss(window, cx),
             Panel::Optimize(_) => return self.optimize_row(index, window, cx),
             Panel::MoreTools(_) => return self.more_tools_activate_row(index, window, cx),
             Panel::ConfirmClose {
@@ -2672,14 +2694,16 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                if index == 1 && current {
+                // The question about a job alone has nothing to save: Keep running, or Close.
+                let close = if changes.only_job() { 1 } else { 2 };
+                if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
                     }
                     self.save_and_close(scope, changes, window, cx);
-                } else if index == 2 && current {
+                } else if index == close && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,
                         changes: changes.clone(),
@@ -2730,8 +2754,9 @@ impl Viewer {
         if let Some(dialog) = &mut self.controls.dialog {
             let len = match &dialog.panel {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
-                Panel::ClearRecent => 2,
+                Panel::ClearRecent | Panel::StopOcr(_) => 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
+                Panel::ConfirmClose { changes, .. } if changes.only_job() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {

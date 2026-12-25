@@ -962,6 +962,13 @@ export default {
         confirmCloseWindowDirtyDescription:
             'Er zijn niet-opgeslagen wijzigingen. Sla ze op voordat u het venster sluit, verwerp ze of annuleer.',
         discardChanges: 'Wijzigingen verwerpen',
+        stopOcrTitle: 'Tekstherkenning in {name} stoppen?',
+        stopCleanupTitle: 'Opschonen van {name} stoppen?',
+        jobPagesDone: '{done} van {total} pagina’s zijn klaar.',
+        closeStopsOcr: 'Sluiten stopt de OCR.',
+        closeStopsCleanup: 'Sluiten stopt het opschonen.',
+        keepJobRunning: 'Laten doorgaan',
+        closeAndStopJob: 'Sluiten en stoppen',
         transferErrors: {
             targetWindowsUnavailable: 'De andere vensters konden niet worden weergegeven.',
             sourceChanged: 'Het document is gewijzigd tijdens het verplaatsen van het tabblad.',
@@ -1299,6 +1306,13 @@ export default {
         exportDocx: 'DOCX exporteren',
         start: 'OCR starten',
         cancel: 'OCR annuleren',
+        stillRunning: {
+            title: 'OCR is nog bezig',
+            pages: 'Door deze wijziging wordt het OCR-resultaat onbruikbaar.',
+            save: 'Als u nu opslaat, wordt het OCR-resultaat onbruikbaar.',
+            wait: 'Wachten op OCR',
+            stop: 'OCR stoppen en doorgaan',
+        },
         copyLogs: 'Logboeken kopiëren',
         logsCopied: 'Logboeken gekopieerd',
         logsCopyFailed: 'Logboeken kopiëren mislukt',
@@ -1416,6 +1430,7 @@ export default {
     menu: {
         noRecentFiles: 'Geen recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
+        removeUnavailableRecentFiles: 'Niet-beschikbare bestanden verwijderen',
         file: 'Bestand',
         openFile: 'Bestand openen...',
         openRecent: 'Recent geopend',
@@ -1943,6 +1958,10 @@ export default {
         recentFiles: 'Recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
         removeFromRecent: 'Uit recente bestanden verwijderen',
+        removeUnavailable: 'Niet-beschikbare verwijderen',
+        removeUnavailableHint:
+            'Verwijdert bestanden die niet meer bestaan uit deze lijst. Bestanden die nu niet kunnen worden gecontroleerd, bijvoorbeeld op een losgekoppeld station, blijven staan.',
+        unavailableRemoved: 'Niet-beschikbare bestanden zijn uit recente bestanden verwijderd',
         searchRecentFiles: 'Recente bestanden zoeken',
         noRecentFiles: 'Nog geen recente bestanden',
         noSearchResults: 'Geen overeenkomende recente bestanden',
@@ -2404,6 +2423,7 @@ export default {
             clear: 'Kan recente bestanden niet wissen',
             notFoundTitle: 'Recent bestand is niet meer beschikbaar',
             notFoundDescription: '"{name}" is niet gevonden en is verwijderd uit recente bestanden',
+            restore: 'Kan recente bestanden niet herstellen',
         },
         file: {
             renderFailedDescription: 'De pagina kon niet worden weergegeven. Probeer het opnieuw.',

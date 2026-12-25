@@ -8,7 +8,7 @@ import * as v from 'valibot';
 import { stringify } from 'yaml';
 import { isReleaseTagForChannel, parseNightlyTag } from '../../packages/contracts/releaseChannels.mjs';
 import { compareNumericVersions, extractRequiredGlibcVersions } from '../../scripts/release/assert-linux-glibc-baseline.mjs';
-import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
+import { nativeInstallerNames, windowsFloor } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 
 const buildInfo = v.strictObject({
@@ -39,10 +39,11 @@ export function reserveOutput(directory) {
     mkdirSync(directory);
 }
 
-export function hostPackagePlan({ identity, version }) {
+export function hostPackagePlan({ identity, version, unsigned }) {
     return packagePlan({
         identity,
         version,
+        unsigned,
         platform: process.platform,
         arch: process.arch,
         env: process.env,
@@ -50,14 +51,18 @@ export function hostPackagePlan({ identity, version }) {
     });
 }
 
-export function packagePlan({ identity = 'next', version, platform, arch, developmentVersion, env }) {
+export function packagePlan({ identity = 'next', version, unsigned = false, platform, arch, developmentVersion, env }) {
     const preview = identity === 'next';
     const store = identity === 'store';
     const rehearsal = identity === 'rehearsal';
+    const stable = identity === 'stable';
     const mac = platform === 'darwin';
     const windows = platform === 'win32';
     if ((!mac && !windows && platform !== 'linux') || !['x64', 'arm64'].includes(arch) || (mac && arch !== 'arm64')) {
         throw new Error('Unsupported native package target');
+    }
+    if (unsigned && !stable) {
+        throw new Error('Only a stable trial build may skip signing');
     }
     if (preview) {
         version ??= developmentVersion;
@@ -67,6 +72,13 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
     } else if (store) {
         if (!windows || !isReleaseTagForChannel(`v${version}`, 'stable')) {
             throw new Error('Store validation requires Windows and a numeric version');
+        }
+    } else if (stable) {
+        if (!isReleaseTagForChannel(`v${version}`, 'stable')) {
+            throw new Error('EVB Viewer requires a numeric version');
+        }
+        if (!unsigned) {
+            requireSigningRunner(env, mac ? 'macOS' : windows ? 'Windows' : 'Linux', identity, version);
         }
     } else {
         const nightly = parseNightlyTag(`v${version}`);
@@ -81,11 +93,15 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
         }
     }
     const direct = !preview && !store;
-    const productName = store ? 'EVB Viewer' : 'EVB Viewer Next';
-    const packageName = store ? 'evb-viewer' : 'evb-viewer-next';
-    const executable = store ? productName : packageName;
+    // The Electron app's names, so this build takes its place.
+    const shipping = store || stable;
+    const productName = shipping ? 'EVB Viewer' : 'EVB Viewer Next';
+    const packageName = shipping ? 'evb-viewer' : 'evb-viewer-next';
+    const executable = shipping && (windows || mac) ? productName : packageName;
     const extension = windows ? '.exe' : '';
     const helper = direct && (windows || mac) ? (windows ? 'evb-update-launcher' : 'evb-update-helper') : undefined;
+    // Installed Electron versions start the updated app through this.
+    const legacyLauncher = stable && mac ? 'evb-shipit' : undefined;
     const files = [
         ['evb-viewer-next' + extension, executable + extension],
         ['evb-engine' + extension, 'evb-engine' + extension],
@@ -99,12 +115,13 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
     if (helper) {
         files.push([helper + extension, helper + extension]);
     }
-    const macTeam = direct && mac ? env.EVB_MACOS_DEVELOPER_TEAM_ID : null;
-    if (direct && mac && !/^[A-Z0-9]{10}$/u.test(macTeam ?? '')) {
+    const signed = direct && !unsigned;
+    const macTeam = signed && mac ? env.EVB_MACOS_DEVELOPER_TEAM_ID : null;
+    if (signed && mac && !/^[A-Z0-9]{10}$/u.test(macTeam ?? '')) {
         throw new Error('A pinned Developer ID team is required');
     }
-    const windowsPublisher = direct && windows ? env.EVB_WINDOWS_UPDATER_PUBLISHER || null : null;
-    const distribution = preview ? 'next' : store ? 'store' : 'direct';
+    const windowsPublisher = signed && windows ? env.EVB_WINDOWS_UPDATER_PUBLISHER || null : null;
+    const distribution = preview ? 'next' : stable || store ? identity : 'direct';
     return {
         identity,
         version,
@@ -115,10 +132,15 @@ export function packagePlan({ identity = 'next', version, platform, arch, develo
         executable,
         extension,
         direct,
+        signed,
         helper,
+        legacyLauncher,
+        // The builder writes the types itself, as it did for the Electron app.
+        // macOS and Linux list them in the bundle and the desktop entry.
+        buildsAssociations: shipping && windows,
         files,
-        appId: store ? 'com.evb.viewer' : 'com.evb.viewer.next',
-        prefix: store ? 'EVB-Viewer' : 'EVB-Viewer-Next',
+        appId: shipping ? 'com.evb.viewer' : 'com.evb.viewer.next',
+        prefix: shipping ? 'EVB-Viewer' : 'EVB-Viewer-Next',
         expected: {
             version,
             distribution,
@@ -161,7 +183,9 @@ export function linuxFloor(versionInfo, preview) {
     return newest;
 }
 
-// Generate the Next feed from the final installer, after signing.
+// Generate the feed from the final installer, after signing. There is no
+// blockmap: electron-updater then downloads the whole file. Its partial
+// download has nothing to reuse from an Electron installer anyway.
 export function updateMetadata(plan, installers) {
     const mac = plan.platform === 'darwin';
     if (!plan.direct || (!mac && plan.platform !== 'win32')) {
@@ -182,6 +206,7 @@ export function updateMetadata(plan, installers) {
                 files: [{ url, sha512, size: data.length }],
                 path: url,
                 sha512,
+                ...(plan.identity === 'stable' && !mac && { minimumSystemVersion: windowsFloor }),
                 releaseDate: new Date().toISOString(),
             },
             { lineWidth: 0 },

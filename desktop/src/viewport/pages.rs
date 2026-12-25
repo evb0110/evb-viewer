@@ -1,7 +1,10 @@
 //! Page operations from a view (M18, section 9.2): the page list's selection, the commands that act on
 //! it (Electron's page context menu and selection bar), and the reading position each view keeps through
 //! an operation's page-identity delta. The operation itself belongs to the shared document.
-use super::{Source, Viewer, controls::Choice};
+use super::{
+    Source, Viewer,
+    controls::{AfterOcr, Choice},
+};
 use crate::{
     engine::Error,
     history::pages::PageMap,
@@ -196,10 +199,23 @@ impl Viewer {
             }
             item.into()
         };
+        // The File menu's image export, named as in Stable's page menu.
+        let export = ExportImages.state(focus);
         let mut entries = vec![
             ui::MenuEntry::Label(title.into()),
             row(DeletePages, focus),
             row(ExtractPages, focus),
+            ui::MenuItem::new(
+                Choice::Command {
+                    action: ExportImages,
+                    target: export.target,
+                    pages: Some(targets.clone()),
+                },
+                strings.text("pageOps.exportPages"),
+            )
+            .icon(menu_icons::icon(ExportImages))
+            .disabled(!export.enabled)
+            .into(),
             ui::MenuEntry::Separator,
             row(RotatePagesClockwise, focus),
             row(RotatePagesCounterclockwise, focus),
@@ -265,6 +281,9 @@ impl Viewer {
         let (Some(shared), Some(pages)) = (self.shared().cloned(), self.pdf_pages()) else {
             return;
         };
+        if self.ocr_reading(cx) {
+            return self.ask_after_ocr(AfterOcr::Pages(op, generation), cx);
+        }
         let name = op.name();
         let id = self.document.as_ref().map(|doc| doc.id);
         let mut event = json!({"event": "page-operation", "operation": name,
@@ -592,6 +611,9 @@ impl Viewer {
             || shared.read(cx).current(generation).is_err()
         {
             return;
+        }
+        if self.ocr_reading(cx) {
+            return self.ask_after_ocr(AfterOcr::WhiteboardPage, cx);
         }
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
