@@ -15,6 +15,7 @@ import {
     type ILocalHostCapacity,
     type TCommandRunner,
 } from '@scripts/ci/ghaOffload';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -742,6 +743,37 @@ describe('offload.yml and ci.yml structural safety invariants', () => {
 
         const macosRun = offloadDoc.jobs.macos_headless.steps.find((step) => step.run?.includes('macNightlySigningPolicy.test.ts'))?.run;
         expect(macosRun).toContain('--project unit-policy');
+    });
+
+    it.skipIf(process.platform === 'win32')('runs every platform breakpoint test program after a red one, and ends red', () => {
+        const breakpoint = v.parse(
+            workflowSchema,
+            parse(readFileSync(path.resolve(process.cwd(), '.github/workflows/platform-breakpoint.yml'), 'utf8')),
+        );
+        const testRuns = Object.values(breakpoint.jobs)
+            .flatMap((job) => job.steps)
+            .flatMap((step) => (step.run?.includes('needs_desktop_integration') ? [step.run] : []));
+        expect(testRuns).toHaveLength(2);
+        const run = (script: string, tests: 'red' | 'green', needsIntegration: boolean) => {
+            const commands = [
+                `node() { echo ${String(needsIntegration)}; }`,
+                `cargo() { echo "cargo $*"; [ "$1" = build ] || [ ${tests} = green ]; }`,
+                script,
+            ].join('\n');
+            const { status, stdout } = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', commands], { encoding: 'utf8' });
+            return { status, tests: stdout.split('\n').filter((line) => line.startsWith('cargo test')) };
+        };
+        for (const script of testRuns) {
+            const red = run(script, 'red', false);
+            expect(red.status).toBe(1);
+            expect(red.tests).toHaveLength(2);
+            const joined = run(script, 'red', true);
+            expect(joined.status).toBe(1);
+            expect(joined.tests).toHaveLength(1);
+            expect([...red.tests, ...joined.tests].filter((line) => !line.endsWith('--no-fail-fast'))).toEqual([]);
+            expect(run(script, 'green', false).status).toBe(0);
+            expect(run(script, 'green', true).status).toBe(0);
+        }
     });
 });
 
