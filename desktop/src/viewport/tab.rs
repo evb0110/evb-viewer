@@ -2395,7 +2395,8 @@ impl Viewer {
                 .child(tabs)
                 .child(
                     div()
-                        .id("sidebar-scroll")
+                        // Each panel opens at its top.
+                        .id(("sidebar-scroll", panel as usize))
                         .debug_selector(|| "sidebar-scroll".into())
                         .flex()
                         .flex_col()
