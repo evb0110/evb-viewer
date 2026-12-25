@@ -541,6 +541,7 @@ fn the_waiter_gives_up_on_an_installation_that_does_not_end() {
         read_line(&mut output).unwrap();
         let input = if ends {
             input.write_all(b"{\"state\":\"installed\"}\n").unwrap();
+            drop(input);
             None
         } else {
             Some(input)
