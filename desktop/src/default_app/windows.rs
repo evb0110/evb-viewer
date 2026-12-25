@@ -214,16 +214,22 @@ pub(super) fn status() -> Status {
     if registered_scope(SCOPES, &current_exe).is_none() {
         return Status::Unknown;
     }
-    for &(ext, expected_progid) in FILE_TYPES {
-        let progid_matches = assoc_query_string(ASSOCSTR_PROGID, ext)
-            .is_some_and(|progid| progid.eq_ignore_ascii_case(expected_progid));
-        let exe_matches = assoc_query_string(ASSOCSTR_EXECUTABLE, ext)
-            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), &current_exe));
-        if !progid_matches && !exe_matches {
-            return Status::NotDefault;
-        }
+    if is_default(&current_exe, assoc_query_string) {
+        Status::Default
+    } else {
+        Status::NotDefault
     }
-    Status::Default
+}
+
+/// Whether a double click on every file type starts `current_exe`, by what `query` finds for it.
+fn is_default(current_exe: &Path, query: impl Fn(ASSOCSTR, &str) -> Option<String>) -> bool {
+    FILE_TYPES.iter().all(|&(ext, expected_progid)| {
+        let progid_matches = query(ASSOCSTR_PROGID, ext)
+            .is_some_and(|progid| progid.eq_ignore_ascii_case(expected_progid));
+        let exe_matches = query(ASSOCSTR_EXECUTABLE, ext)
+            .is_some_and(|exe| windows_paths_equal(Path::new(&exe), current_exe));
+        progid_matches || exe_matches
+    })
 }
 
 struct ComGuard(bool);
@@ -382,6 +388,26 @@ mod tests {
             );
             assert_eq!(found, expected, "{name}");
         }
+    }
+
+    /// 0.1.637 for one account and this app for everyone use one program ID, and Windows starts the
+    /// account's copy.
+    #[test]
+    fn an_older_copy_with_the_same_program_id_is_not_this_app() {
+        let own = r"C:\Program Files\EVB Viewer\EVB Viewer.exe";
+        let older = r"C:\Users\example\AppData\Local\Programs\EVB Viewer\EVB Viewer.exe";
+        let starts = |exe: Option<&str>| {
+            is_default(Path::new(own), |what, ext| {
+                if what == ASSOCSTR_EXECUTABLE {
+                    return exe.map(str::to_owned);
+                }
+                let file_type = FILE_TYPES.iter().find(|(known, _)| *known == ext);
+                file_type.map(|(_, id)| (*id).to_owned())
+            })
+        };
+        assert!(starts(Some(own)));
+        assert!(!starts(Some(older)));
+        assert!(!starts(None));
     }
 
     fn short_path(path: &Path) -> String {
