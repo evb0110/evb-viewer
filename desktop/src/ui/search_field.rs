@@ -50,7 +50,7 @@ impl EventEmitter<SearchChanged> for SearchField {}
 impl EventEmitter<SearchCleared> for SearchField {}
 
 impl Focusable for SearchField {
-    fn focus_handle(&cx: &App) -> FocusHandle {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.field.focus_handle(cx)
     }
 }
