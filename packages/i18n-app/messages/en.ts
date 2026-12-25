@@ -2611,6 +2611,8 @@ export default {
             documentNotReopenedTitle: 'Document not reopened',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
+            unsavedWorkKeptDescription:
+                'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
             workingCopyLostTitle: 'Unsaved changes not found',
             workingCopyLostDescription:
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
@@ -2635,6 +2637,14 @@ export default {
             description: 'The app hit an unexpected error and may not work correctly until it reloads.',
             startupTitle: 'App startup failed',
             startupDescription: 'The app could not finish starting. Reload to try again.',
+            startupFailed:
+                'The app could not start. Start it again. If that does not help, restart the computer. Your documents and your unsaved work stay on this computer.',
+            startupInUse:
+                'The app is already open but does not answer. Close it, then start it again. If you cannot see it, restart the computer.',
+            startupDiskFull:
+                'There is not enough free space on the disk to start the app. Free some space, then start it again. Your unsaved work is kept.',
+            startupNoAccess:
+                'The app cannot read or change its own files. Make sure that your account may change this folder and everything in it, then start the app again: {path}',
             reload: 'Reload App',
             copy: 'Copy details',
             copied: 'Copied',

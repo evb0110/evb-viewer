@@ -1314,6 +1314,63 @@ fn unreadable_checkpoint_surfaces_session_restore_notice(cx: &mut gpui::TestAppC
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A draft that is there but cannot be read is not lost, and the reader learns where it is.
+#[gpui::test]
+fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("unreadable-draft");
+    let store_dir = root.join("document-store");
+    let draft = store_dir.join("documents").join("draft");
+    std::fs::create_dir_all(&draft).unwrap();
+    let manifest = draft.join(crate::store::manifest::MANIFEST_NAME);
+    std::fs::write(&manifest, b"{ not json").unwrap();
+
+    let store = Store::open(&store_dir).unwrap();
+    let options = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            Some(store),
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let notices = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .flat_map(|handle| handle.read(cx).unwrap().notice_texts())
+            .collect::<Vec<_>>()
+    });
+    let folder = draft.display().to_string();
+    assert!(
+        notices
+            .iter()
+            .any(|text| text.contains(&folder) && text.contains("Recovered document.pdf")),
+        "expected the folder of the draft in {notices:?}"
+    );
+    assert_eq!(std::fs::read(manifest).unwrap(), b"{ not json");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// W08: a failed session claim (e.g., unreadable workspaces path) is reported at startup instead
 /// of silently opening an empty window.
 #[gpui::test]
@@ -2124,7 +2181,13 @@ fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::Tes
             .global::<Session>()
             .readers
             .inert_pdf_pages(path, vec![page; 4]);
-        let seeds = window::seeds(&stored, &BTreeMap::new(), &BTreeMap::new(), cx);
+        let seeds = window::seeds(
+            &stored,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Path::new(""),
+            cx,
+        );
         let _mapped = window::open_restored(options, "window".into(), stored, seeds, cx);
         reader
     });

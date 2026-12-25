@@ -146,15 +146,9 @@ impl Store {
 
     /// Only the application instance owns a live profile. Diagnostics have
     /// no instance and can write only through Next's ordinary isolated store.
-    pub fn for_session(
-        owner: Option<crate::application::Instance>,
-        settings_error: Option<&'static str>,
-    ) -> io::Result<Option<Self>> {
+    pub fn for_session(owner: Option<crate::application::Instance>) -> io::Result<Option<Self>> {
         let (mut store, activation) =
             if let Some(profile) = owner.as_ref().and_then(|owner| owner.installed_profile()) {
-                if let Some(reason) = settings_error {
-                    return Err(fsio::invalid(reason));
-                }
                 let (root, refused, activation) = installed::prepare(profile)?;
                 let store = Self {
                     root,

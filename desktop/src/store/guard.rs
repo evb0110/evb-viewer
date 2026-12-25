@@ -63,7 +63,11 @@ fn roots(env: &Environment) -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 pub(super) fn installed_state(env: &Environment) -> Option<PathBuf> {
-    roots(env).1.filter(|path| path.is_absolute())
+    // The state folder can lie behind a link, as `/home` does on some systems.
+    roots(env)
+        .1
+        .filter(|path| path.is_absolute())
+        .map(|path| super::fsio::resolve_linked_directory(path.clone()).unwrap_or(path))
 }
 
 /// The shipping Stable Electron profile directory on this system, when resolvable.

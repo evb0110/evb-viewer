@@ -2648,6 +2648,8 @@ export default {
             documentNotReopenedTitle: 'Documento no reabierto',
             documentNotReopenedDescription:
                 '{fileName} detuvo el visor mientras se abría, así que no se volvió a abrir. Puedes abrirlo de nuevo desde Archivos recientes.',
+            unsavedWorkKeptDescription:
+                'No se pudieron abrir los cambios sin guardar de {fileName}. No se han eliminado. Se conservan en {path} y la aplicación lo intentará de nuevo en el próximo inicio.',
             workingCopyLostTitle: 'No se encontraron los cambios sin guardar',
             workingCopyLostDescription:
                 'Los cambios sin guardar de {fileName} están en una copia de trabajo que falta o no se pudo leer en este equipo, así que el documento se abrió tal como se guardó por última vez. Se conservan para un inicio posterior que encuentre la copia de trabajo.',
@@ -2673,6 +2675,13 @@ export default {
             description: 'La aplicación encontró un error inesperado y puede que no funcione correctamente hasta que se recargue.',
             startupTitle: 'Error al iniciar la aplicación',
             startupDescription: 'La aplicación no pudo terminar de iniciarse. Recárgala e inténtalo de nuevo.',
+            startupFailed:
+                'La aplicación no pudo iniciarse. Vuelve a abrirla. Si no funciona, reinicia el equipo. Tus documentos y tu trabajo sin guardar siguen en este equipo.',
+            startupInUse: 'La aplicación ya está abierta, pero no responde. Ciérrala y vuelve a abrirla. Si no la ves, reinicia el equipo.',
+            startupDiskFull:
+                'No hay suficiente espacio libre en el disco para iniciar la aplicación. Libera espacio y vuelve a abrirla. Tu trabajo sin guardar se conserva.',
+            startupNoAccess:
+                'La aplicación no puede leer o modificar sus propios archivos. Comprueba que tu cuenta pueda modificar esta carpeta y todo su contenido, y vuelve a abrir la aplicación: {path}',
             reload: 'Recargar aplicación',
             copy: 'Copiar detalles',
             copied: 'Copiado',

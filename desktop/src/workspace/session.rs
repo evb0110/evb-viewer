@@ -2113,6 +2113,12 @@ fn restore_windows(
     let mut shared: BTreeMap<String, Entity<SharedDocument>> = BTreeMap::new();
     let mut lost = false;
     let mut notices = BTreeMap::new();
+    let documents = cx
+        .global::<Session>()
+        .store
+        .as_ref()
+        .map(|store| store.root().join(crate::store::manifest::DOCUMENTS_DIR))
+        .unwrap_or_default();
     for (directory, result) in recovered {
         match result {
             Ok(recovered) => {
@@ -2133,13 +2139,14 @@ fn restore_windows(
                     cx,
                 );
                 lost = true;
-                notices.insert(
-                    directory,
-                    match error {
-                        Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
-                        Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
-                    },
-                );
+                let notice = match error {
+                    Unrecovered::OtherPages => "errors.workspace.changesDoNotFitDescription",
+                    Unrecovered::Failed(_) if documents.join(&directory).is_dir() => {
+                        "errors.workspace.unsavedWorkKeptDescription"
+                    }
+                    Unrecovered::Failed(_) => "errors.workspace.workingCopyLostDescription",
+                };
+                notices.insert(directory, notice);
             }
         }
     }
@@ -2160,7 +2167,7 @@ fn restore_windows(
         });
     }
     for stored in claim.windows {
-        let seeds = window::seeds(&stored, &shared, &notices, cx);
+        let seeds = window::seeds(&stored, &shared, &notices, &documents, cx);
         log(
             json!({"event": "restore-window", "tabs": seeds.len(),
             "notReopened": stored.workspace.not_reopened.as_ref().map_or(0, Vec::len)}),

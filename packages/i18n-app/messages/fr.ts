@@ -2681,6 +2681,8 @@ export default {
             documentNotReopenedTitle: 'Document non rouvert',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+            unsavedWorkKeptDescription:
+                'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
             workingCopyLostDescription:
                 'Les modifications non enregistrées de {fileName} se trouvent dans une copie de travail absente de cet ordinateur ou qui n’a pas pu être lue ; le document a donc été ouvert dans sa dernière version enregistrée. Elles sont conservées pour un prochain démarrage qui retrouvera la copie de travail.',
@@ -2707,6 +2709,14 @@ export default {
                 'L’application a rencontré une erreur inattendue et peut ne pas fonctionner correctement tant qu’elle n’est pas rechargée.',
             startupTitle: 'Le démarrage de l’application a échoué',
             startupDescription: 'L’application n’a pas pu terminer son démarrage. Rechargez-la puis réessayez.',
+            startupFailed:
+                'L’application n’a pas pu démarrer. Relancez-la. Si cela ne suffit pas, redémarrez l’ordinateur. Vos documents et votre travail non enregistré restent sur cet ordinateur.',
+            startupInUse:
+                'L’application est déjà ouverte mais ne répond pas. Fermez-la, puis relancez-la. Si vous ne la voyez pas, redémarrez l’ordinateur.',
+            startupDiskFull:
+                'L’espace libre sur le disque est insuffisant pour démarrer l’application. Libérez de l’espace, puis relancez-la. Votre travail non enregistré est conservé.',
+            startupNoAccess:
+                'L’application ne peut pas lire ou modifier ses propres fichiers. Vérifiez que votre compte peut modifier ce dossier et tout son contenu, puis relancez l’application : {path}',
             reload: 'Recharger l’application',
             copy: 'Copier les détails',
             copied: 'Copié',

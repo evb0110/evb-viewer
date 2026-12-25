@@ -55,6 +55,18 @@ fn socket_path(base: &Path, id: &str) -> PathBuf {
     path
 }
 
+fn listen(endpoint: &Path) -> io::Result<UnixListener> {
+    let directory = endpoint.parent().ok_or_else(|| fsio::invalid("endpoint"))?;
+    if let Some(base) = directory.parent() {
+        fs::create_dir_all(base)?;
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.recursive(false).create(directory)?;
+    UnixListener::bind(endpoint)
+}
+
 fn deadline(stream: &UnixStream) -> io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))
@@ -172,14 +184,16 @@ impl Instance {
             .open(lock_path)?;
         match lock.try_lock() {
             Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return forward(&ready, paths).map(|()| None),
+            Err(fs::TryLockError::WouldBlock) => {
+                return forward(&ready, paths).map(|()| None).map_err(|error| {
+                    stderr_line!("evb-viewer-next: the open app does not answer: {error}");
+                    predecessor::busy()
+                });
+            }
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
         let id = fsio::random_hex(16);
         let endpoint = activation_path(&id);
-        builder
-            .recursive(false)
-            .create(endpoint.parent().unwrap())?;
         let stopping = Arc::new(AtomicBool::new(false));
         let mut owner = Self {
             predecessor: None,
@@ -188,12 +202,26 @@ impl Instance {
             ready,
             stopping: stopping.clone(),
         };
-        let listener = UnixListener::bind(&owner.endpoint)?;
+        let listener = listen(&owner.endpoint);
+        // Only the files of a second start need the endpoint on Windows. A long
+        // or unusable temporary folder must not stop every start.
+        #[cfg(windows)]
+        let listener = listener
+            .inspect_err(|error| {
+                stderr_line!("evb-viewer-next: a second start cannot reach this one: {error}")
+            })
+            .ok();
+        // Electron looks for the endpoint before it respects the profile claim.
+        #[cfg(unix)]
+        let listener = Some(listener?);
         // The native instance lock serializes native launches. Installed builds
         // must also exclude the outgoing client before loading any settings.
         if installed {
             owner.predecessor = Some(predecessor::claim(profile, &owner.endpoint)?);
         }
+        let Some(listener) = listener else {
+            return Ok(Some(owner));
+        };
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
         thread::Builder::new()
             .name("evb-activation".into())
@@ -299,6 +327,49 @@ mod tests {
         }
         drop(first);
         fs::remove_dir_all(profile).unwrap();
+    }
+
+    #[test]
+    fn a_missing_temporary_folder_is_made_again() {
+        let base = crate::store::testing::scratch("temp");
+        drop(listen(&base.join("gone").join("e").join("o")).unwrap());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Runs with the environment `an_unusable_temporary_folder_does_not_stop_a_start` gives it.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "started by the test of an unusable temporary folder"]
+    fn start_with_an_unusable_temporary_folder() {
+        let profile = PathBuf::from(std::env::var_os("EVB_TEST_PROFILE").unwrap());
+        assert!(listen(&activation_path(&fsio::random_hex(16))).is_err());
+        let (tx, _rx) = mpsc::channel(1);
+        let owner = Instance::claim_as(&profile, &[], tx, true).unwrap();
+        assert!(owner.is_some());
+        let (tx, _rx) = mpsc::channel(1);
+        let second = Instance::claim_as(&profile, &[], tx, true).err().unwrap();
+        assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unusable_temporary_folder_does_not_stop_a_start() {
+        let profile = crate::store::testing::scratch("instance-temp");
+        let long = profile.join("t".repeat(110));
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg("application::instance::tests::start_with_an_unusable_temporary_folder")
+            .env("EVB_TEST_PROFILE", &profile)
+            .env("TMP", &long)
+            .env("TEMP", &long)
+            .output()
+            .unwrap();
+        fs::remove_dir_all(profile).unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
     }
 
     #[test]

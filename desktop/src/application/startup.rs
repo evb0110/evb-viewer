@@ -1,34 +1,69 @@
 //! A startup error can precede GPUI or leave it without a window to prompt in.
-use crate::{shell::catalog::Strings, workspace::session::Trace};
+use crate::{
+    shell::catalog::{Strings, language},
+    workspace::session::Trace,
+};
 use std::{io, path::Path};
 
 pub(crate) struct Failure(pub(super) io::Error, pub(super) Strings);
 
 impl From<io::Error> for Failure {
-    // A profile or instance claim can fail before we know the user's language.
+    // A profile or instance claim can fail before the settings are loaded.
     fn from(error: io::Error) -> Self {
-        Self(error, Strings::default())
+        Self(error, saved_language())
     }
+}
+
+/// Only reads. A settings file that another process owns must stay as it is.
+fn saved_language() -> Strings {
+    super::profile_root()
+        .and_then(|profile| std::fs::read(profile.join("settings.json")))
+        .ok()
+        .and_then(|bytes| language_in(&bytes))
+        .map_or_else(Strings::default, Strings::new)
+}
+
+fn language_in(settings: &[u8]) -> Option<usize> {
+    let settings: serde_json::Value = serde_json::from_slice(settings).ok()?;
+    Some(language(settings["locale"].as_str()?))
+}
+
+/// What the user can do about `error`, and the system's own words for support.
+fn describe(strings: &Strings, error: &io::Error) -> String {
+    use io::ErrorKind::*;
+    let key = match error.kind() {
+        WouldBlock => return strings.text("errors.runtime.startupInUse").to_owned(),
+        StorageFull | QuotaExceeded => "errors.runtime.startupDiskFull",
+        PermissionDenied | ReadOnlyFilesystem => "errors.runtime.startupNoAccess",
+        _ => "errors.runtime.startupFailed",
+    };
+    let folder = super::profile_root()
+        .map(|profile| profile.display().to_string())
+        .unwrap_or_default();
+    format!(
+        "{}\n\n{error}",
+        strings.text(key).replace("{path}", &folder)
+    )
 }
 
 impl Failure {
     pub(crate) fn report(self, log: Option<&Path>) {
         let Self(error, strings) = self;
         stderr_line!("evb-viewer-next: {error}");
-        show(&strings, log.and_then(Trace::open).as_deref());
+        show(&strings, &error, log.and_then(Trace::open).as_deref());
     }
 }
 
-pub(crate) fn show(strings: &Strings, log: Option<&Trace>) {
+pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
     let title = strings.text("errors.runtime.startupTitle");
-    let description = strings.text("errors.runtime.startupDescription");
+    let description = describe(strings, error);
     stderr_line!("{title}. {description}");
     if let Some(log) = log {
         log.record(serde_json::json!({
             "event": "startup-failed", "title": title, "description": description,
         }));
     }
-    dialog(title, description);
+    dialog(title, &description);
 }
 
 #[cfg(target_os = "linux")]
@@ -147,6 +182,29 @@ pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_says_what_to_do_about_each_cause() {
+        for (code, _) in crate::shell::catalog::LANGUAGES {
+            let settings = format!(r#"{{"version":1,"locale":"{code}"}}"#);
+            let strings = Strings::new(language_in(settings.as_bytes()).unwrap());
+            let mut texts = std::collections::BTreeSet::new();
+            for kind in [
+                io::ErrorKind::WouldBlock,
+                io::ErrorKind::StorageFull,
+                io::ErrorKind::PermissionDenied,
+                io::ErrorKind::Other,
+            ] {
+                let text = describe(&strings, &io::Error::new(kind, "system words"));
+                assert!(!text.contains("errors.") && !text.contains('{'), "{text}");
+                texts.insert(text);
+            }
+            assert_eq!(texts.len(), 4, "{code}");
+        }
+        assert_eq!(language_in(b"\0\0"), None);
+        let german = Strings::new(language_in(br#"{"locale":"de"}"#).unwrap());
+        assert!(describe(&german, &io::ErrorKind::Other.into()).starts_with("Die App"));
+    }
 
     #[test]
     fn installing_notice_releases_profile_and_sends_without_waiting() {

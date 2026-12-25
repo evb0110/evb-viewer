@@ -566,12 +566,18 @@ fn pump(cx: &mut App) {
     }
 }
 
-/// One per-user location for the instance lock, settings and native store.
-pub fn profile_root() -> std::io::Result<PathBuf> {
+/// The profile folder by the name Electron uses, which can lead through links.
+pub(crate) fn profile_spelling() -> std::io::Result<PathBuf> {
     let config = dirs::config_dir()
         .filter(|dir| dir.is_absolute())
         .ok_or_else(|| std::io::Error::other("missing configuration folder"))?;
-    Ok(crate::store::fsio::resolve_linked_directory(config)?.join(crate::version::product_name()))
+    Ok(config.join(crate::version::product_name()))
+}
+
+/// One per-user location for the instance lock, settings and native store.
+/// Users move it to another disk with a link, and Electron follows that.
+pub fn profile_root() -> std::io::Result<PathBuf> {
+    crate::store::fsio::resolve_linked_directory(profile_spelling()?)
 }
 
 #[cfg(target_os = "macos")]
@@ -630,7 +636,7 @@ pub fn run(
             .is_some_and(|owner| owner.installed_profile().is_some()),
     )
     .map_err(failure)?;
-    let store = crate::store::Store::for_session(owner, settings.error).map_err(failure)?;
+    let store = crate::store::Store::for_session(owner).map_err(failure)?;
     let updates = match update::start(profile.clone(), &settings) {
         Some(evb_desktop::updates::Launch::YieldToInstaller) => {
             #[cfg(windows)]

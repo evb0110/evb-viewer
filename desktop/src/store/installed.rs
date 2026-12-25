@@ -55,7 +55,17 @@ fn user_id() -> String {
     }
 }
 
+/// Electron names the store after the profile path before links are followed.
+fn electron_spelling(profile: &Path, spelled: Option<PathBuf>) -> PathBuf {
+    spelled
+        .filter(|path| {
+            fsio::resolve_linked_directory(path.clone()).is_ok_and(|real| real == profile)
+        })
+        .unwrap_or_else(|| profile.to_owned())
+}
+
 fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
+    let profile = electron_spelling(profile, crate::application::profile_spelling().ok());
     let profile = profile
         .to_str()
         .filter(|p| !p.trim().is_empty())
@@ -68,11 +78,14 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
     fsio::assert_no_symlink(&root)?;
     match fs::symlink_metadata(&marker) {
         Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
-            let stored: Owner = serde_json::from_slice(&fs::read(&marker)?)?;
-            if stored.namespace != namespace
-                || normalize(&stored.user_data_path, cfg!(windows))
-                    != normalize(profile, cfg!(windows))
-            {
+            // A power cut can leave this late hint empty. Then it says nothing,
+            // as when it is missing.
+            let stored = serde_json::from_slice::<Owner>(&fs::read(&marker)?);
+            if stored.is_ok_and(|stored| {
+                stored.namespace != namespace
+                    || normalize(&stored.user_data_path, cfg!(windows))
+                        != normalize(profile, cfg!(windows))
+            }) {
                 return Err(fsio::invalid(
                     "the document store belongs to another profile",
                 ));
@@ -154,18 +167,19 @@ fn prepare_in(
     };
     let existing = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
-            let previous: Receipt = serde_json::from_slice(&fs::read(&path)?)?;
-            if previous.schema != 1
-                || previous.store_format != 1
-                || previous.version != build.version()
-                || previous.namespace != label
-                || previous.channel != channel
-                || previous.product != "EVB Viewer"
-                || !previous.exclusive
-            {
-                return Err(fsio::invalid("incompatible profile activation record"));
-            }
-            Some(previous)
+            // It never lets a start skip the inspection, so a damaged or
+            // foreign one is only replaced.
+            serde_json::from_slice::<Receipt>(&fs::read(&path)?)
+                .ok()
+                .filter(|previous| {
+                    previous.schema == 1
+                        && previous.store_format == 1
+                        && previous.version == build.version()
+                        && previous.namespace == label
+                        && previous.channel == channel
+                        && previous.product == "EVB Viewer"
+                        && previous.exclusive
+                })
         }
         Ok(_) => return Err(fsio::invalid("invalid profile activation record")),
         Err(error) if fsio::is_missing(&error) => None,
@@ -182,6 +196,7 @@ fn prepare_in(
         ));
     }
     drill::point("profile-checked")?;
+    let recorded = existing.is_some();
     let receipt = existing.unwrap_or_else(|| Receipt {
         schema: 1,
         product: "EVB Viewer".to_owned(),
@@ -195,7 +210,7 @@ fn prepare_in(
         checkpoints_checked: checked.checkpoints,
         restored_documents: None,
     });
-    if receipt.restored_documents.is_none() && !path.try_exists()? {
+    if !recorded {
         fsio::write_atomic(&path, &serde_json::to_vec(&receipt)?)?;
     }
     drill::point("profile-intent")?;
@@ -278,8 +293,12 @@ mod namespace_tests {
             assert_eq!(fs::read_to_string(&marker).unwrap(), content);
             assert!(!root.exists());
         }
-        fs::write(&marker, b"{").unwrap();
-        assert!(resolve(&profile, &state).is_err());
+        // Cut short by a power cut, or filled with zeros.
+        for damaged in [&b""[..], b"{", b"\0\0\0\0"] {
+            fs::write(&marker, damaged).unwrap();
+            assert_eq!(resolve(&profile, &state).unwrap(), root);
+            assert_eq!(fs::read(&marker).unwrap(), damaged);
+        }
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -292,6 +311,24 @@ mod namespace_tests {
             Store::open(&path),
             Err(super::super::StoreError::LiveProfile(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_behind_a_link_keeps_the_store_electron_named() {
+        let base = fs::canonicalize(scratch("profile-moved")).unwrap();
+        let real = base.join("other-disk/EVB Viewer");
+        fs::create_dir_all(&real).unwrap();
+        let spelled = base.join("EVB Viewer");
+        std::os::unix::fs::symlink(&real, &spelled).unwrap();
+        assert_eq!(
+            fsio::resolve_linked_directory(spelled.clone()).unwrap(),
+            real
+        );
+        assert_eq!(electron_spelling(&real, Some(spelled.clone())), spelled);
+        assert_eq!(electron_spelling(&base, Some(spelled)), base);
+        assert_eq!(electron_spelling(&base, None), base);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[cfg(unix)]

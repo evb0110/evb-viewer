@@ -2667,6 +2667,8 @@ export default {
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',
+            unsavedWorkKeptDescription:
+                'Não foi possível abrir as alterações não guardadas em {fileName}. Não foram eliminadas. Estão guardadas em {path} e a aplicação tentará novamente no próximo arranque.',
             workingCopyLostTitle: 'Alterações não guardadas não encontradas',
             workingCopyLostDescription:
                 'As alterações não guardadas em {fileName} estão numa cópia de trabalho que falta ou não pôde ser lida neste computador, por isso o documento foi aberto tal como foi guardado pela última vez. São mantidas para um arranque posterior que encontre a cópia de trabalho.',
@@ -2692,6 +2694,13 @@ export default {
             description: 'A aplicação encontrou um erro inesperado e pode não funcionar corretamente até ser recarregada.',
             startupTitle: 'Falha ao iniciar a aplicação',
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
+            startupFailed:
+                'Não foi possível iniciar a aplicação. Abra-a novamente. Se não resultar, reinicie o computador. Os seus documentos e o trabalho não guardado continuam neste computador.',
+            startupInUse: 'A aplicação já está aberta, mas não responde. Feche-a e abra-a novamente. Se não a vir, reinicie o computador.',
+            startupDiskFull:
+                'Não há espaço livre suficiente no disco para iniciar a aplicação. Liberte espaço e abra-a novamente. O trabalho não guardado é mantido.',
+            startupNoAccess:
+                'A aplicação não consegue ler ou alterar os seus próprios ficheiros. Verifique se a sua conta pode alterar esta pasta e tudo o que ela contém e abra novamente a aplicação: {path}',
             reload: 'Recarregar aplicação',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

@@ -23,7 +23,7 @@ fn startup_failure_without_a_dialog_helper_reaches_stderr_and_the_log() {
     assert!(fs::read_dir(&protected).unwrap().next().is_none());
     let stderr = String::from_utf8(output.stderr).unwrap();
     let title = "App startup failed";
-    let description = "The app could not finish starting. Reload to try again.";
+    let description = "The app could not start. Start it again.";
     assert!(
         stderr.contains(title) && stderr.contains(description),
         "{stderr}"
@@ -31,5 +31,9 @@ fn startup_failure_without_a_dialog_helper_reaches_stderr_and_the_log() {
     let event: serde_json::Value = serde_json::from_slice(&fs::read(log).unwrap()).unwrap();
     assert_eq!(event["event"], "startup-failed");
     assert_eq!(event["title"], title);
-    assert_eq!(event["description"], description);
+    let shown = event["description"].as_str().unwrap();
+    assert!(
+        shown.contains(description) && !shown.contains("Reload"),
+        "{shown}"
+    );
 }

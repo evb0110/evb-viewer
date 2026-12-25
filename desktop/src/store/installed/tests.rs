@@ -387,6 +387,20 @@ fn a_window_naming_a_directory_that_is_gone_carries_the_rest_over() {
 }
 
 #[test]
+fn a_damaged_activation_record_is_replaced_and_never_stops_a_start() {
+    let copy = Copy::new();
+    copy.document("book");
+    copy.window("one", &["book"]);
+    fs::create_dir_all(copy.record.parent().unwrap()).unwrap();
+    for damaged in [&b""[..], b"\0\0\0\0", br#"{"schema":9}"#] {
+        fs::write(&copy.record, damaged).unwrap();
+        copy.open().unwrap().unwrap().ready(1).unwrap();
+        let receipt: Receipt = serde_json::from_slice(&fs::read(&copy.record).unwrap()).unwrap();
+        assert_eq!(receipt.restored_documents, Some(1));
+    }
+}
+
+#[test]
 fn a_foreign_file_in_the_store_is_skipped_and_kept() {
     let copy = Copy::new();
     copy.document("book");

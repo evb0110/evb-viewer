@@ -2661,6 +2661,8 @@ export default {
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Você pode abri-lo novamente em Arquivos Recentes.',
+            unsavedWorkKeptDescription:
+                'Não foi possível abrir as alterações não salvas em {fileName}. Elas não foram excluídas. Estão em {path}, e o aplicativo tentará novamente na próxima inicialização.',
             workingCopyLostTitle: 'Alterações não salvas não encontradas',
             workingCopyLostDescription:
                 'As alterações não salvas em {fileName} estão em uma cópia de trabalho que não existe ou não pôde ser lida neste computador, por isso o documento foi aberto como foi salvo pela última vez. Elas são mantidas para uma próxima inicialização que encontre a cópia de trabalho.',
@@ -2686,6 +2688,14 @@ export default {
             description: 'O aplicativo encontrou um erro inesperado e pode não funcionar corretamente até ser recarregado.',
             startupTitle: 'Falha ao iniciar o aplicativo',
             startupDescription: 'O aplicativo não conseguiu concluir a inicialização. Recarregue e tente novamente.',
+            startupFailed:
+                'Não foi possível iniciar o aplicativo. Abra-o novamente. Se não funcionar, reinicie o computador. Seus documentos e o trabalho não salvo continuam neste computador.',
+            startupInUse:
+                'O aplicativo já está aberto, mas não responde. Feche-o e abra-o novamente. Se ele não aparecer, reinicie o computador.',
+            startupDiskFull:
+                'Não há espaço livre suficiente no disco para iniciar o aplicativo. Libere espaço e abra-o novamente. O trabalho não salvo é mantido.',
+            startupNoAccess:
+                'O aplicativo não consegue ler ou alterar os próprios arquivos. Verifique se a sua conta pode alterar esta pasta e tudo o que há nela e abra o aplicativo novamente: {path}',
             reload: 'Recarregar aplicativo',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

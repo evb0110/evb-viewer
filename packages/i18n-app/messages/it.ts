@@ -2662,6 +2662,8 @@ export default {
             documentNotReopenedTitle: 'Documento non riaperto',
             documentNotReopenedDescription:
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
+            unsavedWorkKeptDescription:
+                'Non è stato possibile aprire le modifiche non salvate a {fileName}. Non sono state eliminate. Sono conservate in {path} e l’app riproverà al prossimo avvio.',
             workingCopyLostTitle: 'Modifiche non salvate non trovate',
             workingCopyLostDescription:
                 'Le modifiche non salvate a {fileName} sono in una copia di lavoro che manca o non è stato possibile leggere su questo computer, quindi il documento è stato aperto com’era all’ultimo salvataggio. Vengono conservate per un avvio successivo che trovi la copia di lavoro.',
@@ -2687,6 +2689,13 @@ export default {
             description: 'L’app ha riscontrato un errore imprevisto e potrebbe non funzionare correttamente finché non viene ricaricata.',
             startupTitle: 'Avvio dell’app non riuscito',
             startupDescription: 'L’app non è riuscita a completare l’avvio. Ricaricala e riprova.',
+            startupFailed:
+                'Non è stato possibile avviare l’app. Avviala di nuovo. Se non basta, riavvia il computer. I tuoi documenti e il lavoro non salvato restano su questo computer.',
+            startupInUse: 'L’app è già aperta ma non risponde. Chiudila e avviala di nuovo. Se non la vedi, riavvia il computer.',
+            startupDiskFull:
+                'Sul disco non c’è abbastanza spazio libero per avviare l’app. Libera spazio e avviala di nuovo. Il lavoro non salvato viene conservato.',
+            startupNoAccess:
+                'L’app non può leggere o modificare i propri file. Verifica che il tuo account possa modificare questa cartella e tutto il suo contenuto, poi avvia di nuovo l’app: {path}',
             reload: 'Ricarica app',
             copy: 'Copia dettagli',
             copied: 'Copiato',

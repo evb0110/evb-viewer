@@ -82,8 +82,8 @@ const CHECKPOINT_DELAY: Duration = Duration::from_millis(400);
 pub struct Seed {
     pub tab: TabSeed,
     pub pane: Option<String>,
-    /// Restored with this message about the unsaved changes of the named file.
-    notice: Option<(&'static str, String)>,
+    /// Restored with this message about the unsaved changes of its file.
+    notice: Option<String>,
     from: Option<String>,
     /// Toast countdowns and retirement state carried across a tab transfer.
     toasts: Option<ui::ToastCarryover>,
@@ -117,6 +117,7 @@ pub fn seeds(
     stored: &Stored,
     shared: &BTreeMap<String, Entity<SharedDocument>>,
     notices: &BTreeMap<String, &'static str>,
+    documents: &Path,
     cx: &App,
 ) -> Vec<Seed> {
     stored
@@ -143,9 +144,17 @@ pub fn seeds(
                     ..TabSeed::default()
                 },
                 pane: tab.pane_id.clone(),
-                notice: directory
-                    .and_then(|d| notices.get(d))
-                    .map(|key| (*key, tab.file_name.clone().unwrap_or_default())),
+                notice: directory.and_then(|d| Some((d, *notices.get(d)?))).map(
+                    |(directory, key)| {
+                        let kept = documents.join(directory).display().to_string();
+                        cx.global::<Settings>()
+                            .active
+                            .strings
+                            .text(key)
+                            .replace("{path}", &kept)
+                            .replace("{fileName}", tab.file_name.as_deref().unwrap_or_default())
+                    },
+                ),
                 from: None,
                 toasts: None,
             }
@@ -565,6 +574,7 @@ pub fn open(options: Options, seeds: Vec<Seed>, ready: Option<oneshot::Sender<()
                 if cx.windows().is_empty() {
                     crate::application::startup::show(
                         &cx.global::<Settings>().active.strings,
+                        &std::io::Error::other(error.to_string()),
                         cx.global::<session::Session>().viewer_log.as_deref(),
                     );
                     crate::application::shutdown::quit(cx);
@@ -766,8 +776,8 @@ impl WorkspaceWindow {
         Settings::remember_placement(&workspace.placement, cx);
         for seed in seeds {
             let has_document = seed.tab.shared.is_some() || seed.tab.path.is_some();
-            if let Some((key, name)) = &seed.notice {
-                workspace.persistent_notice(key, name, cx);
+            if let Some(notice) = &seed.notice {
+                workspace.add_persistent_notices(vec![notice.clone()], cx);
                 // Lost work with no file to show as last saved (#1609): only the notice comes back.
                 if !has_document {
                     continue;

@@ -2664,6 +2664,8 @@ export default {
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             documentNotReopenedDescription:
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
+            unsavedWorkKeptDescription:
+                'De niet-opgeslagen wijzigingen in {fileName} konden niet worden geopend. Ze zijn niet verwijderd. Ze staan in {path} en de app probeert het bij de volgende start opnieuw.',
             workingCopyLostTitle: 'Niet-opgeslagen wijzigingen niet gevonden',
             workingCopyLostDescription:
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. Ze blijven bewaard voor een latere start die de werkkopie vindt.',
@@ -2689,6 +2691,14 @@ export default {
             description: 'De app kreeg een onverwachte fout en werkt mogelijk pas weer goed nadat deze opnieuw is geladen.',
             startupTitle: 'Starten van de app mislukt',
             startupDescription: 'De app kon niet volledig opstarten. Laad opnieuw en probeer het nog eens.',
+            startupFailed:
+                'De app kon niet worden gestart. Start de app opnieuw. Helpt dat niet, start dan de computer opnieuw op. Je documenten en je niet-opgeslagen werk blijven op deze computer staan.',
+            startupInUse:
+                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Zie je de app niet, start dan de computer opnieuw op.',
+            startupDiskFull:
+                'Er is niet genoeg vrije schijfruimte om de app te starten. Maak ruimte vrij en start de app opnieuw. Je niet-opgeslagen werk blijft bewaard.',
+            startupNoAccess:
+                'De app kan de eigen bestanden niet lezen of wijzigen. Controleer of je account deze map en alles erin mag wijzigen en start de app opnieuw: {path}',
             reload: 'App opnieuw laden',
             copy: 'Details kopiëren',
             copied: 'Gekopieerd',
