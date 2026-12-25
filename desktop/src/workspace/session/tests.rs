@@ -35,6 +35,118 @@ pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
 }
 
 #[gpui::test]
+fn assistant_does_not_send_an_image_while_composing_text(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::{
+        panel,
+        providers::{Driver, Instance},
+        runtime::{self, Assistant, Catalog},
+    };
+    use crate::shell::settings::PreferenceEdit;
+    use gpui::EntityInputHandler;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("document.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    cx.update(|cx| {
+        let options = test_session(cx);
+        Settings::set_preference(PreferenceEdit::AssistantPanelEnabled(true), cx);
+        runtime::install_with(Some(root.path().to_path_buf()), true, vec![], cx);
+        let opened = cx.global::<Session>().readers.inert_pdf(path.clone(), page);
+        window::open(options, vec![Seed::opened(Ok(opened))], None, cx);
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let mut visual = gpui::VisualTestContext::from_window(handle.window(), cx);
+    handle
+        .update(&mut visual, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().0.unwrap().clone();
+            let viewer = workspace.active_viewer().cloned().unwrap();
+            panel::toggle(Some(tab), Some(viewer), window, cx);
+            let assistant = cx.global_mut::<Assistant>();
+            assistant.instances = Some(vec![Instance {
+                id: "test-provider".into(),
+                driver: Driver::Codex,
+                display_name: "Test provider".into(),
+                accent_color: None,
+                enabled: true,
+                binary_path: Some(root.path().join("provider-does-not-exist")),
+                home_path: None,
+                shadow_home_path: None,
+                launch_args: None,
+                launch_args_secret: false,
+                launch_args_blob: false,
+                environment: vec![],
+                custom_models: vec![],
+                hidden_models: vec![],
+                customized: true,
+            }]);
+            assistant.selected = Some("test-provider".into());
+            assistant
+                .catalogs
+                .insert("test-provider".into(), Catalog::Ready(Vec::new()));
+            for panel in assistant.panels.values_mut() {
+                panel.instance = None;
+            }
+            cx.refresh_windows();
+        })
+        .unwrap();
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(runtime::chats(cx).is_some());
+        let owner = cx
+            .global::<Assistant>()
+            .panels
+            .iter()
+            .find(|(_, p)| p.open)
+            .unwrap()
+            .0
+            .clone();
+        let field = cx.global::<Assistant>().panels[&owner].field.clone();
+        let mut png = Vec::new();
+        image::RgbImage::new(2, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png,
+        )));
+        window.focus(&field.read(cx).focus_handle(cx), cx);
+        window.dispatch_action(Box::new(crate::field::Paste), cx);
+        assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1);
+        field.update(cx, |f, cx| {
+            f.replace_and_mark_text_in_range(None, "あ", None, window, cx)
+        });
+        assert!(field.read(cx).entry().is_none());
+        window.draw(cx).clear(cx);
+        // The action must also refuse an accessibility/keyboard send that arrived
+        // from a frame before the control was disabled.
+        window.dispatch_action(Box::new(panel::SendMessage), cx);
+        assert!(
+            field.read(cx).entry().is_none(),
+            "unfinished composition was cleared"
+        );
+        assert_eq!(cx.global::<Assistant>().panels[&owner].images.len(), 1);
+        window.draw(cx).clear(cx);
+        let label = cx
+            .global::<Settings>()
+            .active
+            .strings
+            .text("assistant.emptyDraft");
+        let nodes = crate::ui::a11y_nodes(window);
+        assert!(nodes.values().any(|node| node["aria"]["role"] == "Button"
+            && node["aria"]["label"] == label
+            && node["disabled"] == true));
+    });
+}
+
+#[gpui::test]
 fn update_health_waits_for_a_painted_start_without_a_document_request(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -298,6 +410,70 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
         assert_eq!(editor(owner, cx), (true, draft.into()));
         cx.simulate_keystrokes(owner.window(), "y");
         assert_eq!(editor(owner, cx), (true, format!("{draft}y")));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A blank Start page is a real tab; a failed transfer must not close an existing window.
+#[gpui::test]
+fn moving_a_start_tab_to_an_existing_start_window(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("move-start");
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+        options
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let destination = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|w| w.window_id() != source.window_id())
+            .unwrap()
+    });
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+    });
+    let id = cx.read(|cx| source.read(cx).unwrap().agent_tabs().0.unwrap().clone());
+    for success in [false, true] {
+        source
+            .update(cx, |workspace, window, cx| {
+                workspace.transfer(&id, window::Target::Window(destination), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let receipt = writes
+            .try_iter()
+            .find_map(|job| match job {
+                Job::Write { written, .. } => written,
+                Job::Remove { .. } | Job::Barrier(_) => None,
+            })
+            .expect("destination checkpoint");
+        receipt.send(success).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let windows = workspaces(cx);
+            assert!(
+                windows
+                    .iter()
+                    .any(|w| w.window_id() == destination.window_id())
+            );
+            if success {
+                assert_eq!(destination.read(cx).unwrap().agent_tabs().0, Some(&id));
+                assert!(!windows.iter().any(|w| w.window_id() == source.window_id()));
+            } else {
+                assert_eq!(source.read(cx).unwrap().agent_tabs().0, Some(&id));
+                assert_eq!(destination.read(cx).unwrap().agent_tabs().1.len(), 1);
+            }
+        });
     }
     std::fs::remove_dir_all(root).unwrap();
 }

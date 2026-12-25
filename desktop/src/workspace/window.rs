@@ -257,6 +257,7 @@ struct Incoming {
     written: Option<oneshot::Receiver<bool>>,
     source: WorkspaceHandle,
     from: String,
+    created_for_transfer: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3555,7 +3556,7 @@ impl WorkspaceWindow {
                                 window,
                                 cx,
                             );
-                            workspace.receive(seed, source, window, cx);
+                            workspace.receive(seed, source, true, window, cx);
                             workspace
                         })
                     });
@@ -3563,7 +3564,7 @@ impl WorkspaceWindow {
                 }
                 Target::Window(handle) => handle
                     .update(cx, |workspace, window, cx| {
-                        workspace.receive(seed, source, window, cx)
+                        workspace.receive(seed, source, false, window, cx)
                     })
                     .ok()
                     .map(|()| handle),
@@ -3595,6 +3596,7 @@ impl WorkspaceWindow {
         &mut self,
         mut seed: Seed,
         source: WorkspaceHandle,
+        created_for_transfer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3622,6 +3624,7 @@ impl WorkspaceWindow {
                 written: Some(receipt),
                 source,
                 from: from.clone(),
+                created_for_transfer,
             },
         );
         for tab in blank {
@@ -3739,7 +3742,9 @@ impl WorkspaceWindow {
 
     fn abandon_incoming(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.model.active_tab().is_some_and(|id| id == tab);
-        self.incoming.remove(tab);
+        let Some(incoming) = self.incoming.remove(tab) else {
+            return;
+        };
         if let Some(viewer) = self.tabs.remove(tab) {
             self.activation_order.retain(|id| id != tab);
             self.subscriptions.remove(tab);
@@ -3748,9 +3753,12 @@ impl WorkspaceWindow {
             self.model.remove(tab);
         }
         if self.tabs.is_empty() {
-            session::retire_checkpoint(&self.id, cx);
-            window.remove_window();
-            return;
+            if incoming.created_for_transfer {
+                session::retire_checkpoint(&self.id, cx);
+                window.remove_window();
+                return;
+            }
+            self.add(Seed::blank(), false, window, cx);
         }
         self.sync_chrome(window, cx);
         self.sync_context(cx);

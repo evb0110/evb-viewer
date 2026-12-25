@@ -448,7 +448,14 @@ fn startup_report_toast(
         )),
         #[cfg(target_os = "macos")]
         Some(PreviousHandoff::Mac(outcome))
-            if !matches!(outcome, evb_updater::macos::Outcome::Installed { .. }) =>
+            if !matches!(
+                outcome,
+                evb_updater::macos::Outcome::Installed { .. }
+                    | evb_updater::macos::Outcome::NotApplied {
+                        reason: evb_updater::macos::Reason::Cancelled,
+                        ..
+                    }
+            ) =>
         {
             Some(format!(
                 "previous macOS installer handoff failed: {outcome:?}"
@@ -2336,6 +2343,28 @@ mod tests {
         let report = startup_marker_report("0.1.626", 1.0);
         assert!(startup_report_toast(&report, None).is_some());
         let report = startup_marker_report("0.1.637", 1.0);
+        assert!(startup_report_toast(&report, Some(&running)).is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cancelled_macos_quit_is_not_install_failure() {
+        let running = ReleaseTag::parse_version("0.1.637").unwrap();
+        let mut report = startup_marker_report("0.1.626", 1.0);
+        report.legacy = None;
+        report.previous_handoff = Some(PreviousHandoff::Mac(
+            evb_updater::macos::Outcome::NotApplied {
+                reason: evb_updater::macos::Reason::Cancelled,
+                detail: "the app cancelled its quit".into(),
+            },
+        ));
+        assert!(startup_report_toast(&report, Some(&running)).is_none());
+        report.previous_handoff = Some(PreviousHandoff::Mac(
+            evb_updater::macos::Outcome::NotApplied {
+                reason: evb_updater::macos::Reason::Unavailable,
+                detail: "release service unavailable".into(),
+            },
+        ));
         assert!(startup_report_toast(&report, Some(&running)).is_some());
     }
 
