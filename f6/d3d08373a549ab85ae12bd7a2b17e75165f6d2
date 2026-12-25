@@ -1,0 +1,9 @@
+native/ocr-policy/tests/syriac_numbers.rs
+  ai_agent 124
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f6d3d08373a549ab85ae12bd7a2b17e75165f6d2",
+  "prompts": {}
+}
