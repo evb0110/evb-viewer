@@ -97,6 +97,15 @@ fn in_markdown_parser(file: &str) -> bool {
         .any(|part| part.starts_with("markdown-1."))
 }
 
+/// The name of a switch for the log, without its value and without anything a path could hold.
+fn switch_name(option: &str) -> String {
+    option
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect()
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
@@ -213,6 +222,7 @@ fn main() {
     let mut window_size = None;
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut paths = Vec::new();
+    let mut unknown = Vec::new();
     let mut reader_teardown = None;
     let mut next = first;
     while let Some(arg) = next {
@@ -266,8 +276,7 @@ fn main() {
             // A shortcut can still carry a switch of the Electron app or of
             // Chromium, such as "--disable-gpu". It names no file.
             Some(option) if option.starts_with("--") => {
-                let name = option.split('=').next().unwrap_or_default();
-                stderr_line!("evb-viewer-next: unknown option {name}");
+                unknown.push(switch_name(option));
             }
             _ => paths.push(application::argument(arg, &cwd)),
         }
@@ -305,7 +314,7 @@ fn main() {
         std::process::exit(70);
     }));
     let log = options.log.clone();
-    if let Err(failure) = application::run(options, window_size, paths, reader_teardown) {
+    if let Err(failure) = application::run(options, window_size, paths, unknown, reader_teardown) {
         failure.report(log.as_deref());
         app_log::flush();
         std::process::exit(1);
@@ -315,7 +324,20 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::in_markdown_parser;
+    use super::{in_markdown_parser, switch_name};
+
+    #[test]
+    fn an_unknown_switch_is_named_without_its_value_or_a_path() {
+        for (option, name) in [
+            ("--disable-gpu", "--disable-gpu"),
+            ("--user-data-dir=/home/a/private", "--user-data-dir"),
+            ("--/home/a/private.pdf", "--"),
+            ("--a\nb", "--a"),
+        ] {
+            assert_eq!(switch_name(option), name);
+        }
+        assert_eq!(switch_name(&format!("--{}", "a".repeat(900))).len(), 64);
+    }
 
     #[test]
     fn only_a_panic_of_the_markdown_crate_is_left_to_its_catcher() {
