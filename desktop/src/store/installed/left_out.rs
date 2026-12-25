@@ -554,7 +554,7 @@ pub(crate) fn seen(copy: &Path) -> io::Result<()> {
 }
 
 /// The text `key` with the place of what it names.
-pub(crate) fn notice(strings: &Strings, key: &str, place: &Path) -> String {
+pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> String {
     strings
         .text(key)
         .replace("{path}", &format!("\u{2068}{}\u{2069}", place.display()))
