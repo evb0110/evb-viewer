@@ -457,7 +457,7 @@ export default {
             noSource: 'Abra um PDF de origem antes de iniciar a limpeza.',
             allBlank: 'Não restam páginas. Desative «Saltar páginas em branco».',
             noIncludedPages: 'Inclua pelo menos uma página antes de iniciar a limpeza.',
-            loadingChoices: 'A carregar opções…',
+            loadingChoices: 'A carregar definições…',
             invalidMargins: 'As margens devem estar entre 0 e 25 mm.',
             unavailable: 'A limpeza de digitalizações não está disponível neste sistema.',
             otherDocumentRunning: 'Outro documento está a ser limpo. Inicie este quando terminar.',
@@ -472,10 +472,10 @@ export default {
         completedTitle: 'Limpeza de digitalizações concluída',
         completedPartialTitle: 'Páginas selecionadas limpas',
         choicesNotStored: {
-            title: 'Estas opções de limpeza não são guardadas',
-            fileChanged: 'O ficheiro foi alterado depois de aberto. As suas opções aplicam-se até o fechar.',
-            tooManyPages: 'Não é possível guardar opções para mais de {max} páginas. Aplicam-se até fechar o ficheiro.',
-            failed: 'Não foi possível escrever o ficheiro de definições. As suas opções aplicam-se até fechar o ficheiro.',
+            title: 'Estas definições de limpeza não são guardadas',
+            fileChanged: 'O ficheiro foi alterado depois de aberto. As suas definições aplicam-se até o fechar.',
+            tooManyPages: 'Não é possível guardar definições para mais de {max} páginas. Aplicam-se até fechar o ficheiro.',
+            failed: 'Não foi possível guardar estas definições. Aplicam-se até fechar o documento.',
         },
         notSavedYet: 'Ainda não foi guardado.',
         openResultFailed: 'O PDF limpo não pôde ser aberto',
@@ -2768,8 +2768,7 @@ export default {
             changesLeftOut:
                 'Não foi possível ler algumas alterações não guardadas. As restantes estão abertas e foi mantida uma cópia completa em {path}.',
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
-            storeLeftOut:
-                'Existe trabalho de uma sessão anterior também num segundo local, que a aplicação não abriu. Foi mantido em {path}.',
+            storeLeftOut: 'Parte do trabalho de uma sessão anterior está noutra pasta. A aplicação não a abriu. Foi mantida em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Foram mantidos em {path}.',
             keptOriginalsLeftOut:
                 'A lista de versões anteriores de PDF conservadas ao lado dos seus ficheiros estava danificada. As versões que indicava ainda podem lá estar. A lista danificada foi mantida em {path}.',

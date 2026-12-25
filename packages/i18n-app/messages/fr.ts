@@ -468,11 +468,11 @@ export default {
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
         choicesNotStored: {
-            title: 'Ces choix de nettoyage ne sont pas enregistrés',
-            fileChanged: 'Le fichier a été modifié après son ouverture. Vos choix s’appliquent jusqu’à sa fermeture.',
+            title: 'Ces réglages de nettoyage ne sont pas enregistrés',
+            fileChanged: 'Le fichier a été modifié après son ouverture. Vos réglages s’appliquent jusqu’à sa fermeture.',
             tooManyPages:
-                'Les choix pour plus de {max} pages ne peuvent pas être enregistrés. Ils s’appliquent jusqu’à la fermeture du fichier.',
-            failed: 'Impossible d’écrire le fichier de paramètres. Vos choix s’appliquent jusqu’à la fermeture du fichier.',
+                'Les réglages pour plus de {max} pages ne peuvent pas être enregistrés. Ils s’appliquent jusqu’à la fermeture du fichier.',
+            failed: 'Impossible d’enregistrer ces réglages. Ils s’appliquent jusqu’à la fermeture du document.',
         },
         notSavedYet: 'Pas encore enregistré.',
         openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
@@ -2776,7 +2776,7 @@ export default {
                 'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             storeLeftOut:
-                'Du travail d’une session précédente se trouve aussi à un second emplacement, que l’application n’a pas ouvert. Il est conservé dans {path}.',
+                'Une partie du travail d’une session précédente se trouve dans un autre dossier. L’application ne l’a pas ouverte. Elle est conservée dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
             keptOriginalsLeftOut:
