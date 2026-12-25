@@ -2119,7 +2119,8 @@ fn electron_rewrites(seed: &[Entity], record: &Value) -> Option<Value> {
         eprintln!("node is not installed: the way back is checked elsewhere");
         return None;
     };
-    let input = json!({"read": seed, "revision": "2", "record": record});
+    let input = json!({"read": seed, "revision": "2", "record": record,
+        "workingCopy": directory().join("document.pdf")});
     let mut stdin = node.stdin.take().unwrap();
     stdin.write_all(input.to_string().as_bytes()).unwrap();
     drop(stdin);

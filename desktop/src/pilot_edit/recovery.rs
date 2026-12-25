@@ -1087,8 +1087,7 @@ impl Reader<'_> {
         if entity.fields.len() != fields {
             self.unread();
         }
-        // The predecessor keeps the mark on an annotation it wrote as its own: back, and changed.
-        let detachment = editing(DRAFT_DETACHED).filter(|_| entity.deleted || changed.is_none());
+        let detachment = editing(DRAFT_DETACHED);
         let marked = detachment == Some(&Value::Bool(true));
         if detachment.is_some()
             && (!marked || editor.is_none() || entity.deleted != changed.is_some())
