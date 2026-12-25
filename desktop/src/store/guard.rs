@@ -129,14 +129,25 @@ fn inside(path: &[String], root: &[String]) -> bool {
     path.len() >= root.len() && path[..root.len()] == *root
 }
 
-/// User-chosen output files must also stay outside the running native app's own state.
+/// User-chosen output files must also stay outside the running native app's own state. The folder of
+/// the user's whiteboards lies there too, but what is made of a drawing may lie beside it.
 pub(crate) fn reserved_for_output(path: &Path, store: &Path) -> std::io::Result<bool> {
     let target = folded(&resolved(path));
-    Ok(inside(&target, &folded(&resolved(store)))
-        || inside(
-            &target,
-            &folded(&resolved(&crate::application::profile_root()?)),
-        )
+    if inside(&target, &folded(&resolved(store))) {
+        return Ok(true);
+    }
+    let profile = crate::application::profile_root()?;
+    // Resolved, so that a link inside the folder leads to no other part of the profile.
+    let boards = folded(&resolved(&profile))
+        .into_iter()
+        .chain(folded(Path::new(
+            crate::whiteboard::WHITEBOARD_DIRECTORY_NAME,
+        )));
+    let boards: Vec<_> = boards.collect();
+    if target.len() == boards.len() + 1 && inside(&target, &boards) {
+        return Ok(false);
+    }
+    Ok(inside(&target, &folded(&resolved(&profile)))
         || live_root_of(path, &Environment::current()).is_some())
 }
 
