@@ -246,10 +246,14 @@ struct Entry {
     approved: Option<String>,
 }
 
-/// Whether a file with the fact `found` can be the one with the fact `fact` after a move, or after its volume
-/// was connected again: both can give it another number.
-fn is_moved(found: Option<&str>, fact: Option<&str>) -> bool {
-    found == fact || witness::same_version(found, fact)
+/// Whether the file at `path` is the one that had the fact `fact` before it was moved. A move, or connecting
+/// its volume again, can give it another number. Under another time its `content` decides.
+fn is_moved(path: &Path, fact: Option<&str>, content: Option<&str>) -> io::Result<bool> {
+    let found = witness::path_fact(path)?;
+    let found = found.as_deref();
+    Ok(found == fact
+        || witness::same_version(found, fact)
+        || (witness::same_length(found, fact) && holds(path, content)))
 }
 
 /// Reads the whole file. One that cannot be read, or changes meanwhile, holds something else.
@@ -301,8 +305,10 @@ impl Entry {
     /// Whether the file at `path` is the staged one, also after a move.
     fn is_export(&self, path: &Path) -> io::Result<bool> {
         let found = witness::path_fact(path)?;
-        Ok(is_moved(found.as_deref(), self.staged.as_deref())
-            && holds(path, self.exported.as_deref()))
+        Ok(
+            witness::same_length(found.as_deref(), self.staged.as_deref())
+                && holds(path, self.exported.as_deref()),
+        )
     }
 
     fn stage(
@@ -387,11 +393,16 @@ impl Entry {
             fsio::sync_parent(&self.target);
         }
         // A volume that lost the replaced file left no backup. The export is all there is.
-        let backup = witness::path_fact(&self.backup)?;
         if !is_moved(
-            witness::path_fact(&self.target)?.as_deref(),
+            &self.target,
             self.staged.as_deref(),
-        ) || (backup.is_some() && !is_moved(backup.as_deref(), self.before.as_deref()))
+            self.exported.as_deref(),
+        )? || (witness::path_fact(&self.backup)?.is_some()
+            && !is_moved(
+                &self.backup,
+                self.before.as_deref(),
+                self.approved.as_deref(),
+            )?)
         {
             return Err(replace::changed());
         }
@@ -451,8 +462,7 @@ impl Entry {
             }
         }
         fsio::sync_parent(&self.target);
-        // Another time alone is no other file.
-        Ok(installed || (committed && holds(&self.target, self.exported.as_deref())))
+        Ok(installed)
     }
 }
 

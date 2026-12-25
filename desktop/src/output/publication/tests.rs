@@ -753,6 +753,51 @@ fn a_move_that_gives_another_id_is_no_change_of_the_file() {
     }
 }
 
+/// The volume shows the time of the move for both files. Their bytes decide.
+#[test]
+fn a_move_that_shows_another_time_is_no_change_of_the_file() {
+    for changes in [None, Some("target"), Some("replaced")] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let folder = path.parent().unwrap().to_owned();
+        testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        testing::on("s4-displaced", move || {
+            for entry in fs::read_dir(&folder)? {
+                let hidden = entry?.path();
+                if hidden.extension().is_none_or(|kind| kind != "tmp") {
+                    continue;
+                }
+                let is_replaced = fs::read(&hidden)? == b"approved";
+                let mut file = OpenOptions::new().write(true).open(&hidden)?;
+                let modified = file.metadata()?.modified()?;
+                if changes == Some(if is_replaced { "replaced" } else { "target" }) {
+                    file.write_all(b"other's!")?;
+                }
+                file.set_modified(modified + std::time::Duration::from_secs(6))?;
+            }
+            Ok(())
+        });
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert_eq!(result.is_ok(), changes.is_none(), "{changes:?}");
+        let beside: Vec<Vec<u8>> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| fs::read(entry.unwrap().path()).ok())
+            .collect();
+        if changes.is_none() {
+            assert_eq!(beside, [b"complete"]);
+        } else {
+            assert!(beside.contains(&b"other's!".to_vec()), "{changes:?}");
+        }
+        if changes == Some("target") {
+            assert!(beside.contains(&b"approved".to_vec()));
+        }
+    }
+}
+
 /// The process ends at each point of an export that gave its files another id. The next start settles it.
 #[test]
 fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {
@@ -912,6 +957,27 @@ fn a_replaced_file_written_during_its_check_is_kept() {
         }
         assert!(changed_at > 0);
     }
+}
+
+/// The same where the volume tells no last change, and its clock did not move: a second read finds the write.
+#[test]
+fn a_write_no_time_tells_during_a_check_is_found_by_the_second_read() {
+    let b = Batch::new();
+    let path = b.path("book.docx");
+    fs::write(&path, b"approved").unwrap();
+    let content = witness::content_of_path(&path, 8).unwrap();
+    testing::on("change-time", || Err(io::Error::other(drill::Forced)));
+    assert!(holds(&path, Some(&content)));
+    let (target, mut is_written) = (path.clone(), false);
+    testing::on("content-read", move || {
+        if std::mem::replace(&mut is_written, true) {
+            return Ok(());
+        }
+        change_unseen(&target, b"other's!")
+    });
+    assert!(!holds(&path, Some(&content)));
+    testing::clear();
+    assert_eq!(fs::read(&path).unwrap(), b"other's!");
 }
 
 /// Another program writes into the staged export while its bytes are checked.

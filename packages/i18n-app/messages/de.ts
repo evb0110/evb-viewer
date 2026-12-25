@@ -981,9 +981,17 @@ export default {
         discardChanges: 'Änderungen verwerfen',
         stopOcrTitle: 'Texterkennung in {name} beenden?',
         stopCleanupTitle: 'Bereinigung von {name} beenden?',
+        stopExportTitle: 'Export von {name} beenden?',
+        stopPrintTitle: 'Drucken von {name} beenden?',
+        stopOptimizeTitle: 'Optimierung von {name} beenden?',
+        stopCombineTitle: 'Zusammenführen der Dateien beenden?',
         jobPagesDone: '{done} von {total} Seiten sind fertig.',
         closeStopsOcr: 'Beim Schließen wird die OCR beendet.',
         closeStopsCleanup: 'Beim Schließen wird die Bereinigung beendet.',
+        closeStopsExport: 'Beim Schließen wird der Export beendet.',
+        closeStopsPrint: 'Beim Schließen wird das Drucken beendet.',
+        closeStopsOptimize: 'Beim Schließen wird die Optimierung beendet.',
+        closeStopsCombine: 'Beim Schließen wird das Zusammenführen beendet.',
         keepJobRunning: 'Weiterlaufen lassen',
         closeAndStopJob: 'Schließen und beenden',
         transferErrors: {
@@ -2400,6 +2408,10 @@ export default {
         downloadingDescription: 'Lade {version} herunter: {percent}%',
         readyTitle: 'Update bereit zur Installation',
         readyDescription: 'Version {version} wurde heruntergeladen. Jetzt neu starten, um zu installieren.',
+        successorDescription:
+            'Laden Sie EVB Viewer herunter. Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen werden übernommen.',
+        successorReadyDescription: 'EVB Viewer öffnet sich mit all Ihrer Arbeit und ersetzt EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer ist geöffnet. Schließen Sie es und versuchen Sie es erneut.',
         upToDateTitle: 'Sie sind auf dem neuesten Stand',
         upToDateDescription: 'Sie verwenden bereits die neueste Version ({version}).',
         noNewerVersionTitle: 'Keine neuere Version verfügbar',
@@ -2780,6 +2792,8 @@ export default {
             changesLeftOut:
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
+            storeLeftOut:
+                'Arbeit aus einer früheren Sitzung liegt noch an einem zweiten Ort, den die App nicht geöffnet hat. Sie bleibt erhalten in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
             protectionLeftOut:
@@ -2793,6 +2807,9 @@ export default {
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
             documentNotReopenedDescription:
                 '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
+            unsavedWorkKeptDescription:
+                'Die ungespeicherten Änderungen an {fileName} konnten nicht geöffnet werden. Sie wurden nicht gelöscht. Sie liegen in {path}, und die App versucht es beim nächsten Start erneut.',
+            openedAsLastSaved: 'Das Dokument wurde im zuletzt gespeicherten Stand geöffnet.',
             workingCopyLostTitle: 'Ungespeicherte Änderungen nicht gefunden',
             workingCopyLostDescription:
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Diese Änderungen bleiben für einen späteren Start erhalten, der die Arbeitskopie findet.',
@@ -2819,6 +2836,14 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            startupFailed:
+                'Die App konnte nicht gestartet werden. Starten Sie sie erneut. Wenn das nicht hilft, starten Sie den Computer neu. Ihre Dokumente und Ihre nicht gespeicherte Arbeit bleiben auf diesem Computer.',
+            startupInUse:
+                'Die App ist bereits geöffnet, antwortet aber nicht. Schließen Sie sie und starten Sie sie erneut. Wenn sie nicht zu sehen ist, starten Sie den Computer neu.',
+            startupDiskFull:
+                'Auf dem Datenträger ist nicht genug Speicherplatz frei, um die App zu starten. Geben Sie Speicherplatz frei und starten Sie die App erneut. Ihre nicht gespeicherte Arbeit bleibt erhalten.',
+            startupNoAccess:
+                'Die App kann ihre eigenen Dateien nicht lesen oder ändern. Prüfen Sie, ob Ihr Konto diesen Ordner und alles darin ändern darf, und starten Sie die App erneut: {path}',
             startupOtherComputer:
                 'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
             startupSameNameComputer:
@@ -3032,5 +3057,23 @@ export default {
         partScanCleanup: 'Scanbereinigung',
         partAssistantProviders: 'Assistentenkonten',
         partOcrModels: 'OCR-Modelle',
+    },
+    nextImport: {
+        movedTitle: 'EVB Viewer Next ist jetzt EVB Viewer',
+        movedDescription: 'Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen sind hier.',
+        leftDescription: 'Einige Elemente blieben im alten Ordner und werden dort aufbewahrt: {path}',
+        laterTitle: 'EVB Viewer Next wurde noch nicht übernommen',
+        laterDescription: 'Es ist nichts verloren. EVB Viewer versucht es beim nächsten Start erneut.',
+        fullDescription:
+            'Es ist nichts verloren, aber der freie Speicherplatz reicht nicht aus. Geben Sie Speicherplatz frei und starten Sie EVB Viewer erneut.',
+        sharedDescription:
+            '{path} führt zu einem Ordner, den beide Apps verwenden. Es wurde nichts übernommen, Ihre Arbeit ist weiterhin in EVB Viewer Next. Geben Sie jeder App einen eigenen Ordner und starten Sie EVB Viewer erneut.',
+        linkedDescription:
+            'Der Datenordner von EVB Viewer Next, {path}, ist eine Verknüpfung. Es wurde nichts übernommen. Legen Sie den echten Ordner an die Stelle der Verknüpfung und starten Sie EVB Viewer erneut.',
+        appKeptTitle: 'EVB Viewer Next ist noch installiert',
+        appKeptDescription:
+            'Der Ordner {path} enthält auch Dateien, die nicht zur App gehören. Deshalb wurde dort nichts gelöscht. Verschieben Sie Ihre Dateien an einen anderen Ort, dann entfernt EVB Viewer die alte App bei einem späteren Start.',
+        unfinishedDescription:
+            'Ein Teil Ihrer Arbeit aus EVB Viewer Next ist nicht angekommen. Der Ordner {path} enthält alles. Fehlt der Ordner, stellen Sie ihn aus einer Sicherung wieder her. Starten Sie dann EVB Viewer erneut.',
     },
 };

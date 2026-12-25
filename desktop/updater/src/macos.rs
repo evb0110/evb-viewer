@@ -33,6 +33,7 @@ mod install;
 mod journal;
 mod process;
 mod signature;
+pub(crate) mod successor;
 mod swap;
 
 use serde::{Deserialize, Serialize};

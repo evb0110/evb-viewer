@@ -306,6 +306,13 @@ impl SharedDocument {
         ocr.into_iter().chain(cleanup).collect()
     }
 
+    /// The OCR run of this document now.
+    pub fn ocr_job(&self) -> Option<Job> {
+        let jobs = self.running_jobs().into_iter();
+        jobs.map(|(job, _)| job)
+            .find(|job| job.kind == JobKind::Ocr)
+    }
+
     pub fn importing_annotations(&self) -> bool {
         self.importing.is_some()
     }
@@ -580,6 +587,8 @@ impl SharedDocument {
         if let Some(edits) = self.edits.take() {
             self.working = None;
             self.directory = None;
+            // No checkpoint names the discarded result again.
+            self.published_destination &= !edits.unplaced();
             match edits.retire(true) {
                 Ok(kept) => session::remember_kept_originals(kept, cx),
                 Err(error) => stderr_line!(

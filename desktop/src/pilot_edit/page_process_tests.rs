@@ -533,11 +533,12 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     assert_eq!(numbers(&rotated), ["1", "2", "3"]);
     // Extraction writes a new file of the chosen pages and leaves the document as it is.
     let root = check.source.parent().unwrap().to_owned();
+    let stop = crate::jobs::Stop::default();
     let extract = |pages: Vec<u32>, path: PathBuf| -> Result<PathBuf, engine::Error> {
         let source = output_source(&check);
         let strings = Default::default();
         let copy = source.choose_copy(path, &strings)?;
-        source.extract(pages, copy, &strings)
+        source.extract(pages, copy, &strings, &stop)
     };
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(extract(vec![0], root.join("occupied")).is_err());
@@ -554,9 +555,13 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         assert_eq!(written.extension().unwrap(), "pdf");
         assert_eq!(numbers(&written), expected);
     }
-    assert_eq!(rotations(&current(&check)), [90, 0, 270]);
     // The document itself cannot be the extraction's destination.
     assert!(extract(vec![0], check.source.clone()).is_err());
+    // A stopped extraction writes nothing.
+    stop.stop();
+    assert!(extract(vec![0], root.join("stopped.pdf")).is_err());
+    assert!(!root.join("stopped.pdf").exists());
+    assert_eq!(rotations(&current(&check)), [90, 0, 270]);
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
     // Undo steps back one rotation at a time, without a copy.
     assert!(check.edits.undo());
