@@ -45,6 +45,7 @@ pub const CXX: Cxx = if cfg!(any(
 /// Every place was verified by disassembly (macOS: Apple clang 17 / Xcode 26; Linux arm64: Ubuntu 24.04
 /// GCC 13.3, default cmake Release; docker/Dockerfile environment). When a new place is added it is recorded in [`fused`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum Site {
     /// functions.h:56/71 `Tanh`/`Logistic`: `i0 + (i1 - i0) * (x - index)`
     ActInterp,
@@ -91,6 +92,7 @@ pub enum Site {
 /// x86-64-v3 (AVX2 + FMA) and above do, and GCC contracts by default (`-ffp-contract=fast`).
 ///
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum X86Level {
     /// `-march=x86-64` / `x86-64-v2`: no FMA instructions, nothing is contracted.
     Baseline,
@@ -198,6 +200,7 @@ impl ContractFma for f64 {
 /// Compile-time default of the activation interpolation contraction ([`Site::ActInterp`] per
 /// [`fused_default`]); the aarch64 vector kernels choose by it. On x86-64 the run-time [`fma_contract`]
 /// decides ([`x86_level`]).
+#[allow(dead_code)]
 pub const FMA_CONTRACT: bool = fused_default(Site::ActInterp);
 
 /// Does the reference contract `a * b + c` ([`Site::Contract`], run time: includes [`x86_level`])? For the
@@ -277,9 +280,6 @@ pub fn logistic(x: f32) -> f32 {
     }
 }
 
-/// Old API (tables are static; no warmup needed). Can be deleted once the calls are removed.
-pub fn warm() {}
-
 pub fn tanh_slice(v: &mut [f32]) {
     apply(v, false)
 }
@@ -299,6 +299,7 @@ fn apply_scalar_n<const F: bool>(v: &mut [f32], logistic_fn: bool) {
 }
 
 #[inline(always)]
+#[allow(dead_code)]
 fn apply_scalar(v: &mut [f32], logistic_fn: bool) {
     if fused(Site::ActInterp) {
         apply_scalar_n::<true>(v, logistic_fn)
@@ -311,6 +312,7 @@ fn apply_scalar(v: &mut [f32], logistic_fn: bool) {
 /// scalar [`tanh`]/[`logistic`] (same f32 operations in the same order); they differ only in how the
 /// two table entries per element are fetched.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum ActImpl {
     /// scalar loop
     Scalar,
@@ -329,6 +331,7 @@ pub enum ActImpl {
 
 impl ActImpl {
     /// Can it run on this CPU (with the active [`crate::gemm::isa`])?
+    #[allow(dead_code)]
     pub fn available(self) -> bool {
         #[cfg(target_arch = "x86_64")]
         {
@@ -350,6 +353,7 @@ impl ActImpl {
         }
     }
 
+    #[allow(dead_code)]
     pub fn detect() -> ActImpl {
         if ActImpl::Pair.available() {
             ActImpl::Pair
@@ -359,6 +363,7 @@ impl ActImpl {
     }
 }
 
+#[allow(dead_code)]
 pub fn act_impl() -> ActImpl {
     static M: std::sync::OnceLock<ActImpl> = std::sync::OnceLock::new();
     *M.get_or_init(ActImpl::detect)
@@ -371,6 +376,7 @@ fn apply(v: &mut [f32], logistic: bool) {
 
 /// tanh (`logistic == false`) or logistic in place with a specific implementation (benchmarks/tests);
 /// an implementation unavailable on this CPU falls back to scalar. Bit-identical for every `imp`.
+#[allow(dead_code)]
 pub fn apply_with(imp: ActImpl, v: &mut [f32], logistic: bool) {
     let imp = if imp.available() {
         imp

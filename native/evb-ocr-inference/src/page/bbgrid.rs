@@ -9,11 +9,9 @@
 //! Grid items are identifiers (u32: BLOBNBOX, ColPartition, TabVector ...); boxes are given by the caller
 //! through an accessor (since an item's box can change during a search, it is read every time as in
 //! Tesseract).
-#![allow(dead_code)]
 
 use super::elist::{CLinks, EIt, ListId, NIL};
-use super::geom::{FCoord, ICoord, TBox};
-use super::outline::Bitmap;
+use super::geom::{ICoord, TBox};
 
 #[derive(Clone, Debug, Default)]
 pub struct GridBase {
@@ -70,9 +68,6 @@ impl IntGrid {
             grid: vec![0; n],
         }
     }
-    pub fn clear(&mut self) {
-        self.grid.iter_mut().for_each(|v| *v = 0);
-    }
     pub fn cell(&self, gx: i32, gy: i32) -> i32 {
         let (x, y) = self.base.clip_grid_coords(gx, gy);
         self.grid[(y * self.base.gridwidth + x) as usize]
@@ -80,34 +75,6 @@ impl IntGrid {
     pub fn set_cell(&mut self, gx: i32, gy: i32, v: i32) {
         let w = self.base.gridwidth;
         self.grid[(gy * w + gx) as usize] = v;
-    }
-    /// `IntGrid::Rotate`
-    pub fn rotate(&mut self, rotation: FCoord) {
-        let old_bleft = self.base.bleft;
-        let old_width = self.base.gridwidth;
-        let old_height = self.base.gridheight;
-        let mut bx = TBox::from_pts(self.base.bleft, self.base.tright);
-        bx.rotate(rotation);
-        let old = std::mem::take(&mut self.grid);
-        let gs = self.base.gridsize;
-        self.base.init(gs, bx.botleft(), bx.topright());
-        self.grid = vec![0; self.base.gridbuckets.max(0) as usize];
-        let mut oldi = 0usize;
-        let x_step = FCoord::new(rotation.x * gs as f32, rotation.y * gs as f32);
-        for oldy in 0..old_height {
-            let mut line_pos = FCoord::new(old_bleft.x as f32, (old_bleft.y + gs * oldy) as f32);
-            line_pos.rotate(rotation);
-            for _ in 0..old_width {
-                let (gx, gy) = self.base.grid_coords(
-                    (line_pos.x as f64 + 0.5) as i32,
-                    (line_pos.y as f64 + 0.5) as i32,
-                );
-                let w = self.base.gridwidth;
-                self.grid[(gy * w + gx) as usize] = old[oldi];
-                line_pos = line_pos + x_step;
-                oldi += 1;
-            }
-        }
     }
     /// `NeighbourhoodSum`
     pub fn neighbourhood_sum(&self) -> IntGrid {
@@ -180,32 +147,6 @@ impl IntGrid {
                         cs,
                         cs,
                     ));
-                }
-            }
-        }
-        pix
-    }
-
-    pub fn threshold_to_pix(&self, threshold: i32) -> Bitmap {
-        let b = &self.base;
-        let (w, h) = (b.tright.x - b.bleft.x, b.tright.y - b.bleft.y);
-        let mut pix = Bitmap::new(w, h);
-        let cs = b.gridsize;
-        for y in 0..b.gridheight {
-            for x in 0..b.gridwidth {
-                if self.cell(x, y) > threshold
-                    && self.cell(x - 1, y) > 0
-                    && self.cell(x + 1, y) > 0
-                    && self.cell(x, y - 1) > 0
-                    && self.cell(x, y + 1) > 0
-                {
-                    // pixRasterop(pix, x*cs, tright.y - (y+1)*cs, cs, cs, PIX_SET): clipped to the image
-                    let (x0, y0) = (x * cs, b.tright.y - (y + 1) * cs);
-                    for yy in y0.max(0)..(y0 + cs).min(h) {
-                        for xx in x0.max(0)..(x0 + cs).min(w) {
-                            pix.set(xx, yy, true);
-                        }
-                    }
                 }
             }
         }
@@ -337,25 +278,6 @@ impl BBGrid {
             }
         }
     }
-    /// `InsertPixPtBBox`: `pix` is a cell bitmap (not top-down; row 0 = bottom-most cell `bottom`)
-    pub fn insert_pix_pt_bbox(
-        &mut self,
-        left: i32,
-        bottom: i32,
-        pix: &Bitmap,
-        id: u32,
-        bx: &impl Fn(u32) -> TBox,
-    ) {
-        for y in 0..pix.h {
-            for x in 0..pix.w {
-                if pix.get(x, y) {
-                    let l = self.cells[((bottom + y) * self.base.gridwidth + x + left) as usize];
-                    self.cl
-                        .add_sorted(l, |a, c| sort_by_box_left(&bx(a), &bx(c)), true, id);
-                }
-            }
-        }
-    }
     /// `RemoveBBox`
     pub fn remove_bbox(&mut self, id: u32, bx: &impl Fn(u32) -> TBox) {
         let b = bx(id);
@@ -375,12 +297,6 @@ impl BBGrid {
             }
         }
     }
-    /// `RectangleEmpty`
-    pub fn rectangle_empty(&self, rect: &TBox, bx: &impl Fn(u32) -> TBox) -> bool {
-        let mut s = GridSearch::new();
-        s.start_rect_search(self, rect);
-        s.next_rect_search(self, bx) == NIL
-    }
     /// `CountCellElements`
     pub fn count_cell_elements(&self) -> IntGrid {
         let mut ig = IntGrid::new(self.base.gridsize, self.base.bleft, self.base.tright);
@@ -393,11 +309,6 @@ impl BBGrid {
             }
         }
         ig
-    }
-    /// Identifiers in the cell
-    pub fn cell_items(&self, gx: i32, gy: i32) -> Vec<u32> {
-        self.cl
-            .items(self.cells[(gy * self.base.gridwidth + gx) as usize])
     }
 }
 
@@ -489,13 +400,6 @@ impl GridSearch {
     }
     pub fn set_unique_mode(&mut self, m: bool) {
         self.unique_mode = m;
-    }
-
-    /// `ReturnedSeedElement`
-    pub fn returned_seed_element(&self, g: &BBGrid, bx: &impl Fn(u32) -> TBox) -> bool {
-        let b = bx(self.previous_return);
-        let (gx, gy) = g.grid_coords((b.l + b.r) / 2, (b.t + b.b) / 2);
-        self.x == gx && self.y == gy
     }
 
     fn set_iterator(&mut self, g: &BBGrid) {

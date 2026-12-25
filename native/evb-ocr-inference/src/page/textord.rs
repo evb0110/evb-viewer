@@ -6,7 +6,6 @@
 
 //! Port of textord.cpp: `Textord::TextordPage` (without column finding: PSM 5-13 and after ColumnFinder
 //! the shared line/word stage for blocks).
-#![allow(dead_code)]
 
 use super::baseline::baseline_detect;
 use super::blobbox::Heap;
@@ -17,7 +16,6 @@ use super::tordmain::find_components_lp;
 
 /// Tesseract PageSegMode numbers
 pub mod psm {
-    pub const OSD_ONLY: i32 = 0;
     pub const AUTO_OSD: i32 = 1;
     pub const AUTO_ONLY: i32 = 2;
     pub const AUTO: i32 = 3;
@@ -110,24 +108,6 @@ pub fn words_and_cleanup(h: &mut Heap, tbs: &[u32], pageseg_mode: i32, gradient:
     out
 }
 
-/// The `LSTMRecognizeWord` box of a PSM 8 / 13 (make_single_word) single word (with the baseline
-/// extension applied that languages NOT using PSM 8/13 use, before padding; Tesseract coordinates). All blobs on a single
-/// line (including small/noise/large); with PSM 13 a flat baseline, no underline/forward joining; no word
-/// noise cleanup (`cleanup_blocks(clean_noise=false)`).
-pub fn single_word_box(bin: &Bitmap, pageseg_mode: i32) -> super::geom::TBox {
-    single_word_box_lp(bin, pageseg_mode, &super::lparams::LayoutParams::default())
-}
-
-/// [`single_word_box`], with the main language's layout parameters (`SegmentPage` + `PrepareForTessOCR`: Devanagari
-/// split, tosp_*, CJK parameters). Empty box if there is no word.
-pub fn single_word_box_lp(
-    bin: &Bitmap,
-    pageseg_mode: i32,
-    lp: &super::lparams::LayoutParams,
-) -> super::geom::TBox {
-    single_word(bin, pageseg_mode, lp).map_or(super::geom::TBox::NULL, |w| w.line_box)
-}
-
 /// The single word of PSM 8 / 13: see [`single_word`].
 pub(crate) struct SingleWord {
     /// `LSTMRecognizeWord` box: `werd_box` with the baseline extension
@@ -192,19 +172,6 @@ pub fn rows_and_baselines(h: &mut Heap, tbs: &[u32], pageseg_mode: i32, reskew: 
     let ubb = h.lp.use_box_bottoms();
     baseline_detect(h, tbs, reskew, ubb, pageseg_mode != psm::RAW_LINE);
     gradient
-}
-
-/// `AutoPageSeg` + `TextordPage` (PSM 1-4, 11, 12): column finding, lines, words, cleanup and
-/// diacritic transfer. `bin` ends up with the lines erased. Returns: the heap, the remaining BLOCK ids (reading
-/// order) and the AutoPageSeg output (deskew/reskew, estimated resolution).
-pub fn textord_page_auto(
-    bin: &mut Bitmap,
-    source_resolution: i32,
-    pageseg_mode: i32,
-    rtl: bool,
-    lp: &super::lparams::LayoutParams,
-) -> (Heap, Vec<u32>, super::colfind::AutoSegOut) {
-    textord_page_auto_in(bin, false, source_resolution, pageseg_mode, rtl, lp)
 }
 
 /// [`textord_page_auto`]; `release`: `bin` is not needed afterwards (see `colfind::auto_page_seg_in`).

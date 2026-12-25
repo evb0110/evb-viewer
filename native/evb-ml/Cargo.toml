@@ -12,8 +12,5 @@ workspace = true
 scan-primitives = { version = "0.1.0", path = "../scan-primitives" }
 serde.workspace = true
 
-[target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
-rayon.workspace = true
-
 [features]
 wasm-simd-oracle = []

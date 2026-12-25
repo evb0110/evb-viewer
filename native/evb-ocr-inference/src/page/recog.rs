@@ -19,7 +19,6 @@
 //!   coordinates (3.4),
 //! - `CleanupSingleRowResult` (PSM 7-10, 13), deletion of empty / whitespace-only words,
 //! - `DetectParagraphs` (see `paragraphs.rs`) and `PageIterator::BoundingBox` level boxes.
-#![allow(dead_code)]
 
 use super::blobbox::Heap;
 use super::geom::TBox;
@@ -169,6 +168,7 @@ impl Unit {
 
 /// Word after ReplaceCurrentWord
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 struct OutWord {
     unit: usize,
     uw: UnitWord,
@@ -562,11 +562,6 @@ fn fake_word<R: UnitRecognizer>(unit_idx: usize, u: &Unit, rec: &R) -> OutWord {
     }
 }
 
-/// Page recognition result + intermediate info
-pub struct PageRecognition {
-    pub page: result::Page,
-}
-
 /// Page result from the blocks after Textord. `img`: recognition image (original); `pageseg_mode`:
 /// Tesseract PSM; `threads`: number of threads for independent units (the result is identical to a sequential run).
 pub fn recognize_blocks<R: UnitRecognizer + Send>(
@@ -672,30 +667,6 @@ fn rotate_orth(p: &crate::netinput::Pix, quads: i32) -> crate::netinput::Pix {
         Pix::Gray(_) => Pix::Gray(crate::Gray { w: nw, h: nh, data }),
         Pix::Rgb(_) => Pix::Rgb(Rgb { w: nw, h: nh, data }),
     }
-}
-
-/// Recognizes a single unit (in a rotated crop the words are moved to inner coordinates)
-fn recognize_crop<R: UnitRecognizer>(
-    r: &mut R,
-    img: ImageRef<'_>,
-    c: &Crop,
-    whole: bool,
-) -> Result<Vec<UnitWord>> {
-    if c.rot == 0 {
-        return r.recognize_unit(img, c.rect, whole, c.werd);
-    }
-    let p = rotate_orth(&img.crop_pix(c.rect.0, c.rect.1, c.rect.2, c.rect.3), c.rot);
-    let (pw, ph) = (p.w(), p.h());
-    let mut ws = r.recognize_unit((&p).into(), (0, 0, pw, ph), false, c.werd)?;
-    for w in &mut ws {
-        for b in &mut w.blobs {
-            b.0 += c.internal.l;
-            b.1 += c.internal.l;
-        }
-        w.line_bottom += c.internal.b;
-        w.line_top += c.internal.b;
-    }
-    Ok(ws)
 }
 
 /// Recognizes unit groups: rotated crops are rotated first, the group is recognized together with

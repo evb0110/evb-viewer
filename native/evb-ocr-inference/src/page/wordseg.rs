@@ -5,7 +5,6 @@
 
 //! wordseg.cpp port: `make_single_word`, `make_words`, `make_real_words`, `make_real_word`,
 //! `set_row_spaces`, `row_words`, `row_words2`, `make_rep_words`.
-#![allow(dead_code)]
 
 use super::blobbox::Heap;
 use super::elist::{EIt, ListId, NIL};
@@ -179,11 +178,6 @@ fn make_rep_words(h: &mut Heap, row: u32, tb: u32) -> u32 {
     }
     h.recalc_row_box(real_row);
     real_row
-}
-
-/// Ids of the words in a list (helper)
-pub fn row_words_ids(h: &Heap, row: u32) -> Vec<u32> {
-    h.ocr.werdl.ids(h.ocr.rows[row as usize].words)
 }
 
 pub fn _unused(_: ListId) {}

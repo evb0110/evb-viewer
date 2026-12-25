@@ -9,7 +9,6 @@
 //! leaders, diacritics, remaining blobs).
 //!
 //! Debug / ScrollView code dropped (textord_tabfind_show_strokewidths = 0).
-#![allow(dead_code)]
 #![allow(clippy::too_many_arguments)]
 
 use super::bbgrid::{BBGrid, GridSearch, sort_by_box_left};
@@ -827,12 +826,6 @@ impl StrokeWidth {
         self.smooth_neighbour_types_pass(h, pageseg_mode, true, &all);
     }
 
-    /// `SetNeighbours(leaders, activate_line_trap, blob)`
-    fn set_neighbours(&self, h: &mut Heap, leaders: bool, activate_line_trap: bool, blob: u32) {
-        let f = std::array::from_fn::<_, 4, _>(|dir| self.good_neighbour(h, dir, leaders, blob));
-        self.apply_neighbours(h, activate_line_trap, blob, f);
-    }
-
     /// The writing part of `SetNeighbours`: per direction (neighbour, is it good, line trap count).
     fn apply_neighbours(
         &self,
@@ -981,14 +974,6 @@ impl StrokeWidth {
         (best_neighbour, best_is_good, line_trap_count)
     }
 
-    /// `SetNeighbourFlows(blob)`
-    fn set_neighbour_flows(&self, h: &mut Heap, blob: u32) {
-        if let Some((v, hz)) = self.neighbour_flows(h, blob) {
-            h.bb[blob as usize].vert_possible = v;
-            h.bb[blob as usize].horz_possible = hz;
-        }
-    }
-
     /// The (vert_possible, horz_possible) `SetNeighbourFlows(blob)` assigns (None: unchanged).
     fn neighbour_flows(&self, h: &Heap, blob: u32) -> Option<(bool, bool)> {
         if let Some(f) = h.definite_individual_flow_of(blob) {
@@ -1049,16 +1034,6 @@ impl StrokeWidth {
         } else if v_max + margin < h_min && v_max < margin / 2 {
             b.set_neighbour(BND_LEFT, NIL, false);
             b.set_neighbour(BND_RIGHT, NIL, false);
-        }
-    }
-
-    /// `SmoothNeighbourTypes(pageseg_mode, reset_all, blob)`
-    fn smooth_neighbour_types(&self, h: &mut Heap, pageseg_mode: i32, reset_all: bool, blob: u32) {
-        if let Some((v, hz)) =
-            self.smooth_types_decision(h, pageseg_mode, reset_all, blob, &mut Vec::new())
-        {
-            h.bb[blob as usize].vert_possible = v;
-            h.bb[blob as usize].horz_possible = hz;
         }
     }
 

@@ -10,7 +10,6 @@
 //! arena; the ColSegments live in the `TableFinder::segs` arena (ColSegment_LIST membership via `seg_links`).
 //! Since `textord_tablefind_recognize_tables` = false there is no table recognizer (tablerecog);
 //! the display/debug code was dropped.
-#![allow(dead_code)]
 #![allow(clippy::too_many_arguments)]
 
 use super::bbgrid::{BBGrid, GridSearch};
@@ -1397,22 +1396,6 @@ impl TableFinder {
                 grid.insert(ps, true, true, table_partition);
             }
         }
-    }
-
-    /// Table boxes found (table_grid_ during a full search; for verification)
-    pub fn table_boxes(&self) -> Vec<TBox> {
-        let mut out = Vec::new();
-        let mut gs = GridSearch::new();
-        gs.start_full_search(&self.table_grid);
-        loop {
-            let sv = &self.segs;
-            let s = gs.next_full_search(&self.table_grid, &|i| sv[i as usize].bx);
-            if s == NIL {
-                break;
-            }
-            out.push(self.segs[s as usize].bx);
-        }
-        out
     }
 }
 

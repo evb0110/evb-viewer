@@ -14,10 +14,6 @@
 //!
 //! For color images Leptonica's 32 bpp scaling functions perform per channel the same
 //! arithmetic as these 8 bpp functions (`netinput::Pix::scale` uses this).
-use crate::act::TRand;
-use crate::error::{Error, Result};
-use crate::forward::Tensor;
-use crate::netinput::{self, Pix};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gray {
@@ -448,38 +444,6 @@ fn unsharp_2d(src: &Gray, hw: usize, fract: f32) -> Gray {
         }
     }
     d
-}
-
-// ------------------------------------------------------------------ Tesseract side
-pub struct Prepared {
-    pub input: Tensor,
-    /// ImageData::PreScale im_factor (for box coordinates)
-    pub scale: f32,
-}
-
-/// Input::PrepareLSTMInputs (PreScale + minimum size check) + PreparePixInput + NetworkIO::FromPix,
-/// for the 2D grayscale network (height `target_height`, variable width); the general shapes are in `netinput`.
-pub fn prepare(
-    img: &Gray,
-    target_height: usize,
-    min_width: usize,
-    int_mode: bool,
-    rng: &mut TRand,
-) -> Result<Prepared> {
-    if img.w == 0 || img.h == 0 {
-        return Err(Error::EmptyImage { w: img.w, h: img.h });
-    }
-    let (scaled, scale) = netinput::pre_scale(&Pix::Gray(img.clone()), target_height);
-    if scaled.w() < min_width || scaled.h() < min_width {
-        return Err(Error::ImageTooSmall {
-            w: img.w,
-            h: img.h,
-            scaled_w: scaled.w(),
-            min_width,
-        });
-    }
-    let input = netinput::prepare_pix_input(&scaled, (target_height, 0, 1), int_mode, rng)?;
-    Ok(Prepared { input, scale })
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+#[cfg(test)]
 use crate::io::png::RgbImage;
 use scan_primitives::{BinaryImage, GrayImage};
 
@@ -37,26 +38,6 @@ pub(crate) fn normalize_illumination_preserving_tone(
     protected_tone_mask: &BinaryImage,
 ) -> GrayImage {
     normalize_illumination_with_picture_mask(source, dpi, Some(protected_tone_mask))
-}
-
-pub fn normalize_illumination_rgb_with_picture_mask(
-    luminance: &GrayImage,
-    source: &RgbImage,
-    _dpi: f64,
-    picture_mask: Option<&BinaryImage>,
-) -> RgbImage {
-    let photo_preservation_alpha = picture_mask.and_then(|mask| {
-        let preparation = prepare_illumination(luminance);
-        let layout = normalize_illumination_for_layout_prepared(luminance, &preparation);
-        crate::picture::refine_tone_preservation_alpha(&layout, luminance, Some(mask), None)
-    });
-    normalize_illumination_rgb_with_masks(
-        luminance,
-        source,
-        picture_mask,
-        None,
-        photo_preservation_alpha.as_ref(),
-    )
 }
 
 #[cfg(test)]

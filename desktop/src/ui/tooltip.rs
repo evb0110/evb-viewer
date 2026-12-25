@@ -7,14 +7,12 @@
 //! and close automatically when their owning element disappears or changes its
 //! tooltip content (for example, a closed tab, a removed recent-files row
 //! whose slot another row shifts into, or a renamed status-bar path).
-//! Keyboard-focused controls can additionally render `focus_tooltip_overlay` so
-//! tooltips appear on keyboard focus as well.
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Edges,
-    ElementId, Global, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement, Styled as _, Window, anchored, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px, size,
+    AnyElement, AnyView, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, ElementId,
+    Global, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled as _, Window, canvas, deferred, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{ActiveTheme as _, tooltip::Tooltip};
 use std::{
@@ -320,46 +318,6 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
 }
 
 impl<E: StatefulInteractiveElement + ParentElement + Sized> TooltipExt for E {}
-
-/// Renders a keyboard-focus tooltip anchored cleanly beneath `bounds`, clamped
-/// inside the window, suppressed while any menu is open or dismissed.
-#[allow(dead_code)]
-pub fn focus_tooltip_overlay(
-    label: SharedString,
-    shortcut: SharedString,
-    detail: SharedString,
-    bounds: Bounds<Pixels>,
-    cx: &App,
-) -> Option<AnyElement> {
-    if super::menu::any_open(cx) || is_dismissed(cx) {
-        return None;
-    }
-    let theme = cx.theme();
-    let position = point(bounds.left(), bounds.bottom() + px(6.));
-    Some(
-        deferred(
-            anchored()
-                .position(position)
-                .snap_to_window_with_margin(Edges::all(px(8.)))
-                .child(
-                    div()
-                        .id("focus-tooltip")
-                        .px_2p5()
-                        .py_1()
-                        .rounded(px(super::tokens::RADIUS_MD))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
-                        .text_xs()
-                        .shadow_md()
-                        .child(tooltip_body(label, shortcut, detail, cx)),
-                ),
-        )
-        .with_priority(FOCUS_TOOLTIP_PRIORITY)
-        .into_any_element(),
-    )
-}
 
 /// Renders Stable's `PdfNoteTooltip` anchored 8 px below `marker_bounds`,
 /// wrapped and clamped inside the window, respecting per-App tooltip dismissal

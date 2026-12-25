@@ -15,7 +15,6 @@
 //! heads (`last`) are in the same `Links` store. An element is in only one embedded list at a time (as in C++).
 //! The iterator carries only state; every operation takes the store as a parameter (multiple
 //! iterators can be used together on the same store).
-#![allow(dead_code)]
 
 pub const NIL: u32 = u32::MAX;
 
@@ -45,12 +44,6 @@ impl Links {
         self.next.push(NIL);
         self.prev.push(NIL);
         (self.next.len() - 1) as u32
-    }
-    /// Open slots up to the arena element count.
-    pub fn ensure(&mut self, n: usize) {
-        while self.next.len() < n {
-            self.add_elem();
-        }
     }
     pub fn new_list(&mut self) -> ListId {
         self.last.push(NIL);
@@ -181,12 +174,6 @@ impl Links {
         }
         new_link
     }
-    /// Moves all elements of another list to the end of this list (`it.move_to_last(); it.add_list_after`).
-    pub fn append_list(&mut self, dst: ListId, src: ListId) {
-        let mut it = EIt::new(self, dst);
-        it.move_to_last(self);
-        it.add_list_after(self, src);
-    }
 }
 
 /// ELIST_ITERATOR / ELIST2_ITERATOR state.
@@ -266,18 +253,11 @@ impl EIt {
         debug_assert!(self.current != NIL, "EIt::data: current is NIL");
         self.current
     }
-    #[inline]
-    pub fn current(&self) -> u32 {
-        self.current
-    }
     pub fn empty(&self, s: &Links) -> bool {
         s.empty(self.list)
     }
     pub fn length(&self, s: &Links) -> i32 {
         s.length(self.list)
-    }
-    pub fn current_extracted(&self) -> bool {
-        self.current == NIL
     }
 
     pub fn add_after_then_move(&mut self, s: &mut Links, e: u32) {
@@ -621,72 +601,6 @@ impl EIt {
     pub fn sort(&mut self, s: &mut Links, cmp: impl Fn(u32, u32) -> i32) {
         s.sort(self.list, cmp);
         self.move_to_first(s);
-    }
-
-    /// `exchange`: swaps the current elements of two iterators (may be in different lists).
-    pub fn exchange(&mut self, s: &mut Links, o: &mut EIt) {
-        if s.empty(self.list) || s.empty(o.list) || self.current == o.current {
-            return;
-        }
-        assert!(
-            self.current != NIL && o.current != NIL,
-            "cannot swap deleted elements"
-        );
-        let d = s.double;
-        if self.next == o.current || o.next == self.current {
-            if self.next == o.current && o.next == self.current {
-                self.prev = self.current;
-                self.next = self.current;
-                o.prev = o.current;
-                o.next = o.current;
-            } else if o.next == self.current {
-                s.next[o.prev as usize] = self.current;
-                s.next[o.current as usize] = self.next;
-                s.next[self.current as usize] = o.current;
-                if d {
-                    s.prev[o.current as usize] = self.current;
-                    s.prev[self.current as usize] = o.prev;
-                    s.prev[self.next as usize] = o.current;
-                }
-                o.next = o.current;
-                self.prev = self.current;
-            } else {
-                s.next[self.prev as usize] = o.current;
-                s.next[self.current as usize] = o.next;
-                s.next[o.current as usize] = self.current;
-                if d {
-                    s.prev[self.current as usize] = o.current;
-                    s.prev[o.current as usize] = self.prev;
-                    s.prev[o.next as usize] = self.current;
-                }
-                self.next = self.current;
-                o.prev = o.current;
-            }
-        } else {
-            s.next[self.prev as usize] = o.current;
-            s.next[self.current as usize] = o.next;
-            s.next[o.prev as usize] = self.current;
-            s.next[o.current as usize] = self.next;
-            if d {
-                s.prev[o.current as usize] = self.prev;
-                s.prev[o.next as usize] = self.current;
-                s.prev[self.current as usize] = o.prev;
-                s.prev[self.next as usize] = o.current;
-            }
-        }
-        if s.last[self.list as usize] == self.current {
-            s.last[self.list as usize] = o.current;
-        }
-        if s.last[o.list as usize] == o.current {
-            s.last[o.list as usize] = self.current;
-        }
-        if self.current == self.cycle_pt {
-            self.cycle_pt = o.cycle_pt;
-        }
-        if o.current == o.cycle_pt {
-            o.cycle_pt = self.cycle_pt;
-        }
-        std::mem::swap(&mut self.current, &mut o.current);
     }
 }
 

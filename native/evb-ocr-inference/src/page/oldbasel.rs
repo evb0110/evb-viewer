@@ -8,7 +8,6 @@
 //! `make_holed_baseline`, `partition_line`, `merge_oldbl_parts`, `get_ydiffs`, `choose_partition`,
 //! `partition_coords`, `segment_spline`, `split_stepped_spline`, `insert_spline_point`, `find_lesser_parts`.
 //! (`textord_really_old_xheight` / `textord_old_xheight` off: x-height via makerow.)
-#![allow(dead_code)]
 
 use super::blobbox::Heap;
 use super::elist::EIt;

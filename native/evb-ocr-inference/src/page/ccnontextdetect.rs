@@ -5,7 +5,6 @@
 
 //! ccnontextdetect.cpp port: CCNonTextDetect — produces a non-text (image) mask from small/noise blob
 //! density; marks large/medium blobs inside images into the mask and removes them from the lists.
-#![allow(dead_code)]
 
 use super::bbgrid::{BBGrid, GridSearch, IntGrid};
 use super::blobbox::Heap;
@@ -31,27 +30,6 @@ pub fn insert_blob_list(g: &mut BBGrid, h: &Heap, l: ListId) {
         if !h.bb[b as usize].joined {
             g.insert_bbox(true, true, b, &|i| h.bb[i as usize].bx);
         }
-    }
-}
-
-/// `ImageFind::BoundsWithinRect(pix, &x_start, &y_start, &x_end, &y_end)`
-pub fn bounds_within_rect(
-    pix: &Bitmap,
-    x_start: &mut i32,
-    y_start: &mut i32,
-    x_end: &mut i32,
-    y_end: &mut i32,
-) -> bool {
-    let input = lept::box_create(*x_start, *y_start, *x_end - *x_start, *y_end - *y_start);
-    match lept::clip_box_to_foreground(pix, input) {
-        Some(b) => {
-            *x_start = b.x;
-            *y_start = b.y;
-            *x_end = b.x + b.w;
-            *y_end = b.y + b.h;
-            true
-        }
-        None => false,
     }
 }
 

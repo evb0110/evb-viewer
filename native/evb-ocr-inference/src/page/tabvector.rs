@@ -12,10 +12,9 @@
 //! TabFind-specific callbacks (`Evaluate`) are provided through the `TabFinder` trait.
 //!
 //! ICOORD is 16 bit: values written to endpoints wrap to i16 as in C++.
-#![allow(dead_code)]
 
 use super::bbgrid::{BBGrid, GridSearch};
-use super::blobbox::{BlobNBox, FlowType, RegionType};
+use super::blobbox::{BlobNBox, FlowType};
 use super::elist::{CLinks, EIt, Links, ListId, NIL};
 use super::geom::{DetLineFit, FCoord, ICoord, Stats, TBox, int_cast_rounded};
 
@@ -45,6 +44,7 @@ fn ic(x: i32, y: i32) -> ICoord {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(dead_code)]
 pub enum TabAlignment {
     #[default]
     LeftAligned,
@@ -129,17 +129,11 @@ impl TabVector {
     pub fn is_separator(&self) -> bool {
         self.alignment == TabAlignment::Separator
     }
-    pub fn is_center_tab(&self) -> bool {
-        self.alignment == TabAlignment::CenterJustified
-    }
     pub fn is_ragged(&self) -> bool {
         matches!(
             self.alignment,
             TabAlignment::LeftRagged | TabAlignment::RightRagged
         )
-    }
-    pub fn is_left_of(&self, o: &TabVector) -> bool {
-        self.sort_key < o.sort_key
     }
 
     /// `XAtY(y)`
@@ -373,22 +367,6 @@ impl TabVectors {
             (t.startpt.x + t.endpt.x) / 2,
             (t.startpt.y + t.endpt.y) / 2,
         );
-        id
-    }
-
-    /// `ShallowCopy`
-    pub fn shallow_copy(&mut self, src: u32) -> u32 {
-        let id = self.alloc(0, 0, TabAlignment::LeftAligned);
-        let s = self.v[src as usize].clone();
-        let t = &mut self.v[id as usize];
-        t.needs_refit = false;
-        t.needs_evaluation = false;
-        t.startpt = s.startpt;
-        t.endpt = s.endpt;
-        t.alignment = s.alignment;
-        t.extended_ymax = s.extended_ymax;
-        t.extended_ymin = s.extended_ymin;
-        t.intersects_other_lines = s.intersects_other_lines;
         id
     }
 
@@ -757,10 +735,6 @@ impl TabVectors {
         }
         self.pl.add_after_then_move(&mut it, partner);
     }
-    /// `IsAPartner`
-    pub fn is_a_partner(&self, id: u32, other: u32) -> bool {
-        self.pl.items(self.v[id as usize].partners).contains(&other)
-    }
 
     /// `Delete(replacement)`: redirects the partners to replacement (may be NIL) and deletes the vector.
     pub fn delete(&mut self, id: u32, replacement: u32) {
@@ -1060,57 +1034,6 @@ impl TabVectors {
             return NIL;
         }
         self.pl.first_data(pl)
-    }
-
-    /// `VerticalTextlinePartner`
-    pub fn vertical_textline_partner(&self, bb: &[BlobNBox], id: u32) -> u32 {
-        let pl = self.v[id as usize].partners;
-        if !self.pl.singleton(pl) {
-            return NIL;
-        }
-        let partner = self.pl.first_data(pl);
-        let b1 = self.bl.items(self.v[id as usize].boxes);
-        let b2 = self.bl.items(self.v[partner as usize].boxes);
-        let mut num_matched = 0;
-        let mut num_unmatched = 0;
-        let mut total_widths = 0;
-        let mut width = self.v[id as usize].startpt.x - self.v[partner as usize].startpt.x;
-        if width < 0 {
-            width = -width;
-        }
-        let mut gaps = Stats::new(0, width * 2 - 1);
-        let mut prev_bbox = NIL;
-        // box_it2: cycled_list = end of the list reached (one round)
-        let mut j = 0usize;
-        for &bbox in &b1 {
-            let bx = bb[bbox as usize].bx;
-            if prev_bbox != NIL {
-                gaps.add(bx.b - bb[prev_bbox as usize].bx.t, 1);
-            }
-            while j < b2.len() && b2[j] != bbox && bb[b2[j] as usize].bx.b < bx.b {
-                j += 1;
-            }
-            if j < b2.len()
-                && b2[j] == bbox
-                && bb[bbox as usize].region_type >= RegionType::Unknown
-                && (prev_bbox == NIL || bb[prev_bbox as usize].region_type >= RegionType::Unknown)
-            {
-                num_matched += 1;
-            } else {
-                num_unmatched += 1;
-            }
-            total_widths += bx.width();
-            prev_bbox = bbox;
-        }
-        if num_unmatched + num_matched == 0 {
-            return NIL;
-        }
-        let avg_width = total_widths as f64 * 1.0 / (num_unmatched + num_matched) as f64;
-        let max_gap = self.vertical_gap_fraction * avg_width;
-        let min_box_match = ((num_matched + num_unmatched) as f64 * self.vertical_box_ratio) as i32;
-        let is_vertical =
-            gaps.get_total() > 0 && num_matched >= min_box_match && gaps.median() <= max_gap;
-        if is_vertical { partner } else { NIL }
     }
 
     /// `Print`

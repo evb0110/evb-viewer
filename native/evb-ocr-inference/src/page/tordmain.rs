@@ -7,7 +7,6 @@
 //! tordmain.cpp port: `find_components` (`extract_edges` + `assign_blobs_to_blocks2` + `filter_blobs`),
 //! `filter_noise_blobs`, `cleanup_blocks` (`clean_noise_from_row`, `clean_noise_from_words`,
 //! `clean_small_noise_from_words`, `tweak_row_baseline`).
-#![allow(dead_code)]
 
 use super::blobbox::{
     Heap, K_ASCENDER_FRACTION, K_DESCENDER_FRACTION, K_XHEIGHT_CAP_RATIO, K_XHEIGHT_FRACTION,
@@ -33,12 +32,6 @@ const TEXTORD_NOISE_HFRACT: f64 = 1.0 / 64.0;
 const TEXTORD_NOISE_SNCOUNT: i32 = 1;
 const TEXTORD_BLSHIFT_MAXSHIFT: f64 = 0.0;
 const TEXTORD_BLSHIFT_XFRACTION: f64 = 9.99;
-
-/// `find_components` (whole page block): block, TO_BLOCK and size-classified blob lists from a binary image.
-/// Returns: (BLOCK id, TO_BLOCK id). If `stroke_widths` is true, `SetBlobStrokeWidth` is computed.
-pub fn find_components(bin: &Bitmap, stroke_widths: bool) -> (Heap, u32, u32) {
-    find_components_lp(bin, stroke_widths, &LayoutParams::default())
-}
 
 /// [`find_components`] with the language configuration's page layout parameters (`edges_*`,
 /// `textord_max_noise_size`); `lp` is copied into the heap (`Heap::lp`).

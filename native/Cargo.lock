@@ -486,7 +486,6 @@ dependencies = [
 name = "evb-ml"
 version = "0.1.0"
 dependencies = [
- "rayon",
  "scan-primitives",
  "serde",
 ]
@@ -546,7 +545,6 @@ dependencies = [
  "jpeg-encoder",
  "scan-primitives",
  "serde",
- "serde_json",
  "tiff",
  "zune-jpeg 0.5.15+evb",
 ]
@@ -566,7 +564,6 @@ dependencies = [
  "harfrust",
  "hayro-font",
  "jpeg-encoder",
- "libc",
  "lopdf",
  "png",
  "rayon",

@@ -5,7 +5,6 @@
 
 //! underlin.cpp port: `restore_underlined_blobs`, `most_overlapping_row`, `find_underlined_blobs`,
 //! `vertical_cunderline_projection`.
-#![allow(dead_code)]
 
 use super::blobbox::Heap;
 use super::elist::{EIt, NIL};

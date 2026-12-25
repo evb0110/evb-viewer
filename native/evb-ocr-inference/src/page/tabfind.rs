@@ -8,7 +8,6 @@
 //! The `TabFind : AlignedBlob : BlobGrid` inheritance from C++ is built with composition: `ab.grid` blob grid,
 //! `tvs` the TabVector store, `vectors` / `dead_vectors` lists and the persistent `v_it` iterator
 //! (the start position of RightTabForBox/LeftTabForBox searches; preserved as in C++).
-#![allow(dead_code)]
 #![allow(clippy::too_many_arguments)]
 
 use super::alignedblob::{AlignedBlob, AlignedBlobParams};
@@ -417,6 +416,7 @@ fn gutter_width(
 
 /// TabFind state
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct TabFind {
     /// AlignedBlob (blob grid)
     pub ab: AlignedBlob,
@@ -490,13 +490,6 @@ impl TabFind {
     }
     pub fn tright(&self) -> ICoord {
         self.ab.grid.tright()
-    }
-    /// `WidthCB()` (with the current column_widths_)
-    pub fn width_cb(&self) -> impl Fn(i32) -> bool + '_ {
-        move |w| common_width(&self.column_widths, w)
-    }
-    pub fn common_width(&self, w: i32) -> bool {
-        common_width(&self.column_widths, w)
     }
 
     fn view(&mut self) -> TabView<'_> {
@@ -732,20 +725,6 @@ impl TabFind {
         super::sort::sort(&mut self.right_tab_boxes, |a, b| {
             sort_right_to_left(&bbr[*a as usize].bx, &bbr[*b as usize].bx) < 0
         });
-    }
-
-    /// `TestBoxForTabs(bbox, min_gutter_width, tabfind_aligned_gap_fraction)`
-    fn test_box_for_tabs(
-        &self,
-        bb: &mut [BlobNBox],
-        bbox: u32,
-        min_gutter_width: i32,
-        frac: f64,
-    ) -> bool {
-        let (lt, rt) = self.box_tab_types(bb, bbox, min_gutter_width, frac);
-        bb[bbox as usize].left_tab_type = lt;
-        bb[bbox as usize].right_tab_type = rt;
-        lt != TabType::None || rt != TabType::None
     }
 
     /// The (left, right) tab types `TestBoxForTabs` assigns to the box.

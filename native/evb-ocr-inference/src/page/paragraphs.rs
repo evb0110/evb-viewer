@@ -21,7 +21,6 @@
 //!
 //! Model identity: an index into the model arena instead of C++'s pointer equality ([`ModelRef`]); `kCrownLeft` /
 //! `kCrownRight` are separate values. Debug output was not ported.
-#![allow(dead_code)]
 
 use super::geom::{ICoord, Stats, TBox};
 
@@ -1526,16 +1525,6 @@ fn internal_model_by_outline(
         return (right_model, true);
     }
     (ParagraphModel::default(), false)
-}
-
-fn rows_fit_model(rows: &[Row], start: usize, end: usize, th: &Theory, m: ModelRef) -> bool {
-    if !acceptable_row_args(1, rows.len(), start as i32, end as i32) {
-        return false;
-    }
-    if !valid_first_line(rows, start, th, m) {
-        return false;
-    }
-    (start + 1..end).all(|i| valid_body_line(rows, i, th, m))
 }
 
 fn mark_strong_evidence(rows: &mut [Row], row_start: usize, row_end: usize) {

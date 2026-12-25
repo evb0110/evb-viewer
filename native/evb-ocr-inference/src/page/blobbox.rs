@@ -8,7 +8,6 @@
 //! In Tesseract the objects live in embedded lists traversed via pointers; here every type is kept in an arena
 //! and the lists are built with `elist::Links` (identical iterator semantics). `Heap` carries the whole
 //! textord state of a single page.
-#![allow(dead_code)]
 
 use super::elist::{EIt, Links, ListId, NIL};
 use super::geom::{FCoord, ICoord, QSpline, Stats, TBox};
@@ -55,20 +54,6 @@ pub enum RegionType {
     VertText,
     Text,
 }
-impl RegionType {
-    pub fn is_text(self) -> bool {
-        matches!(self, RegionType::Text | RegionType::VertText)
-    }
-    pub fn is_image(self) -> bool {
-        matches!(self, RegionType::RectImage | RegionType::PolyImage)
-    }
-    pub fn is_line(self) -> bool {
-        matches!(self, RegionType::HLine | RegionType::VLine)
-    }
-    pub fn unmergeable(self) -> bool {
-        self.is_line() || self.is_image()
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum FlowType {
@@ -100,6 +85,7 @@ pub const BND_ABOVE: usize = 3;
 
 /// BlobSpecialTextType
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(dead_code)]
 pub enum SpecialText {
     None,
     Italic,
@@ -306,12 +292,6 @@ impl ToRow {
             projection: Stats::new(0, 1),
         }
     }
-    pub fn mean_y(&self) -> f32 {
-        (self.y_min + self.y_max) / 2.0
-    }
-    pub fn intercept(&self) -> f32 {
-        self.y_origin
-    }
     pub fn set_line(&mut self, m: f32, c: f32, e: f32) {
         self.m = m;
         self.c = c;
@@ -328,6 +308,7 @@ impl ToRow {
 
 /// TO_BLOCK
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct ToBlock {
     /// associated BLOCK (Heap::blocks)
     pub block: u32,
@@ -466,13 +447,6 @@ impl Heap {
         b.leader_on_right = false;
         b.clear_neighbours();
     }
-    #[inline]
-    pub fn bbox(&self, id: u32) -> TBox {
-        self.bb[id as usize].bx
-    }
-    pub fn new_bbox_list(&mut self) -> ListId {
-        self.bbl.new_list()
-    }
 
     /// `BLOBNBOX::compute_bounding_box`
     pub fn compute_bounding_box(&mut self, id: u32) {
@@ -503,11 +477,6 @@ impl Heap {
             it.add_list_after(&mut self.ols.links, src);
         }
         self.compute_bounding_box(id);
-    }
-    /// `BLOBNBOX::EstimateBaselinePosition`
-    pub fn estimate_baseline_position(&mut self, id: u32) {
-        let y = self.estimated_baseline_position(id);
-        self.bb[id as usize].baseline_y = y;
     }
     /// The value `BLOBNBOX::EstimateBaselinePosition` stores.
     pub fn estimated_baseline_position(&self, id: u32) -> i32 {
@@ -695,12 +664,6 @@ impl Heap {
         self.rows.push(r);
         self.rowl.add_elem()
     }
-    /// Empty TO_ROW (TO_ROW())
-    pub fn new_empty_row(&mut self) -> u32 {
-        let bl = self.bbl.new_list();
-        self.rows.push(ToRow::cleared(bl));
-        self.rowl.add_elem()
-    }
     /// `TO_ROW::add_blob`
     pub fn row_add_blob(&mut self, row: u32, blob: u32, top: f32, bottom: f32, row_size: f32) {
         let bl = self.rows[row as usize].blobs;
@@ -753,15 +716,6 @@ impl Heap {
         r.para_error = new_error;
         r.credibility = n as f32 - ToRow::K_ERROR_WEIGHT * new_error;
         r.y_origin = new_c / (1.0 + gradient * gradient).sqrt();
-    }
-    /// `TO_ROW::compute_vertical_projection`
-    pub fn compute_vertical_projection(&mut self, row: u32) {
-        if let Some((l, r, proj)) = self.vertical_projection_of(row) {
-            let rw = &mut self.rows[row as usize];
-            rw.projection_left = l;
-            rw.projection_right = r;
-            rw.projection = proj;
-        }
     }
     /// What `compute_vertical_projection` stores: (projection_left, projection_right, projection); None for a
     /// row without blobs (unchanged).
@@ -938,27 +892,6 @@ impl Heap {
             v_max = v_min;
         }
         (h_min, h_max, v_min, v_max)
-    }
-    /// `BLOBNBOX::CleanNeighbours` (single blob)
-    pub fn clean_neighbours(&mut self, b: u32) {
-        for dir in 0..4 {
-            let n = self.bb[b as usize].neighbours[dir];
-            if n != NIL && self.bb[n as usize].deletable_noise() {
-                self.bb[b as usize].neighbours[dir] = NIL;
-                self.bb[b as usize].good_stroke_neighbours[dir] = false;
-            }
-        }
-    }
-    /// `BLOBNBOX::DefiniteIndividualFlow`
-    pub fn definite_individual_flow(&mut self, b: u32) -> bool {
-        match self.definite_individual_flow_of(b) {
-            Some((v, hz)) => {
-                self.bb[b as usize].vert_possible = v;
-                self.bb[b as usize].horz_possible = hz;
-                true
-            }
-            None => false,
-        }
     }
     /// The decision of `DefiniteIndividualFlow`: Some((vert_possible, horz_possible)) when it returns true.
     pub fn definite_individual_flow_of(&self, b: u32) -> Option<(bool, bool)> {
@@ -1140,17 +1073,5 @@ impl Heap {
         let id = self.tbl.add_elem();
         debug_assert_eq!(id as usize, self.to_blocks.len() - 1);
         id
-    }
-}
-
-/// `blob_x_order`
-pub fn blob_x_order(h: &Heap, a: u32, b: u32) -> i32 {
-    let (la, lb) = (h.bb[a as usize].bx.l, h.bb[b as usize].bx.l);
-    if la < lb {
-        -1
-    } else if la > lb {
-        1
-    } else {
-        0
     }
 }

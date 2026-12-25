@@ -11,7 +11,6 @@
 //! STATS (statistc.cpp), DetLineFit (detlinefit.cpp), LLSQ (linlsq.cpp), QSPLINE/QLSQ (quspline.cpp,
 //! qlsq). Float/double distinctions and integer truncations are identical to C++. Coordinates are
 //! y-up as in Tesseract; TBOX holds corner coordinates.
-#![allow(dead_code)]
 use crate::act::ContractFma;
 
 #[inline]
@@ -41,23 +40,6 @@ pub fn clip<T: PartialOrd>(x: T, lo: T, hi: T) -> T {
         x
     }
 }
-/// `Modulo(a, b)`: non-negative remainder.
-#[inline]
-pub fn modulo(a: i32, b: i32) -> i32 {
-    (a % b + b) % b
-}
-/// `DivRounded(a, b)`
-#[inline]
-pub fn div_rounded(a: i32, b: i32) -> i32 {
-    if b < 0 {
-        return -div_rounded(a, -b);
-    }
-    if a >= 0 {
-        (a + b / 2) / b
-    } else {
-        (a - b / 2) / b
-    }
-}
 
 // ------------------------------------------------------------------ ICOORD / FCOORD
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -71,9 +53,6 @@ impl ICoord {
     }
     pub fn sqlength(&self) -> f32 {
         (self.x * self.x + self.y * self.y) as f32
-    }
-    pub fn length(&self) -> f32 {
-        self.sqlength().sqrt()
     }
     /// `ICOORD::rotate`
     pub fn rotate(&mut self, v: FCoord) {
@@ -90,9 +69,6 @@ impl ICoord {
     /// cross product (operator*)
     pub fn cross(&self, o: ICoord) -> i32 {
         self.x * o.y - self.y * o.x
-    }
-    pub fn angle(&self) -> f32 {
-        (self.y as f32).atan2(self.x as f32)
     }
 }
 impl std::ops::Add for ICoord {
@@ -152,39 +128,9 @@ impl FCoord {
     pub fn unrotate(&mut self, v: FCoord) {
         self.rotate(FCoord::new(v.x, -v.y));
     }
-    pub fn normalise(&mut self) -> bool {
-        let len = self.length();
-        if len < 0.0000000001 {
-            return false;
-        }
-        self.x /= len;
-        self.y /= len;
-        true
-    }
-    /// dot product (operator%), with FMA fusion
-    pub fn dot(&self, o: FCoord) -> f32 {
-        self.x.fma_c(o.x, self.y * o.y)
-    }
     /// cross product (operator*), with FMA fusion: fma(x1, y2, -(y1*x2))
     pub fn cross(&self, o: FCoord) -> f32 {
         self.x.fma_c(o.y, -(self.y * o.x))
-    }
-    /// 90 degrees counterclockwise (operator!)
-    pub fn perp(&self) -> FCoord {
-        FCoord::new(-self.y, self.x)
-    }
-    /// `binary_angle_plus_pi`
-    pub fn binary_angle_plus_pi(radians: f64) -> u8 {
-        modulo(
-            int_cast_rounded((radians + std::f64::consts::PI) * 128.0 / std::f64::consts::PI),
-            256,
-        ) as u8
-    }
-    pub fn angle_from_direction(direction: u8) -> f64 {
-        direction as f64 * std::f64::consts::PI / 128.0 - std::f64::consts::PI
-    }
-    pub fn to_direction(&self) -> u8 {
-        Self::binary_angle_plus_pi(self.angle() as f64)
     }
 }
 impl std::ops::Sub for FCoord {
@@ -241,22 +187,6 @@ impl TBox {
         self.l >= self.r || self.t <= self.b
     }
     #[inline]
-    pub fn left(&self) -> i32 {
-        self.l
-    }
-    #[inline]
-    pub fn right(&self) -> i32 {
-        self.r
-    }
-    #[inline]
-    pub fn top(&self) -> i32 {
-        self.t
-    }
-    #[inline]
-    pub fn bottom(&self) -> i32 {
-        self.b
-    }
-    #[inline]
     pub fn width(&self) -> i32 {
         if self.null_box() { 0 } else { self.r - self.l }
     }
@@ -307,24 +237,6 @@ impl TBox {
         self.r += xpad;
         self.t += ypad;
     }
-    pub fn move_by(&mut self, v: ICoord) {
-        self.l += v.x;
-        self.r += v.x;
-        self.b += v.y;
-        self.t += v.y;
-    }
-    pub fn move_bottom_edge(&mut self, y: i32) {
-        self.b += y;
-    }
-    pub fn move_top_edge(&mut self, y: i32) {
-        self.t += y;
-    }
-    pub fn move_left_edge(&mut self, x: i32) {
-        self.l += x;
-    }
-    pub fn move_right_edge(&mut self, x: i32) {
-        self.r += x;
-    }
     /// `operator+=` (union; min/max as in C++ even for an empty box)
     pub fn union(&self, o: &TBox) -> TBox {
         let mut r = *self;
@@ -369,9 +281,6 @@ impl TBox {
     /// `operator&=`
     pub fn intersect_with(&mut self, o: &TBox) {
         *self = self.intersection(o);
-    }
-    pub fn contains_pt(&self, x: f32, y: f32) -> bool {
-        x >= self.l as f32 && x <= self.r as f32 && y >= self.b as f32 && y <= self.t as f32
     }
     pub fn contains_ipt(&self, p: ICoord) -> bool {
         p.x >= self.l && p.x <= self.r && p.y >= self.b && p.y <= self.t
@@ -432,37 +341,6 @@ impl TBox {
             0.0
         }
     }
-    pub fn x_overlap_fraction(&self, o: &TBox) -> f64 {
-        let low = self.l.max(o.l);
-        let high = self.r.min(o.r);
-        let width = self.r - self.l;
-        if width == 0 {
-            let x = self.l;
-            if o.l <= x && x <= o.r { 1.0 } else { 0.0 }
-        } else {
-            0f64.max((high - low) as f64 / width as f64)
-        }
-    }
-    pub fn y_overlap_fraction(&self, o: &TBox) -> f64 {
-        let low = self.b.max(o.b);
-        let high = self.t.min(o.t);
-        let height = self.t - self.b;
-        if height == 0 {
-            let y = self.b;
-            if o.b <= y && y <= o.t { 1.0 } else { 0.0 }
-        } else {
-            0f64.max((high - low) as f64 / height as f64)
-        }
-    }
-    pub fn x_almost_equal(&self, o: &TBox, tol: i32) -> bool {
-        (self.l - o.l).abs() <= tol && (self.r - o.r).abs() <= tol
-    }
-    pub fn almost_equal(&self, o: &TBox, tol: i32) -> bool {
-        (self.l - o.l).abs() <= tol
-            && (self.r - o.r).abs() <= tol
-            && (self.t - o.t).abs() <= tol
-            && (self.b - o.b).abs() <= tol
-    }
     /// `TBOX::rotate`
     pub fn rotate(&mut self, v: FCoord) {
         let mut bl = self.botleft();
@@ -480,20 +358,6 @@ impl TBox {
         self.rotate(v);
         let b2 = TBox::from_pts(tl, br);
         self.add(&b2);
-    }
-    /// `TBOX::scale(float)`
-    pub fn scale(&mut self, f: f32) {
-        self.l = (self.l as f32 * f).floor() as i16 as i32;
-        self.b = (self.b as f32 * f).floor() as i16 as i32;
-        self.r = (self.r as f32 * f).ceil() as i16 as i32;
-        self.t = (self.t as f32 * f).ceil() as i16 as i32;
-    }
-    /// `TBOX::move(FCOORD)`
-    pub fn move_f(&mut self, v: FCoord) {
-        self.l = (self.l as f32 + v.x).floor() as i16 as i32;
-        self.b = (self.b as f32 + v.y).floor() as i16 as i32;
-        self.r = (self.r as f32 + v.x).ceil() as i16 as i32;
-        self.t = (self.t as f32 + v.y).ceil() as i16 as i32;
     }
 }
 
@@ -966,12 +830,6 @@ impl DetLineFit {
     pub fn add_hw(&mut self, pt: ICoord, halfwidth: i32) {
         self.pts.push((pt, halfwidth));
     }
-    pub fn len(&self) -> usize {
-        self.pts.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.pts.is_empty()
-    }
 
     /// `Fit(skip_first, skip_last, &pt1, &pt2)`
     pub fn fit_skip(&mut self, skip_first: usize, skip_last: usize) -> (f64, ICoord, ICoord) {
@@ -1147,9 +1005,6 @@ pub struct Llsq {
     pub sigyy: f64,
 }
 impl Llsq {
-    pub fn clear(&mut self) {
-        *self = Llsq::default();
-    }
     // Note: fusion depends on the compiler (act::Site::LlsqAdd / LlsqAddPair / LlsqRemove): arm64 clang fuses
     // `add` into fmadd, arm64 GCC does not (SLP); the opposite for `remove`; x86-64-v3 GCC fuses only the
     // sigxy/sigyy pair of `add` (one 2-wide vfmadd) and all of `remove`.
@@ -1165,38 +1020,6 @@ impl Llsq {
         self.sigxy = fma(LlsqAddPair, self.sigxy, x, y);
         self.sigyy = fma(LlsqAddPair, self.sigyy, y, y);
     }
-    pub fn add_w(&mut self, x: f64, y: f64, w: f64) {
-        use crate::act::{
-            Site::{LlsqAdd, LlsqAddPair},
-            mul_add_at_f64 as fma,
-        };
-        self.total_weight += w;
-        self.sigx = fma(LlsqAdd, self.sigx, x, w);
-        self.sigy = fma(LlsqAdd, self.sigy, y, w);
-        self.sigxx = fma(LlsqAdd, self.sigxx, x * x, w);
-        self.sigxy = fma(LlsqAddPair, self.sigxy, x * y, w);
-        self.sigyy = fma(LlsqAddPair, self.sigyy, y * y, w);
-    }
-    pub fn add_llsq(&mut self, o: &Llsq) {
-        self.total_weight += o.total_weight;
-        self.sigx += o.sigx;
-        self.sigy += o.sigy;
-        self.sigxx += o.sigxx;
-        self.sigxy += o.sigxy;
-        self.sigyy += o.sigyy;
-    }
-    pub fn remove(&mut self, x: f64, y: f64) {
-        self.total_weight -= 1.0;
-        self.sigx -= x;
-        self.sigy -= y;
-        use crate::act::{Site::LlsqRemove, mul_add_at_f64 as fma};
-        self.sigxx = fma(LlsqRemove, self.sigxx, -x, x);
-        self.sigxy = fma(LlsqRemove, self.sigxy, -x, y);
-        self.sigyy = fma(LlsqRemove, self.sigyy, -y, y);
-    }
-    pub fn count(&self) -> i32 {
-        (self.total_weight + 0.5) as i32
-    }
     pub fn covariance(&self) -> f64 {
         if self.total_weight > 0.0 {
             (self.sigxy - self.sigx * self.sigy / self.total_weight) / self.total_weight
@@ -1207,13 +1030,6 @@ impl Llsq {
     pub fn x_variance(&self) -> f64 {
         if self.total_weight > 0.0 {
             (self.sigxx - self.sigx * self.sigx / self.total_weight) / self.total_weight
-        } else {
-            0.0
-        }
-    }
-    pub fn y_variance(&self) -> f64 {
-        if self.total_weight > 0.0 {
-            (self.sigyy - self.sigy * self.sigy / self.total_weight) / self.total_weight
         } else {
             0.0
         }
@@ -1245,16 +1061,6 @@ impl Llsq {
             0.0
         }
     }
-    pub fn pearson(&self) -> f64 {
-        let covar = self.covariance();
-        if covar != 0.0 {
-            let vp = self.x_variance() * self.y_variance();
-            if vp > 0.0 {
-                return covar / vp.sqrt();
-            }
-        }
-        0.0
-    }
     pub fn mean_point(&self) -> FCoord {
         if self.total_weight > 0.0 {
             FCoord::new(
@@ -1264,22 +1070,6 @@ impl Llsq {
         } else {
             FCoord::new(0.0, 0.0)
         }
-    }
-    pub fn rms_orth(&self, dir: FCoord) -> f64 {
-        let mut v = dir.perp();
-        v.normalise();
-        let (vx, vy) = (v.x as f64, v.y as f64);
-        (self.x_variance() * vx * vx
-            + 2.0 * self.covariance() * vx * vy
-            + self.y_variance() * vy * vy)
-            .sqrt()
-    }
-    pub fn vector_fit(&self) -> FCoord {
-        let x_var = self.x_variance();
-        let y_var = self.y_variance();
-        let covar = self.covariance();
-        let theta = 0.5 * (2.0 * covar).atan2(x_var - y_var);
-        FCoord::new(theta.cos() as f32, theta.sin() as f32)
     }
 }
 

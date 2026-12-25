@@ -17,7 +17,6 @@
 //!   region, the result has the size of the first image, and outside the intersection is unchanged (pixRasterop clipping).
 //! - `pixSeedfillBinary` is emulated exactly at word (32 bit) level with at most 40 iterations (because fill
 //!   can spill into the word's fill bits and there is an iteration limit).
-#![allow(dead_code)]
 
 use super::outline::Bitmap;
 
@@ -52,59 +51,6 @@ impl LBox {
 
 // ------------------------------------------------------------------ basic helpers
 
-/// `pixZero`: are there no black pixels at all?
-pub fn is_zero(b: &Bitmap) -> bool {
-    first_nz(&b.data).is_none()
-}
-
-/// `pixCountPixels`
-pub fn count_pixels(b: &Bitmap) -> i32 {
-    count_nz(&b.data) as i32
-}
-
-/// `pixClipRectangle` (box is clipped to the image; None if no intersection)
-pub fn clip_rectangle(b: &Bitmap, bx: &LBox) -> Option<Bitmap> {
-    let c = bx.clip_to(b.w, b.h)?;
-    let mut d = Bitmap::new(c.w, c.h);
-    for y in 0..c.h {
-        let s = ((c.y + y) * b.w + c.x) as usize;
-        let t = (y * c.w) as usize;
-        d.data[t..t + c.w as usize].copy_from_slice(&b.data[s..s + c.w as usize]);
-    }
-    Some(d)
-}
-
-/// Number of black pixels inside the box (`pixClipRectangle` + `pixCountPixels`; 0 if no intersection)
-pub fn count_pixels_in_rect(b: &Bitmap, bx: &LBox) -> i32 {
-    let Some(c) = bx.clip_to(b.w, b.h) else {
-        return 0;
-    };
-    let mut n = 0;
-    for y in c.y..c.y + c.h {
-        let s = (y * b.w + c.x) as usize;
-        n += count_nz(&b.data[s..s + c.w as usize]) as i32;
-    }
-    n
-}
-
-fn fill_rect(b: &mut Bitmap, bx: &LBox, v: u8) {
-    let Some(c) = bx.clip_to(b.w, b.h) else {
-        return;
-    };
-    for y in c.y..c.y + c.h {
-        let s = (y * b.w + c.x) as usize;
-        b.data[s..s + c.w as usize].iter_mut().for_each(|p| *p = v);
-    }
-}
-/// `pixClearInRect`
-pub fn clear_in_rect(b: &mut Bitmap, bx: &LBox) {
-    fill_rect(b, bx, 0);
-}
-/// `pixSetInRect`
-pub fn set_in_rect(b: &mut Bitmap, bx: &LBox) {
-    fill_rect(b, bx, 1);
-}
-
 /// `boxCreate(x, y, w, h)`: None if invalid (negative size; box extending outside the +quarter)
 pub fn box_create(mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> Option<LBox> {
     if w < 0 || h < 0 {
@@ -127,40 +73,6 @@ pub fn box_create(mut x: i32, mut y: i32, mut w: i32, mut h: i32) -> Option<LBox
     Some(LBox::new(x, y, w, h))
 }
 
-/// Foreground bounding box (`pixScanForForeground` 4 directions); `r` is the region clipped to the image
-/// (closed intervals). Rows are scanned at word level: first the first/last non-empty row, then for the rows
-/// in between only the part outside the left/right boundary found so far.
-pub fn scan_bounds(b: &Bitmap, x0: i32, y0: i32, x1: i32, y1: i32) -> Option<LBox> {
-    if x1 < x0 || y1 < y0 {
-        return None;
-    }
-    let w = b.w as usize;
-    let (xa, xb) = (x0 as usize, x1 as usize + 1);
-    let row = |y: i32| &b.data[y as usize * w + xa..y as usize * w + xb];
-    let miny = (y0..=y1).find(|&y| first_nz(row(y)).is_some())?;
-    let maxy = (miny..=y1)
-        .rev()
-        .find(|&y| first_nz(row(y)).is_some())
-        .unwrap_or(miny);
-    let (mut minx, mut maxx) = (usize::MAX, None::<usize>);
-    for y in miny..=maxy {
-        let r = row(y);
-        // left: only the [0, minx) interval can give new information
-        if let Some(i) = first_nz(&r[..minx.min(r.len())]) {
-            minx = i;
-        }
-        // right: only the (maxx, len) interval
-        let from = maxx.map_or(0, |m| m + 1);
-        if from < r.len()
-            && let Some(i) = last_nz(&r[from..])
-        {
-            maxx = Some(from + i);
-        }
-    }
-    let (minx, maxx) = (minx as i32 + x0, maxx? as i32 + x0);
-    Some(LBox::new(minx, miny, maxx - minx + 1, maxy - miny + 1))
-}
-
 const WORD: usize = 8;
 
 /// Index of the first non-zero byte (with 8-byte words).
@@ -178,20 +90,6 @@ pub fn first_nz(s: &[u8]) -> Option<usize> {
     s[i..].iter().position(|&v| v != 0).map(|k| i + k)
 }
 
-/// Index of the last non-zero byte.
-#[inline]
-pub fn last_nz(s: &[u8]) -> Option<usize> {
-    let mut e = s.len() - zero_suffix32(s);
-    while e >= WORD {
-        let v = u64::from_le_bytes(s[e - WORD..e].try_into().unwrap());
-        if v != 0 {
-            return Some(e - 1 - (v.leading_zeros() / 8) as usize);
-        }
-        e -= WORD;
-    }
-    s[..e].iter().rposition(|&v| v != 0)
-}
-
 /// Total length of the leading all-zero 32-byte blocks (NEON / SSE2; with words otherwise).
 #[inline]
 fn zero_prefix32(s: &[u8]) -> usize {
@@ -200,16 +98,6 @@ fn zero_prefix32(s: &[u8]) -> usize {
         i += 32;
     }
     i
-}
-
-/// Total length of the trailing all-zero 32-byte blocks.
-#[inline]
-fn zero_suffix32(s: &[u8]) -> usize {
-    let mut k = 0;
-    while k + 32 <= s.len() && block32_zero(&s[s.len() - k - 32..s.len() - k]) {
-        k += 32;
-    }
-    k
 }
 
 /// Are the 32 bytes all zero?
@@ -259,14 +147,6 @@ pub fn count_nz(s: &[u8]) -> usize {
     total
 }
 
-/// `pixClipBoxToForeground(pixs, boxs, NULL, &boxd)`: if `boxs` is None, the whole image
-/// (`pixClipToForeground`). None if there is no foreground or the box is invalid.
-pub fn clip_box_to_foreground(b: &Bitmap, boxs: Option<LBox>) -> Option<LBox> {
-    clip_box_to_foreground_with(b.w, b.h, boxs, |x0, y0, x1, y1| {
-        scan_bounds(b, x0, y0, x1, y1)
-    })
-}
-
 /// [`clip_box_to_foreground`] for a `w` x `h` image whose foreground box in a closed region is given by
 /// `scan(x0, y0, x1, y1)` ([`scan_bounds`] semantics).
 pub fn clip_box_to_foreground_with(
@@ -297,22 +177,6 @@ pub fn clip_box_to_foreground_with(
         Some(bt) => {
             let c = bt.clip_to(w, h)?;
             scan(c.x, c.y, c.x + c.w - 1, c.y + c.h - 1)
-        }
-    }
-}
-
-/// `pixRasterop(d, dx, dy, s.w, s.h, PIX_SRC | PIX_DST, s, 0, 0)` (clipped OR)
-pub fn or_at(d: &mut Bitmap, dx: i32, dy: i32, s: &Bitmap) {
-    for y in 0..s.h {
-        let ty = dy + y;
-        if ty < 0 || ty >= d.h {
-            continue;
-        }
-        for x in 0..s.w {
-            let tx = dx + x;
-            if tx >= 0 && tx < d.w && s.data[(y * s.w + x) as usize] != 0 {
-                d.data[(ty * d.w + tx) as usize] = 1;
-            }
         }
     }
 }
@@ -480,16 +344,6 @@ fn rop(d: &mut Bitmap, s: &Bitmap, op: impl Fn(u8, u8) -> u8) {
         }
     }
 }
-/// `pixSubtract(a, a, b)`: a &= !b (in the intersection)
-pub fn subtract_in_place(a: &mut Bitmap, b: &Bitmap) {
-    rop(a, b, |s, d| d & (s ^ 1));
-}
-/// `pixSubtract(NULL, a, b)`
-pub fn subtract(a: &Bitmap, b: &Bitmap) -> Bitmap {
-    let mut d = a.clone();
-    subtract_in_place(&mut d, b);
-    d
-}
 /// `pixAnd(a, a, b)` (`a &= b`)
 pub fn and_in_place(a: &mut Bitmap, b: &Bitmap) {
     rop(a, b, |s, d| d & s);
@@ -499,10 +353,6 @@ pub fn and(a: &Bitmap, b: &Bitmap) -> Bitmap {
     let mut d = a.clone();
     and_in_place(&mut d, b);
     d
-}
-/// `pixOr(a, a, b)` (`a |= b`)
-pub fn or_in_place(a: &mut Bitmap, b: &Bitmap) {
-    rop(a, b, |s, d| d | s);
 }
 
 // ------------------------------------------------------------------ morphology (brick sels)
@@ -596,28 +446,6 @@ pub(crate) fn new_rows_par(
     // SAFETY: rows_mut hands out every row block of the first n elements exactly once (all initialized above).
     unsafe { data.set_len(n) };
     Bitmap { w, h, data }
-}
-
-/// Horizontal dilation, sel width `hs`, origin `hs/2`: d(x) = OR s[x-(hs-1-cx) ..= x+cx] (within the image).
-/// Each 1-run [a, b) fills the interval [a-cx, b-1+(hs-1-cx)] in the output (clipped to the image).
-fn dilate_h(s: &Bitmap, hs: i32) -> Bitmap {
-    if hs <= 1 {
-        return s.clone();
-    }
-    let cx = hs as usize / 2;
-    let (lo, hi) = (hs as usize - 1 - cx, cx);
-    let w = s.w as usize;
-    new_rows_par(s.w, s.h, PAR_MIN_ROWS, |y0, out| {
-        for (row, drow) in s.data[y0 * w..]
-            .chunks_exact(w)
-            .zip(out.chunks_exact_mut(w))
-        {
-            for_each_run(row, |a, b| {
-                let (x0, x1) = (a.saturating_sub(hi), (b + lo).min(w));
-                drow[x0..x1].fill(1);
-            });
-        }
-    })
 }
 
 /// Minimum rows per thread in parallel operations split into row blocks
@@ -735,15 +563,6 @@ fn vwindow_t<C: Counter>(s: &Bitmap, lo: i32, hi: i32, erode: bool) -> Bitmap {
     })
 }
 
-/// Vertical dilation, sel height `vs`, origin `vs/2`: window [y-(vs-1-cy), y+cy].
-fn dilate_v(s: &Bitmap, vs: i32) -> Bitmap {
-    if vs <= 1 {
-        return s.clone();
-    }
-    let cy = vs / 2;
-    vwindow(s, vs - 1 - cy, cy, false)
-}
-
 /// Horizontal erosion: d(x) = AND s[x-cx ..= x+hs-1-cx]; 0 if the window extends past the image.
 /// Each 1-run [a, b) fills the interval [a+cx, b-1-(hs-1-cx)] in the output (since the run is inside the image
 /// the overflow condition holds automatically).
@@ -777,52 +596,16 @@ fn erode_v(s: &Bitmap, vs: i32) -> Bitmap {
     vwindow(s, cy, vs - 1 - cy, true)
 }
 
-/// `pixDilateBrick`
-pub fn dilate_brick(s: &Bitmap, hsize: i32, vsize: i32) -> Bitmap {
-    dilate_v(&dilate_h(s, hsize), vsize)
-}
 /// `pixErodeBrick`
 pub fn erode_brick(s: &Bitmap, hsize: i32, vsize: i32) -> Bitmap {
     erode_v(&erode_h(s, hsize), vsize)
-}
-/// `pixOpenBrick` (separable: erosion h, v; dilation h, v)
-pub fn open_brick(s: &Bitmap, hsize: i32, vsize: i32) -> Bitmap {
-    let e = erode_brick(s, hsize, vsize);
-    dilate_brick(&e, hsize, vsize)
-}
-/// `pixCloseBrick` (dilation h, v; erosion h, v; with edge effects)
-pub fn close_brick(s: &Bitmap, hsize: i32, vsize: i32) -> Bitmap {
-    let d = dilate_brick(s, hsize, vsize);
-    erode_brick(&d, hsize, vsize)
-}
-/// `pixCloseSafeBrick`: adds a zero border of width a multiple of 32, closes, removes the border.
-pub fn close_safe_brick(s: &Bitmap, hsize: i32, vsize: i32) -> Bitmap {
-    if hsize == 1 && vsize == 1 {
-        return s.clone();
-    }
-    let maxtrans = (hsize / 2).max(vsize / 2);
-    let bord = 32 * ((maxtrans + 31) / 32);
-    let (bw, bh) = (s.w + 2 * bord, s.h + 2 * bord);
-    let mut b = Bitmap::new(bw, bh);
-    for y in 0..s.h {
-        let src = (y * s.w) as usize;
-        let dst = ((y + bord) * bw + bord) as usize;
-        b.data[dst..dst + s.w as usize].copy_from_slice(&s.data[src..src + s.w as usize]);
-    }
-    let c = close_brick(&b, hsize, vsize);
-    let mut d = Bitmap::new(s.w, s.h);
-    for y in 0..s.h {
-        let src = ((y + bord) * bw + bord) as usize;
-        let dst = (y * s.w) as usize;
-        d.data[dst..dst + s.w as usize].copy_from_slice(&c.data[src..src + s.w as usize]);
-    }
-    d
 }
 
 // ------------------------------------------------------------------ seed filling (word level)
 
 /// Packing 8 bytes (zero/non-zero) into 8 bits with the first byte as the most significant bit.
 #[inline(always)]
+#[allow(dead_code)]
 fn pack8(x: u64) -> u32 {
     // per byte: high bit if non-zero
     const L: u64 = 0x7f7f_7f7f_7f7f_7f7f;
@@ -858,6 +641,7 @@ pub(crate) fn pack(b: &Bitmap) -> (Vec<u32>, usize) {
 
 /// 32 bytes -> one Leptonica word (non-zero byte k -> bit 31 - k), portable version.
 #[inline]
+#[allow(dead_code)]
 fn pack32_scalar(ch: &[u8; 32]) -> u32 {
     let mut word = 0u32;
     for j in 0..4 {
@@ -1276,13 +1060,6 @@ pub fn seedfill_binary(seed: &Bitmap, mask: &Bitmap, conn: i32) -> Bitmap {
     unpack(&d, wpld, seed.w, seed.h)
 }
 
-/// `seed |= pixSeedfillBinary(NULL, seed, mask, conn)` without a separate unpacked result image (the same
-/// pixels as `or_in_place(seed, &seedfill_binary(seed, mask, conn))`).
-pub fn seedfill_binary_or(seed: &mut Bitmap, mask: &Bitmap, conn: i32) {
-    let (d, wpld) = seedfill_packed(seed, mask, conn);
-    unpack_or_into(&d, wpld, seed);
-}
-
 /// `pixSeedfillBinary(NULL, seed, mask, conn)` with the seed = the mask's pixels on the bitmap rows `rows`
 /// (packed result, mask's size, `wpl` words per row).
 pub fn seedfill_from_rows(mask: &Bitmap, rows: &[usize], conn: i32) -> (Vec<u32>, usize) {
@@ -1498,44 +1275,6 @@ pub(crate) fn conn_comp_runs(
 
 // ------------------------------------------------------------------ reduction / expansion
 
-/// `pixReduceRankBinary2`: 1 if the number of black pixels in the 2x2 block >= level (size w/2 x h/2).
-pub fn reduce_rank_binary2(s: &Bitmap, level: i32) -> Bitmap {
-    let (wd, hd) = (s.w / 2, s.h / 2);
-    let mut d = Bitmap::new(wd, hd);
-    let (w, wd) = (s.w as usize, wd.max(0) as usize);
-    if wd == 0 {
-        return d;
-    }
-    for (y, drow) in d.data.chunks_exact_mut(wd).enumerate() {
-        let r0 = &s.data[2 * y * w..2 * y * w + 2 * wd];
-        let r1 = &s.data[(2 * y + 1) * w..(2 * y + 1) * w + 2 * wd];
-        for ((o, a), b) in drow
-            .iter_mut()
-            .zip(r0.chunks_exact(2))
-            .zip(r1.chunks_exact(2))
-        {
-            let c = a[0] as i32 + a[1] as i32 + b[0] as i32 + b[1] as i32;
-            *o = (c >= level) as u8;
-        }
-    }
-    d
-}
-
-/// `pixReduceRankBinaryCascade` (stops at the first level where level <= 0; a copy if level1 <= 0)
-pub fn reduce_rank_binary_cascade(s: &Bitmap, levels: [i32; 4]) -> Bitmap {
-    if levels[0] <= 0 {
-        return s.clone();
-    }
-    let mut cur = reduce_rank_binary2(s, levels[0]);
-    for &l in &levels[1..] {
-        if l <= 0 {
-            break;
-        }
-        cur = reduce_rank_binary2(&cur, l);
-    }
-    cur
-}
-
 /// `pixExpandReplicate` (binary): each pixel becomes an f x f block.
 pub fn expand_replicate(s: &Bitmap, f: i32) -> Bitmap {
     if f == 1 {
@@ -1558,27 +1297,4 @@ pub fn expand_replicate(s: &Bitmap, f: i32) -> Bitmap {
         }
     }
     d
-}
-
-/// `pixAnd(d, d, pixExpandReplicate(s, f))` without the expanded image: `d &= s` scaled by `f` in the
-/// intersection region (outside it `d` is unchanged).
-pub fn and_with_expanded(d: &mut Bitmap, s: &Bitmap, f: i32) {
-    if f == 1 {
-        and_in_place(d, s);
-        return;
-    }
-    let w = d.w.min(s.w * f).max(0) as usize;
-    let h = d.h.min(s.h * f).max(0) as usize;
-    let (f, dw, sw) = (f as usize, d.w as usize, s.w as usize);
-    for y in 0..h {
-        let src = &s.data[(y / f) * sw..(y / f) * sw + sw];
-        let row = &mut d.data[y * dw..y * dw + w];
-        for (ch, &p) in row.chunks_mut(f).zip(src) {
-            if p == 0 {
-                ch.fill(0);
-            } else {
-                ch.iter_mut().for_each(|o| *o &= p);
-            }
-        }
-    }
 }

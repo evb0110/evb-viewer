@@ -13,7 +13,6 @@
 //! `count_children`, `capture_children`, `empty_buckets`).
 //!
 //! The step codes are identical to C_OUTLINE::step_coords: 0 = (-1,0), 1 = (0,-1), 2 = (1,0), 3 = (0,1).
-#![allow(dead_code)]
 #![allow(unused_assignments)]
 
 use super::elist::{EIt, Links, ListId, NIL};
@@ -245,20 +244,6 @@ impl COutline {
             self.steps[far] = (sd + 2) % 4;
         }
     }
-
-    /// `C_OUTLINE::render`: draws the outline into the `pix` bitmap (with XOR fill); `left`/`top` is the bitmap's top-left corner.
-    pub fn render(&self, left: i32, top: i32, pix: &mut Bitmap) {
-        let mut pos = self.start;
-        for &s in &self.steps {
-            let st = STEP_COORDS[s as usize];
-            if st.y < 0 {
-                pix.invert_row_prefix(top - pos.y, pos.x - left);
-            } else if st.y > 0 {
-                pix.invert_row_prefix(top - pos.y - 1, pos.x - left);
-            }
-            pos += st;
-        }
-    }
 }
 
 /// DIR128 difference (wrapped into the int8 range)
@@ -289,26 +274,8 @@ impl Bitmap {
         }
     }
     #[inline]
-    pub fn get(&self, x: i32, y: i32) -> bool {
-        self.data[(y * self.w + x) as usize] != 0
-    }
-    #[inline]
     pub fn set(&mut self, x: i32, y: i32, v: bool) {
         self.data[(y * self.w + x) as usize] = v as u8;
-    }
-    /// invert the range [0, n) in row y (pixRasterop PIX_NOT(PIX_DST), clipped to the bounds)
-    fn invert_row_prefix(&mut self, y: i32, n: i32) {
-        if y < 0 || y >= self.h {
-            return;
-        }
-        let n = n.min(self.w);
-        let base = (y * self.w) as usize;
-        for x in 0..n.max(0) as usize {
-            self.data[base + x] ^= 1;
-        }
-    }
-    pub fn count(&self) -> usize {
-        self.data.iter().filter(|&&v| v != 0).count()
     }
     pub fn from_bools(bin: &[bool], w: usize, h: usize) -> Bitmap {
         Bitmap {
@@ -538,13 +505,6 @@ impl Outlines {
             .map(|o| self.perimeter(o))
             .sum()
     }
-    pub fn blob_outer_area(&self, b: &CBlob) -> i32 {
-        self.links
-            .ids(b.outlines)
-            .into_iter()
-            .map(|o| self.ol[o as usize].outer_area())
-            .sum()
-    }
     pub fn blob_count_transitions(&self, b: &CBlob, threshold: i32) -> i32 {
         self.links
             .ids(b.outlines)
@@ -618,23 +578,6 @@ impl Outlines {
             x += prev_run;
         }
         if best_min == bx.t { bottom } else { best_min }
-    }
-
-    /// `C_BLOB::render`: bitmap the size of the blob box (1 = black).
-    pub fn render_blob(&self, b: &CBlob) -> Bitmap {
-        let bx = self.blob_box(b);
-        let mut pix = Bitmap::new(bx.width(), bx.height());
-        self.render_list(b.outlines, bx.l, bx.t, &mut pix);
-        pix
-    }
-    fn render_list(&self, l: ListId, left: i32, top: i32, pix: &mut Bitmap) {
-        for o in self.links.ids(l) {
-            self.ol[o as usize].render(left, top, pix);
-            let ch = self.ol[o as usize].children;
-            if !self.links.empty(ch) {
-                self.render_list(ch, left, top, pix);
-            }
-        }
     }
 
     /// `C_OUTLINE::deep_copy` (with its children)
@@ -1090,63 +1033,6 @@ pub fn block_edges(bin: &Bitmap) -> Vec<(TBox, ICoord, Vec<u8>)> {
     all.into_iter().map(|e| e.1).collect()
 }
 
-/// `block_edges(pix, block)` for a rectangular block with corners `bleft`..`tright` (Tesseract coordinates,
-/// `tright.x <= w`, `tright.y <= h`) whose `make_margins` blanks nothing: the block's pixels
-/// scanned like a whole image of that size, so the outlines (box, start, completion order) are those of the
-/// cropped image moved by `bleft`. `all_margin`: `make_margins` blanks every pixel (no outlines). Columns left
-/// of the image (`bleft.x < 0`) read like `Image::getDataBit(line, x)` with a negative `x`: the end of the
-/// previous raster line of the 1 bpp image (rows padded to 32 bits with white). Rows below the image
-/// (`bleft.y < 0`) and bits before the first row are outside Tesseract's buffer: white here.
-pub fn block_edges_rect(
-    bin: &Bitmap,
-    bleft: ICoord,
-    tright: ICoord,
-    all_margin: bool,
-) -> Vec<(TBox, ICoord, Vec<u8>)> {
-    let (bw, bh) = ((tright.x - bleft.x).max(0), (tright.y - bleft.y).max(0));
-    if all_margin {
-        return Vec::new();
-    }
-    let mut crop = Bitmap::new(bw, bh);
-    let row_bits = (bin.w + 31) / 32 * 32;
-    for cy in 0..bh {
-        // bitmap row of Tesseract y = tright.y - 1 - cy
-        let r = bin.h - tright.y + cy;
-        if r >= bin.h {
-            break;
-        }
-        for cx in 0..bw {
-            let x = bleft.x + cx;
-            let black = if x >= 0 {
-                bin.get(x, r)
-            } else {
-                let bit = r as i64 * row_bits as i64 + x as i64;
-                let (rr, xx) = (
-                    bit.div_euclid(row_bits as i64),
-                    bit.rem_euclid(row_bits as i64),
-                );
-                bit >= 0 && (xx as i32) < bin.w && bin.get(xx as i32, rr as i32)
-            };
-            if black {
-                crop.set(cx, cy, true);
-            }
-        }
-    }
-    let mut edges = block_edges(&crop);
-    if bleft.x != 0 || bleft.y != 0 {
-        for (bx, start, _) in &mut edges {
-            *bx = TBox::new(
-                bx.l + bleft.x,
-                bx.b + bleft.y,
-                bx.r + bleft.x,
-                bx.t + bleft.y,
-            );
-            *start = ICoord::new(start.x + bleft.x, start.y + bleft.y);
-        }
-    }
-    edges
-}
-
 /// `n - 1` split rows near the even split points: (bitmap row, all white). An all-white row within an
 /// eighth of the band height is preferred; otherwise the even row itself.
 fn split_rows(bin: &Bitmap, n: usize) -> Vec<(usize, bool)> {
@@ -1431,6 +1317,7 @@ impl WindCache {
 }
 
 // ------------------------------------------------------------------ OL_BUCKETS (edgblob.cpp)
+#[allow(dead_code)]
 struct Buckets {
     bxdim: i32,
     bydim: i32,
@@ -1646,28 +1533,6 @@ impl Outlines {
             it.forward(&self.links);
         }
     }
-}
-
-/// `extract_edges` (whole image block): (outline store, good blobs, rejected blobs) — in the order of
-/// `blob_list` / `reject_blobs`.
-pub fn extract_edges(bin: &Bitmap) -> (Outlines, Vec<CBlob>, Vec<CBlob>) {
-    let mut s = Outlines::new();
-    let (good, bad) = extract_edges_into(bin, &mut s);
-    (s, good, bad)
-}
-
-/// [`extract_edges`], with the outlines appended to an existing store: (good blobs, rejected blobs)
-pub fn extract_edges_into(bin: &Bitmap, s: &mut Outlines) -> (Vec<CBlob>, Vec<CBlob>) {
-    extract_edges_into_p(bin, s, &EdgeParams::default())
-}
-
-/// [`extract_edges_into`] with edgblob parameters
-pub fn extract_edges_into_p(
-    bin: &Bitmap,
-    s: &mut Outlines,
-    ep: &EdgeParams,
-) -> (Vec<CBlob>, Vec<CBlob>) {
-    outlines_to_blobs_p(block_edges(bin), bin.w, bin.h, s, ep)
 }
 
 /// The `outlines_to_blobs` part of [`extract_edges_into_p`]: the outlines of [`block_edges`] (image `w` x `h`)

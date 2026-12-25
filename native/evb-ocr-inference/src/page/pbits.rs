@@ -10,7 +10,6 @@
 //! byte-per-pixel versions in [`super::lept`] (tested against them), with 1/8 of the memory traffic.
 //!
 //! Invariant: the padding bits after the last pixel of each row are 0.
-#![allow(dead_code)]
 
 use super::lept::{self, Comp, LBox};
 use super::outline::Bitmap;
@@ -195,10 +194,6 @@ impl PBits {
     }
 
     #[inline]
-    pub fn get(&self, x: i32, y: i32) -> bool {
-        (self.d[y as usize * self.wpl + x as usize / 32] >> (31 - x as usize % 32)) & 1 != 0
-    }
-    #[inline]
     pub fn clear(&mut self, x: i32, y: i32) {
         self.d[y as usize * self.wpl + x as usize / 32] &= !(1 << (31 - x as usize % 32));
     }
@@ -327,24 +322,6 @@ impl PBits {
             let v = row[i] & range_mask(lo, hi);
             if v != 0 {
                 return Some(i * 32 + v.leading_zeros() as usize);
-            }
-        }
-        None
-    }
-
-    /// Last set pixel of row `y` in [x0, x1).
-    fn last_set(&self, y: usize, x0: usize, x1: usize) -> Option<usize> {
-        if x0 >= x1 {
-            return None;
-        }
-        let row = self.row(y);
-        let (i0, i1) = (x0 / 32, (x1 - 1) / 32);
-        for i in (i0..=i1).rev() {
-            let lo = if i == i0 { x0 % 32 } else { 0 };
-            let hi = if i == i1 { (x1 - 1) % 32 + 1 } else { 32 };
-            let v = row[i] & range_mask(lo, hi);
-            if v != 0 {
-                return Some(i * 32 + 31 - v.trailing_zeros() as usize);
             }
         }
         None

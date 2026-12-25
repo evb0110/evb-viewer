@@ -1,7 +1,4 @@
-use evb_ocr_inference::{
-    model::{read_network, Layer, Weights, NT},
-    reader::Reader,
-};
+use evb_ocr_inference::{read_network, Layer, Reader, Weights, NT};
 
 // One linear neuron with one input and a bias. The matrix includes an
 // empty-cell value before the actual samples, in the same precision.

@@ -40,8 +40,6 @@ use gpui::{
 use serde_json::json;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-#[allow(dead_code)]
-pub(super) const RAIL: f32 = 320.;
 pub(super) const NARROW_SETTINGS_HEIGHT: f32 = 192.;
 /// Manual deskew step size in degrees (PR-S09).
 pub(super) const SKEW_STEP_DEGREES: f64 = 0.5;

@@ -16,7 +16,6 @@
 //! pixScale (32 bpp: per-component 8 bpp path), pixConvertTo8 (RGB -> luminance), pixConvertTo32.
 use crate::act::{TRand, round_f32};
 use crate::forward::{Data, Tensor};
-use crate::model::Model;
 use crate::preprocess::{Gray, pix_scale};
 
 /// input.cpp kMaxInputHeight (scaling limit for variable-height networks)
@@ -338,42 +337,4 @@ pub fn prepare_pix_input(
         normed
     };
     from_pix(&normed, shape, int_mode, rng)
-}
-
-/// The input part of LSTMRecognizer::RecognizeLine: PrepareLSTMInputs (PreScale + minimum size
-/// check) + PreparePixInput. Returns: (network input, PreScale factor, scaled image —
-/// the inverted-color retry is done with `prepare_pix_input(&scaled.invert(), ..)`).
-/// RNG: the caller must first do `Ctx::reset` (SetRandomSeed) and continue with the same RNG
-/// without resetting forward (padding noise advances the RNG in fixed-width input).
-pub fn prepare_line(
-    pix: &Pix,
-    model: &Model,
-    rng: &mut TRand,
-) -> Result<(Tensor, f32, Pix), String> {
-    if pix.w() == 0 || pix.h() == 0 {
-        return Err("empty image".into());
-    }
-    // pixScaleSmooth (scale < 0.02) not supported: error instead of panic
-    let th = model.input_height();
-    let th = if th == 0 {
-        pix.h().min(MAX_INPUT_HEIGHT)
-    } else {
-        th
-    };
-    if (th as f32 / pix.h() as f32) < 0.02
-        || (model.input_shape().0 == 1 && th != model.input_shape().2)
-    {
-        return Err("unsupported scale".into());
-    }
-    let (scaled, f) = pre_scale(pix, model.input_height());
-    let min_width = model.x_scale_factor();
-    if scaled.w() < min_width || scaled.h() < min_width {
-        return Err(format!(
-            "image too small for scaling ({}x{}, minimum {min_width})",
-            scaled.w(),
-            scaled.h()
-        ));
-    }
-    let t = prepare_pix_input(&scaled, model.input_shape(), model.int_mode, rng)?;
-    Ok((t, f, scaled))
 }
