@@ -120,7 +120,7 @@ fn is_json_record(name: &str) -> bool {
 }
 
 /// Whether a directory without a manifest holds a revision or a draft.
-fn holds_work(dir: &Path) -> io::Result<bool> {
+pub(super) fn holds_work(dir: &Path) -> io::Result<bool> {
     Ok(fsio::list(dir)?.iter().any(|name| {
         let base = interrupted_write(name).unwrap_or(name);
         manifest::is_revision_file(base) || manifest::is_drafts_file(base)
@@ -138,7 +138,9 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     let manifest =
         manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
     Ok(manifest.is_unedited_prepared_open()
-        || (!manifest.is_dirty() && manifest.destination.is_some()))
+        || (!manifest.is_dirty()
+            && manifest.destination.is_some()
+            && manifest.taken_file().is_none()))
 }
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
@@ -198,6 +200,19 @@ fn external(path: &Path) -> io::Result<Option<u64>> {
     }
 }
 
+/// The original of a document, which this pass only reads. The predecessor keeps the path as the user
+/// opened it, so a folder on the way can be a link. Where it cannot be reached the work still opens; a
+/// Save goes to the resolved path (`DocumentDirectory::open`) and refuses a link there.
+fn original(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(fsio::invalid("invalid document reference"));
+    }
+    match fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => Err(fsio::invalid("document reference is not a file")),
+        _ => Ok(()),
+    }
+}
+
 fn publication_files(record: &PendingPublish) -> io::Result<()> {
     let destination = Path::new(&record.destination);
     external(destination)?;
@@ -220,7 +235,7 @@ fn publication_files(record: &PendingPublish) -> io::Result<()> {
     Ok(())
 }
 
-fn document(dir: &Path) -> io::Result<()> {
+pub(super) fn document(dir: &Path) -> io::Result<()> {
     let names = files(dir)?;
     for name in &names {
         let base = interrupted_write(name).unwrap_or(name);
@@ -259,7 +274,7 @@ fn document(dir: &Path) -> io::Result<()> {
     }
     let destination = manifest.destination.as_deref().map(Path::new);
     if let Some(path) = destination {
-        external(path)?;
+        original(path)?;
     }
     for record in manifest
         .pending_publish

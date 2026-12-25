@@ -8,13 +8,23 @@ use crate::{
 use serde_json::json;
 use std::path::PathBuf;
 
+fn failed(error: Error) -> Error {
+    Error::new("extract", error.message)
+}
+
 impl Source {
+    /// Approves `path` with the file that is there now. Call it when the chooser closes.
+    pub fn choose_copy(&self, path: PathBuf, strings: &Strings) -> Result<PdfCopy, Error> {
+        PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)
+    }
+
+    /// `stop` ends the engine. The destination then stays as it was, unless the new file was complete.
     pub fn extract(
         &self,
         mut pages: Vec<u32>,
-        path: PathBuf,
-        stop: &Stop,
+        copy: PdfCopy,
         strings: &Strings,
+        stop: &Stop,
     ) -> Result<PathBuf, Error> {
         pages.sort_unstable();
         if self.components.is_some()
@@ -24,13 +34,11 @@ impl Source {
         {
             return Err(Error::new("extract", "Invalid pages"));
         }
-        let failed = |error: Error| Error::new("extract", error.message);
-        let copy =
-            PdfCopy::select(path, &self.protected(), self.store.root(), strings).map_err(failed)?;
-        let output = (|| {
+        let stopped = || stop.stopped();
+        let written = (|| {
             let snapshot = self.snapshot(stop)?;
             let input = &snapshot.inputs[0];
-            if engine::read_page_sizes(input)?.page_count != self.total {
+            if engine::read_page_sizes_cancellable(input, &stopped)?.page_count != self.total {
                 return Err(Error::new(
                     "revision",
                     "The document changed. Nothing was written.",
@@ -42,22 +50,25 @@ impl Source {
             "options": {"operation": "extractPages", "pages": pages}});
             let (output, _) =
                 super::run_job(self.owner, vec![input.clone()], job, stop, &mut |_, _| {})?;
-            if engine::read_page_sizes(&output.path)?.page_count != count {
+            if engine::read_page_sizes_cancellable(&output.path, &stopped)?.page_count != count {
                 return Err(Error::new(
                     "extract",
                     "The new PDF did not reopen as expected",
                 ));
             }
-            Ok(output)
-        })()
-        .map_err(|error: Error| match stop.stopped() {
+            copy.write_unless(stop, &output.path, strings)
+                .map_err(|error| {
+                    if error.code == "cancelled" {
+                        error
+                    } else {
+                        failed(error)
+                    }
+                })
+        })();
+        // Whatever step the stop reached, it is the same end.
+        written.map_err(|error: Error| match stop.stopped() {
             true => Error::new("cancelled", "Job stopped"),
             false => error,
-        })?;
-        copy.write(&output.path, stop, strings)
-            .map_err(|error| match error.code.as_str() {
-                "cancelled" => error,
-                _ => failed(error),
-            })
+        })
     }
 }

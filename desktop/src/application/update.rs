@@ -14,7 +14,7 @@ use evb_desktop::updates::{
 };
 use evb_updater::linux::{Problem, Reply};
 use evb_updater::{
-    APP_VERSION, Identity, Refusal, ReleaseTag,
+    APP_VERSION, Channel, Identity, Refusal, ReleaseTag,
     health::{CandidateHealth, CandidateStatus},
 };
 use futures::{StreamExt, channel::mpsc};
@@ -488,6 +488,19 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             retry: Some(Command::Check),
         });
     }
+    if let Some(PreviousHandoff::Unsettled(error)) = &report.previous_handoff {
+        let reason = format!("the previous update is not finished: {error}");
+        crate::app_log::error(&format!("update startup install failed: {reason}"));
+        return Some(UpdateToastKind::Error {
+            key: "updates.installPreparationFailed",
+            version: None,
+            reason,
+            step: UpdateStep::Install,
+            occurred_at: local_time_now(),
+            // A check looks at it again first.
+            retry: Some(Command::Check),
+        });
+    }
     let handoff_failure = match &report.previous_handoff {
         Some(PreviousHandoff::Windows {
             outcome,
@@ -734,13 +747,15 @@ pub(crate) fn empty_start_painted(cx: &mut App) {
     }
 }
 
-/// Records readiness after a document tile plan or an eligible Start page paints.
+/// The one milestone of a usable start: a document's tile plan or an eligible
+/// Start page has painted. Whatever has to wait for a usable start waits here.
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
     }
     cx.global_mut::<Owner>().launched = true;
     cx.defer(|cx| {
+        confirm_start(cx);
         let owner = cx.global_mut::<Owner>();
         let result = owner.source.live().and_then(Updates::record_launch);
         match result {
@@ -764,6 +779,34 @@ pub(crate) fn page_ready(cx: &mut App) {
         }
         cx.refresh_windows();
     });
+}
+
+fn confirm_start(cx: &mut App) {
+    let owner = cx.global_mut::<Owner>();
+    let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) else {
+        return;
+    };
+    let executor = cx.background_executor().clone();
+    let timer = executor.clone();
+    executor
+        .spawn(async move {
+            // A full disk, for one, can have room again later.
+            let mut pause = Duration::from_secs(60);
+            loop {
+                match confirm() {
+                    Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
+                        "the update is not confirmed yet, so the previous version is kept",
+                    ),
+                    Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
+                        crate::app_log::error(&format!("cannot confirm the update: {error}"));
+                    }
+                    Ok(_) => return,
+                }
+                timer.timer(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(60 * 60));
+            }
+        })
+        .detach();
 }
 
 pub(crate) fn supported(cx: &App) -> bool {
@@ -949,6 +992,26 @@ pub(crate) fn format_up_to_date_description(status: &UpToDateStatus, strings: &S
             .replace("{version}", latest),
         UpToDateStatus::NoPublished => strings.text("updates.noNewerVersionDescription").to_owned(),
     }
+}
+
+/// A text about the offered or downloaded `version`. EVB Viewer Next offers
+/// two things: a newer Next, and EVB Viewer to replace it.
+pub(crate) fn offer_text(key: &'static str, version: &str, strings: &Strings) -> String {
+    offer_text_in(Identity::THIS_BUILD, key, version, strings)
+}
+
+fn offer_text_in(running: Identity, key: &'static str, version: &str, strings: &Strings) -> String {
+    let successor = running == Identity::Next
+        && ReleaseTag::parse_version(version).is_some_and(|tag| tag.channel() == Channel::Stable);
+    let key = match key {
+        "updates.availableTitle" if successor => "nextImport.movedTitle",
+        "updates.availableDescription" | "updates.offerDescription" if successor => {
+            "updates.successorDescription"
+        }
+        "updates.readyDescription" if successor => "updates.successorReadyDescription",
+        key => key,
+    };
+    strings.text(key).replace("{version}", version)
 }
 
 fn project_status(
@@ -1173,9 +1236,7 @@ fn project_panel_status(
             percent: None,
         }),
         StateSummary::Ready { version } => Some(PanelStatus {
-            text: strings
-                .text("updates.readyDescription")
-                .replace("{version}", version),
+            text: offer_text("updates.readyDescription", version, strings),
             detail: None,
             error: false,
             percent: None,
@@ -1190,9 +1251,7 @@ fn project_panel_status(
                 })
             } else {
                 Some(PanelStatus {
-                    text: strings
-                        .text("updates.offerDescription")
-                        .replace("{version}", version),
+                    text: offer_text("updates.offerDescription", version, strings),
                     detail: None,
                     error: false,
                     percent: None,
@@ -1301,10 +1360,8 @@ fn project_dialog(
                 )
             } else {
                 (
-                    strings.text("updates.availableTitle").to_owned(),
-                    strings
-                        .text("updates.availableDescription")
-                        .replace("{version}", version),
+                    offer_text("updates.availableTitle", version, strings),
+                    offer_text("updates.availableDescription", version, strings),
                     None,
                     false,
                     "updates.downloadAction",
@@ -1357,9 +1414,7 @@ fn project_dialog(
         }
         StateSummary::Ready { version } => DialogPresentation {
             title: strings.text("updates.readyTitle").to_owned(),
-            description: strings
-                .text("updates.readyDescription")
-                .replace("{version}", version),
+            description: offer_text("updates.readyDescription", version, strings),
             detail: None,
             error: false,
             progress: None,
@@ -1490,6 +1545,8 @@ fn project_dialog(
     presentation
 }
 
+const OCCUPIED: &str = "EVB Viewer is running";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EventResolution {
     Ignore,
@@ -1541,6 +1598,7 @@ fn event_failure_info(
             Some((UpdateStep::Install, version, reason))
         }
         Event::InstallFailed(reason) => Some((UpdateStep::Install, offered(), reason.clone())),
+        Event::Occupied => Some((UpdateStep::Install, offered(), OCCUPIED.to_owned())),
         Event::InstallBlocked(problem, reason) => Some((
             UpdateStep::Install,
             offered(),
@@ -1665,6 +1723,19 @@ fn resolve_event(
                 step: UpdateStep::Install,
                 occurred_at,
                 retry: None,
+            },
+            close_modal: true,
+            mark_download_failed: false,
+            mark_up_to_date: None,
+        },
+        Event::Occupied => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.successorOccupied",
+                version: offered_version.map(str::to_owned),
+                reason: OCCUPIED.to_owned(),
+                step: UpdateStep::Install,
+                occurred_at,
+                retry: Some(Command::Install),
             },
             close_modal: true,
             mark_download_failed: false,
@@ -2480,6 +2551,17 @@ mod tests {
         assert!(startup_report_toast(&report).is_none());
     }
 
+    #[test]
+    fn an_unsettled_handoff_is_told_and_can_be_checked_again() {
+        let mut report = startup_marker_report("0.1.626", 4.0);
+        report.previous_handoff = Some(PreviousHandoff::Unsettled("cannot be read".into()));
+        assert!(matches!(
+            startup_report_toast(&report),
+            Some(UpdateToastKind::Error { key: "updates.installPreparationFailed", reason, retry: Some(Command::Check), .. })
+                if reason.contains("cannot be read")
+        ));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn cancelled_macos_quit_is_not_install_failure() {
@@ -2790,6 +2872,9 @@ mod tests {
                 "updates.offerDescription",
                 "updates.readyDescription",
                 "updates.waitForStable",
+                "updates.successorDescription",
+                "updates.successorReadyDescription",
+                "updates.successorOccupied",
                 "updates.upToDateDescription",
                 "updates.noNewerVersionDescription",
                 "updates.noNewerVersionWithLatestDescription",
@@ -2819,6 +2904,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_next_offers_a_stable_version_as_its_successor() {
+        let strings = Strings::new(0);
+        let text = |running, version| {
+            offer_text_in(running, "updates.offerDescription", version, &strings)
+        };
+        let nightly = "0.1.700-nightly.20270101.1";
+        let successor = text(Identity::Next, "0.1.700");
+        assert!(successor.starts_with(strings.text("updates.successorDescription")));
+        for ordinary in [
+            text(Identity::Next, nightly),
+            text(Identity::Stable, "0.1.700"),
+        ] {
+            assert!(ordinary.contains("0.1.700") && ordinary != successor);
+        }
+    }
+
+    #[test]
+    fn an_evb_viewer_that_runs_leaves_the_move_one_click_away() {
+        let ready = StateSummary::Ready {
+            version: "0.1.700".into(),
+        };
+        let EventResolution::ShowToast { toast, .. } = resolve_event(
+            &Event::Occupied,
+            &ready,
+            Origin::Manual,
+            false,
+            true,
+            false,
+            Some("0.1.700"),
+            String::new(),
+        ) else {
+            panic!("the user is not told")
+        };
+        assert!(matches!(
+            toast,
+            UpdateToastKind::Error {
+                key: "updates.successorOccupied",
+                retry: Some(Command::Install),
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -134,7 +134,7 @@ fn create_whiteboard_file_at(root: &Path, unix_secs: i64) -> io::Result<PathBuf>
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 file.write_all(&bytes)?;
-                file.sync_all()?;
+                crate::store::fsio::sync_file(&file)?;
                 return Ok(path);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -215,6 +215,21 @@ pub fn is_untouched(path: &Path) -> bool {
         && fs::read(path).is_ok_and(|bytes| bytes == blank)
 }
 
+/// Whether `path` is a whiteboard in the app's own folder under `root`, whatever links lead there.
+/// Only such a board saves on close without asking. A file elsewhere with a board's name is the reader's.
+pub fn is_managed(path: &Path, root: &Path) -> bool {
+    if !is_whiteboard_path(path) {
+        return false;
+    }
+    let folder = match fs::canonicalize(path) {
+        Ok(file) => file.parent().map(Path::to_owned),
+        // The file is gone: its folder still tells whose board it was.
+        Err(_) => path.parent().and_then(|folder| folder.canonicalize().ok()),
+    };
+    let own = root.join(WHITEBOARD_DIRECTORY_NAME).canonicalize().ok();
+    own.is_some() && folder == own
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +296,42 @@ mod tests {
         assert!(!is_whiteboard_path(&copy));
         let renamed = dir.path().join(WHITEBOARD_DIRECTORY_NAME).join("notes.pdf");
         assert!(!is_whiteboard_path(&renamed));
+    }
+
+    #[test]
+    fn only_a_board_in_the_apps_own_folder_is_managed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, outside) = (dir.path().join("profile"), dir.path().join("outside"));
+        let board = create_whiteboard_file_at(&profile, 1_797_856_200).unwrap();
+        let lookalike = create_whiteboard_file_at(&outside, 1_797_856_200).unwrap();
+        assert!(is_managed(&board, &profile));
+        assert!(is_whiteboard_path(&lookalike) && !is_managed(&lookalike, &profile));
+        #[cfg(unix)]
+        {
+            // The same folder under another name, and a foreign file under a board's name.
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&profile, &alias).unwrap();
+            let name = board.file_name().unwrap();
+            let folder = alias.join(WHITEBOARD_DIRECTORY_NAME);
+            assert!(is_managed(&folder.join(name), &profile));
+            assert!(is_managed(&board, &alias));
+            fs::remove_file(&board).unwrap();
+            std::os::unix::fs::symlink(&lookalike, &board).unwrap();
+            assert!(!is_managed(&board, &profile));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_share_without_a_full_sync_takes_a_whiteboard_and_a_disk_error_stops_it() {
+        use crate::store::drill::testing;
+        let dir = tempfile::tempdir().unwrap();
+        testing::full_sync_answers(testing::EIO);
+        assert!(create_whiteboard_file_at(dir.path(), 0).is_err());
+        testing::full_sync_answers(testing::ENOTSUP);
+        let path = create_whiteboard_file_at(dir.path(), 0).unwrap();
+        testing::clear();
+        assert_eq!(fs::read(path).unwrap(), build_blank_pdf(1));
     }
 
     #[cfg(unix)]

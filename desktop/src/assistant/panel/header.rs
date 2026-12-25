@@ -115,8 +115,8 @@ pub(super) fn secret_row(
             paste_label,
             theme,
             move |_, cx| {
-                let value = cx
-                    .read_from_clipboard()
+                let value = evb_pointer::clipboard::Wanted::Text
+                    .read(|| cx.read_from_clipboard())
                     .and_then(|c| c.text())
                     .map(|t| t.trim().to_owned())
                     .unwrap_or_default();

@@ -259,13 +259,7 @@ impl SharedDocument {
             offer.cover(revision, outline.pages_with_text());
             // The errors name no page that a later run could be asked for: such a run covers none.
             if outline.errors.is_empty() {
-                match &run.pages {
-                    Pages::All { count } => offer.cover(revision, 1..=*count),
-                    Pages::Ranges(ranges) => offer.cover(
-                        revision,
-                        ranges.iter().flat_map(|&(first, last)| first..=last),
-                    ),
-                }
+                offer.cover(revision, run.pages.numbers());
             }
         }
         self.finish_ocr(run, Outcome::Applied { outline }, cx);
@@ -279,7 +273,7 @@ impl SharedDocument {
         run
     }
 
-    /// Ends a run that wrote nothing. `read` is the file revision whose pages it names.
+    /// Ends a run that wrote nothing. `read` is the file revision it read.
     pub(crate) fn end_ocr(
         &mut self,
         run: &Arc<Run>,
@@ -287,10 +281,9 @@ impl SharedDocument {
         read: u64,
         cx: &mut Context<Self>,
     ) {
-        if let Finish::NothingToDo(outline) = &finish
-            && let Some(offer) = &mut self.scan.ocr_offer
-        {
-            offer.cover(read, outline.pages_with_text());
+        // Every page has text then. The engine names only the first 10,000.
+        if let (Finish::NothingToDo(_), Some(offer)) = (&finish, &mut self.scan.ocr_offer) {
+            offer.cover(read, run.pages.numbers());
         }
         let outcome = match finish {
             Finish::Cancelled => Outcome::Cancelled,
@@ -745,35 +738,34 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_run_with_nothing_to_do_covers_the_pages_seen_to_have_text(cx: &mut gpui::TestAppContext) {
+    fn a_run_with_nothing_to_do_covers_the_pages_it_was_asked_for(cx: &mut gpui::TestAppContext) {
         let (root, document) = cleaned("nothing-to-do-offer", cx);
-        let nothing_to_do = |page: u32, info: bool, read: u64| {
+        // Of a long document the engine names only the first pages that have text.
+        let nothing_to_do = |pages: Pages, read: u64| {
             let outline = run::Outline {
                 diagnostics: vec![run::Diagnostic {
                     code: "OCR_EXISTING_TEXT_SKIPPED".into(),
-                    info,
-                    page: Some(page),
+                    info: true,
+                    page: Some(1),
                 }],
+                omitted: 1,
                 ..Default::default()
             };
             cx.update(|cx| {
                 document.update(cx, |document, cx| {
-                    let run = document.admit_ocr_for_test(Pages::Ranges(vec![(page, page)]));
+                    let run = document.admit_ocr_for_test(pages);
                     document.end_ocr(&run, Finish::NothingToDo(outline), read, cx);
                     document.offers_ocr()
                 })
             })
         };
-        assert!(nothing_to_do(1, true, 1), "page 2 is left");
+        let first = Pages::Ranges(vec![(1, 1)]);
+        assert!(nothing_to_do(first, 1), "page 2 is left");
         assert!(
-            nothing_to_do(2, false, 1),
-            "the text of page 2 could not be read"
-        );
-        assert!(
-            nothing_to_do(2, true, 7),
+            nothing_to_do(Pages::All { count: 2 }, 7),
             "the run read other bytes than the document has now"
         );
-        assert!(!nothing_to_do(2, true, 1));
+        assert!(!nothing_to_do(Pages::All { count: 2 }, 1));
         let _ = std::fs::remove_dir_all(root);
     }
 }

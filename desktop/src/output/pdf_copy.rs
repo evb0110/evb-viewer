@@ -1,7 +1,7 @@
 //! A new PDF beside the document (Extract, Optimize), published through the shared output destination.
 use super::{
     publication::{Destination, Failure},
-    snapshot,
+    snapshot::check,
 };
 use crate::{engine::Error, jobs::Stop, shell::catalog::Strings};
 use std::{
@@ -49,14 +49,24 @@ impl PdfCopy {
 
     /// Streams `output` into the guarded staging file and promotes it only if the
     /// captured target state still holds.
-    pub fn write(self, output: &Path, stop: &Stop, strings: &Strings) -> Result<PathBuf, Error> {
+    pub fn write(self, output: &Path, strings: &Strings) -> Result<PathBuf, Error> {
+        self.write_unless(&Stop::default(), output, strings)
+    }
+
+    /// As `write`. A stop before the promotion leaves the destination as it was.
+    pub(super) fn write_unless(
+        self,
+        stop: &Stop,
+        output: &Path,
+        strings: &Strings,
+    ) -> Result<PathBuf, Error> {
         let Self {
             destination,
             path,
             store,
         } = self;
         destination
-            .write(&store, &|| snapshot::check(stop), |file| {
+            .write(&store, &|| check(stop), |file| {
                 io::copy(&mut File::open(output)?, file)?;
                 Ok(())
             })
@@ -96,6 +106,39 @@ mod tests {
         }
     }
 
+    /// A stopped extraction leaves the destination whole: the old file, or none.
+    #[test]
+    fn a_stop_before_the_promotion_leaves_the_destination_as_it_was() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        for existed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = dir.path().join("store");
+            let source = dir.path().join("source.pdf");
+            let candidate = dir.path().join("candidate.pdf");
+            let target = dir.path().join("copy.pdf");
+            fs::write(&source, b"source-bytes").unwrap();
+            fs::write(&candidate, b"new-bytes").unwrap();
+            if existed {
+                fs::write(&target, b"old-bytes").unwrap();
+            }
+            let copy =
+                PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
+            let stop = Stop::default();
+            let stopping = stop.clone();
+            testing::on("export-promote", move || {
+                stopping.stop();
+                Ok(())
+            });
+            assert!(copy.write_unless(&stop, &candidate, &strings).is_err());
+            testing::clear();
+            assert!(stop.stopped());
+            let left = fs::read(&target).ok();
+            assert_eq!(left.as_deref(), existed.then_some(b"old-bytes".as_slice()));
+            assert_no_stage_files(dir.path());
+        }
+    }
+
     #[test]
     fn absent_target_created_before_or_during_staging_is_never_overwritten() {
         let _clear = ClearHooks;
@@ -120,9 +163,7 @@ mod tests {
                 fs::write(&target, b"created-after-choice").unwrap();
             }
 
-            let error = copy
-                .write(&candidate, &Stop::default(), &strings)
-                .unwrap_err();
+            let error = copy.write(&candidate, &strings).unwrap_err();
             testing::clear();
             assert_eq!(error.code, "destination");
             assert_eq!(
@@ -139,12 +180,7 @@ mod tests {
             let retry = dir.path().join("retry.pdf");
             let retried =
                 PdfCopy::select(retry.clone(), &[source.as_path()], &store, &strings).unwrap();
-            assert_eq!(
-                retried
-                    .write(&candidate, &Stop::default(), &strings)
-                    .unwrap(),
-                retry
-            );
+            assert_eq!(retried.write(&candidate, &strings).unwrap(), retry);
             assert_eq!(fs::read(&retry).unwrap(), b"optimized-bytes");
             assert_no_stage_files(dir.path());
         }
@@ -183,9 +219,7 @@ mod tests {
                 replace_target(b"replaced-after-choice!").unwrap();
             }
 
-            let error = copy
-                .write(&candidate, &Stop::default(), &strings)
-                .unwrap_err();
+            let error = copy.write(&candidate, &strings).unwrap_err();
             testing::clear();
             assert_eq!(error.code, "destination");
             assert_eq!(
@@ -236,7 +270,7 @@ mod tests {
         fs::write(&candidate, b"optimized-bytes").unwrap();
 
         let fresh = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        fresh.write(&candidate, &Stop::default(), &strings).unwrap();
+        fresh.write(&candidate, &strings).unwrap();
         let new_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         let old_mode = if new_mode == 0o600 { 0o640 } else { 0o600 };
         fs::set_permissions(&target, fs::Permissions::from_mode(old_mode)).unwrap();
@@ -244,7 +278,7 @@ mod tests {
         let fresh_path = dir.path().join("fresh.pdf");
         PdfCopy::select(fresh_path.clone(), &[source.as_path()], &store, &strings)
             .unwrap()
-            .write(&candidate, &Stop::default(), &strings)
+            .write(&candidate, &strings)
             .unwrap();
         assert_eq!(
             fs::metadata(&fresh_path).unwrap().permissions().mode() & 0o777,
@@ -253,12 +287,7 @@ mod tests {
 
         let approved =
             PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(
-            approved
-                .write(&candidate, &Stop::default(), &strings)
-                .unwrap(),
-            target
-        );
+        assert_eq!(approved.write(&candidate, &strings).unwrap(), target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
@@ -289,14 +318,14 @@ mod tests {
 
         let absent_err = PdfCopy::select(absent.clone(), &[source.as_path()], &store, &strings)
             .unwrap()
-            .write(&candidate, &Stop::default(), &strings)
+            .write(&candidate, &strings)
             .unwrap_err();
         assert_eq!(absent_err.code, "destination");
         assert!(!absent.exists());
 
         let existing_err = PdfCopy::select(existing.clone(), &[source.as_path()], &store, &strings)
             .unwrap()
-            .write(&candidate, &Stop::default(), &strings)
+            .write(&candidate, &strings)
             .unwrap_err();
         assert_eq!(existing_err.code, "destination");
         assert_eq!(fs::read(&existing).unwrap(), b"existing-bytes");
@@ -327,42 +356,15 @@ mod tests {
         });
 
         let copy = PdfCopy::select(target.clone(), &[source.as_path()], &store, &strings).unwrap();
-        assert_eq!(
-            copy.write(&candidate, &Stop::default(), &strings).unwrap(),
-            target
-        );
+        assert_eq!(copy.write(&candidate, &strings).unwrap(), target);
         assert_eq!(fs::read(&target).unwrap(), b"optimized-bytes");
         assert_no_stage_files(dir.path());
 
         let raced = dir.path().join("raced.pdf");
         let copy = PdfCopy::select(raced.clone(), &[source.as_path()], &store, &strings).unwrap();
         fs::write(&raced, b"other-writer").unwrap();
-        assert!(copy.write(&candidate, &Stop::default(), &strings).is_err());
+        assert!(copy.write(&candidate, &strings).is_err());
         assert_eq!(fs::read(&raced).unwrap(), b"other-writer");
-        assert_no_stage_files(dir.path());
-    }
-
-    #[test]
-    fn a_stop_while_staging_keeps_the_file_that_was_there() {
-        let _clear = ClearHooks;
-        let strings = Strings::default();
-        let dir = tempfile::tempdir().unwrap();
-        let candidate = dir.path().join("candidate.pdf");
-        let target = dir.path().join("copy.pdf");
-        fs::write(&candidate, b"new-bytes").unwrap();
-        fs::write(&target, b"older copy").unwrap();
-        let store = dir.path().join("store");
-        let copy = PdfCopy::select(target.clone(), &[], &store, &strings).unwrap();
-        let stop = Stop::default();
-        let stopping = stop.clone();
-        testing::on("export-promote", move || {
-            stopping.stop();
-            Ok(())
-        });
-        let error = copy.write(&candidate, &stop, &strings).unwrap_err();
-        testing::clear();
-        assert_eq!(error.code, "cancelled");
-        assert_eq!(fs::read(&target).unwrap(), b"older copy");
         assert_no_stage_files(dir.path());
     }
 }

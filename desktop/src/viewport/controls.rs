@@ -19,7 +19,7 @@ use crate::{
     },
     ui,
     workspace::{
-        close::{Changes, Confirmations, Decision, Scope},
+        close::{Changes, Confirmations, Decision, Job, Scope},
         session,
     },
 };
@@ -279,6 +279,17 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    /// After a copy of the words under a mark: a warning if words may be missing, else none.
+    pub(super) fn say_marked_words_copied(&mut self, partial: bool) {
+        self.copy_notice =
+            partial.then_some((NoticeText::Key("annotations.partlyReadMarks"), None));
+    }
+
+    #[cfg(test)]
+    pub(super) fn copy_notice_key(&self) -> Option<&'static str> {
+        self.copy_notice.as_ref().map(|(notice, _)| notice.key())
+    }
+
     #[cfg(test)]
     pub(super) fn recent_query(&self, cx: &App) -> String {
         let (search, _) = self.recent_search.as_ref().unwrap();
@@ -503,6 +514,7 @@ impl Viewer {
             || self.exporting()
             || self.converting()
             || self.combine_running()
+            || self.optimize_job().is_some()
             || matches!(self.capture, super::capture::Capture::Copying)
             || self.review_applying()
             || (self
@@ -989,8 +1001,7 @@ impl Viewer {
         self.busy_loading.force_elapsed_for_test(elapsed);
     }
 
-    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
-    /// work asks first, and the answer comes back as a `TabEvent`.
+    /// Whether the file has a whiteboard's name and place: its tools and controls follow that.
     pub(super) fn is_whiteboard(&self, cx: &App) -> bool {
         if let Some(shared) = self.shared() {
             return crate::whiteboard::is_whiteboard_path(&shared.read(cx).destination());
@@ -1000,6 +1011,16 @@ impl Viewer {
             .is_some_and(|doc| crate::whiteboard::is_whiteboard_path(&doc.grant.path))
     }
 
+    /// Asked at each close, so a Save As decides it anew.
+    fn is_managed_board(&self, cx: &App) -> bool {
+        self.shared().is_some_and(|shared| {
+            let shared = shared.read(cx);
+            crate::whiteboard::is_managed(&shared.destination(), &session::whiteboard_root(cx))
+        })
+    }
+
+    /// Whether this view may close now. `survives`: another view keeps its document. Otherwise unsaved
+    /// work asks first, and the answer comes back as a `TabEvent`.
     pub fn may_close(
         &mut self,
         scope: Scope,
@@ -1050,23 +1071,21 @@ impl Viewer {
                 .unsaved_note_draft(cx)
                 .map(|note| (self.tab.id.clone(), note)),
             jobs: self
-                .shared()
-                .filter(|_| !survives)
-                .map(|shared| shared.read(cx).running_jobs())
-                .unwrap_or_default()
+                .running_jobs(survives, cx)
                 .into_iter()
                 .map(|(job, _)| job)
+                .chain(session::stopped_extractions(scope, cx))
                 .collect(),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
         }
-        // ED-34 (C9), R02.3: a whiteboard saves on close without prompting.
+        // ED-34 (C9), R02.3, A36.01: a whiteboard the app manages saves on close without prompting.
         // Keep the caller's pending close state (`Session.quitting`,
         // `Session.closing`, `Session.restarting`) alive while the save runs, so
         // `settle_close` finishes the close or cancels cleanly. If `save_guarded`
         // refused synchronously, `controls.closing` is already cleared -> `Blocked`.
-        if self.is_whiteboard(cx)
+        if self.is_managed_board(cx)
             && changes.document.is_some()
             && changes.note.is_none()
             && changes.jobs.is_empty()
@@ -1094,6 +1113,22 @@ impl Viewer {
         Decision::Prompted
     }
 
+    /// The long jobs that closing this view would stop, and the pages each has done of how many
+    /// once it counts them. A document's own jobs go on while another view `survives`.
+    pub(super) fn running_jobs(&self, survives: bool, cx: &App) -> Vec<(Job, Option<(u32, u32)>)> {
+        let document = self
+            .shared()
+            .filter(|_| !survives)
+            .map(|shared| shared.read(cx).running_jobs());
+        document
+            .into_iter()
+            .flatten()
+            .chain(self.export_job())
+            .chain(self.optimize_job().map(|job| (job, None)))
+            .chain(self.combine_job().map(|job| (job, None)))
+            .collect()
+    }
+
     /// Whether the open dialog keeps its view open: it has work running, or it is itself the
     /// question of another close. Any other dialog closes with its view.
     fn dialog_holds_close(&self, cx: &App) -> bool {
@@ -1101,7 +1136,6 @@ impl Viewer {
             return false;
         };
         self.controls.closing.is_some()
-            || self.exporting()
             || match &dialog.panel {
                 Panel::ConfirmClose { .. } => true,
                 Panel::Updates { .. } => update::held(cx),

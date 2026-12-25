@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { cloneProfile } from '@scripts/release/roundtrip/cloneProfile';
 import { bytesOf, DRAFT, jsonDigest, payloadDigest } from '@scripts/release/roundtrip/payloads';
 import { writeFixture } from '@scripts/release/roundtrip/runChild';
-import { runRoundtrip } from '@scripts/release/roundtrip/roundtrip';
+import { runRoundtrip, runScenario } from '@scripts/release/roundtrip/roundtrip';
 import { createSandbox, createWorkDir, REPO_ROOT, STORE } from '@scripts/release/roundtrip/sandbox';
+import type { TFault } from '../../fixtures/release/roundtrip/faultyApp';
 
 describe('private legacy recovery', () => {
     let root: string;
@@ -121,17 +123,89 @@ describe('private legacy recovery', () => {
             workDir: join(root, 'work'),
             scenarios: [
                 'draft-comment-crash',
+                'draft-comments-crash',
+                'draft-text-box-reopened-crash',
+                'draft-raced-save-crash',
                 'draft-saved-crash',
                 'draft-saved-label-crash',
                 'draft-saved-label-style-crash',
                 'draft-metadata-crash',
+                'draft-metadata-removed-crash',
+                'draft-bookmarks-removed-crash',
                 'draft-page-change-crash',
+                'draft-decrypted-crash',
             ],
         });
-        expect(runs).toHaveLength(6);
+        expect(runs).toHaveLength(12);
         for (const run of runs) {
             expect(run).toMatchObject({ status: 'pass', reread: { documents: [{ dirty: true, work: { lostEditors: 0 } }] } });
         }
+        const cancelled = runs.filter((run) => 'cancelled' in run).map((run) => run.scenario);
+        expect(cancelled).toEqual(['draft-text-box-reopened-crash', 'draft-saved-label-crash', 'draft-saved-label-style-crash']);
+    }, 240_000);
+
+    describe.skipIf(process.platform === 'win32')('with an app that has one deliberate fault', () => {
+        async function exchange(fault: TFault, side: 'reader' | 'writer') {
+            const child = join(REPO_ROOT, 'tests', 'fixtures', 'release', 'roundtrip');
+            const command = join(root, 'faulty app');
+            const quoted = [process.execPath, '--import', pathToFileURL(join(child, 'hooks.mjs')).href, '--import', 'tsx']
+                .concat(join(child, 'faultyApp.ts'))
+                .map((part) => `'${part}'`)
+                .join(' ');
+            const env = `RT_FAULT=${fault} TSX_TSCONFIG_PATH='${join(REPO_ROOT, 'tsconfig.base.json')}'`;
+            await writeFile(command, `#!/bin/sh\nexec env ${env} ${quoted} "$@"\n`, { mode: 0o700 });
+            // One label that was accepted, then opened again and typed into.
+            return runScenario(join(root, 'exchange'), 'draft-text-box-reopened-crash', { label: fault, [side]: command });
+        }
+
+        it.each(['reader', 'writer'] as const)(
+            'passes the honest app as the %s',
+            async (side) => {
+                await expect(exchange('none', side)).resolves.toMatchObject({ status: 'pass' });
+            },
+            120_000,
+        );
+
+        it.each([
+            ['stores-nothing', 'reader', 'The app did not store the work'],
+            ['changes-manifest', 'reader', 'The manifest changed more than the name of the draft'],
+            ['changes-another-file', 'reader', 'Storing the work changed another file'],
+            ['moves-annotation', 'reader', 'The draft changed more than an app may write differently'],
+            ['stores-typed-as-accepted', 'reader', 'Text that is only typed replaced an accepted one in the draft'],
+            ['reports-typed-as-accepted', 'reader', 'Text that is only typed counts as accepted'],
+            ['forgets-accepted', 'reader', 'Lost the accepted state behind an open editor'],
+            ['cancel-keeps-editor', 'reader', 'The draft changed more than an app may write differently'],
+            ['cancel-accepts-typed', 'reader', 'The draft changed more than an app may write differently'],
+            ['writes-when-taking-back', 'writer', 'Taking the work back changed persisted bytes'],
+        ] as const)(
+            'fails on %s',
+            async (fault, side, message) => {
+                await expect(exchange(fault, side)).rejects.toThrow(message);
+            },
+            120_000,
+        );
+    });
+
+    it('keeps the last good state through a stale record, a full disk and a file that is away', async () => {
+        const { runs } = await runRoundtrip({
+            workDir: join(root, 'faults'),
+            scenarios: ['stale-record-crash', 'full-disk-crash', 'unreachable-folder-crash', 'unreachable-file-crash'],
+        });
+        const kept = { dirty: true, drafts: jsonDigest(DRAFT) };
+        expect(runs).toMatchObject([
+            { status: 'pass', reread: { strays: { unreadable: 1, dangling: 1 }, documents: [kept] } },
+            { status: 'pass', reread: { documents: [{ ...kept, current: payloadDigest('edited') }] } },
+            {
+                status: 'pass',
+                reread: { documents: [{ ...kept, destinationDigest: null, current: payloadDigest('editedAgain') }] },
+                returned: { documents: [{ ...kept, destinationDigest: payloadDigest('edited') }] },
+            },
+            {
+                status: 'pass',
+                reread: { documents: [{ ...kept, destinationDigest: null, current: null }] },
+                returned: { documents: [{ ...kept, current: payloadDigest('original') }] },
+            },
+        ]);
     }, 60_000);
 
     it('settles interrupted publications privately before and after replacement', async () => {

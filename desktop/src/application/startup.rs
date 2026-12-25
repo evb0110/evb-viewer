@@ -1,5 +1,9 @@
 //! A startup error can precede GPUI or leave it without a window to prompt in.
-use crate::{shell::catalog::Strings, store::fsio, workspace::session::Trace};
+use crate::{
+    shell::catalog::{Strings, language},
+    store::fsio,
+    workspace::session::Trace,
+};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Seek as _, SeekFrom, Write as _},
@@ -11,50 +15,91 @@ use std::{
 pub(crate) struct Failure(pub(super) io::Error, pub(super) Strings);
 
 impl From<io::Error> for Failure {
-    // A profile or instance claim can fail before we know the user's language.
+    // A profile or instance claim can fail before the settings are loaded.
     fn from(error: io::Error) -> Self {
-        Self(error, Strings::default())
+        Self(error, saved_language())
     }
+}
+
+fn saved_language() -> Strings {
+    super::profile_root()
+        .map(|profile| language_of(&profile))
+        .unwrap_or_default()
+}
+
+/// Only reads. A settings file that another process owns must stay as it is.
+fn language_of(profile: &Path) -> Strings {
+    fs::read(profile.join("settings.json"))
+        .ok()
+        .and_then(|bytes| language_in(&bytes))
+        .map_or_else(Strings::default, Strings::new)
+}
+
+fn language_in(settings: &[u8]) -> Option<usize> {
+    let settings: serde_json::Value = serde_json::from_slice(settings).ok()?;
+    Some(language(settings["locale"].as_str()?))
+}
+
+/// What the user can do about `error`, and the system's own words for support.
+fn describe(strings: &Strings, error: &io::Error) -> String {
+    use io::ErrorKind::*;
+    let key = match error.kind() {
+        WouldBlock => return strings.text("errors.runtime.startupInUse").to_owned(),
+        StorageFull | QuotaExceeded => "errors.runtime.startupDiskFull",
+        PermissionDenied | ReadOnlyFilesystem => "errors.runtime.startupNoAccess",
+        _ => "errors.runtime.startupFailed",
+    };
+    let folder = fsio::folder_of(error)
+        .map(Path::to_owned)
+        .or_else(|| super::profile_root().ok())
+        // The folder a link leads to can be the one that refuses.
+        .or_else(|| super::profile_spelling().ok())
+        .map(|folder| present(&folder).display().to_string())
+        .unwrap_or_default();
+    format!(
+        "{}\n\n{error}",
+        strings.text(key).replace("{path}", &folder)
+    )
+}
+
+/// The user cannot change a folder that is not there, only the one that refuses it.
+fn present(folder: &Path) -> &Path {
+    folder
+        .ancestors()
+        .find(|path| path.symlink_metadata().is_ok())
+        .unwrap_or(folder)
 }
 
 impl Failure {
     pub(crate) fn report(self, log: Option<&Path>) {
         let Self(error, strings) = self;
         stderr_line!("evb-viewer-next: {error}");
-        show(&strings, log.and_then(Trace::open).as_deref());
+        show(&strings, &error, log.and_then(Trace::open).as_deref());
     }
 }
 
-pub(crate) fn show(strings: &Strings, log: Option<&Trace>) {
+pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
     let title = strings.text("errors.runtime.startupTitle");
+    let description = describe(strings, error);
     #[cfg(windows)]
     let description = if super::graphics::software_failed() {
-        super::graphics::CANNOT_DRAW_KEY
+        strings.text(super::graphics::CANNOT_DRAW_KEY).to_owned()
     } else {
-        "errors.runtime.startupDescription"
+        description
     };
-    #[cfg(not(windows))]
-    let description = "errors.runtime.startupDescription";
-    let description = strings.text(description);
     stderr_line!("{title}. {description}");
     if let Some(log) = log {
         log.record(serde_json::json!({
             "event": "startup-failed", "title": title, "description": description,
         }));
     }
-    dialog(title, description);
+    dialog(title, &description);
 }
 
 /// Says once how many files did not reach the Combine list. Explorer starts one process for each.
 pub(super) fn not_added(profile: &Path, files: usize) -> io::Result<()> {
     count_missed(profile, files, Duration::from_secs(3), |files| {
-        // Another process owns the settings: read the language, change nothing.
-        let settings: serde_json::Value = fs::read(profile.join("settings.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let code = settings["locale"].as_str().unwrap_or_default();
-        let strings = Strings::new(crate::shell::catalog::language(code));
+        let strings = language_of(profile);
         dialog(
             strings.text("combinePdf.title"),
             &strings.count("combinePdf.notAdded", files),
@@ -122,7 +167,7 @@ fn count_missed(
 /// stands for one with the name of this computer.
 #[cfg(unix)]
 pub(super) fn open_anyway(computer: Option<&str>) -> bool {
-    let strings = Strings::default();
+    let strings = saved_language();
     let question = match computer {
         Some(name) => strings
             .text("errors.runtime.startupOtherComputer")
@@ -338,6 +383,39 @@ pub(super) fn installing_notice(store: Option<crate::store::Store>, strings: &St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_says_what_to_do_about_each_cause() {
+        for (code, _) in crate::shell::catalog::LANGUAGES {
+            let settings = format!(r#"{{"version":1,"locale":"{code}"}}"#);
+            let strings = Strings::new(language_in(settings.as_bytes()).unwrap());
+            let mut texts = std::collections::BTreeSet::new();
+            for kind in [
+                io::ErrorKind::WouldBlock,
+                io::ErrorKind::StorageFull,
+                io::ErrorKind::PermissionDenied,
+                io::ErrorKind::Other,
+            ] {
+                let text = describe(&strings, &io::Error::new(kind, "system words"));
+                assert!(!text.contains("errors.") && !text.contains('{'), "{text}");
+                texts.insert(text);
+            }
+            assert_eq!(texts.len(), 4, "{code}");
+        }
+        // The folder that refused is named, or the one that does not let it be made.
+        let base = crate::store::testing::scratch("refused");
+        for folder in [base.clone(), base.join("missing").join("store")] {
+            let error = fsio::at(&folder, io::ErrorKind::PermissionDenied.into());
+            let error = fsio::at(Path::new("/later"), error);
+            let text = describe(&Strings::default(), &error);
+            let named = text.lines().next().unwrap();
+            assert!(named.ends_with(&*base.to_string_lossy()), "{text}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+        assert_eq!(language_in(b"\0\0"), None);
+        let german = Strings::new(language_in(br#"{"locale":"de"}"#).unwrap());
+        assert!(describe(&german, &io::ErrorKind::Other.into()).starts_with("Die App"));
+    }
 
     #[test]
     fn processes_that_reach_no_app_share_one_message() {
