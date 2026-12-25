@@ -255,7 +255,7 @@ export const CI_LANES = [
         tier: { full: 'breakpoint', 'desktop-focus': 'breakpoint' },
         inputs: [],
         platform: 'linux-x64',
-        reason: 'Skips scheduled 2-hourly breakpoints when main HEAD already passed, and emits breakpoint lanes from scripts/ci/lanes.ts',
+        reason: 'Skips scheduled daily breakpoints when main HEAD already passed, and emits breakpoint lanes from scripts/ci/lanes.ts',
     },
     {
         id: 'package_dry_run_linux',
@@ -292,7 +292,7 @@ export const CI_LANES = [
         tier: { full: 'breakpoint', 'desktop-focus': 'breakpoint' },
         inputs: [],
         platform: 'linux-x64',
-        reason: 'Aggregate verdict and public ci-breakpoint-failure issue sync for 2-hourly and pre-Nightly breakpoints',
+        reason: 'Aggregate verdict and public ci-breakpoint-failure issue sync for daily and pre-Nightly breakpoints',
     },
 
     // --- Shared native engine & JS/TS push gates ---

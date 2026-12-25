@@ -15,7 +15,7 @@ use crate::{
         settings::{PreferenceEdit, Settings},
         theme::Theme,
     },
-    store::witness::path_fact,
+    store::witness::{approval, file_witness, is_approved},
     workspace::document::FailedSave,
 };
 use gpui::{Context, Entity, Focusable, Pixels, Point, Size, Window, prelude::*, px};
@@ -121,7 +121,7 @@ impl Stroke {
     }
 
     /// The pointer at `point`, or nowhere on the page while the page is not laid out.
-    pub(super) fn extend(&mut self, point: Option<[f64; 2]>) {
+    pub(super) fn extend(&mut self, point: Option<[f64; 2]>, page_pixels: [f64; 2]) {
         let previous = std::mem::replace(&mut self.last, point);
         let Some(current) = point else {
             return;
@@ -131,7 +131,11 @@ impl Stroke {
             (true, true) => {
                 let path = self.paths.last_mut().expect("a stroke has a path");
                 let last = *path.last().expect("a path has a point");
-                if (current[0] - last[0]).hypot(current[1] - last[1]) >= 0.0015 {
+                let (dx, dy) = (current[0] - last[0], current[1] - last[1]);
+                // Keep the old subpixel sampling at low zoom, but never
+                // discard a movement that is already a logical pixel on screen.
+                if dx.hypot(dy) >= 0.0015 || (dx * page_pixels[0]).hypot(dy * page_pixels[1]) >= 1.0
+                {
                     path.push(current);
                 }
             }
@@ -270,6 +274,7 @@ pub(super) struct Editor {
     pub(super) selected: Vec<String>,
     /// A pointer carrying the selected annotation.
     pub(super) carry: Option<super::annotations::Carry>,
+    pub(super) carry_scroll: Option<super::annotations::CarryScroll>,
     /// Stable's `PdfNoteTooltip` hover/focus state for sticky-note markers.
     pub(super) note_tooltip: note::NoteTooltip,
     #[cfg(test)]
@@ -330,6 +335,7 @@ impl Editor {
     pub(super) fn select(&mut self, id: Option<String>) {
         if id.is_none() {
             self.carry = None;
+            self.carry_scroll = None;
         }
         self.selected.clear();
         self.selected.extend(id);
@@ -815,6 +821,7 @@ impl Viewer {
         self.suppress_note_tooltip(&note_id, cx);
         self.hide_edited_label();
         self.editor.carry = None;
+        self.editor.carry_scroll = None;
         self.editor.feedback_key("");
         self.record(json!({"event":"note-edit","page":page}));
         cx.notify();
@@ -847,12 +854,28 @@ impl Viewer {
             return false;
         };
         let page = doc.pages[stroke.page_index as usize];
+        let page_pixels =
+            doc.text
+                .placement(stroke.page_index as usize + 1)
+                .map_or([0.; 2], |place| {
+                    let mut size = [
+                        f64::from(f32::from(place.bounds.size.width)),
+                        f64::from(f32::from(place.bounds.size.height)),
+                    ];
+                    // Marker axes already include intrinsic page rotation. Only the
+                    // additional view turn swaps them relative to the screen bounds.
+                    if !self.rotation.is_multiple_of(180) {
+                        size.swap(0, 1);
+                    }
+                    size
+                });
         let sample = evb_pointer::current();
         for [x, y] in sample.positions([position.x.into(), position.y.into()]) {
             stroke.extend(
                 doc.text
                     .pdf_point_on(stroke.page_index as usize + 1, gpui::point(px(x), px(y)))
                     .map(|pdf| crate::pilot_edit::geometry::marker_point(page, pdf)),
+                page_pixels,
             );
         }
         true
@@ -1065,6 +1088,7 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
+            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1291,6 +1315,7 @@ impl Viewer {
                 self.editor.select(None);
             }
             self.editor.carry = None;
+            self.editor.carry_scroll = None;
             if !draft.note.sticky_note()
                 && let Some(doc) = &mut self.document
             {
@@ -1370,6 +1395,7 @@ impl Viewer {
             return;
         }
         self.editor.carry = None;
+        self.editor.carry_scroll = None;
         let Some((doc, edits)) = self
             .document
             .as_ref()
@@ -1591,7 +1617,7 @@ impl Viewer {
         match failed {
             Some(intent @ FailedSave::SaveAs { .. }) => {
                 if let FailedSave::SaveAs { path, fact } = &intent
-                    && path_fact(path).is_ok_and(|current| current == *fact)
+                    && is_approved(path, fact.as_deref()).unwrap_or(false)
                 {
                     self.publish(intent, cx);
                 } else {
@@ -1662,6 +1688,17 @@ impl Viewer {
 
     pub(super) fn save_as_with_receipt(
         &mut self,
+        receipt: Option<SaveAsReceipt>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_save_as(None, receipt, cx);
+    }
+
+    /// `changed`: a file that was no longer the approved one. If the reader picks it again, its content is the
+    /// approved version: on some volumes the time of the last change moves by itself, and would ask for ever.
+    fn pick_save_as(
+        &mut self,
+        changed: Option<std::path::PathBuf>,
         mut receipt: Option<SaveAsReceipt>,
         cx: &mut Context<Self>,
     ) {
@@ -1691,6 +1728,14 @@ impl Viewer {
                 .await
                 .map_err(|e| Error::new("dialog", e))
                 .and_then(|value| value.map_err(|e| Error::new("dialog", e)));
+            let content = match (&choice, changed) {
+                (Ok(Some(path)), Some(changed)) if *path == changed => Some(
+                    cx.background_executor()
+                        .spawn(async move { file_witness(&changed, true) })
+                        .await,
+                ),
+                _ => None,
+            };
             let _ = this.update(cx, |viewer, cx| {
                 viewer.editor.busy = None;
                 viewer.sync_loading_delays(cx);
@@ -1700,7 +1745,7 @@ impl Viewer {
                     return;
                 }
                 match choice {
-                    Ok(Some(path)) => match path_fact(&path) {
+                    Ok(Some(path)) => match content.unwrap_or_else(|| approval(&path)) {
                         Ok(fact) => viewer.publish_with_receipt(
                             FailedSave::SaveAs { path, fact },
                             receipt.take(),
@@ -1841,6 +1886,11 @@ impl Viewer {
                         match saved {
                             Saved::Done if viewer.retained_output() => viewer.editor.reset_tools(),
                             Saved::Done => viewer.editor.feedback_key(""),
+                            Saved::LostRights => viewer.editor.feedback_notice(
+                                NoticeText::Key("errors.save.savedLostRights"),
+                                None,
+                                true,
+                            ),
                             Saved::KeptOriginal(kept) => viewer.editor.feedback_notice(
                                 NoticeText::FileName(
                                     "errors.save.savedOtherKept",
@@ -1864,10 +1914,11 @@ impl Viewer {
                     Err(error)
                         if error.code == "conflict"
                             && let FailedSave::SaveAs { path, fact } = &intent
-                            && path_fact(path).is_ok_and(|current| current != *fact) =>
+                            && is_approved(path, fact.as_deref()).is_ok_and(|same| !same) =>
                     {
+                        let changed = path.clone();
                         viewer.save_refused_intent(error, FailedSave::PickSaveAs, cx);
-                        viewer.save_as_with_receipt(receipt.take(), cx);
+                        viewer.pick_save_as(Some(changed), receipt.take(), cx);
                     }
                     Err(error) if error.code == "save-as" && !save_as && !repair => {
                         shared.update(cx, |shared, cx| {

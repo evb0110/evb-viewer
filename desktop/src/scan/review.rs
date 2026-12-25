@@ -84,8 +84,8 @@ pub enum RunEnd {
     /// Its output opened as a new document.
     Opened(Summary),
     Stopped,
-    /// The interface key of why.
-    Failed(&'static str),
+    /// The interface key of why, and what the engine said about it.
+    Failed(&'static str, Option<String>),
 }
 
 /// A cleanup run queued while detection is in flight (PR-S04).
@@ -653,7 +653,7 @@ impl Review {
             .is_some_and(|queued| queued.basis.generation != generation)
         {
             self.queued_run = None;
-            self.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun"));
+            self.ran = Some(RunEnd::Failed("scanCleanup.documentChangedBeforeRun", None));
             return true;
         }
         false
@@ -964,7 +964,7 @@ mod tests {
         assert!(review.processed_pages.is_empty());
         assert!(review.run_progress(new, &converted(1, 1, 1)));
         assert_eq!(review.page_run_state(1, false), PageRunState::Processed);
-        assert!(review.end_run(new, RunEnd::Failed("scanCleanup.errors.io")));
+        assert!(review.end_run(new, RunEnd::Failed("scanCleanup.errors.io", None)));
         assert_eq!(review.page_run_state(1, false), PageRunState::Idle);
         assert!(!review.run_progress(new, &converted(1, 1, 1)));
 

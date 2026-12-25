@@ -868,6 +868,8 @@ pub struct Summary {
     #[serde(default)]
     pub source_text_omission: Option<Omission>,
     #[serde(default)]
+    pub annotations_outside_crop: Option<Omission>,
+    #[serde(default)]
     pub accessibility_tags_removed: Option<bool>,
     #[serde(default)]
     pub source_layers_reconstructed: Option<bool>,
@@ -876,12 +878,13 @@ pub struct Summary {
 }
 
 impl Summary {
-    /// Whether the cleaned output lost source content (source text, accessibility tags, or compact
-    /// layers) and therefore warrants a warning-level completion notice (PR-S15).
+    /// Whether the cleaned output lost source content (source text, annotations, accessibility tags,
+    /// or compact layers) and therefore warrants a warning-level completion notice (PR-S15).
     pub fn lost_source_content(&self) -> bool {
-        self.source_text_omission
-            .as_ref()
-            .is_some_and(|o| o.count > 0)
+        [&self.source_text_omission, &self.annotations_outside_crop]
+            .into_iter()
+            .flatten()
+            .any(|o| o.count > 0)
             || self.accessibility_tags_removed == Some(true)
             || self.source_layers_reconstructed == Some(true)
     }

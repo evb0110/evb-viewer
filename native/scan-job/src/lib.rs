@@ -101,6 +101,11 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "bindings", ts(optional))]
     pub source_text_omission: Option<Value>,
+    // Source pages with annotations their outputs do not show in full, as
+    // `{count, pages}` with at most 20 pages listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "bindings", ts(optional))]
+    pub annotations_outside_crop: Option<Value>,
     pub input_pages: u32,
     pub output_pages: u32,
     pub spreads_split: u32,

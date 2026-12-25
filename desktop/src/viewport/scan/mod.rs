@@ -1387,10 +1387,16 @@ impl Viewer {
                 .scan
                 .refused
                 .or(match ran {
-                    Some(RunEnd::Failed(k)) => Some(k),
+                    Some(RunEnd::Failed(k, _)) => Some(k),
                     _ => None,
                 })
                 .map(|k| strings.text(k).to_owned());
+            let run_err = match (run_err, self.scan.refused, ran) {
+                (Some(text), None, Some(RunEnd::Failed(_, Some(detail)))) => {
+                    Some(format!("{text} ({detail})"))
+                }
+                (text, ..) => text,
+            };
             let det_err = matches!(ended, Some(Ended::Failed(_)))
                 .then(|| strings.text("scanCleanup.detectAll.failed").to_owned());
             let estimate = if can_run {
@@ -1440,7 +1446,7 @@ impl Viewer {
                                 viewer.scan.refused = None;
                                 if let Some(shared) = viewer.shared().cloned() {
                                     shared.update(cx, |doc, _| {
-                                        if matches!(doc.scan.ran, Some(RunEnd::Failed(_))) {
+                                        if matches!(doc.scan.ran, Some(RunEnd::Failed(..))) {
                                             doc.scan.ran = None;
                                         }
                                     });
@@ -1825,7 +1831,8 @@ impl Viewer {
 }
 
 /// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
-/// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
+/// what was split, discarded, skipped or left out, and the source pages whose text or annotations were
+/// not kept.
 fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> String {
     let mut lines = vec![fill(
         strings.text("scanCleanup.summary"),
@@ -1853,11 +1860,19 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
             lines.push(strings.count(key, count as usize));
         }
     }
-    if let Some(omission) = summary
-        .source_text_omission
-        .as_ref()
-        .filter(|o| o.count > 0)
-    {
+    for (key, omission) in [
+        (
+            "scanCleanup.sourceTextOmitted",
+            &summary.source_text_omission,
+        ),
+        (
+            "scanCleanup.annotationsOutsideCrop",
+            &summary.annotations_outside_crop,
+        ),
+    ] {
+        let Some(omission) = omission.as_ref().filter(|o| o.count > 0) else {
+            continue;
+        };
         let listed = omission
             .pages
             .iter()
@@ -1879,7 +1894,7 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
             listed
         };
         lines.push(fill(
-            strings.text("scanCleanup.sourceTextOmitted"),
+            strings.text(key),
             &[("count", omission.count.to_string()), ("pages", pages)],
         ));
     }
@@ -1994,6 +2009,21 @@ mod tests {
             line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
             "expected accessibility tags notice in: {line}"
         );
+        assert!(summary.lost_source_content());
+    }
+
+    #[test]
+    fn summary_text_names_pages_with_annotations_outside_the_crop() {
+        let strings = crate::shell::catalog::Strings::new(0);
+        let summary = Summary {
+            annotations_outside_crop: Some(crate::scan::job::Omission {
+                count: 2,
+                pages: vec![1, 3],
+            }),
+            ..Default::default()
+        };
+        let line = summary_text(&summary, &strings);
+        assert!(line.contains("1, 3"), "{line}");
         assert!(summary.lost_source_content());
     }
 

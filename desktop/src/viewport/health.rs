@@ -52,6 +52,7 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
             | "no-pages"
             | "encrypted"
             | "needs-password"
+            | "panic"
     )
 }
 
@@ -583,6 +584,7 @@ mod tests {
             "unsupported-filter",
             "corrupt-xref",
             "invalid-request",
+            "panic",
         ] {
             assert!(permanent_refusal(code), "{code}");
         }

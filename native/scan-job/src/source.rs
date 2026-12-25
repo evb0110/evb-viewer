@@ -15,6 +15,8 @@ pub struct Sheet {
     /// hold their defaults until it is.
     pub inspected: bool,
     pub annotated: bool,
+    /// The page's marks as `[x1, y1, x2, y2]` in its own coordinates.
+    pub annotations: Vec<[f64; 4]>,
     pub complete: bool,
     pub binary: bool,
     pub facing: bool,
@@ -280,6 +282,7 @@ impl Sheet {
         for k in [
             "rasterUses",
             "hasAnnotations",
+            "annotationRects",
             "hasVisibleTextOutsideImages",
             "rasterInventoryComplete",
             "rasterInventoryIncompleteReason",
@@ -316,6 +319,10 @@ impl Sheet {
             media,
             inspected,
             annotated: p["hasAnnotations"] == true,
+            annotations: match &p["annotationRects"] {
+                V::Null => Vec::new(),
+                rects => serde_json::from_value(rects.clone())?,
+            },
             complete: p["rasterInventoryComplete"] == true,
             binary,
             facing: false,
@@ -359,6 +366,28 @@ impl Sheet {
             &self.view
         }
     }
+    /// The annotations inside `view`, as `[left, top, right, bottom]` fractions
+    /// of the page shown under `rotation`.
+    pub fn normalized_annotations(&self, view: &V, rotation: &V) -> Vec<[f64; 4]> {
+        self.annotations
+            .iter()
+            .map(|&[x1, y1, x2, y2]| {
+                let corner = |x, y| {
+                    let (x, y) = point(view, 1., 1., x, y);
+                    let (x, y) = match rotation.as_i64() {
+                        Some(90) => (1. - y, x),
+                        Some(180) => (1. - x, 1. - y),
+                        Some(270) => (y, 1. - x),
+                        _ => (x, y),
+                    };
+                    (x.clamp(0., 1.), y.clamp(0., 1.))
+                };
+                let (a, b) = (corner(x1, y1), corner(x2, y2));
+                [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
+            })
+            .filter(|[left, top, right, bottom]| right > left && bottom > top)
+            .collect()
+    }
     pub fn page(&self, index: usize, settings: &V, record: &V, detect: bool) -> Result<Page> {
         let mut p = override_for(settings, index + 1);
         if detect {
@@ -401,6 +430,11 @@ impl Sheet {
             input["experimental"]["autoDewarpDepth"] = depth.clone();
         }
         if !detect {
+            input["annotationRects"] = self
+                .normalized_annotations(view, &p["rotationDegrees"])
+                .into_iter()
+                .map(|[l, t, r, b]| json!({"rotationDegrees":p["rotationDegrees"],"xNormalized":l,"yNormalized":t,"widthNormalized":r-l,"heightNormalized":b-t}))
+                .collect();
             input["resolvedOutputMode"] = json!(resolved);
             input["preferSoftAlphaForeground"] =
                 record["softAlphaForegroundRecommendation"].clone();
@@ -611,6 +645,8 @@ struct CroppedOutput {
     half: CanvasHalf,
     width_points: f64,
     height_points: f64,
+    /// The output's size over its annotations, at least the size above.
+    annotated: Size,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -626,6 +662,8 @@ struct CroppedCohort {
     height_points: f64,
     widths: std::collections::BTreeMap<i32, (usize, f64)>,
     heights: std::collections::BTreeMap<i32, (usize, f64)>,
+    annotated_widths: std::collections::BTreeMap<i32, (usize, f64)>,
+    annotated_heights: std::collections::BTreeMap<i32, (usize, f64)>,
 }
 
 impl CroppedCohort {
@@ -638,11 +676,13 @@ impl CroppedCohort {
             })
             .or_insert((1, value));
     }
-    fn push(&mut self, width_points: f64, height_points: f64) {
-        self.width_points = self.width_points.max(width_points);
-        self.height_points = self.height_points.max(height_points);
-        Self::add_hist(&mut self.widths, width_points);
-        Self::add_hist(&mut self.heights, height_points);
+    fn push(&mut self, output: CroppedOutput) {
+        self.width_points = self.width_points.max(output.width_points);
+        self.height_points = self.height_points.max(output.height_points);
+        Self::add_hist(&mut self.widths, output.width_points);
+        Self::add_hist(&mut self.heights, output.height_points);
+        Self::add_hist(&mut self.annotated_widths, output.annotated.0);
+        Self::add_hist(&mut self.annotated_heights, output.annotated.1);
     }
 }
 
@@ -661,6 +701,8 @@ struct ReviewTracker {
     dominant: Option<Cell>,
     dominant_target: Size,
     ref_size: Size,
+    /// How far annotations may take an output past its own print.
+    annotated_limit: Size,
     canvas: Size,
     width_driver: Option<CroppedOutput>,
     height_driver: Option<CroppedOutput>,
@@ -672,8 +714,16 @@ struct ReviewTracker {
 }
 
 impl ReviewTracker {
-    fn push(&mut self, cohort: Option<Cell>, output: CroppedOutput) {
-        let size = (output.width_points, output.height_points);
+    fn push(&mut self, cohort: Option<Cell>, mut output: CroppedOutput) {
+        let size = (
+            output
+                .width_points
+                .max(output.annotated.0.min(self.annotated_limit.0)),
+            output
+                .height_points
+                .max(output.annotated.1.min(self.annotated_limit.1)),
+        );
+        (output.width_points, output.height_points) = size;
         let outside = self
             .dominant
             .is_some_and(|key| !cohort.is_some_and(|k| near(k, key)));
@@ -826,6 +876,18 @@ fn extent_quantile<'a>(
     0.
 }
 
+/// Annotations size the matched page as far as most outputs need. The output
+/// that reaches furthest never decides alone, unless it is the only one.
+fn annotated_limit<'a>(
+    histograms: impl Iterator<Item = &'a std::collections::BTreeMap<i32, (usize, f64)>> + Clone,
+) -> f64 {
+    let total: usize = (histograms.clone().flat_map(|hist| hist.values()))
+        .map(|(count, _)| count)
+        .sum();
+    let most = total.saturating_sub(1).max(1) as f64 / total.max(1) as f64;
+    extent_quantile(histograms, MATCHED_SIZE_REFERENCE_QUANTILE.min(most))
+}
+
 fn material_axes((w, h): Size, (ref_w, ref_h): Size) -> Option<ReviewAxes> {
     let width = ref_w > 0. && w >= ref_w * MATCHED_SIZE_MATERIAL_RATIO;
     let height = ref_h > 0. && h >= ref_h * MATCHED_SIZE_MATERIAL_RATIO;
@@ -886,7 +948,8 @@ fn produced_shares_and_halves(
     }
 }
 
-fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Option<(f64, f64)> {
+/// The output's content size over its annotations and over its print alone.
+fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Option<(Size, Size)> {
     let rotation = p.options.rotation;
     let rotation_deg = i64::from(rotation.degrees());
     let manual = match half {
@@ -897,16 +960,22 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     .filter(|b| b.rotation == rotation);
     if let Some(b) = manual {
         return (b.width.is_finite() && b.height.is_finite() && b.width > 0. && b.height > 0.)
-            .then_some((b.width, b.height));
+            .then_some(((b.width, b.height), (b.width, b.height)));
     }
     if let Some(ev) = evidence {
-        let box_val = &ev["outputs"][half.key()]["contentBox"];
-        if box_val.is_object() && box_val["rotationDegrees"].as_i64() == Some(rotation_deg) {
+        let size = |key: &str| {
+            let box_val = &ev["outputs"][half.key()][key];
             let bw = box_val["widthNormalized"].as_f64().unwrap_or(0.);
             let bh = box_val["heightNormalized"].as_f64().unwrap_or(0.);
-            if bw.is_finite() && bh.is_finite() && bw > 0. && bh > 0. {
-                return Some((bw, bh));
-            }
+            (box_val["rotationDegrees"].as_i64() == Some(rotation_deg)
+                && bw.is_finite()
+                && bh.is_finite()
+                && bw > 0.
+                && bh > 0.)
+                .then_some((bw, bh))
+        };
+        if let Some(whole) = size("contentBox") {
+            return Some((whole, size("printedContentBox").unwrap_or(whole)));
         }
     }
     let automatic = match half {
@@ -917,7 +986,7 @@ fn content_box_for_half(p: &Page, half: CanvasHalf, evidence: Option<&V>) -> Opt
     .filter(|b| b.rotation == rotation);
     automatic.and_then(|b| {
         (b.width.is_finite() && b.height.is_finite() && b.width > 0. && b.height > 0.)
-            .then_some((b.width, b.height))
+            .then_some(((b.width, b.height), (b.width, b.height)))
     })
 }
 
@@ -970,15 +1039,16 @@ fn classify_page(p: &Page, record: &V, detection_open: bool) -> Option<Classifie
         let mut skipped_blank = 0usize;
         outputs.reserve(halves.len());
         for half in halves {
-            if let Some((bw, bh)) = content_box_for_half(p, half, compatible_evidence) {
-                let cw = sheet_width * bw + dx * scale;
-                let ch = y * bh + dy * scale;
+            if let Some((whole, printed)) = content_box_for_half(p, half, compatible_evidence) {
+                let size = |(w, h): Size| (sheet_width * w + dx * scale, y * h + dy * scale);
+                let (cw, ch) = size(printed);
                 if cw.is_finite() && ch.is_finite() && cw > 0. && ch > 0. {
                     outputs.push(CroppedOutput {
                         page_number: (p.index + 1) as u32,
                         half,
                         width_points: cw,
                         height_points: ch,
+                        annotated: size(whole),
                     });
                 }
             } else if measured {
@@ -1047,7 +1117,7 @@ impl CanvasAccumulator {
             self.cropped_cohorts
                 .entry(cohort_key)
                 .or_default()
-                .push(output.width_points, output.height_points);
+                .push(output);
         }
         if is_larger_rect(page.size, (self.w, self.h)) {
             (self.w, self.h) = page.size;
@@ -1081,15 +1151,23 @@ impl CanvasAccumulator {
                 MATCHED_SIZE_REFERENCE_QUANTILE,
             ),
         );
+        let annotated_limit = (
+            annotated_limit(sizing.iter().map(|c| &c.annotated_widths)),
+            annotated_limit(sizing.iter().map(|c| &c.annotated_heights)),
+        );
+        let largest = |extent: fn(&CroppedCohort) -> f64, limit: f64| {
+            sizing.iter().map(|c| extent(c)).fold(limit, f64::max)
+        };
         let dominant_target = (
-            sizing.iter().map(|c| c.width_points).fold(0_f64, f64::max),
-            sizing.iter().map(|c| c.height_points).fold(0_f64, f64::max),
+            largest(|c| c.width_points, annotated_limit.0),
+            largest(|c| c.height_points, annotated_limit.1),
         );
         self.review = Some(ReviewTracker {
             dominant: dom_key.filter(|_| has_dominant),
             dominant_target,
             canvas: dominant_target,
             ref_size,
+            annotated_limit,
             ..Default::default()
         });
         true
@@ -1214,7 +1292,7 @@ pub fn raster(
     let size = physical(v);
     let (w, h) = dimensions(size, dpi);
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > max_pixels {
-        return Err("Scan raster exceeds admission limits".into());
+        return Err("the scanned picture is too large to process".into());
     }
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
@@ -1294,18 +1372,21 @@ mod tests {
                 half: CanvasHalf::Full,
                 width_points: 400.0,
                 height_points: 600.0,
+                annotated: (400.0, 600.0),
             },
             CroppedOutput {
                 page_number: 2,
                 half: CanvasHalf::Left,
                 width_points: 440.0, // within 1.2x of ref_size, widest
                 height_points: 610.0,
+                annotated: (440.0, 610.0),
             },
             CroppedOutput {
                 page_number: 3,
                 half: CanvasHalf::Right,
                 width_points: 410.0,
                 height_points: 650.0, // within 1.2x of ref_size, tallest
+                annotated: (410.0, 650.0),
             },
         ];
         for output in outputs {

@@ -395,6 +395,46 @@ fn undo_restores_imported_freetext_paint_and_redo_uses_the_edit() {
 }
 
 #[test]
+fn page_slices_come_from_one_walk_over_the_annotations() {
+    let note = serde_json::from_str::<Vec<Value>>(include_str!("kinds.parse.json"))
+        .unwrap()
+        .iter()
+        .filter_map(kinds::from_parse)
+        .find(|entity| entity.kind == Kind::Note)
+        .unwrap();
+    let notes: Vec<Entity> = (0..8)
+        .map(|index| Entity {
+            identity: EntityIdentity {
+                id: format!("anno_{index}"),
+                pdf_ref: Some(format!("{} 0 R", 100 + index)),
+            },
+            page_index: index / 2,
+            ..note.clone()
+        })
+        .collect();
+    let ids: Vec<String> = notes.iter().map(|e| e.identity.id.clone()).collect();
+    let mut edits = PilotEdit::new("source.pdf".into(), None);
+    edits.import(notes, "1").unwrap();
+    edits.remove("anno_7").unwrap();
+    LIVE_WALKS.set(0);
+    let slices: Vec<(u32, Value)> = edits.displays(Some(&ids), &|_| true).collect();
+    assert_eq!(LIVE_WALKS.get(), 1, "one walk, however many pages changed");
+    let entries = |first: &str, second: &str| json!([{"action":"delete","id":first}, {"action":"delete","id":second}]);
+    assert_eq!(
+        slices
+            .into_iter()
+            .map(|(page, slice)| (page, slice["edits"]["entries"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            (1, entries("100R", "101R")),
+            (2, entries("102R", "103R")),
+            (3, entries("104R", "105R")),
+            (4, entries("107R", "106R")),
+        ]
+    );
+}
+
+#[test]
 fn saved_changes_hide_their_object_and_new_ones_paint_over_it() {
     let mut edits = PilotEdit::new("source.pdf".into(), None);
     let entities: Vec<Entity> =
@@ -1246,6 +1286,32 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     );
 }
 
+#[test]
+fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
+    // Only the header says how large the picture is, so nothing of that size is decoded here.
+    let sized = |width: u16, height: u16| {
+        let mut jpeg = exif_oriented_portrait_jpeg(1);
+        let frame = jpeg.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+        jpeg[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
+        jpeg[frame + 7..frame + 9].copy_from_slice(&width.to_be_bytes());
+        super::prepare_image(&jpeg)
+    };
+    let largest = sized(10_000, 8_000).unwrap();
+    assert_eq!(largest.raster["width"], 10_000);
+    assert_eq!(largest.raster["height"], 8_000);
+    let error = sized(10_000, 8_001).err().unwrap();
+    assert_eq!(error.message, "This image is too large to place.");
+
+    // A GIF of 32,768 x 32,768 pixels with one 1 x 1 frame: a few bytes that would unpack to 4 GB.
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend([
+        0x00, 0x80, 0x00, 0x80, 0x80, 0x00, 0x00, 0, 0, 0, 255, 255, 255,
+    ]);
+    gif.extend([0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
+    let error = super::prepare_image(&gif).err().unwrap();
+    assert_eq!(error.message, "This image is too large to place.");
+}
+
 /// The fixture as another program could rewrite it: the same two pages in form, other words on them.
 fn other_program_pdf() -> Vec<u8> {
     let mut bytes = std::fs::read("tests/fixtures/print/marked-two-page.pdf").unwrap();
@@ -1427,6 +1493,74 @@ fn the_private_copy_tells_a_touched_file_from_a_changed_one() {
         }
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Where the disk cannot share blocks no copy of the opened bytes is left once they are replaced. The store
+/// still knows them, also after a restart, so Save keeps what another program wrote with the same time.
+#[test]
+fn a_save_without_a_private_copy_keeps_a_change_no_metadata_shows() {
+    use crate::store::directory::{Change, Mutation, SaveOptions, SaveResult, Source};
+    let root = tempfile::tempdir().unwrap();
+    for (foreign, restart) in [(false, false), (true, false), (true, true)] {
+        let case = format!("foreign {foreign}, restart {restart}");
+        let dir = root.path().join(&case);
+        std::fs::create_dir(&dir).unwrap();
+        let (source, store, edits) = with_stored_note(&dir, Copy::Absent);
+        crate::store::fsio::NO_CLONE.set(true);
+        let id = edits.directory_id().unwrap();
+        let mut slot = edits.document.directory.lock().unwrap();
+        let directory = slot.as_mut().unwrap();
+        drop(edits.document.base(directory).unwrap());
+        directory
+            .mutate(
+                None,
+                Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(b"%PDF-1.7\nwith the note\n"),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                }),
+            )
+            .unwrap();
+        let mut changed = std::fs::read(&source).unwrap();
+        if foreign {
+            changed[10] ^= 1;
+            let fact = store::witness::path_fact(&source).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            std::io::Write::write_all(&mut file, &changed).unwrap();
+            file.set_modified(modified).unwrap();
+            drop(file);
+            assert_eq!(store::witness::path_fact(&source).unwrap(), fact);
+        }
+        if restart {
+            *slot = None;
+            *slot = Some(DocumentDirectory::open(&store, &id).unwrap());
+        }
+        let directory = slot.as_mut().unwrap();
+        let expected = directory.state().current.map(|current| current.id);
+        let saved = directory.save(SaveOptions {
+            expected,
+            ..SaveOptions::default()
+        });
+        crate::store::fsio::NO_CLONE.set(false);
+        let SaveResult::Saved { kept_original, .. } = saved.unwrap() else {
+            panic!("{case}: not saved");
+        };
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            b"%PDF-1.7\nwith the note\n",
+            "{case}"
+        );
+        assert_eq!(
+            kept_original.map(|path| std::fs::read(path).unwrap()),
+            foreign.then_some(changed),
+            "{case}"
+        );
+    }
 }
 
 /// A file replaced before the first edit: the edits and the copy are of the opened bytes, which only

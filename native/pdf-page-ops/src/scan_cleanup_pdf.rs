@@ -1354,8 +1354,6 @@ where
         page: &'a Dictionary,
         page_scope: &ResourceScope<'a>,
     ) -> Result<()> {
-        const HIDDEN: i64 = 2;
-        const NO_VIEW: i64 = 32;
         let document = self.document;
         let Some(annotations) = page
             .get(b"Annots")
@@ -1372,8 +1370,7 @@ where
             let Some(annotation) = resolved_dictionary(document, annotation) else {
                 continue;
             };
-            let flags = annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0);
-            if flags & (HIDDEN | NO_VIEW) != 0 {
+            if annotation_hidden(annotation) {
                 continue;
             }
             if let Ok(layer) = annotation.get(b"OC") {
@@ -1623,6 +1620,43 @@ fn page_has_annotations(document: &Document, page_id: ObjectId) -> bool {
         .is_some_and(|annotations| !annotations.is_empty())
 }
 
+fn annotation_hidden(annotation: &Dictionary) -> bool {
+    const HIDDEN: i64 = 2;
+    const NO_VIEW: i64 = 32;
+    annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0) & (HIDDEN | NO_VIEW) != 0
+}
+
+/// Where a reader sees something somebody added to the page. A link, a form
+/// field and a pop-up belong to the page or to another annotation.
+fn marked_annotation_rects(document: &Document, page_id: ObjectId) -> Vec<[f64; 4]> {
+    let Some(annotations) = document
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|page| page.get(b"Annots").ok())
+        .and_then(|annotations| document.resolved(annotations).ok())
+        .and_then(|annotations| annotations.as_array().ok())
+    else {
+        return Vec::new();
+    };
+    annotations
+        .iter()
+        .take(MAX_ANNOTATIONS_PER_PAGE)
+        .filter_map(|annotation| resolved_dictionary(document, annotation))
+        .filter(|annotation| {
+            !annotation_hidden(annotation)
+                && !matches!(
+                    crate::annotation_parse::annotation_subtype_name(document, annotation).as_str(),
+                    "" | "Link" | "Widget" | "Popup"
+                )
+        })
+        .filter_map(|annotation| {
+            crate::annotation_parse::read_annotation_rect(document, annotation).ok()
+        })
+        .map(|rect| [rect.x1, rect.y1, rect.x2, rect.y2])
+        .filter(|[x1, y1, x2, y2]| x2 > x1 && y2 > y1)
+        .collect()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InspectedPage {
@@ -1633,6 +1667,9 @@ struct InspectedPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     raster_inventory_incomplete_reason: Option<&'static str>,
     has_annotations: bool,
+    /// `[x1, y1, x2, y2]` of each annotation that `marked_annotation_rects` reports.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    annotation_rects: Vec<[f64; 4]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     has_visible_text_outside_images: bool,
 }
@@ -1690,6 +1727,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_bytes(data: &[u8], page_numbers: &[u32]) 
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: page_has_annotations(&document, page_id),
+            annotation_rects: marked_annotation_rects(&document, page_id),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         })
     };
@@ -1763,6 +1801,7 @@ pub(crate) fn inspect_scan_cleanup_pdf_session<S: ByteSource>(
             raster_inventory_complete: inventory.complete,
             raster_inventory_incomplete_reason: inventory.incomplete_reason,
             has_annotations: page_has_annotations(document, page_id),
+            annotation_rects: marked_annotation_rects(document, page_id),
             has_visible_text_outside_images: inventory.has_visible_text_outside_images,
         });
     }

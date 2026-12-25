@@ -248,7 +248,11 @@ pub(crate) fn transform_split_annotations(
             &note_copy,
             page_index,
             &named_destinations,
-        )?;
+        )
+        .map_err(|error| match page_index.get(&output.source_id) {
+            Some(index) => evb_native_support::page_error(index + 1, error).into(),
+            None => error,
+        })?;
         target.set_object(copy_id, annotation);
     }
     Ok(copies)

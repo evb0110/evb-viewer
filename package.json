@@ -188,7 +188,7 @@
     "vue-tsc": "3.3.11",
     "yaml": "2.9.1"
   },
-  "packageManager": "pnpm@10.34.5",
+  "packageManager": "pnpm@10.34.9",
   "pnpm": {
     "overrides": {
       "@bomb.sh/tab>cac": "6.7.14",
