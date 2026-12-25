@@ -69,9 +69,15 @@ impl Bridge {
         job: impl FnOnce(&mut App) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
         let (send, receive) = mpsc::channel();
+        let ended = cancel.clone();
         self.jobs
             .unbounded_send(Box::new(move |cx| {
-                let _ = send.send(job(cx));
+                // The access can end while the job waits for its turn.
+                let _ = send.send(if ended.is_cancelled() {
+                    Err("Connection closed. Nothing was changed.".into())
+                } else {
+                    job(cx)
+                });
             }))
             .map_err(|_| "EVB Viewer is closing.".to_owned())?;
         let deadline = Instant::now() + JOB_TIMEOUT;

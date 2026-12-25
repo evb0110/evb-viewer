@@ -9,9 +9,10 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(test)]
@@ -21,6 +22,8 @@ use super::limits::{MAX_HTTP_BODY, READ_TIMEOUT};
 pub const MAX_BODY: usize = MAX_HTTP_BODY;
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+/// How long `stop` waits for the port.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
 
 /// Set once: the client went away, or the server is stopping.
 #[derive(Clone, Default)]
@@ -79,7 +82,7 @@ pub trait Handler: Send + Sync + 'static {
 }
 
 struct Shared {
-    stopping: AtomicBool,
+    stopping: Cancel,
     connections: AtomicUsize,
     active: Mutex<Vec<Cancel>>,
 }
@@ -87,27 +90,40 @@ struct Shared {
 pub struct Server {
     address: SocketAddr,
     shared: Arc<Shared>,
-    accept: Option<thread::JoinHandle<()>>,
+    /// Ends with the accept thread, which holds the port.
+    accept: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl Server {
     /// Port 0 picks a free port.
     /// `handler` learns the bound port before the first request.
     pub fn bind(port: u16, handler: impl FnOnce(u16) -> Arc<dyn Handler>) -> io::Result<Self> {
+        Self::bind_until(Cancel::default(), port, handler)
+    }
+
+    /// Serves nothing once `stopping` is cancelled. Its holder needs no `Server` for that.
+    pub fn bind_until(
+        stopping: Cancel,
+        port: u16,
+        handler: impl FnOnce(u16) -> Arc<dyn Handler>,
+    ) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         let address = listener.local_addr()?;
         let handler = handler(address.port());
         let shared = Arc::new(Shared {
-            stopping: AtomicBool::new(false),
+            stopping,
             connections: AtomicUsize::new(0),
             active: Mutex::new(Vec::new()),
         });
         let state = shared.clone();
-        let accept = thread::Builder::new()
+        let (serving, accept) = mpsc::channel::<()>();
+        thread::Builder::new()
             .name("evb-mcp-accept".into())
             .spawn(move || {
+                let _serving = serving;
+                let listener = listener;
                 for stream in listener.incoming() {
-                    if state.stopping.load(Ordering::SeqCst) {
+                    if state.stopping.is_cancelled() {
                         break;
                     }
                     let Ok(stream) = stream else { continue };
@@ -135,7 +151,7 @@ impl Server {
         Ok(Self {
             address,
             shared,
-            accept: Some(accept),
+            accept: Mutex::new(Some(accept)),
         })
     }
 
@@ -147,11 +163,10 @@ impl Server {
         self.shared.connections.load(Ordering::Relaxed)
     }
 
-    /// Stops accepting, cancels every request in flight and releases the port.
-    pub fn stop(&mut self) {
-        if self.shared.stopping.swap(true, Ordering::SeqCst) {
-            return;
-        }
+    /// Serves nothing from here on and cancels every request in flight. Waits for nothing; `stop`
+    /// releases the port.
+    pub fn revoke(&self) {
+        self.shared.stopping.cancel();
         for cancel in self
             .shared
             .active
@@ -161,11 +176,25 @@ impl Server {
         {
             cancel.cancel();
         }
-        // Wake the accept loop so it drops the listener.
-        let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
+    }
+
+    /// Revokes the access and releases the port. After `STOP_LIMIT` it leaves the port to the accept
+    /// thread, which serves nothing any more.
+    pub fn stop(&self) {
+        self.revoke();
+        let accept = self.accept.lock().ok().and_then(|mut a| a.take());
+        let Some(accept) = accept else { return };
+        let deadline = Instant::now() + STOP_LIMIT;
+        while Instant::now() < deadline {
+            // Wake the accept loop so it drops the listener.
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(250));
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                accept.recv_timeout(Duration::from_millis(250))
+            {
+                return;
+            }
         }
+        crate::app_log::error("an MCP server did not release its port in time");
     }
 }
 
@@ -313,8 +342,8 @@ fn serve(stream: TcpStream, handler: &dyn Handler, shared: &Shared) {
     if let Ok(mut active) = shared.active.lock() {
         active.push(cancel.clone());
     }
-    if shared.stopping.load(Ordering::SeqCst) {
-        cancel.cancel();
+    if shared.stopping.is_cancelled() {
+        return;
     }
     // A client that closes its end cancels the request it sent.
     let watcher = stream.try_clone().ok().map(|watch| {
@@ -505,7 +534,7 @@ mod tests {
     #[test]
     fn serves_bounded_bodies_and_cancels_on_disconnect_and_stop() {
         let (send, receive) = mpsc::channel();
-        let mut server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send)))).unwrap();
+        let server = Server::bind(0, |_| Arc::new(Echo(Mutex::new(send)))).unwrap();
         let port = server.port();
         let (status, body) = post(port, "/", &[], b"{\"a\":1}", Duration::from_secs(5)).unwrap();
         assert_eq!((status, body.as_slice()), (200, &b"{\"a\":1}"[..]));
@@ -560,5 +589,31 @@ mod tests {
         assert_eq!(next(), Wait::Cancelled(true));
         assert!(!serves_http(port));
         let _ = held.flush();
+    }
+
+    /// The access ends with `revoke`, while the port is still to be released.
+    #[test]
+    fn a_revoked_server_serves_nothing_and_ends_what_runs() {
+        let (send, receive) = mpsc::channel();
+        let access = Cancel::default();
+        let server = Server::bind_until(access.clone(), 0, |_| Arc::new(Echo(Mutex::new(send))));
+        let server = server.unwrap();
+        let next = || receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut held = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        held.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        assert_eq!(next(), Wait::Started);
+        // Accepted, with a request that comes after the end.
+        let mut late = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        while server.active_requests() < 2 {
+            thread::yield_now();
+        }
+        server.revoke();
+        assert!(access.is_cancelled());
+        assert_eq!(next(), Wait::Cancelled(true));
+        let _ = late.write_all(b"POST /wait HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(late.read(&mut [0; 8]).unwrap_or(0), 0);
+        assert!(!serves_http(server.port()));
+        assert!(receive.try_recv().is_err());
     }
 }

@@ -675,7 +675,7 @@ impl Preferences {
                 .unwrap_or_default(),
             optimize_pdf_on_save_as: data["optimizePdfOnSaveAs"] == true,
             assistant: data["assistantPanelEnabled"] == true,
-            agent_mcp: data["agentMcpEnabled"] == true,
+            agent_mcp: consent::given(data),
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
             error_reports: Consent::from_settings(data),
@@ -822,7 +822,7 @@ impl Preferences {
             4 => data["defaultContinuousScroll"] = self.continuous.into(),
             5 => data["rememberDocumentView"] = self.remember_view.into(),
             6 => data["assistantPanelEnabled"] = self.assistant.into(),
-            7 => data["agentMcpEnabled"] = self.agent_mcp.into(),
+            7 => consent::record(data, self.agent_mcp),
             _ => {}
         }
     }
@@ -1148,15 +1148,14 @@ impl Settings {
             return false;
         }
         let saved = self.saved.as_deref();
-        let mut on_disk = saved
+        let on_disk = saved
             .and_then(|bytes| serde_json::from_slice(bytes).ok())
             .unwrap_or_else(|| json!({}));
-        consent::settle(&mut on_disk);
         let counts = crate::assistant::usage::State::from_settings(&on_disk).enabled;
         (!self.active.usage_count && counts)
             || (self.active.error_reports == Consent::Denied
                 && Consent::from_settings(&on_disk) != Consent::Denied)
-            || (!self.active.agent_mcp && on_disk[consent::ENABLED] == true)
+            || (!self.active.agent_mcp && consent::given(&on_disk))
     }
 
     /// A refusal that could not be saved still holds, whatever the file says, and is written again.
@@ -1183,8 +1182,7 @@ impl Settings {
         }
         if agent_mcp {
             self.active.agent_mcp = false;
-            self.data[consent::ENABLED] = false.into();
-            self.data[consent::ALLOWED] = false.into();
+            consent::record(&mut self.data, false);
         }
         self.pending = true;
     }
@@ -1200,14 +1198,13 @@ impl Settings {
     fn from_state(
         profile: Option<PathBuf>,
         path: Option<PathBuf>,
-        mut data: Value,
+        data: Value,
         saved: Option<Vec<u8>>,
         error: Option<&'static str>,
         error_detail: Option<String>,
         startup_notice: Option<StartupNotice>,
         writable: bool,
     ) -> Self {
-        consent::settle(&mut data);
         let active = Preferences::from_json(&data);
         Self {
             usage_consent: Arc::new(AtomicBool::new(active.usage_count)),
@@ -1295,8 +1292,8 @@ impl Settings {
         Self::flush(cx);
     }
 
-    /// M23: sets `agentMcpEnabled`. Only `assistant::runtime` calls it: with `true` after the user's
-    /// yes, never while the question is open.
+    /// M23: saves whether External MCP is on. Only `assistant::runtime` calls it: with `true` after
+    /// the user's yes, never while the question is open.
     pub fn set_agent_mcp(enabled: bool, cx: &mut App) {
         let store = cx.global_mut::<Self>();
         if store.active.agent_mcp == enabled {
@@ -1305,8 +1302,7 @@ impl Settings {
         store.active.agent_mcp = enabled;
         if store.writable && store.path.is_some() {
             Preferences::migrate(&mut store.data);
-            store.data[consent::ENABLED] = enabled.into();
-            store.data[consent::ALLOWED] = enabled.into();
+            consent::record(&mut store.data, enabled);
             store.pending = true;
         }
         Self::flush(cx);
@@ -2085,6 +2081,39 @@ mod tests {
         cx.run_until_parked();
         let stored = refuses(&Settings::load(Some(dir.path())).active);
         assert_eq!(stored, (true, true, true));
+    }
+
+    /// The older Next changes `agentMcpEnabled` alone and keeps what it does not know.
+    #[gpui::test]
+    fn an_older_next_that_changed_the_switch_leaves_no_yes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        consent::IS_NEXT.set(true);
+        let set = |yes: bool, cx: &mut gpui::TestAppContext| -> Value {
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(dir.path())));
+                Settings::set_agent_mcp(yes, cx);
+            });
+            cx.run_until_parked();
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap()
+        };
+        let on = || Settings::load(Some(dir.path())).active.agent_mcp;
+        let yes = set(true, cx);
+        assert!(on());
+        assert!(yes["agentMcpEnabled"] != true, "an older Next stays off");
+        for changes in [&[true][..], &[true, false], &[true, false, true]] {
+            let mut older = yes.clone();
+            for change in changes {
+                older["agentMcpEnabled"] = (*change).into();
+            }
+            fs::write(dir.path().join("settings.json"), older.to_string()).unwrap();
+            assert!(!on(), "{older}");
+        }
+        set(true, cx);
+        assert!(on(), "asked again, the yes counts");
+        set(false, cx);
+        assert!(!on());
+        consent::IS_NEXT.set(false);
     }
 
     /// Switched off, but the file still says on: that holds a quit as the other refusals do.

@@ -22,6 +22,8 @@ const COPY_BUTTON_WIDTH: f32 = 116.0;
 pub(crate) struct OpenGuide {
     pub(super) focus: FocusHandle,
     pub(super) opener: Option<FocusHandle>,
+    /// The button of the question that Enter presses. Each question starts at Cancel.
+    pub(crate) choice: usize,
 }
 
 fn fallback_snippets(server: &str, url: &str) -> Vec<(&'static str, String)> {
@@ -167,6 +169,13 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
             Dialog::new(&open.focus, t(title))
                 .description(t(message))
                 .on_dismiss(t("common.close"), dismiss)
+                .selected(Some(open.choice))
+                .on_select(move |choice, _, cx| {
+                    if let Some(open) = cx.global_mut::<Assistant>().guides.get_mut(&window_id) {
+                        open.choice = choice;
+                    }
+                    cx.refresh_windows();
+                })
                 .button(DialogButton::secondary(t(cancel), move |window, cx| {
                     runtime::answer(false, cx);
                     close_guide(window_id, window, cx);
@@ -592,6 +601,47 @@ mod tests {
                 assert!(!cx.global::<Settings>().active.agent_mcp);
             });
         }
+    }
+
+    /// The question opens by itself after a search for Codex, so Enter pressed for something else is
+    /// no yes. Allow has to be selected first.
+    #[gpui::test]
+    fn enter_says_no_until_allow_is_selected(cx: &mut TestAppContext) {
+        let profile = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(profile.path())));
+            crate::ui::install(cx);
+            // No CLI is found, and the port is a free one.
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = port.local_addr().unwrap().port().to_string();
+            let env = vec![
+                ("TERM".into(), "xterm".into()),
+                ("PATH".into(), profile.path().into()),
+                ("EVB_MCP_PORT".into(), port.into()),
+            ];
+            runtime::install_with(Some(profile.path().to_owned()), false, env, cx);
+        });
+        let handle = cx.open_window(size(px(900.), px(800.)), |window, _| GuideHost {
+            window_id: window.window_handle().window_id().as_u64(),
+        });
+        let mut cx = VisualTestContext::from_window(handle.into(), cx);
+        let mut answer = |keys: &str| {
+            cx.update(|window, cx| {
+                window.activate_window();
+                super::super::show_guide(window, cx);
+                cx.global_mut::<Assistant>().ask(runtime::Pending::Enable);
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert!(cx.read(|cx| cx.global::<Assistant>().pending.is_none()));
+            Settings::load(Some(profile.path())).active.agent_mcp
+        };
+        assert!(!answer("enter"));
+        assert!(!answer("tab tab enter"));
+        assert!(!answer("escape"));
+        assert!(answer("tab enter"));
+        cx.update(|_, cx| runtime::shutdown(cx));
     }
 
     #[gpui::test]

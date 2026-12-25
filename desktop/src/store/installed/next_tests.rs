@@ -726,15 +726,17 @@ fn every_recent_file_moves_with_the_place_it_was_left_at() {
     }
 }
 
-/// Next saved the switch when its question opened, so alone it is no yes.
+/// Next saved the switch when its question opened, so there it is no yes. An older Next also leaves
+/// the yes of a newer one in the file when it changes the switch.
 #[test]
 fn external_mcp_of_next_is_taken_over_only_with_its_yes() {
     crate::assistant::consent::IS_NEXT.set(true);
     for (settings, taken) in [
         (json!({"version": 2, "agentMcpEnabled": true}), false),
+        (json!({"version": 2, "agentMcpAllowed": true}), true),
         (
             json!({"version": 2, "agentMcpEnabled": true, "agentMcpAllowed": true}),
-            true,
+            false,
         ),
         (
             json!({"version": 2, "agentMcpEnabled": false, "agentMcpAllowed": true}),
