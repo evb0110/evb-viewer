@@ -2253,6 +2253,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avisos de terceiros',
         privacyPolicyLinkLabel: 'Política de privacidade',
         backToViewer: 'Voltar ao visualizador',
+        backTo: 'Voltar para “{name}”',
     },
     settings: {
         search: 'Pesquisar nas configurações',

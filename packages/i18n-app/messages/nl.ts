@@ -2249,6 +2249,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Kennisgevingen van derden',
         privacyPolicyLinkLabel: 'Privacybeleid',
         backToViewer: 'Terug naar de viewer',
+        backTo: 'Terug naar {name}',
     },
     settings: {
         search: 'Instellingen doorzoeken',

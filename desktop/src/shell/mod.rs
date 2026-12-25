@@ -42,7 +42,7 @@ pub fn install(cx: &mut App) {
         session::show_about(cx);
     });
     cx.on_action(|_: &Acknowledgements, cx| {
-        session::show_about(cx);
+        session::show_acknowledgements(cx);
     });
     cx.on_action(|_: &commands::ShowLog, cx| {
         crate::app_log::reveal(cx);

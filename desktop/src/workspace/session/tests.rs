@@ -5168,6 +5168,107 @@ fn acknowledgements_opens_settings_at_about_beside_a_document(cx: &mut gpui::Tes
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Help > Acknowledgements opens that page itself, and its Back button names the page the user came
+/// from and leads there.
+#[gpui::test]
+fn acknowledgements_open_directly_and_back_leads_where_the_user_was(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("acknowledgements", &["alpha.pdf", "beta.pdf"], cx);
+    let state = |view: &mut gpui::VisualTestContext| {
+        view.run_until_parked();
+        view.update(|window, cx| window.draw(cx).clear(cx));
+        let (title, tabs, settings, about) = handle
+            .update(view, |workspace, _, cx| {
+                let viewer = workspace.active_viewer().unwrap().read(cx);
+                (
+                    viewer.shown_title(cx),
+                    workspace.agent_tabs().1.len(),
+                    viewer.is_settings_page(),
+                    viewer.about_shown(),
+                )
+            })
+            .unwrap();
+        (title, tabs, settings, about)
+    };
+    let back_label = |view: &mut gpui::VisualTestContext| {
+        view.update(|window, _| {
+            let tree: Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap().clone();
+            nodes
+                .values()
+                .filter_map(|node| node["aria"]["label"].as_str())
+                .find(|label| label.starts_with("Back to"))
+                .map(str::to_owned)
+        })
+    };
+    let press_back = |view: &mut gpui::VisualTestContext| {
+        let back = view.debug_bounds("settings-about-back").expect("Back");
+        view.simulate_click(back.center(), gpui::Modifiers::none());
+    };
+    view.simulate_accessibility_activation();
+    let (before, ..) = state(&mut view);
+
+    // From a document: the settings tab opened for the page goes with it.
+    view.update(|_, cx| cx.dispatch_action(&crate::shell::commands::Acknowledgements));
+    let (_, tabs, _, about) = state(&mut view);
+    assert_eq!((tabs, about), (3, true));
+    let label = back_label(&mut view).expect("a label");
+    assert!(label.contains(&before), "{label}");
+    // Asked again, it still knows where the user was.
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert_eq!(back_label(&mut view), Some(label));
+    press_back(&mut view);
+    assert_eq!(state(&mut view), (before.clone(), 2, false, false));
+
+    // From the settings: back to them.
+    view.update(|_, cx| {
+        run_in_window(Action::Reader(crate::shell::catalog::Command::Settings), cx)
+    });
+    let (_, tabs, settings, _) = state(&mut view);
+    assert_eq!((tabs, settings), (3, true));
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    assert_eq!(back_label(&mut view).as_deref(), Some("Back to Settings"));
+    press_back(&mut view);
+    let (_, tabs, settings, about) = state(&mut view);
+    assert_eq!((tabs, settings, about), (3, true, false));
+
+    // From a document while a settings tab is open elsewhere: that tab stays.
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            let tab = workspace.agent_tabs().1[0].0.clone();
+            workspace.activate_tab(&tab, window, cx);
+        })
+        .unwrap();
+    let (first, ..) = state(&mut view);
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    assert!(state(&mut view).3);
+    press_back(&mut view);
+    assert_eq!(state(&mut view), (first, 3, false, false));
+
+    // From the Start page: back to it, in the same tab.
+    view.update(|_, cx| run_in_window(Action::NewTab, cx));
+    let (_, tabs, ..) = state(&mut view);
+    handle
+        .update(&mut view, |workspace, window, cx| {
+            // Without another settings tab the page opens in this one.
+            let viewer = workspace.agent_tabs().1;
+            let settings = viewer.iter().find(|(.., v)| v.read(cx).is_settings_page());
+            let id = settings.unwrap().0.clone();
+            workspace.close_tab(&id, window, cx);
+        })
+        .unwrap();
+    assert_eq!(state(&mut view).1, tabs - 1);
+    view.update(|_, cx| super::show_acknowledgements(cx));
+    let (_, now, _, about) = state(&mut view);
+    assert_eq!((now, about), (tabs - 1, true));
+    assert_eq!(back_label(&mut view).as_deref(), Some("Back to Start"));
+    press_back(&mut view);
+    let (title, now, settings, _) = state(&mut view);
+    assert_eq!((title.as_str(), now, settings), ("", tabs - 1, false));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn every_app_menu_item_and_app_level_action_leaves_no_menu_open(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("app-menu-close-all");

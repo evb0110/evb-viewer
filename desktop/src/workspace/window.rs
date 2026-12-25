@@ -50,9 +50,9 @@ use crate::{
         tokens,
     },
     viewport::{
-        ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput, TabSeed,
-        TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier, resolve_tab_lifecycle,
-        text_lost_in_files,
+        AboutFrom, ChoiceRow, LostWork, Opened, Options, SharedChrome, TabEvent, TabLifecycleInput,
+        TabSeed, TabTemperature, ViewState, Viewer, WorkspaceContext, pool_tier,
+        resolve_tab_lifecycle, text_lost_in_files,
     },
 };
 use futures::channel::oneshot;
@@ -1736,6 +1736,37 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Opens About and Acknowledgements, whose Back button leads to what is in front now.
+    pub(super) fn show_acknowledgements(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.active_viewer().cloned();
+        if let Some(viewer) = &before
+            && viewer.read(cx).about_shown()
+        {
+            return;
+        }
+        let in_settings = before
+            .as_ref()
+            .is_some_and(|viewer| viewer.read(cx).is_settings_page());
+        let tabs = self.tabs.len();
+        self.run(
+            Action::Reader(crate::shell::catalog::Command::Settings),
+            window,
+            cx,
+        );
+        let Some(viewer) = self.active_viewer().cloned() else {
+            return;
+        };
+        let from = match before {
+            Some(before) if before != viewer => AboutFrom::Tab {
+                viewer: before.downgrade(),
+                opened: self.tabs.len() > tabs,
+            },
+            _ if in_settings => AboutFrom::Settings,
+            _ => AboutFrom::Start,
+        };
+        viewer.update(cx, |viewer, cx| viewer.show_acknowledgements(from, cx));
+    }
+
     fn run_guarded(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .active_viewer()
@@ -2715,6 +2746,20 @@ impl WorkspaceWindow {
                 };
                 let id = self.add(seed, false, window, cx);
                 self.activate(&id, window, cx);
+            }
+            TabEvent::LeaveAbout { to, opened } => {
+                let from = tab.to_owned();
+                let back = self
+                    .tabs
+                    .iter()
+                    .find(|(_, viewer)| viewer.entity_id() == *to)
+                    .map(|(id, _)| id.clone());
+                if let Some(back) = back {
+                    self.activate(&back, window, cx);
+                    if *opened {
+                        self.close_tab(&from, window, cx);
+                    }
+                }
             }
             TabEvent::OpenInNewTab(path) => {
                 if let Some(pane) = self.model.pane_of(tab).map(|pane| pane.id.clone()) {

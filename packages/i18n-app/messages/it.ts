@@ -2247,6 +2247,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avvisi di terze parti',
         privacyPolicyLinkLabel: 'Informativa sulla privacy',
         backToViewer: 'Torna al visualizzatore',
+        backTo: 'Torna a «{name}»',
     },
     settings: {
         search: 'Cerca nelle impostazioni',

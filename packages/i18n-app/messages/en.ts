@@ -2221,6 +2221,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Third-party notices',
         privacyPolicyLinkLabel: 'Privacy policy',
         backToViewer: 'Back to viewer',
+        backTo: 'Back to {name}',
     },
     settings: {
         search: 'Search settings',

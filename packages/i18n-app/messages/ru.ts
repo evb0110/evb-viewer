@@ -2313,6 +2313,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Сведения о сторонних компонентах',
         privacyPolicyLinkLabel: 'Политика конфиденциальности',
         backToViewer: 'Вернуться к просмотру',
+        backTo: 'Назад: {name}',
     },
     settings: {
         search: 'Поиск по настройкам',

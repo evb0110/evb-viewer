@@ -2264,6 +2264,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Hinweise zu Drittanbieterkomponenten',
         privacyPolicyLinkLabel: 'Datenschutzrichtlinie',
         backToViewer: 'Zurück zum Viewer',
+        backTo: 'Zurück zu „{name}“',
     },
     settings: {
         search: 'Einstellungen durchsuchen',

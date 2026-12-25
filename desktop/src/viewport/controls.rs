@@ -42,6 +42,7 @@ mod optimize;
 mod output;
 mod protected;
 mod settings_page;
+pub(crate) use settings_page::AboutFrom;
 mod status_bar;
 mod stop_ocr;
 mod task_manager_page;
@@ -2998,7 +2999,9 @@ impl Viewer {
                 return true;
             }
             if self.controls.settings_page.is_some() {
-                self.close_settings_page(window, cx);
+                if !self.leave_about(window, cx) {
+                    self.close_settings_page(window, cx);
+                }
                 return true;
             }
         }

@@ -2255,6 +2255,7 @@ export default {
         thirdPartyNoticesLinkLabel: 'Avis sur les composants tiers',
         privacyPolicyLinkLabel: 'Politique de confidentialité',
         backToViewer: 'Retour au lecteur',
+        backTo: 'Retour à « {name} »',
     },
     settings: {
         search: 'Rechercher dans les paramètres',
