@@ -1193,6 +1193,7 @@ impl Viewer {
         };
         let owner = source.owner;
         let count = pages.len() as u32;
+        let previous = window.focused(cx);
         let stop = Stop::default();
         self.export.outcome = None;
         self.export.print_warning = None;
@@ -1211,9 +1212,13 @@ impl Viewer {
             let (result, ()) = futures::join!(work, progress);
             let _ = viewer.update_in(cx, |viewer, window, cx| {
                 viewer.export.running = None;
+                // The keys may rest beside the pages, as in the page list, for
+                // the whole print. Only a move elsewhere calls it off.
+                let left =
+                    window.focused(cx) != previous && !viewer.focus.contains_focused(window, cx);
                 if stop.stopped()
                     || !viewer.accepts_input()
-                    || !viewer.focus.contains_focused(window, cx)
+                    || left
                     || viewer.shared().is_none_or(|doc| doc.read(cx).key != owner)
                 {
                     viewer.print_cancelled(cx);
@@ -1872,6 +1877,46 @@ mod tests {
             assert_eq!(viewer.page, 2);
             assert_eq!(viewer.zoom, super::super::Zoom::Manual(2.));
         });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The page list takes the keys on a click and gets them back from the
+    /// print dialog, so holding them is no reason to drop the print.
+    #[gpui::test]
+    fn a_print_started_from_the_page_list_is_not_cancelled(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("print-page-list", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                let rail = viewer.tab.sidebar.as_ref().unwrap().focuses.rail.clone();
+                window.focus(&rail, cx);
+            })
+        });
+        cx.run_until_parked();
+        for (moves_away, outcome) in [(false, "print.failed"), (true, "print.cancelled")] {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.shown_generation();
+                    // An empty selection is refused before any engine work, so
+                    // only a print that was not called off reports the failure.
+                    viewer.start_print(output::Print::default(), vec![], generation, window, cx);
+                    assert!(viewer.export.running.is_some());
+                    if moves_away {
+                        let elsewhere = cx.focus_handle();
+                        window.focus(&elsewhere, cx);
+                    }
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(viewer.export.running.is_none());
+                assert_eq!(
+                    viewer.export.outcome.as_ref().unwrap().line,
+                    cx.global::<Settings>().active.strings.text(outcome)
+                );
+            });
+        }
         let _ = fs::remove_dir_all(dir);
     }
 
