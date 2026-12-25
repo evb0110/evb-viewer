@@ -387,6 +387,67 @@ pub(crate) fn a11y_nodes(window: &gpui::Window) -> serde_json::Map<String, serde
     }
 }
 
+/// The drawn controls, headings and lists a screen reader cannot name, with where each was made.
+#[cfg(test)]
+pub(crate) fn a11y_unnamed(surface: &str, window: &gpui::Window) -> Vec<String> {
+    const NAMED: &[&str] = &[
+        "Button",
+        "CheckBox",
+        "ComboBox",
+        "Dialog",
+        "Heading",
+        "Image",
+        "Link",
+        "List",
+        "ListBox",
+        "ListBoxOption",
+        "ListItem",
+        "Menu",
+        "MenuItem",
+        "MenuItemCheckBox",
+        "MenuItemRadio",
+        "ProgressIndicator",
+        "RadioButton",
+        "RadioGroup",
+        "SearchInput",
+        "Slider",
+        "SpinButton",
+        "Splitter",
+        "Switch",
+        "Tab",
+        "TabList",
+        "TextInput",
+        "Toolbar",
+        "Tree",
+        "TreeItem",
+    ];
+    let nodes = a11y_nodes(window);
+    let mut named = 0;
+    let mut unnamed = Vec::new();
+    for node in nodes.values() {
+        let aria = &node["aria"];
+        let role = aria["role"].as_str().unwrap_or_default();
+        if !NAMED.contains(&role) {
+            continue;
+        }
+        if aria["label"]
+            .as_str()
+            .is_some_and(|label| !label.trim().is_empty())
+        {
+            named += 1;
+        } else {
+            unnamed.push(format!(
+                "{surface}: {role} {} at {}",
+                node["element_id"], node["source_location"]
+            ));
+        }
+    }
+    if named == 0 {
+        unnamed.push(format!("{surface}: no named controls"));
+    }
+    unnamed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,17 +632,6 @@ mod tests {
     /// a choice role.
     #[test]
     fn no_button_has_a_selected_state() {
-        // Open pull requests rewrite these; remove each entry as its file is fixed.
-        const PENDING: &[&str] = &[
-            "ui/menu.rs",
-            "viewport/annotations_panel.rs",
-            "viewport/controls/output.rs",
-            "viewport/controls/protected.rs",
-            "viewport/controls/settings_page.rs",
-            "viewport/controls/view.rs",
-            "viewport/review.rs",
-            "viewport/scan.rs",
-        ];
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut pending = vec![root.clone()];
         let mut found = Vec::new();
@@ -597,7 +647,7 @@ mod tests {
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                if !name.ends_with(".rs") || PENDING.contains(&name.as_str()) {
+                if !name.ends_with(".rs") {
                     continue;
                 }
                 // The last role written before a selected state is its element's.
