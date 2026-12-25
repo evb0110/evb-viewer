@@ -571,11 +571,12 @@ impl Recent {
         if version(path)? != (stored.source_size, stored.source_modified_at_ms) {
             return None;
         }
-        // The same but for the file id: another file was put here. A device number may change when its
-        // drive is attached again, so that alone says nothing.
+        // Another file id: another file was put here, or another disk is mounted here. A device number
+        // may change when its drive is attached again, so that alone says nothing.
+        let id = |fact: &str| witness::file_id(fact).map(|(_, id)| id);
         if let Some(left) = &stored.source_witness
             && let Ok(Some(now)) = witness::path_fact(path)
-            && witness::renumbered(Some(left), Some(&now))
+            && id(left) != id(&now)
         {
             return None;
         }
@@ -810,6 +811,35 @@ pub(super) mod tests {
             assert_eq!(
                 Recent::view(recent.entries(), &file).unwrap().current_page,
                 5
+            );
+        }
+    }
+
+    #[test]
+    fn a_position_does_not_pass_to_a_file_of_the_same_size_and_time_on_another_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("book.pdf");
+        fs::write(&file, "first book").unwrap();
+        let mut recent = Recent::load(Some(dir.path()), true).unwrap();
+        recent.opened(&file).unwrap();
+        let opened = left(&file);
+        recent.remember(&file, &opened, view(3)).unwrap();
+        let (device, id) = witness::file_id(&opened).unwrap();
+        let head = opened.strip_suffix(&format!(":{device}:{id}")).unwrap();
+        // The device and file id the position was left on, and whether it is still this file's.
+        for (device, id, kept) in [
+            (device, id, true),
+            (device + 1, id, true),
+            (device, id + 1, false),
+            (device + 1, id + 1, false),
+            (device + 1, 0, false),
+        ] {
+            let stored = recent.entries[0].reading_view.as_mut().unwrap();
+            stored.source_witness = Some(format!("{head}:{device}:{id}"));
+            assert_eq!(
+                Recent::view(recent.entries(), &file).is_some(),
+                kept,
+                "{device}:{id}"
             );
         }
     }
