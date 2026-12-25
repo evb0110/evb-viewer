@@ -22,10 +22,14 @@ const path = v.pipe(v.string(), v.regex(/^external\/(?!.*(?:\.\.|\\))[^\0]+$/u))
 
 export const writerSchema = v.strictObject({ writer: role, scenario: scenarioSchema, end: v.picklist(['exit', 'crash']) });
 
+/** To claim is to recover and then store the work again, as the reader's own app does while the document is open. */
+export const readerModeSchema = v.picklist(['inspect', 'recover', 'claim']);
+export type TReaderMode = v.InferOutput<typeof readerModeSchema>;
+
 export const readerSchema = v.object({
     version: v.literal(1),
     reader: role,
-    mode: v.picklist(['inspect', 'recover']),
+    mode: readerModeSchema,
     settings: v.object({
         present: v.boolean(),
         author: v.boolean(),

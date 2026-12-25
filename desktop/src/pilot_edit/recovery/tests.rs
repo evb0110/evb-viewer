@@ -113,6 +113,28 @@ fn a_markup_comment_open_in_the_predecessor_is_recovered() {
     assert!(read.notes["tab"].markup_comment());
 }
 
+/// What the predecessor stores after it took over a record of this app: its own working copy, no revision
+/// raised, and every changed entity at least one revision above its saved one.
+fn rewritten_by_the_predecessor(record: &Value) -> Value {
+    let mut record = record.clone();
+    let recovery = &mut record["annotationRecovery"];
+    recovery["workingCopyRef"] = json!(directory().join("document.pdf"));
+    let changed = recovery["payload"]["changedFields"].clone();
+    for entity in recovery["payload"]["entities"].as_array_mut().unwrap() {
+        if changed
+            .get(entity["identity"]["id"].as_str().unwrap())
+            .is_some()
+        {
+            let revision = entity["revision"].as_i64().unwrap();
+            let persisted = entity["persistedRevision"].as_i64().unwrap();
+            entity["persistedRevision"] = json!(persisted.min(revision - 1));
+        }
+        let identity = entity["identity"].as_object_mut().unwrap();
+        identity.retain(|key, _| key == "id" || key == "pdfRef");
+    }
+    record
+}
+
 /// A saved highlight without another change: the predecessor sees its new comment as a change of
 /// `contents`, this app an open editor over the saved one.
 #[test]
@@ -140,8 +162,25 @@ fn an_open_comment_on_a_saved_markup_reads_as_its_change_in_the_predecessor() {
     .unwrap();
     assert!(read.changed_fields.is_empty());
     assert_eq!(read.entities[0].fields["contents"], json!(committed));
+    assert!(!read.entities[0].is_dirty());
     assert_eq!(read.notes["tab"].text, "Typed over it");
     assert!(read.notes["tab"].has_local_changes());
+    // The predecessor took the comment as accepted, and this app takes it back as such.
+    let back = decode(
+        &rewritten_by_the_predecessor(&record),
+        &directory(),
+        &manifest(),
+        "tab",
+        |_| Some(square_page()),
+    )
+    .unwrap();
+    assert!(back.notes.is_empty());
+    assert_eq!(back.entities[0].fields["contents"], "Typed over it");
+    assert!(back.entities[0].is_dirty());
+    assert_eq!(
+        back.changed_fields["anno_u1"],
+        BTreeSet::from(["contents".to_owned()])
+    );
 }
 
 #[test]
@@ -1322,11 +1361,34 @@ fn a_style_only_change_of_a_saved_label_is_named_and_cancels_to_the_file() {
     let payload = &data["annotationRecovery"]["payload"];
     assert_eq!(payload["changedFields"], json!({"anno_t1": ["color"]}));
     assert_eq!(payload["entities"][0]["color"], "#123456");
+    // The predecessor lowers the saved revision of a changed entity below its own.
+    let shown = saved.persisted_revision + 1;
+    assert_eq!(payload["entities"][0]["revision"], shown);
+    assert_eq!(
+        payload["entities"][0]["persistedRevision"],
+        saved.persisted_revision
+    );
+    assert_eq!(payload["drafts"][0]["canonicalRevision"], shown);
+    let back = decode(
+        &rewritten_by_the_predecessor(&data),
+        &directory(),
+        &manifest(),
+        "tab",
+        |_| Some(square_page()),
+    )
+    .unwrap();
+    assert_eq!(back.entities[0].fields["color"], "#123456");
+    assert_eq!(back.notes["tab"].text, saved.fields["text"]);
+    assert_eq!(
+        back.notes["tab"].label_field("color"),
+        Some(&json!("#123456"))
+    );
     let read = decode(&data, &directory(), &manifest(), "tab", |_| {
         Some(square_page())
     })
     .unwrap();
     assert!(read.entities.is_empty() && read.changed_fields.is_empty());
+    assert_eq!(read.notes["tab"].base.revision, saved.revision);
     let note = &read.notes["tab"];
     assert_eq!(
         note.style,
@@ -1341,6 +1403,14 @@ fn a_style_only_change_of_a_saved_label_is_named_and_cancels_to_the_file() {
     ] {
         let mut data = data.clone();
         data["annotationRecovery"]["payload"]["entities"][0]["identity"][DRAFT_COMMITTED] = damaged;
+        let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        });
+        assert!(read.is_err());
+    }
+    for damaged in [json!(shown), json!(-1), json!("0"), Value::Null] {
+        let mut data = data.clone();
+        data["annotationRecovery"]["payload"]["entities"][0]["identity"][DRAFT_REVISION] = damaged;
         let read = decode(&data, &directory(), &manifest(), "tab", |_| {
             Some(square_page())
         });

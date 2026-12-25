@@ -2,18 +2,21 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
+import { requireDocumentRef } from '@contracts/documentRef';
 import { decodeStoredWorkspaceCheckpoint, workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
 import { decodeManifest, hasFile, isDirty, MANIFEST_NAME, STORE_ID_PATTERN, type IRevision } from '@document-store/manifest';
 import { createNodeStorePort } from '@document-store/nodeStorePort';
 import { readWorkspaceCheckpoints, type IUnreadableEntry } from '@document-store/workspaceCheckpoint';
-import { RESULT_PREFIX, type TObservation, type TObservedWork } from '@scripts/release/roundtrip/contract';
+import { readerModeSchema, RESULT_PREFIX, type TObservation, type TObservedWork } from '@scripts/release/roundtrip/contract';
 import { digestOf, jsonDigest } from '@scripts/release/roundtrip/payloads';
 import { childSandbox, isInside } from '@scripts/release/roundtrip/sandbox';
 import { SAVED } from '@scripts/release/roundtrip/work';
 
 const { values } = parseArgs({ options: { mode: { type: 'string' } } });
-const mode = v.parse(v.picklist(['inspect', 'recover']), values.mode);
+const mode = v.parse(readerModeSchema, values.mode);
 const sandbox = childSandbox();
+// Who claims a document continues the window record that names it; both writers use window 7.
+const owner = mode === 'claim' ? 7 : 9;
 const port = createNodeStorePort(sandbox.storeRoot);
 
 function external(path: string) {
@@ -39,7 +42,7 @@ const present = files.includes('settings.json');
 const json = async (path: string): Promise<unknown> => JSON.parse(await readFile(path, 'utf8'));
 // Inspection decodes the files without loading any mutating startup helpers.
 const legacy =
-    mode === 'recover' ? await import('../../../../desktop/scripts/old-reader/generated/app.mjs') : null;
+    mode !== 'inspect' ? await import('../../../../desktop/scripts/old-reader/generated/app.mjs') : null;
 const settings = v.parse(
     settingsSchema,
     legacy ? await legacy.settings.loadSettings() : present ? await json(join(sandbox.userData, 'settings.json')) : {},
@@ -51,8 +54,13 @@ const recent = legacy
       ? v.parse(recentSchema, await json(join(sandbox.userData, 'recentFiles.json')))
       : { files: [] };
 
-/** What the released app shows after it replays the drafts over its read of the document. */
-function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: string): TObservedWork {
+const metadataSchema = v.looseObject({ metadata: v.optional(v.unknown()) });
+interface IStoredWork {
+    readonly annotationMutationGeneration: number;
+}
+
+/** What the released app shows after it replays the drafts over its read of the document, and what it then stores itself. */
+function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: string): { work: TObservedWork; payload: IStoredWork } {
     const { annotationRecovery, annotationRecoveryInvalid } = app.decodeWorkspaceTabDrafts(stored, () => undefined);
     if (annotationRecoveryInvalid || !annotationRecovery) {
         throw new Error('The released app refused the drafts');
@@ -62,7 +70,21 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
     const { drafts, draftErrors } = app.restoreCanonicalAnnotationRecovery(annotations, annotationRecovery.payload);
     // The released app marks every part it finds as changed, so a part that only repeats the file is a fault.
     const { bookmarks, pageLabels, openingPage } = app.readWorkspaceRecoveryMetadata(annotationRecovery.payload) ?? {};
-    return {
+    const payload = {
+        ...app.captureCanonicalAnnotationRecovery(
+            annotations,
+            drafts.map(({ annotationId, kind, text, geometry, generation }) => ({
+                annotationId,
+                kind,
+                text,
+                generation,
+                canonicalRevision: annotations.get(annotationId)!.revision,
+                ...(geometry ? { geometry } : {}),
+            })),
+        ),
+        metadata: v.parse(metadataSchema, annotationRecovery.payload).metadata ?? {},
+    };
+    const work = {
         annotations: annotations.list().map((annotation) => {
             const draft = drafts.find(({ annotationId }) => annotationId === annotation.identity.id);
             if (!draft) {
@@ -79,6 +101,7 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
         },
         lostEditors: draftErrors?.length ?? 0,
     };
+    return { work, payload };
 }
 
 const removedDocuments = (await legacy?.store.collectStaleDocuments()) ?? 0;
@@ -112,7 +135,7 @@ for (const id of ids) {
         }
         return digestOf(bytes.subarray(0, revision.length));
     };
-    const entry = await legacy?.store.reopenStoredDocument(id, { ownerWebContentsId: 9 });
+    const entry = await legacy?.store.reopenStoredDocument(id, { ownerWebContentsId: owner });
     const manifest = entry?.doc.snapshot() ?? decodeManifest(await readFile(join(dir, MANIFEST_NAME)));
     const { destination, current, pendingPublish, unsettled } = manifest;
     if (!destination || entry?.doc.state().damaged) {
@@ -155,7 +178,26 @@ for (const id of ids) {
         }
         drafts = jsonDigest(draft.payload);
         if (legacy && entry && draft.artifactId === 'document-drafts') {
-            work = replay(legacy, draft, legacy.store.documentRevisionToken(entry));
+            const token = legacy.store.documentRevisionToken(entry);
+            const replayed = replay(legacy, draft, token);
+            work = replayed.work;
+            if (mode === 'claim') {
+                const { payload } = replayed;
+                const stored = await legacy.checkpoints.setWorkspaceDocumentDrafts(
+                    {
+                        artifactId: draft.artifactId,
+                        documentInstanceId: 'instance-2',
+                        workingCopyRef: requireDocumentRef(entry.ref),
+                        workingByteRevision: token,
+                        annotationMutationGeneration: payload.annotationMutationGeneration,
+                        payload,
+                    },
+                    owner,
+                );
+                if (!stored) {
+                    throw new Error('The released app did not store the drafts');
+                }
+            }
         }
     }
     documents.push({

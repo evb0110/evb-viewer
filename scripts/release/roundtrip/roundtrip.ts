@@ -6,9 +6,9 @@ import { parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { cloneProfile } from './cloneProfile';
 import { bytesOf } from './payloads';
-import { readFixture, writeFixture, type TAdapter } from './runChild';
+import { isTestBinary, readFixture, writeFixture, type TAdapter } from './runChild';
 import { createSandbox, createWorkDir, REPO_ROOT } from './sandbox';
-import { expectation, scenarioSchema, type TScenario } from './scenarios';
+import { expectation, isWorkScenario, scenarioSchema, type TScenario } from './scenarios';
 import { diffSnapshots, snapshot } from './treeSnapshot';
 import { checkMutations, checkObservation, checkQuarantine } from './verdict';
 
@@ -71,7 +71,16 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
             checkObservation(name, returned, whole);
             return { ...evidence, reread, returned, status: 'pass' };
         }
-        return { ...evidence, reread, status: 'pass' };
+        if (!isWorkScenario(name) || !isTestBinary(direction.writer)) {
+            return { ...evidence, reread, status: 'pass' };
+        }
+        // The user goes back to the native app after the released one stored the same work in its own form.
+        await readFixture(clone, 'claim', direction.reader);
+        const claimed = await snapshot(clone);
+        assert.ok(diffSnapshots(after, claimed).length, 'The released app did not store the work');
+        const returned = await readFixture(clone, 'recover', direction.writer);
+        checkObservation(name, returned, await snapshot(clone));
+        return { ...evidence, reread, returned, status: 'pass' };
     } finally {
         assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
     }

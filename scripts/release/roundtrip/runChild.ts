@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { childResult, readerSchema, RESULT_PREFIX, writerSchema } from './contract';
+import { childResult, readerSchema, RESULT_PREFIX, writerSchema, type TReaderMode } from './contract';
 import { DRAFT, PAYLOADS, STALE_RECORDS } from './payloads';
 import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
 import { isWorkScenario, type TScenario } from './scenarios';
@@ -9,6 +9,9 @@ import { READ, SAVED, WORK } from './work';
 
 /** An external tool, the native store's test binary or the frozen older Stable. Without one the frozen current Stable runs. */
 export type TAdapter = string | { readonly testBinary: string } | { readonly release: 'older' };
+
+export const isTestBinary = (adapter?: TAdapter): adapter is { readonly testBinary: string } =>
+    typeof adapter === 'object' && 'testBinary' in adapter;
 
 const roleOf = (adapter?: TAdapter) => (adapter && !(typeof adapter === 'object' && 'release' in adapter) ? 'native' : 'legacy');
 
@@ -29,7 +32,7 @@ function run(
     let executable = process.execPath;
     let args: string[];
     const env: NodeJS.ProcessEnv = childEnvironment(sandbox);
-    if (typeof adapter === 'object' && 'testBinary' in adapter) {
+    if (isTestBinary(adapter)) {
         executable = adapter.testBinary;
         args = ['--exact', 'roundtrip::adapter', '--ignored', '--nocapture'];
         // The store refuses every path in the installed app's state tree. Its test
@@ -139,7 +142,7 @@ export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapt
     return { ...result, signal: runResult.signal, interruptedByParent: runResult.signal === 'SIGKILL' };
 }
 
-export async function readFixture(sandbox: TSandbox, mode: 'inspect' | 'recover', adapter?: TAdapter) {
+export async function readFixture(sandbox: TSandbox, mode: TReaderMode, adapter?: TAdapter) {
     const result = childResult((await run(sandbox, 'read', ['--mode', mode], adapter)).stdout, readerSchema);
     if (result.reader !== roleOf(adapter) || result.mode !== mode) {
         throw new Error('Reader identity or mode mismatch');
