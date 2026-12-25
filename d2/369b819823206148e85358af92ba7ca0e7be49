@@ -1,0 +1,9 @@
+.github/workflows/offload.yml
+  ai_agent 442
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d2369b819823206148e85358af92ba7ca0e7be49",
+  "prompts": {}
+}
