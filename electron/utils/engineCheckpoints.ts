@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Job } from '@contracts/engine.generated';
+import { resolveNativeExecutable } from '@electron/native-tools/resolveNativeToolsBase';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 import { usingEngineCheckpoint } from '@electron/utils/managedScratchTemp';
 
@@ -57,14 +58,22 @@ async function hashInputSample(hash: ReturnType<typeof createHash>, inputPath: s
     }
 }
 
+/** Page checkpoints are the engine's own private results, so another build of it must not continue from them. */
+async function engineBuildIdentity(executable: string | null) {
+    const info = executable === null ? null : await stat(executable).catch(() => null);
+    return info ? `engine:${info.size}:${info.mtimeMs}` : 'engine:missing';
+}
+
 export async function withResumableEngineScratch<T>(
     job: Job,
     inputs: readonly string[],
     run: (scratchPath: string) => Promise<T>,
-    options: { baseDir?: string; signal?: AbortSignal } = {},
+    options: { baseDir?: string; signal?: AbortSignal; engine?: string | null } = {},
 ): Promise<T> {
     const hash = createHash('sha256');
     hash.update(JSON.stringify(canonicalizeValue(job)));
+    hash.update('\0');
+    hash.update(await engineBuildIdentity(options.engine ?? resolveNativeExecutable(import.meta.dirname, 'evb-engine')));
     hash.update('\0');
     for (const input of inputs) {
         await hashInputSample(hash, input);

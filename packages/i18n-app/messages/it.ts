@@ -113,7 +113,8 @@ export default {
             toggle: 'Modifica zone immagine e riempimento',
             toggleHint: 'Disegna e modifica zone immagine o di riempimento dello sfondo per ogni pagina.',
             controlsLabel: 'Strumenti per le zone manuali',
-            editorLabel: 'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona.',
+            editorLabel:
+                'Editor delle zone manuali. Trascina sulla pagina per disegnare una zona o premi Invio per aggiungerne una al centro.',
             kindLabel: 'Tipo di nuova zona',
             picture: 'Immagine',
             fill: 'Riempimento',
@@ -589,6 +590,10 @@ export default {
         saveInterruptedDescription:
             'Android ha chiuso EVB Viewer prima che “{name}” venisse scritto, quindi il file potrebbe essere vuoto. Il documento non è stato modificato.',
         retryFailed: 'Impossibile riaprire il documento. Aprilo da File recenti e scegli di nuovo Salva con nome.',
+        resultUnsavedTitle: 'Impossibile salvare il risultato completato',
+        resultUnsavedDescription:
+            'Libera spazio su questo dispositivo e riprova. EVB conserva il risultato finché non lo salvi o lo elimini.',
+        discardResult: 'Elimina risultato',
     },
     localPdf: {
         saveCopy: 'Salva una copia',

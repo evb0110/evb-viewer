@@ -125,4 +125,67 @@ describe('Scan Cleanup start ownership', () => {
             app.unmount();
         }
     });
+    it('reports a run that waited for detection while another document started its own', async () => {
+        const detection = Promise.withResolvers<void>();
+        const detected = ref(false);
+        let session!: ReturnType<typeof useScanCleanupRunSession>;
+        const app = createApp(
+            defineComponent({
+                setup() {
+                    session = useScanCleanupRunSession({
+                        active: () => true,
+                        beforeRun: () => {},
+                        detectionError: ref(''),
+                        detectionErrorCode: ref(null),
+                        detectionPending: computed(() => !detected.value),
+                        documentSettingsReady: computed(() => true),
+                        detectionStatus: computed(() => (detected.value ? 'completed' : null)),
+                        detectionEvidenceComplete: computed(() => true),
+                        documentRevision: computed(() => 'r1'),
+                        ownerId: 'waiting',
+                        previewTotalPages: () => 1,
+                        resolveConversionEvidence: () => ({
+                            pagePlanEvidenceByPage: new Map(),
+                            pagePlanEvidenceCount: 1,
+                            recommendedOutputModeByPage: new Map(),
+                            recommendedOutputModeCount: 1,
+                        }),
+                        selectionPageNumbers: computed(() => [1]),
+                        settings: { ...options, pageAlignment: 'center', pageOverrides: {} },
+                        sourcePath: computed(() => requireDocumentRef('/waiting.pdf')),
+                        totalPages: computed(() => 1),
+                        refreshDetection: async () => {},
+                        waitForDetectionBeforeRun: () => detection.promise,
+                    });
+                    return () => h('div');
+                },
+            }),
+        );
+        app.mount(document.createElement('div'));
+        try {
+            const waiting = session.run();
+            expect(session.waitingForDetection.value).toBe(true);
+            Object.assign(scanCleanupRun, {
+                activeJobId: createJobId('scan-cleanup'),
+                ownerId: 'other',
+                ownerDocumentRevision: 'r2',
+                ownerDocumentRef: '/other.pdf',
+                inFlight: true,
+            });
+            detected.value = true;
+            detection.resolve();
+            await waiting;
+            expect(session.error.value).toContain('scanCleanup.runDisabled.otherDocumentRunning');
+        } finally {
+            Object.assign(scanCleanupRun, {
+                activeJobId: null,
+                ownerId: null,
+                jobState: null,
+                ownerDocumentRevision: null,
+                ownerDocumentRef: null,
+                inFlight: false,
+            });
+            app.unmount();
+        }
+    });
 });

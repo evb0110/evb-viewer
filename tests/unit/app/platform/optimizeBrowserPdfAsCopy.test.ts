@@ -20,9 +20,11 @@ const state = vi.hoisted(() => ({
     } as IPdfConformanceFactsWire,
     engineCalls: [] as Array<{ kind: string; operation?: string }>,
     assertRevisionCalls: 0,
+    events: [] as string[],
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
+    getBrowserDocumentFileName: () => 'book.pdf',
     browserDocumentStore: {
         readableRevision: async () => ({ blob: new Blob([state.sourceBytes as Uint8Array<ArrayBuffer>]), token: state.revision }),
         assertDocumentRevisionCurrent: async (_path: string, token: string) => {
@@ -30,6 +32,11 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
             if (token !== state.revision) {
                 throw new Error('stale revision');
             }
+        },
+        getSourceRef: async () => null,
+        keepsFiles: async () => true,
+        createStoredDocument: async () => {
+            throw new DOMException('full', 'QuotaExceededError');
         },
     },
 }));
@@ -95,6 +102,13 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
                 },
             };
         }
+        if (job.kind === 'optimize') {
+            return {
+                output: new Blob(['%PDF-']),
+                report: { outcome: 'ready', warnings: [], originalBytes: 10, optimizedBytes: 5, optimizedPages: 1, pageCount: 1 },
+                hold: { release: async () => void state.events.push('release'), keep: () => void state.events.push('keep') },
+            };
+        }
         throw new Error(`Unexpected browser engine call: ${job.kind}/${String(operation)}`);
     },
 }));
@@ -117,6 +131,15 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
             pdfaMetadataReason: 'absent',
         };
         state.sourceBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
+    });
+
+    it('leaves a finished candidate with its host when it cannot be stored', async () => {
+        const { prepareBrowserOptimizedPdfCandidate } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
+        state.events.length = 0;
+        await prepareBrowserOptimizedPdfCandidate(requireDocumentRef('browser://documents/book/book.pdf'), { preset: 'highQuality' }).catch(
+            () => undefined,
+        );
+        expect(state.events).toEqual(['keep', 'release']);
     });
 
     it('inspects a document through evb-engine for choosing a preset', async () => {

@@ -317,8 +317,8 @@ export function estimateScanCleanupOutputPages(
         }
     }
     if (
-        defaultResolution.automatic &&
-        (classifiedAutomaticPages < pageCount - fixedPages.size || fixedAutomaticPagesMissingClassification)
+        fixedAutomaticPagesMissingClassification ||
+        (defaultResolution.automatic && classifiedAutomaticPages < pageCount - fixedPages.size)
     ) {
         exact = false;
     }

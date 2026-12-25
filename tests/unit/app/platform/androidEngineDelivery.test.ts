@@ -1,0 +1,274 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IScanCleanupOptions, TScanCleanupJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
+import type { TDocumentNotice } from '@app/utils/managedDocuments';
+
+const PDF = '%PDF-1.7 finished';
+
+/** The foreground service: one slot, and a finished output that lives until it is acknowledged. */
+const service = vi.hoisted(() => ({
+    job: undefined as { id: string; kind: string; phase: 'complete'; size: number } | undefined,
+    report: {} as unknown,
+    acknowledged: [] as string[],
+    refuseAcknowledgements: 0,
+    next: 0,
+    wake: undefined as ((event: { route: string }) => void) | undefined,
+}));
+vi.mock('@app/platform/android/bridge', () => ({
+    evbShell: {
+        onEngineJob: async (listener: (event: { route: string }) => void) => {
+            service.wake = listener;
+            return { remove: async () => {} };
+        },
+        engineStatus: async () => ({ visible: true, ...(service.job ? { job: service.job, report: service.report } : {}) }),
+        submitEngine: async ({ kind }: { kind: string }) => {
+            if (service.job) {
+                throw new Error('Finish the current job first');
+            }
+            service.next += 1;
+            service.job = { id: `job-${service.next}`, kind, phase: 'complete', size: 17 };
+            return { id: service.job.id };
+        },
+        acknowledgeEngine: async (id: string) => {
+            if (service.refuseAcknowledgements > 0) {
+                service.refuseAcknowledgements -= 1;
+                throw new Error('The service is restarting');
+            }
+            if (service.job?.id === id) {
+                service.acknowledged.push(id);
+                service.job = undefined;
+            }
+        },
+        promptEngine: async () => ({ action: 'later' }),
+        cancelEngine: async () => {},
+        beginDocument: async () => ({ id: 'input' }),
+        finishDocument: async () => ({ ok: true }),
+        takeDocumentIntent: async () => ({ files: [] }),
+        takeDocumentNotice: async () => ({}),
+    },
+}));
+vi.mock('@app/platform/android/androidDocumentTransport', () => ({ blobChunks: () => [], sendDocument: async () => 'input' }));
+
+const OPTIONS: IScanCleanupOptions = {
+    preserveOriginalQuality: false,
+    layoutMode: 'auto',
+    outputMode: 'auto',
+    thickness: 0,
+    crop: true,
+    matchPageSize: true,
+    pageAlignment: 'ink',
+    marginsMm: { leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5 },
+    readingOrder: 'ltr',
+    skipBlankPages: false,
+    pageOverrides: {},
+};
+const SUMMARY = {
+    inputPages: 1,
+    outputPages: 1,
+    spreadsSplit: 0,
+    offcutsDiscarded: 0,
+    deskewSkipped: 0,
+    cropSkipped: 0,
+    excludedPages: 0,
+    blankPagesSkipped: 0,
+    warnings: [],
+};
+
+describe('Android finished result delivery', () => {
+    let port: ReturnType<typeof createMemoryStorePort>;
+    let notices: TDocumentNotice[];
+    let stop: Array<() => void>;
+
+    /** A new page process over the same storage, as after Android stopped the previous one. */
+    async function startProcess() {
+        vi.resetModules();
+        const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
+        const { androidSafPublication, installAndroidDocuments } = await import('@app/platform/android/androidExternalDocuments');
+        const { getExternalDocuments } = await import('@app/platform/browser/externalDocuments');
+        const { onDocumentNotice: listen } = await import('@app/utils/managedDocuments');
+        const { runAndroidEngine } = await import('@app/platform/android/androidEngine');
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({
+            durable: { port, publication: androidSafPublication },
+            memory: { port: createMemoryStorePort(), publication: androidSafPublication },
+        });
+        stop.push(listen((notice) => notices.push(notice)));
+        return {
+            store: browserDocumentStore,
+            runAndroidEngine,
+            /** Resolves the refs the workspace is asked to open from now on. */
+            subscribe() {
+                const opened: TDocumentRef[] = [];
+                installAndroidDocuments();
+                stop.push(getExternalDocuments()!.subscribe((refs) => opened.push(...refs)));
+                return opened;
+            },
+            async cleanUp() {
+                const { browserScanCleanupCapability } = await import('@app/platform/browser-api/browserScanCleanupCapability');
+                const source = requireDocumentRef('browser://documents/book/book.pdf');
+                if (!(await browserDocumentStore.exists(source))) {
+                    await browserDocumentStore.createStoredDocument('book.pdf', new TextEncoder().encode('%PDF-source'), {
+                        kind: 'source',
+                        mimeType: 'application/pdf',
+                        ref: source,
+                        memoryFallback: false,
+                    });
+                }
+                const { token } = await browserDocumentStore.getDocumentRevision(source);
+                const finished = Promise.withResolvers<TScanCleanupJobState>();
+                stop.push(
+                    browserScanCleanupCapability.onJobState((state) => {
+                        if (state.status === 'completed' || state.status === 'failed' || state.status === 'canceled') {
+                            finished.resolve(state);
+                        }
+                    }),
+                );
+                await browserScanCleanupCapability.start({
+                    sourcePdfPath: source,
+                    ownerId: 'tab',
+                    documentRevision: token,
+                    options: OPTIONS,
+                });
+                return finished.promise;
+            },
+        };
+    }
+
+    beforeEach(() => {
+        port = createMemoryStorePort();
+        notices = [];
+        stop = [];
+        Object.assign(service, { job: undefined, report: { pageCount: 1, summary: SUMMARY }, acknowledged: [], refuseAcknowledgements: 0 });
+        vi.stubGlobal('__EVB_ANDROID_SHELL__', true);
+        vi.stubGlobal('fetch', async () => {
+            if (!service.job) {
+                return new Response(null, { status: 404 });
+            }
+            return new Response(PDF);
+        });
+    });
+    afterEach(() => {
+        stop.forEach((end) => end());
+        localStorage.clear();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    it('acknowledges a cleanup only after its document is stored', async () => {
+        const app = await startProcess();
+        const create = app.store.createStoredDocument.bind(app.store);
+        const acknowledgedAtStore: number[] = [];
+        vi.spyOn(app.store, 'createStoredDocument').mockImplementation(async (name, data, options) => {
+            const ref = await create(name, data, options);
+            if (options.kind === 'output') {
+                acknowledgedAtStore.push(service.acknowledged.length);
+            }
+            return ref;
+        });
+        const state = await app.cleanUp();
+        expect(state.status).toBe('completed');
+        expect(acknowledgedAtStore).toEqual([0]);
+        await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
+    });
+
+    it('delivers a cleanup that did not fit on the device once there is space', async () => {
+        const app = await startProcess();
+        const opened = app.subscribe();
+        const create = app.store.createStoredDocument.bind(app.store);
+        let full = true;
+        vi.spyOn(app.store, 'createStoredDocument').mockImplementation(async (name, data, options) => {
+            if (full && options.mimeType === 'application/pdf' && name !== 'book.pdf') {
+                throw new DOMException('The document store is full', 'QuotaExceededError');
+            }
+            return create(name, data, options);
+        });
+        expect((await app.cleanUp()).status).toBe('failed');
+        await vi.waitFor(() => expect(notices).toHaveLength(1));
+        service.wake?.({ route: 'job' });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(notices).toHaveLength(1);
+        expect(service.acknowledged).toEqual([]);
+        expect(opened).toEqual([]);
+
+        full = false;
+        const notice = notices[0]!;
+        if (notice.kind !== 'result-unsaved') {
+            throw new Error(`Unexpected notice ${notice.kind}`);
+        }
+        notice.retry();
+        await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
+        expect(opened).toHaveLength(1);
+        expect(await (await app.store.readableBlob(opened[0]!)).text()).toBe(PDF);
+    });
+
+    it('frees the service when the reader discards a result that cannot be stored', async () => {
+        const app = await startProcess();
+        const opened = app.subscribe();
+        vi.spyOn(app.store, 'createStoredDocument').mockRejectedValue(new DOMException('full', 'QuotaExceededError'));
+        const { hold } = await app.runAndroidEngine({ kind: 'optimize', options: {} }, [new Blob(['a'])], { hold: true });
+        hold!.keep();
+        await vi.waitFor(() => expect(notices).toHaveLength(1));
+        const notice = notices[0]!;
+        await (notice.kind === 'result-unsaved' ? notice.discard() : undefined);
+        expect(service.job).toBeUndefined();
+        expect(opened).toEqual([]);
+    });
+
+    it('imports a result one time when Android stops EVB between the import and the acknowledgement', async () => {
+        service.job = { id: 'orphan', kind: 'scan-convert', phase: 'complete', size: 17 };
+        const first = await startProcess();
+        const never = vi.spyOn((await import('@app/platform/android/bridge')).evbShell, 'acknowledgeEngine');
+        never.mockReturnValue(new Promise(() => {}));
+        const firstOpened = first.subscribe();
+        await vi.waitFor(() => expect(never).toHaveBeenCalled());
+        await first.store.release(firstOpened[0]!);
+        never.mockRestore();
+        // The receipt was lost with the process, so only the document's own id can prevent a copy.
+        localStorage.clear();
+
+        const second = await startProcess();
+        const create = vi.spyOn(second.store, 'createStoredDocument');
+        const secondOpened = second.subscribe();
+        await vi.waitFor(() => expect(service.acknowledged).toEqual(['orphan']));
+        expect(secondOpened).toEqual(firstOpened);
+        expect(create).not.toHaveBeenCalled();
+    });
+
+    it('does not bring back a stored result whose acknowledgement was lost', async () => {
+        const app = await startProcess();
+        const opened = app.subscribe();
+        service.refuseAcknowledgements = 1;
+        expect((await app.cleanUp()).status).toBe('completed');
+        await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
+        expect(opened).toEqual([]);
+    });
+
+    it('drops a held result when its caller is cancelled', async () => {
+        const app = await startProcess();
+        const opened = app.subscribe();
+        const controller = new AbortController();
+        const { hold } = await app.runAndroidEngine({ kind: 'ocr', options: {} }, [new Blob(['a'])], {
+            hold: true,
+            signal: controller.signal,
+        });
+        controller.abort();
+        await hold?.release();
+        expect(service.acknowledged).toHaveLength(1);
+        expect(opened).toEqual([]);
+    });
+
+    it('releases a held result once, and refuses other work until then', async () => {
+        const app = await startProcess();
+        const run = () => app.runAndroidEngine({ kind: 'ocr', options: {} }, [new Blob(['a'])], { hold: true });
+        const { hold, output } = await run();
+        expect(await output!.text()).toBe(PDF);
+        await expect(run()).rejects.toThrow('busy');
+        expect(service.acknowledged).toEqual([]);
+        await hold!.release();
+        await hold!.release();
+        hold!.keep();
+        expect(service.acknowledged).toHaveLength(1);
+        await expect(run()).resolves.toMatchObject({ output: expect.any(Blob) });
+    });
+});

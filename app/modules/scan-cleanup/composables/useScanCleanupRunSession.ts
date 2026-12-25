@@ -96,7 +96,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
 
     function formatStartFailure(result: Extract<TScanCleanupRendererStartResult, { started: false }>) {
         if (result.fallback === 'already-running') {
-            return t('scanCleanup.errors.alreadyRunning');
+            return t(otherDocumentRunning.value ? 'scanCleanup.runDisabled.otherDocumentRunning' : 'scanCleanup.errors.alreadyRunning');
         }
         if (result.fallback === 'unavailable') {
             return t('scanCleanup.runDisabled.unavailable');

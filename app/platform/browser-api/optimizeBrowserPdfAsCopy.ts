@@ -21,6 +21,7 @@ import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
 import type { TDocumentRef } from '@contracts/documentRef';
+import { storeEngineResult } from '@contracts/engine';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { isAbortError } from '@contracts/isAbortError';
 import { createPdfConformanceProfile, getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
@@ -120,25 +121,32 @@ async function optimizeWorkingCopy(
     const { blob, token } = await browserDocumentStore.readableRevision(path, expectedRevision(revisionOptions));
     const revision = token as TRevisionToken;
     const sourceRef = await browserDocumentStore.getSourceRef(path);
-    const { report, output } = await runBrowserEngine<'optimize'>({ kind: 'optimize', options }, [blob], {
+    const { report, output, hold } = await runBrowserEngine<'optimize'>({ kind: 'optimize', options }, [blob], {
         signal: run.signal,
         onProgress: optimizeProgress(run, emitBrowserPdfOptimizeProgress),
+        hold: true,
     });
-    run.signal.throwIfAborted();
-    await browserDocumentStore.assertDocumentRevisionCurrent(path, revision);
-    const { outcome, validationError, warnings, ...sizes } = report;
-    const validation = outcome === 'not-smaller' ? null : optimizeValidation(validationError, warnings);
-    let stagedRef: TDocumentRef | null = null;
-    if (outcome === 'ready') {
-        if (!output) {
-            throw new Error('Optimize did not return its candidate');
+    try {
+        run.signal.throwIfAborted();
+        await browserDocumentStore.assertDocumentRevisionCurrent(path, revision);
+        const { outcome, validationError, warnings, ...sizes } = report;
+        const validation = outcome === 'not-smaller' ? null : optimizeValidation(validationError, warnings);
+        let stagedRef: TDocumentRef | null = null;
+        if (outcome === 'ready') {
+            if (!output) {
+                throw new Error('Optimize did not return its candidate');
+            }
+            stagedRef = await storeEngineResult(hold, run.signal, async () =>
+                browserDocumentStore.createStoredDocument(run.fileName, output, {
+                    ...TRANSIENT_PDF_OUTPUT,
+                    memoryFallback: !(await browserDocumentStore.keepsFiles()),
+                }),
+            );
         }
-        stagedRef = await browserDocumentStore.createStoredDocument(run.fileName, output, {
-            ...TRANSIENT_PDF_OUTPUT,
-            memoryFallback: !(await browserDocumentStore.keepsFiles()),
-        });
+        return { outcome, revision, sourceRef, stagedRef, validation, sizes };
+    } finally {
+        await hold?.release();
     }
-    return { outcome, revision, sourceRef, stagedRef, validation, sizes };
 }
 
 /** The SHA-256 of a staged candidate, read by range in the document engine. */

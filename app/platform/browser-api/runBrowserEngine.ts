@@ -19,6 +19,8 @@ import { stopPrefetchingBrowserPdfOpenEngines } from './warmBrowserPdfOpenEngine
 interface IBrowserOptions extends IEngineOptions {
     /** A new private stage in the browser document store. */
     outputPath?: string | undefined;
+    /** Asks a host that keeps finished results to keep this one until `hold` is released. */
+    hold?: boolean | undefined;
 }
 
 const ENGINE_STAGE_DIR = 'engine-stage';

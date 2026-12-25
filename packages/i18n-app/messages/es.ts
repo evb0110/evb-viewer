@@ -113,7 +113,8 @@ export default {
             toggle: 'Editar zonas de imagen y relleno',
             toggleHint: 'Dibuja y edita zonas de imagen o de relleno de fondo para cada página.',
             controlsLabel: 'Herramientas de zonas manuales',
-            editorLabel: 'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona.',
+            editorLabel:
+                'Editor de zonas manuales. Arrastra sobre la página para dibujar una zona o pulsa Intro para añadir una en el centro.',
             kindLabel: 'Tipo de zona nueva',
             picture: 'Imagen',
             fill: 'Relleno',
@@ -586,6 +587,10 @@ export default {
         saveInterruptedDescription:
             'Android cerró EVB Viewer antes de escribir «{name}», por lo que ese archivo puede estar vacío. Tu documento no ha cambiado.',
         retryFailed: 'No se pudo volver a abrir el documento. Ábrelo desde Archivos recientes y elige Guardar como de nuevo.',
+        resultUnsavedTitle: 'No se pudo guardar el resultado terminado',
+        resultUnsavedDescription:
+            'Libera espacio en este dispositivo y vuelve a intentarlo. EVB conserva el resultado hasta que lo guardes o lo descartes.',
+        discardResult: 'Descartar resultado',
     },
     localPdf: {
         saveCopy: 'Guardar una copia',

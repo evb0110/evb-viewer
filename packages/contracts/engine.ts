@@ -6,9 +6,31 @@ export interface IEngineOptions {
     scratch?: string | undefined;
 }
 
+/** A finished result its host still keeps, until the caller has stored it. */
+export interface IEngineHold {
+    /** The result is stored, or not wanted: the host may delete its copy. */
+    release(): Promise<void>;
+    /** The result could not be stored: the host keeps it and delivers it again. */
+    keep(): void;
+}
+
 export interface IEngineResult<K extends Job['kind'], T> {
     output: T | null;
     report: Extract<JobResult, { kind: K }>['report'];
+    /** Set when the caller asked to hold an output and the host can keep one. */
+    hold?: IEngineHold | undefined;
+}
+
+/** Runs `write`, which stores a held result. A failure other than a cancellation leaves the result with its host. */
+export async function storeEngineResult<T>(hold: IEngineHold | undefined, signal: AbortSignal | undefined, write: () => Promise<T>) {
+    try {
+        return await write();
+    } catch (error) {
+        if (!signal?.aborted) {
+            hold?.keep();
+        }
+        throw error;
+    }
 }
 
 export function engineError(event: Extract<Event, { type: 'error' }>) {

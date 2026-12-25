@@ -61,7 +61,9 @@ export type TDocumentNotice =
     /** The system closed EVB while a file picker was open, so the chosen files never arrived. */
     | { kind: 'pick-interrupted' }
     /** The system closed EVB after Save As created `name` but before anything was written to it. */
-    | { kind: 'save-interrupted'; name: string; retry?: () => Promise<void> };
+    | { kind: 'save-interrupted'; name: string; retry?: () => Promise<void> }
+    /** A finished result could not be stored. Its host keeps it until `retry` succeeds or the reader discards it. */
+    | { kind: 'result-unsaved'; retry: () => void; discard: () => Promise<void> };
 
 const noticeListeners = new Set<(notice: TDocumentNotice) => void>();
 

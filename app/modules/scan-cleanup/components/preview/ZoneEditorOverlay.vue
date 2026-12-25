@@ -4,7 +4,9 @@
         class="zone-editor-overlay"
         :style="frameStyle"
         tabindex="0"
+        role="group"
         :aria-label="t('scanCleanup.zones.editorLabel')"
+        @keydown.enter.self.stop.prevent="addZoneByKey"
         @keydown.delete.stop.prevent="deleteSelectedZone"
         @keydown.esc.stop.prevent="cancelDrag"
         @pointermove="updateDrag"
@@ -211,21 +213,20 @@ function reconcileTrackedZones(
             signature,
         }));
     }
-    const used = new Set<number>();
-    return signatures.map((signature) => {
-        const matchIndex = previous.findIndex((entry, index) => !used.has(index) && entry.signature === signature);
-        if (matchIndex >= 0) {
-            used.add(matchIndex);
-            return {
-                id: previous[matchIndex]!.id,
-                signature,
-            };
+    // Equal zones keep their order: the first unclaimed one is matched first.
+    const unclaimed = new Map<string, string[]>();
+    for (const { id, signature } of previous.toReversed()) {
+        const ids = unclaimed.get(signature);
+        if (ids) {
+            ids.push(id);
+        } else {
+            unclaimed.set(signature, [id]);
         }
-        return {
-            id: createZoneId(kind),
-            signature,
-        };
-    });
+    }
+    return signatures.map((signature) => ({
+        id: unclaimed.get(signature)?.pop() ?? createZoneId(kind),
+        signature,
+    }));
 }
 
 const zoneSignatures = computed(() => ({
@@ -490,37 +491,39 @@ function resizeByKey(event: KeyboardEvent, corner: TScanCleanupZoneCorner) {
     emit('update:manualZones', next);
 }
 
+function addZone(polygon: IScanCleanupNormalizedZonePolygon | null) {
+    if (!polygon || !canAddZone()) {
+        return;
+    }
+    const next = cloneZones();
+    const selection: IScanCleanupZoneSelection = { kind: zoneKind, index: next[zoneKind].length };
+    if (zoneKind === 'picture') {
+        next.picture.push({ layer: 'painter2', polygon });
+    } else {
+        next.fill.push(polygon);
+    }
+    pendingDeletedZone = null;
+    emit('update:manualZones', next);
+    emit('update:selected', selection);
+}
+
+// Without a pointer a zone starts in the middle of the page; its corners then move by arrow key.
+function addZoneByKey() {
+    if (disabled || draft.value !== null) {
+        return;
+    }
+    addZone(
+        createScanCleanupRectangleZone({ xNormalized: 0.25, yNormalized: 0.25 }, { xNormalized: 0.75, yNormalized: 0.75 }, rotationDegrees),
+    );
+}
+
 function finishDrag(event: PointerEvent) {
     const current = draft.value;
     if (!current || current.pointerId !== event.pointerId) {
         return;
     }
     if (current.kind === 'drawing') {
-        const polygon = createScanCleanupRectangleZone(current.start, pointFromEvent(event), rotationDegrees);
-        if (polygon && canAddZone()) {
-            const next = cloneZones();
-            const selection: IScanCleanupZoneSelection =
-                zoneKind === 'picture'
-                    ? {
-                          kind: 'picture',
-                          index: next.picture.length,
-                      }
-                    : {
-                          kind: 'fill',
-                          index: next.fill.length,
-                      };
-            if (selection.kind === 'picture') {
-                next.picture.push({
-                    layer: 'painter2',
-                    polygon,
-                });
-            } else {
-                next.fill.push(polygon);
-            }
-            pendingDeletedZone = null;
-            emit('update:manualZones', next);
-            emit('update:selected', selection);
-        }
+        addZone(createScanCleanupRectangleZone(current.start, pointFromEvent(event), rotationDegrees));
     } else {
         // The release position is the gesture's end, as for drawing and the
         // shared drag transaction, not whichever move event arrived last.

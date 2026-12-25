@@ -4,6 +4,7 @@ import { uniq } from 'es-toolkit/array';
 import type { IDjvuConvertOptions, IDjvuInfo, IDjvuProgress, IDjvuSizeEstimate } from '@contracts/electronApiDjvu';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TDocumentRef } from '@contracts/documentRef';
+import { storeEngineResult } from '@contracts/engine';
 import { createJobId, type TJobId } from '@contracts/shared';
 import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
@@ -273,7 +274,7 @@ export async function runBrowserDjvuConversion(
             };
         }
         reportProgress('converting', 0);
-        const { report, output } = await runBrowserEngine<'djvu-to-pdf'>(
+        const { report, output, hold } = await runBrowserEngine<'djvu-to-pdf'>(
             {
                 kind: 'djvu-to-pdf',
                 options: {
@@ -289,15 +290,20 @@ export async function runBrowserDjvuConversion(
             {
                 signal,
                 onProgress: (done, total) => reportProgress('converting', Math.round((done * 98) / total)),
+                hold: true,
             },
         );
-        if (!output) {
-            throw new Error('DjVu conversion did not produce a PDF');
+        try {
+            if (!output) {
+                throw new Error('DjVu conversion did not produce a PDF');
+            }
+            signal.throwIfAborted();
+            await browserDocumentStore.assertDocumentRevisionCurrent(djvuPath, token);
+            reportProgress('assembling', 99);
+            await storeEngineResult(hold, signal, () => publishPdf(outputPath, destinationToken, output, signal));
+        } finally {
+            await hold?.release();
         }
-        signal.throwIfAborted();
-        await browserDocumentStore.assertDocumentRevisionCurrent(djvuPath, token);
-        reportProgress('assembling', 99);
-        await publishPdf(outputPath, destinationToken, output, signal);
         reportProgress('assembling', 100);
         return {
             success: true as const,

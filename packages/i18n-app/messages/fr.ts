@@ -113,7 +113,8 @@ export default {
             toggle: 'Modifier les zones d’image et de remplissage',
             toggleHint: 'Dessinez et modifiez des zones d’image ou de remplissage d’arrière-plan propres à chaque page.',
             controlsLabel: 'Outils des zones manuelles',
-            editorLabel: 'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone.',
+            editorLabel:
+                'Éditeur de zones manuelles. Faites glisser sur la page pour dessiner une zone, ou appuyez sur Entrée pour en ajouter une au centre.',
             kindLabel: 'Type de nouvelle zone',
             picture: 'Image',
             fill: 'Remplissage',
@@ -587,6 +588,10 @@ export default {
         saveInterruptedDescription:
             'Android a fermé EVB Viewer avant l’écriture de « {name} ». Ce fichier est peut-être vide. Votre document n’a pas changé.',
         retryFailed: 'Impossible de rouvrir le document. Ouvrez-le depuis Fichiers récents et choisissez de nouveau Enregistrer sous.',
+        resultUnsavedTitle: 'Le résultat terminé n’a pas pu être enregistré',
+        resultUnsavedDescription:
+            'Libérez de l’espace sur cet appareil, puis réessayez. EVB conserve le résultat jusqu’à ce que vous l’enregistriez ou l’abandonniez.',
+        discardResult: 'Abandonner le résultat',
     },
     localPdf: {
         saveCopy: 'Enregistrer une copie',

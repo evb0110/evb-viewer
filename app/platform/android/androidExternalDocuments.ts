@@ -1,5 +1,5 @@
 import { isAbortError } from '@contracts/isAbortError';
-import { managedPdfSource } from '@app/platform/browser/browserDocumentRefs';
+import { createBrowserDocumentRef, managedPdfSource } from '@app/platform/browser/browserDocumentRefs';
 import { installManagedDocuments, reportDocumentNotice, reportSavedPdf } from '@app/utils/managedDocuments';
 import { dispatchBrowserMenuEvent } from '@app/platform/browserMenuBar';
 import { readLocalStorageItem, safeSetLocalStorageItem, safeRemoveLocalStorageItem } from '@app/utils/localStorage';
@@ -273,9 +273,14 @@ async function drainNotices(pendingSave: ReturnType<typeof takePendingSave>) {
 function subscribe(receive: (refs: TDocumentRef[]) => void) {
     openSources = receive;
     let active = true;
-    const stopEngine = observeAndroidEngine(async (output) => {
+    const stopEngine = observeAndroidEngine(async (output, jobId) => {
         const { storeHostLaunch } = await import('@app/platform/browser-api/public');
-        const ref = await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false);
+        // Android can stop EVB after the import and before the service forgets the job. The next
+        // process then finds the copy under the job's own id instead of importing a second one.
+        const ref = createBrowserDocumentRef('EVB.pdf', `engine-${jobId}`);
+        if (!(await browserDocumentStore.exists(ref)) || (await browserDocumentStore.stat(ref)).size !== output.size) {
+            await storeHostLaunch('EVB.pdf', 'application/pdf', output.stream(), false, ref);
+        }
         openPdf(ref);
     });
     let draining = false;

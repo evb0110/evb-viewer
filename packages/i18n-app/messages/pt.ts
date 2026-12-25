@@ -113,7 +113,8 @@ export default {
             toggle: 'Editar zonas de imagem e preenchimento',
             toggleHint: 'Desenhe e edite zonas de imagem ou de preenchimento do fundo para cada página.',
             controlsLabel: 'Ferramentas de zonas manuais',
-            editorLabel: 'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona.',
+            editorLabel:
+                'Editor de zonas manuais. Arraste sobre a página para desenhar uma zona ou prima Enter para adicionar uma no centro.',
             kindLabel: 'Tipo da nova zona',
             picture: 'Imagem',
             fill: 'Preenchimento',
@@ -591,6 +592,10 @@ export default {
         saveInterruptedDescription:
             'O Android fechou o EVB Viewer antes de «{name}» ser escrito, pelo que esse ficheiro pode estar vazio. O seu documento não foi alterado.',
         retryFailed: 'Não foi possível reabrir o documento. Abra-o a partir de Ficheiros recentes e escolha Guardar como novamente.',
+        resultUnsavedTitle: 'Não foi possível guardar o resultado concluído',
+        resultUnsavedDescription:
+            'Liberte espaço neste dispositivo e tente novamente. O EVB conserva o resultado até o guardar ou eliminar.',
+        discardResult: 'Eliminar resultado',
     },
     localPdf: {
         saveCopy: 'Guardar uma cópia',

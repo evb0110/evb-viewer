@@ -23,6 +23,9 @@ export default {
         saveInterruptedDescription:
             'Android closed EVB Viewer before “{name}” was written, so that file may be empty. Your document is unchanged.',
         retryFailed: 'Could not reopen the document. Open it from Recent Files and choose Save As again.',
+        resultUnsavedTitle: 'The finished result could not be stored',
+        resultUnsavedDescription: 'Free some space on this device, then try again. EVB keeps the result until you store or discard it.',
+        discardResult: 'Discard result',
     },
     localPdf: {
         saveCopy: 'Save a copy',
@@ -840,7 +843,7 @@ export default {
             toggle: 'Edit picture and fill zones',
             toggleHint: 'Draw and edit per-page picture or background-fill zones.',
             controlsLabel: 'Manual zone tools',
-            editorLabel: 'Manual zone editor. Drag on the page to draw a zone.',
+            editorLabel: 'Manual zone editor. Drag on the page to draw a zone, or press Enter to add one in the middle.',
             kindLabel: 'New zone type',
             picture: 'Picture',
             fill: 'Fill',
