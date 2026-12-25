@@ -4566,7 +4566,7 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
     let launched = |finish_quit, reason, cx: &mut gpui::TestAppContext| {
         cx.update(|cx| {
             assert!(!test_support::launched(cx));
-            shutdown::leave(finish_quit, reason, cx);
+            shutdown::leave(finish_quit, move || reason, cx);
         });
         cx.run_until_parked();
         cx.read(test_support::launched)
@@ -4596,6 +4596,17 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
         paint(&mut view);
         assert!(!launched(None, reason, cx), "{reason:?}");
     }
+    // The system ends the session while a quit still waits for its last write.
+    paint(&mut view);
+    let now = std::rc::Rc::new(std::cell::Cell::new(Reason::Graceful));
+    let reason = now.clone();
+    cx.update(|cx| shutdown::leave(None, move || reason.get(), cx));
+    now.set(Reason::SystemShutdown);
+    cx.run_until_parked();
+    assert!(
+        !cx.read(test_support::launched),
+        "system end after the exit"
+    );
     // A log-off on the Mac takes the reader's way, unless a prompt called it off.
     paint(&mut view);
     shutdown::test_support::log_off();
