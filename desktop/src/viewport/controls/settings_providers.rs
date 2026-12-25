@@ -232,6 +232,13 @@ pub(super) struct AssistantSettingsState {
     pub(super) split: Rc<Cell<Split>>,
     next_row: usize,
     _subscriptions: Vec<Subscription>,
+    window: gpui::AnyWindowHandle,
+    /// A secret of this page is on its way to the credential service.
+    pub(super) storing: bool,
+    /// A change of a secret field that waits for that.
+    waiting: bool,
+    /// `Assistant::unremoved` as this page last showed it.
+    unremoved: u64,
 }
 
 /// The provider instances the page shows.
@@ -243,6 +250,16 @@ pub(super) fn instances(cx: &App) -> Vec<Instance> {
 
 fn language(cx: &App) -> usize {
     cx.global::<Settings>().active.strings.language
+}
+
+fn unremoved(cx: &App) -> u64 {
+    cx.try_global::<Assistant>().map_or(0, |a| a.unremoved)
+}
+
+/// Until it was read, a secret may have a value.
+fn may_be_stored(secrets: &[(String, Secret)], name: &str) -> bool {
+    let secret = secrets.iter().find(|(known, _)| known == name);
+    secret.is_none_or(|(_, secret)| is_stored(Some(secret)))
 }
 
 /// Whether a secret has a value, which may be locked away for now.
@@ -314,6 +331,10 @@ impl AssistantSettingsState {
                 guide_focus: cx.focus_handle(),
                 split: Rc::default(),
                 next_row: 0,
+                window: window.window_handle(),
+                storing: false,
+                waiting: false,
+                unremoved: unremoved(cx),
                 _subscriptions: subscriptions,
             };
             state.sync(window, cx);
@@ -336,6 +357,13 @@ impl AssistantSettingsState {
     /// Brings the drafts in line with the saved instance. A field follows only
     /// a change of its own setting, so a draft elsewhere is kept.
     pub(super) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unremoved = unremoved(cx);
+        if self.unremoved != unremoved {
+            self.unremoved = unremoved;
+            let strings = &cx.global::<Settings>().active.strings;
+            self.error = Some(Refused::SecretNotRemoved.render(strings));
+            cx.notify();
+        }
         let instances = instances(cx);
         let wanted = self.selected_instance_id.as_deref();
         let Some(instance) = instances
@@ -355,22 +383,29 @@ impl AssistantSettingsState {
             self.show(instance, window, cx);
             return;
         }
-        if !self.rows_edited(cx) {
+        if self.rows_edited(cx) {
+            self.follow_secrets(cx);
+        } else {
             self.follow_rows(&instance, window, cx);
         }
+        let storing = self.storing;
         let Some(detail) = &mut self.detail else {
             return;
         };
         let seen = std::mem::replace(&mut detail.seen, instance.clone());
         for setting in Setting::ALL {
-            if setting.read(&seen) != setting.read(&instance) {
+            // The text of a secret that is being stored stays until the answer.
+            let held = storing && setting == Setting::LaunchArgs;
+            if !held && setting.read(&seen) != setting.read(&instance) {
                 set(detail.field(setting), &setting.read(&instance), cx);
             }
         }
         if seen.launch_args_secret != instance.launch_args_secret {
             detail.secret_args = instance.launch_args_secret;
             let field = detail.field(Setting::LaunchArgs).clone();
-            set(&field, &Setting::LaunchArgs.read(&instance), cx);
+            if !storing {
+                set(&field, &Setting::LaunchArgs.read(&instance), cx);
+            }
             field.update(cx, |f, cx| f.set_masked(instance.launch_args_secret, cx));
         }
         if seen.accent_color != instance.accent_color {
@@ -452,9 +487,9 @@ impl AssistantSettingsState {
         cx.notify();
     }
 
-    /// Whether the file has the change, which an error about its clean-up does not undo.
+    /// Shows why the file does not have the change, if so.
     fn saved(&mut self, result: Result<(), Refused>, cx: &mut Context<Self>) -> bool {
-        let saved = matches!(result, Ok(()) | Err(Refused::SecretNotRemoved));
+        let saved = result.is_ok();
         self.error = result
             .err()
             .map(|error| error.render(&cx.global::<Settings>().active.strings));
@@ -462,33 +497,12 @@ impl AssistantSettingsState {
         saved
     }
 
-    /// Changes the shown instance.
-    fn edit(
-        &mut self,
-        values: Values,
-        change: impl FnOnce(&mut Instance),
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(detail) = &mut self.detail else {
+    /// Changes the shown instance, except for new values of its secret fields.
+    fn edit(&mut self, change: impl FnOnce(&mut Instance), cx: &mut Context<Self>) -> bool {
+        let Some(detail) = &self.detail else {
             return false;
         };
-        let secret_args = matches!(values.as_slice(), [(field, _)] if field == LAUNCH_ARGS);
-        let result = runtime::edit_instance(&detail.seen.id, values, change, cx);
-        if secret_args {
-            detail.args_error = None;
-            if let Err(Refused::Notice(
-                notice @ Notice::Localized {
-                    key: "dialogs.agentAssistant.secureStorageUnavailable",
-                    ..
-                },
-            )) = result
-            {
-                detail.args_error = Some(notice);
-                self.error = None;
-                cx.notify();
-                return false;
-            }
-        }
+        let result = runtime::edit_instance(&detail.seen.id, change, cx);
         self.saved(result, cx)
     }
 
@@ -510,9 +524,13 @@ impl AssistantSettingsState {
         let Some(raw) = field.read(cx).entry().map(str::to_owned) else {
             return;
         };
+        if setting == Setting::LaunchArgs && self.storing {
+            self.waiting = true;
+            return;
+        }
         if setting == Setting::LaunchArgs && detail.secret_args {
-            if !raw.is_empty() && self.store_args(raw, cx) {
-                set(&field, "", cx);
+            if !raw.is_empty() {
+                self.store_args(raw, false, cx);
             }
             return;
         }
@@ -524,7 +542,7 @@ impl AssistantSettingsState {
         let changed = text != setting.read(&detail.seen);
         set(&field, &text, cx);
         if changed
-            && self.edit(Vec::new(), |i| setting.write(i, text), cx)
+            && self.edit(|i| setting.write(i, text), cx)
             && setting == Setting::LaunchArgs
             && let Some(detail) = &mut self.detail
         {
@@ -532,15 +550,79 @@ impl AssistantSettingsState {
         }
     }
 
-    fn store_args(&mut self, value: String, cx: &mut Context<Self>) -> bool {
-        self.edit(
-            vec![(LAUNCH_ARGS.into(), value)],
-            |i| {
-                i.launch_args_secret = true;
-                i.launch_args = None;
-            },
-            cx,
-        )
+    /// Stores the text of the launch arguments as their secret. It stays in the field until then.
+    /// `plain`: a value that is not stored leaves them plain.
+    fn store_args(&mut self, value: String, plain: bool, cx: &mut Context<Self>) {
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        detail.args_error = None;
+        let id = detail.seen.id.clone();
+        let change = |i: &mut Instance| {
+            i.launch_args_secret = true;
+            i.launch_args = None;
+        };
+        let values = vec![(LAUNCH_ARGS.into(), value.clone())];
+        let told = runtime::store_values(&id, values, change, cx);
+        self.when_stored(told, cx, move |this, result, _, cx| {
+            let shown = this.detail.as_mut().filter(|d| d.seen.id == id);
+            if let Some(detail) = shown {
+                let field = detail.field(Setting::LaunchArgs).clone();
+                if result.is_ok() {
+                    if read(&field, cx) == value {
+                        set(&field, "", cx);
+                    }
+                } else if plain {
+                    detail.secret_args = false;
+                    field.update(cx, |f, cx| f.set_masked(false, cx));
+                }
+                if let Err(Refused::Notice(
+                    notice @ Notice::Localized {
+                        key: "dialogs.agentAssistant.secureStorageUnavailable",
+                        ..
+                    },
+                )) = result
+                {
+                    detail.args_error = Some(notice);
+                    this.error = None;
+                    return;
+                }
+            }
+            this.saved(result, cx);
+        });
+    }
+
+    /// Goes on with `then` when the credential service has answered. It can wait for a password, so
+    /// the page stays usable, and further changes of secret fields wait for the answer.
+    fn when_stored(
+        &mut self,
+        told: runtime::Saved,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<(), Refused>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.storing = true;
+        cx.notify();
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = told.await else {
+                return;
+            };
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.storing = false;
+                    let stored = result.is_ok();
+                    then(this, result, window, cx);
+                    let waiting = std::mem::take(&mut this.waiting);
+                    // After a refusal the same value would be refused again.
+                    if stored && waiting {
+                        this.commit(Setting::LaunchArgs, cx);
+                        this.commit_environment(window, cx);
+                    }
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
     }
 
     /// The lock beside the launch arguments. A stored secret is only cleared.
@@ -553,7 +635,7 @@ impl AssistantSettingsState {
             && cx
                 .try_global::<Assistant>()
                 .is_none_or(|a| !a.launch_args.contains_key(&detail.seen.id));
-        if unread || args_configured(&detail.seen, cx) {
+        if self.storing || unread || args_configured(&detail.seen, cx) {
             return;
         }
         let secret = !detail.secret_args;
@@ -566,16 +648,9 @@ impl AssistantSettingsState {
         if secret && text.is_empty() {
             // Nothing to store until it is entered.
         } else if secret {
-            if self.store_args(text, cx) {
-                set(&field, "", cx);
-            } else if let Some(detail) = &mut self.detail {
-                // Not stored: the arguments are still plain.
-                detail.secret_args = false;
-                field.update(cx, |f, cx| f.set_masked(false, cx));
-            }
+            self.store_args(text, true, cx);
         } else if was_secret {
             self.edit(
-                Vec::new(),
                 |i| {
                     i.launch_args_secret = false;
                     Setting::LaunchArgs.write(i, text);
@@ -587,8 +662,10 @@ impl AssistantSettingsState {
     }
 
     pub(super) fn clear_args(&mut self, cx: &mut Context<Self>) {
+        if self.storing {
+            return;
+        }
         self.edit(
-            Vec::new(),
             |i| {
                 i.launch_args_secret = false;
                 i.launch_args = None;
@@ -605,7 +682,7 @@ impl AssistantSettingsState {
         cx: &mut Context<Self>,
     ) {
         self.commit_all(window, cx);
-        let result = runtime::edit_instance(id, Vec::new(), |i| i.enabled = enabled, cx);
+        let result = runtime::edit_instance(id, |i| i.enabled = enabled, cx);
         self.saved(result, cx);
     }
 
@@ -625,7 +702,7 @@ impl AssistantSettingsState {
             cx,
         );
         if changed {
-            self.edit(Vec::new(), |i| i.accent_color = color, cx);
+            self.edit(|i| i.accent_color = color, cx);
         }
         self.accent_popover
             .update(cx, |popover, cx| popover.close(true, window, cx));
@@ -701,9 +778,8 @@ impl AssistantSettingsState {
                 Some(index) => old.remove(index),
                 None => self.new_row(Some(entry), window, cx),
             };
-            let secret = secrets.iter().find(|(name, _)| *name == entry.name);
             row.secret = entry.secret;
-            row.configured = entry.secret && is_stored(secret.map(|(_, s)| s));
+            row.configured = entry.secret && may_be_stored(&secrets, &entry.name);
             row.legacy_blob = entry.legacy_blob;
             row.stored = true;
             set(&row.name, &entry.name, cx);
@@ -716,6 +792,29 @@ impl AssistantSettingsState {
         if let Some(detail) = &mut self.detail {
             detail.rows = rows;
             detail.environment = instance.environment.clone();
+        }
+    }
+
+    /// The answer of the credential service for rows with drafts, which `follow_rows` leaves alone.
+    fn follow_secrets(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        let secrets = cx
+            .try_global::<Assistant>()
+            .and_then(|a| a.secrets.get(&detail.seen.id).cloned())
+            .unwrap_or_default();
+        for row in &mut detail.rows {
+            let name = row.name.read(cx).text().trim().to_owned();
+            let saved = detail
+                .environment
+                .iter()
+                .any(|e| e.secret && e.name == name);
+            if row.secret && saved {
+                row.configured = may_be_stored(&secrets, &name);
+                row.name
+                    .update(cx, |f, cx| f.set_disabled(row.configured, None, cx));
+            }
         }
     }
 
@@ -809,31 +908,70 @@ impl AssistantSettingsState {
         {
             return;
         }
+        if self.storing {
+            self.waiting = true;
+            return;
+        }
         let id = detail.seen.id.clone();
         let shown = detail.environment.clone();
         let entered: Vec<String> = values.iter().map(|(field, _)| field.clone()).collect();
-        let change = |i: &mut Instance| {
-            i.environment = own_changes(&shown, entries, &entered, &i.environment);
+        let change = move |i: &mut Instance| {
+            i.environment = own_changes(&shown, entries.clone(), &entered, &i.environment);
         };
-        if self.edit(values, change, cx)
+        if !values.is_empty() {
+            let told = runtime::store_values(&id, values.clone(), change, cx);
+            self.when_stored(told, cx, move |this, result, window, cx| {
+                if this.saved(result, cx) {
+                    this.environment_stored(&id, &values, window, cx);
+                }
+            });
+        } else if self.edit(change, cx)
             && let Some(saved) = instances(cx).into_iter().find(|i| i.id == id)
         {
             self.follow_rows(&saved, window, cx);
         }
     }
 
+    /// The variables of this page were saved with the secret `values`. What was typed meanwhile is a
+    /// draft on top of them.
+    fn environment_stored(
+        &mut self,
+        id: &str,
+        values: &Values,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(saved) = instances(cx).into_iter().find(|i| i.id == id) else {
+            return;
+        };
+        let Some(detail) = self.detail.as_mut().filter(|d| d.seen.id == id) else {
+            return;
+        };
+        detail.environment = saved.environment.clone();
+        for row in &mut detail.rows {
+            let name = row.name.read(cx).text().trim().to_owned();
+            row.stored |= saved.environment.iter().any(|e| e.name == name);
+            let entered = (store::env_field(&name), read(&row.value, cx));
+            if row.secret && values.contains(&entered) {
+                set(&row.value, "", cx);
+            }
+        }
+        let (entries, values) = self.draft_environment(cx);
+        if values.is_empty() && same_environment(&entries, &saved.environment) {
+            self.follow_rows(&saved, window, cx);
+        } else {
+            self.follow_secrets(cx);
+        }
+    }
+
     // Models
 
     pub(super) fn set_hidden(&mut self, hidden: Vec<String>, cx: &mut Context<Self>) {
-        self.edit(Vec::new(), |i| i.hidden_models = hidden, cx);
+        self.edit(|i| i.hidden_models = hidden, cx);
     }
 
     pub(super) fn remove_model(&mut self, slug: &str, cx: &mut Context<Self>) {
-        self.edit(
-            Vec::new(),
-            |i| i.custom_models.retain(|(known, _)| known != slug),
-            cx,
-        );
+        self.edit(|i| i.custom_models.retain(|(known, _)| known != slug), cx);
     }
 
     pub(super) fn open_model_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -874,9 +1012,7 @@ impl AssistantSettingsState {
         };
         cx.notify();
         let name = (!name.is_empty()).then_some(name);
-        if self.model_error.is_none()
-            && self.edit(Vec::new(), |i| i.custom_models.push((slug, name)), cx)
-        {
+        if self.model_error.is_none() && self.edit(|i| i.custom_models.push((slug, name)), cx) {
             self.cancel_model(cx);
         }
     }
@@ -1035,6 +1171,9 @@ impl AssistantSettingsState {
     }
 
     pub(super) fn submit_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.storing {
+            return;
+        }
         self.error = None;
         let Some(form) = self.add_form() else {
             return;
@@ -1060,11 +1199,17 @@ impl AssistantSettingsState {
                 setting.write(&mut instance, text);
             }
         }
-        let result = runtime::add_instance(instance, values, cx);
-        if self.saved(result, cx) {
-            self.close_modal(window, cx);
-            self.select(id, window, cx);
-        }
+        let told = runtime::add_instance(instance, values, cx);
+        self.when_stored(told, cx, move |this, result, window, cx| {
+            // The user may have closed the form meanwhile.
+            let open = this
+                .add_form()
+                .is_some_and(|form| form.id.read(cx).text().trim() == id);
+            if this.saved(result, cx) && open {
+                this.close_modal(window, cx);
+                this.select(id, window, cx);
+            }
+        });
     }
 }
 

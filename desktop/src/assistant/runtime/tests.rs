@@ -239,20 +239,114 @@ fn only_a_saved_change_stops_the_running_provider(cx: &mut gpui::TestAppContext)
             .unwrap()
             .open_for_test(&key, providers::Driver::Codex);
         running.status = chat::Status::Streaming;
-        let status = |cx: &App| {
+    });
+    let status = |cx: &mut gpui::TestAppContext| {
+        cx.read(|cx| {
             let chats = cx.global::<Assistant>().chats.as_ref().unwrap();
             chats.get(&key).unwrap().status.clone()
-        };
+        })
+    };
 
-        let values = vec![("env:KEY".to_owned(), "replacement".to_owned())];
-        assert!(edit_instance("codex", values, |_| {}, cx).is_err());
-        let bad_name = |i: &mut Instance| i.environment[0].name = "1BAD".into();
-        assert!(edit_instance("codex", Vec::new(), bad_name, cx).is_err());
-        assert_eq!(status(cx), chat::Status::Streaming);
+    let values = vec![("env:KEY".to_owned(), "replacement".to_owned())];
+    let told = cx.update(|cx| store_values("codex", values, |_| {}, cx));
+    cx.run_until_parked();
+    assert!(answer(told).is_err());
+    let bad_name = |i: &mut Instance| i.environment[0].name = "1BAD".into();
+    assert!(
+        cx.update(|cx| edit_instance("codex", bad_name, cx))
+            .is_err()
+    );
+    assert_eq!(status(cx), chat::Status::Streaming);
 
-        let removed = edit_instance("codex", Vec::new(), |i| i.environment.clear(), cx);
-        assert_eq!(removed, Err(Refused::SecretNotRemoved));
-        assert_eq!(status(cx), chat::Status::Idle);
-        shutdown(cx);
+    let removed = cx.update(|cx| edit_instance("codex", |i| i.environment.clear(), cx));
+    assert_eq!(removed, Ok(()));
+    assert_eq!(status(cx), chat::Status::Idle);
+    // The service still has the value, which the user is told.
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.global::<Assistant>().unremoved), 1);
+    cx.update(shutdown);
+}
+
+fn answer(mut told: Saved) -> Result<(), Refused> {
+    told.try_recv().unwrap().expect("no answer yet")
+}
+
+/// A keyring can wait for a password, so no change waits for it on the UI thread.
+#[gpui::test]
+fn the_keyring_is_only_used_off_the_ui_thread_and_in_order(cx: &mut gpui::TestAppContext) {
+    use crate::assistant::secrets::{
+        Secret,
+        double::{Memory, Mode},
+    };
+    let profile = tempfile::tempdir().unwrap();
+    profile_with(profile.path(), true, false);
+    let path = providers::store_path(profile.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Disabled, as above.
+    std::fs::write(
+        &path,
+        r#"{"version": 1, "instances": [{"id": "codex", "driver": "codex", "displayName": "Codex",
+            "enabled": false}]}"#,
+    )
+    .unwrap();
+    let memory = Memory::new();
+    cx.update(|cx| {
+        cx.set_global(Settings::load(Some(profile.path())));
+        let env = vec![
+            ("TERM".into(), "xterm".into()),
+            ("PATH".into(), profile.path().into()),
+        ];
+        install_with(Some(profile.path().to_owned()), false, env, cx);
+        cx.global_mut::<Assistant>().test_keyring = Some(memory.clone());
+        load_instances(cx);
     });
+    cx.run_until_parked();
+    let file = || std::fs::read_to_string(&path).unwrap();
+    let stored = || -> Vec<String> { memory.items.lock().unwrap().values().cloned().collect() };
+    let save = |value: &str, cx: &mut App| {
+        let values = vec![("env:KEY".to_owned(), value.to_owned())];
+        let change = |i: &mut Instance| {
+            i.environment = vec![providers::EnvEntry {
+                name: "KEY".into(),
+                secret: true,
+                value: None,
+                legacy_blob: false,
+            }];
+        };
+        store_values("codex", values, change, cx)
+    };
+
+    // A refused value leaves the file as it is.
+    let before = file();
+    *memory.mode.lock().unwrap() = Mode::Locked;
+    let refused = cx.update(|cx| save("locked", cx));
+    cx.run_until_parked();
+    assert!(answer(refused).is_err());
+    assert_eq!(file(), before);
+    *memory.mode.lock().unwrap() = Mode::Normal;
+
+    let (first, second) = cx.update(|cx| {
+        let both = (save("first", cx), save("second", cx));
+        assert!(stored().is_empty());
+        assert_eq!(file(), before);
+        both
+    });
+    cx.run_until_parked();
+    assert_eq!((answer(first), answer(second)), (Ok(()), Ok(())));
+    assert_eq!(stored(), ["second"]);
+    assert!(file().contains("KEY") && !file().contains("second"));
+    cx.read(|cx| {
+        let read = &cx.global::<Assistant>().secrets["codex"];
+        assert_eq!(read, &[("KEY".to_owned(), Secret::Value("second".into()))]);
+    });
+
+    cx.update(|cx| {
+        edit_instance("codex", |i| i.environment.clear(), cx).unwrap();
+        assert!(!file().contains("KEY"));
+        assert_eq!(stored(), ["second"]);
+    });
+    cx.run_until_parked();
+    assert!(stored().is_empty());
+    assert_eq!(cx.read(|cx| cx.global::<Assistant>().unremoved), 0);
+    cx.update(shutdown);
 }

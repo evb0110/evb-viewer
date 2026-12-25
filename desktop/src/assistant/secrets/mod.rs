@@ -11,6 +11,7 @@
 //! Deletion and sign-out leave a tombstone: the field stays revoked, and no
 //! fallback, including the legacy blob, can make it live again until the
 //! user stores a new value.
+mod limited;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -58,15 +59,15 @@ pub trait Credentials: Send + Sync {
     fn delete(&self, service: &str, account: &str) -> Result<(), Failure>;
 }
 
-/// The platform's credential service. Checks on the Mac use a double: a
-/// real Keychain write may raise a system prompt.
+/// The platform's credential service, which answers within `limited::LIMIT`. Checks on the Mac use a
+/// double: a real Keychain write may raise a system prompt.
 pub fn system() -> Box<dyn Credentials> {
     #[cfg(target_os = "linux")]
-    return Box::new(linux::SecretService);
+    return Box::new(limited::Limited::system(linux::SecretService));
     #[cfg(target_os = "macos")]
-    return Box::new(macos::Keychain);
+    return Box::new(limited::Limited::system(macos::Keychain));
     #[cfg(windows)]
-    return Box::new(windows::CredentialManager);
+    return Box::new(limited::Limited::system(windows::CredentialManager));
     #[allow(unreachable_code)]
     Box::new(Absent)
 }
