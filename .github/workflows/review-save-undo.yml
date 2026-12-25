@@ -122,7 +122,9 @@ jobs:
       - run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
       - name: Build the test program
         run: |
-          cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run 2>&1 | tee "$RUNNER_TEMP/build.txt"
+          # The hash runs at its real speed, for the time of a Save.
+          fast=(); for name in sha2 digest block-buffer cpufeatures; do fast+=(--config "profile.dev.package.$name.opt-level=3"); done
+          cargo test --locked --offline "${fast[@]}" --target "$TARGET" -p evb-desktop --bins --no-run 2>&1 | tee "$RUNNER_TEMP/build.txt"
           mkdir -p "$RUNNER_TEMP/program"
           exe="$(sed -nE 's/^ *Executable .*\((.*)\)[[:space:]]*$/\1/p' "$RUNNER_TEMP/build.txt" | tr '\\' '/' | head -1)"
           ls -l "$exe"
@@ -238,6 +240,7 @@ jobs:
             for point in untouched s4-checked s4-replaced s5-before-acknowledge; do mkdir -p "$at/data/$root/$as-$point"; done
             for run in 0 1 2; do mkdir -p "$at/data/$root/repeat-$as-$run"; done
           done; done
+          mkdir -p "$at/data/review/large"
           touch "$at/mount/review/written" && ls -l "$at/mount/review" || { tail -40 "$at"/run/log*; exit 1; }
           python3 - "$at/mount/review" <<'PY' | tee "$RUNNER_TEMP/logs/samba.txt"
           import errno, fcntl, os, sys
@@ -286,6 +289,12 @@ jobs:
         run: |
           set -o pipefail
           "$BIN" review_saves_on_volumes review_repeated_saves_on_volumes --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/volumes.txt"
+      - name: The time of a large Save
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          set -o pipefail
+          df -h "$RUNNER_TEMP" | tail -1
+          "$BIN" review_large_save_time --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/large.txt"
       - name: Exports on each volume
         if: ${{ !cancelled() && runner.os != 'Windows' }}
         run: |

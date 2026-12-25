@@ -64,13 +64,18 @@ impl Installed {
 
     /// The fact of the file if it holds the bytes of the revision and nothing changes it meanwhile.
     fn compare(&mut self) -> io::Result<Option<String>> {
+        #[cfg(test)]
+        drill::testing::IN_COMPARE.set(true);
         let compared = witness::read_approved(&self.destination, |file, length| {
             drill::point("installed-compare")?;
             let is_same =
                 length == self.length && witness::same_as_file(&self.revision, file, length)?;
             drill::point("installed-compared")?;
             Ok(is_same)
-        })?;
+        });
+        #[cfg(test)]
+        drill::testing::IN_COMPARE.set(false);
+        let compared = compared?;
         let Some((true, approval)) = compared else {
             return Ok(None);
         };

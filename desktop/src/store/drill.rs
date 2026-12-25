@@ -85,6 +85,9 @@ pub mod testing {
         static HOOKS: RefCell<HashMap<String, Hook>> = RefCell::new(HashMap::new());
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
         static CLOCK_STANDS: Cell<bool> = const { Cell::new(false) };
+        /// TEST ONLY: the reads as they were before every file was read twice.
+        pub static OLD_READS: Cell<bool> = const { Cell::new(false) };
+        pub static IN_COMPARE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// A volume that answers a swap with success, but renames the staged file over `target`.

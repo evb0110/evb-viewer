@@ -140,6 +140,12 @@ pub fn read_approved<T: PartialEq>(
         super::drill::point("content-read")?;
         let now = approval(path)?;
         if approval_of_file(&file)? == approved && now.as_ref() == Some(&approved) {
+            #[cfg(test)]
+            if super::drill::testing::OLD_READS.get()
+                && (super::drill::testing::IN_COMPARE.get() || tells_last_change(&approved))
+            {
+                return Ok(Some((found, approved)));
+            }
             if first.as_ref() == Some(&found) {
                 return Ok(Some((found, approved)));
             }

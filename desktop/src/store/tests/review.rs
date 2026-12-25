@@ -1163,3 +1163,66 @@ fn review_repeated_saves_on_volumes() {
     }
     assert_eq!(bad, 0);
 }
+
+/// How long a Save of a file of 500 MB takes with the reads as they were and with the second read, in turns.
+#[test]
+fn review_large_save_time() {
+    use std::time::Instant;
+    let Ok(volumes) = std::env::var("EVB_REVIEW_VOLUMES") else {
+        eprintln!("LARGE not run: no volumes");
+        return;
+    };
+    let mut large = vec![0u8; 500_000_000];
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for word in large.chunks_exact_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        word.copy_from_slice(&state.to_le_bytes());
+    }
+    for (volume, folder) in volumes.split(';').filter_map(|pair| pair.split_once('=')) {
+        if !["own-disk", "samba"].contains(&volume) {
+            continue;
+        }
+        let f = Fixture::new("large");
+        let folder = Path::new(folder).join("large");
+        fs::create_dir_all(&folder).unwrap();
+        let book = folder.join("Book.pdf");
+        fs::write(&book, &large).unwrap();
+        let mut doc = f.open_from(&book);
+        let mut times = [Vec::new(), Vec::new()];
+        for run in 0..11 {
+            // The first Save warms up. Then the order changes in each pair, so neither is always the later one.
+            let is_new = [1, 2].contains(&(run % 4));
+            append(&mut doc, EDIT_A);
+            hooks::OLD_READS.set(!is_new);
+            let reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let start = Instant::now();
+            let seen = reads.clone();
+            hooks::on("content-read", move || {
+                seen.borrow_mut().push(start.elapsed().as_millis());
+                Ok(())
+            });
+            let result = save(&mut doc);
+            let took = start.elapsed().as_millis();
+            hooks::clear();
+            hooks::OLD_READS.set(false);
+            assert_saved(&result);
+            eprintln!(
+                "LARGE {volume} {run} second_read={is_new} took={took} ms, reads ended at {:?}",
+                reads.borrow()
+            );
+            if run > 0 {
+                times[usize::from(is_new)].push(took);
+            }
+        }
+        for (name, times) in ["before", "after"].iter().zip(&mut times) {
+            times.sort();
+            eprintln!(
+                "LARGE {volume} {name}: median {} ms of {times:?}",
+                times[times.len() / 2]
+            );
+        }
+        fs::remove_file(&book).unwrap();
+    }
+}
