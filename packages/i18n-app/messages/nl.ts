@@ -1934,6 +1934,10 @@ export default {
         }),
         forQuery: 'voor “{query}”',
         showingRange: 'Overeenkomsten {start}–{end}. Ga verder met Volgende of Vorige.',
+        position: '{current} van {total}',
+        positionPartial: '{current} van {total}+',
+        wrappedToFirst: 'Verder vanaf het eerste resultaat',
+        wrappedToLast: 'Verder vanaf het laatste resultaat',
         page: 'Pagina {page}',
         pageWithCount: plural({
             one: 'Pagina {page} ({count} overeenkomst)',
@@ -1990,6 +1994,7 @@ export default {
         openPopUpNote: 'Pop-upnotitie openen',
         copyTextToClipboard: 'Tekst naar klembord kopiëren',
         copySelectionToClipboard: 'Selectie naar klembord kopiëren',
+        searchInDocument: 'Zoeken in document',
         markupSelection: 'Selectie markeren',
         highlight: 'Markeren',
         underline: 'Onderstrepen',

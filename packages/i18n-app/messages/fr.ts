@@ -1940,6 +1940,10 @@ export default {
         }),
         forQuery: 'pour “{query}”',
         showingRange: 'Résultats {start}–{end}. Continuez avec Suivant ou Précédent.',
+        position: '{current} sur {total}',
+        positionPartial: '{current} sur {total}+',
+        wrappedToFirst: 'Reprise au premier résultat',
+        wrappedToLast: 'Reprise au dernier résultat',
         page: 'Page {page}',
         pageWithCount: plural({
             zero: 'Page {page} ({count} correspondances)',
@@ -1997,6 +2001,7 @@ export default {
         openPopUpNote: 'Ouvrir la note contextuelle',
         copyTextToClipboard: 'Copier le texte dans le presse-papiers',
         copySelectionToClipboard: 'Copier la sélection dans le presse-papiers',
+        searchInDocument: 'Rechercher dans le document',
         markupSelection: 'Annoter la sélection',
         highlight: 'Surligner',
         underline: 'Souligner',

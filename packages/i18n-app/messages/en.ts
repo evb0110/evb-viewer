@@ -1907,6 +1907,10 @@ export default {
         }),
         forQuery: 'for “{query}”',
         showingRange: 'Showing matches {start}–{end}. Use Next or Previous to continue.',
+        position: '{current} of {total}',
+        positionPartial: '{current} of {total}+',
+        wrappedToFirst: 'Continued from the first result',
+        wrappedToLast: 'Continued from the last result',
         page: 'Page {page}',
         pageWithCount: plural({
             one: 'Page {page} ({count} match)',
@@ -1962,6 +1966,7 @@ export default {
         openPopUpNote: 'Open Pop-up Note',
         copyTextToClipboard: 'Copy Text to Clipboard',
         copySelectionToClipboard: 'Copy Selection to Clipboard',
+        searchInDocument: 'Search in Document',
         markupSelection: 'Markup Selection',
         highlight: 'Highlight',
         underline: 'Underline',

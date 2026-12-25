@@ -1971,6 +1971,10 @@ export default {
         }),
         forQuery: 'по запросу «{query}»',
         showingRange: 'Показаны совпадения {start}–{end}. Продолжайте кнопками «Следующее» и «Предыдущее».',
+        position: '{current} из {total}',
+        positionPartial: '{current} из {total}+',
+        wrappedToFirst: 'Продолжено с первого результата',
+        wrappedToLast: 'Продолжено с последнего результата',
         page: 'Страница {page}',
         pageWithCount: plural({
             one: 'Страница {page} ({count} совпадение)',
@@ -2030,6 +2034,7 @@ export default {
         openPopUpNote: 'Открыть заметку',
         copyTextToClipboard: 'Копировать в буфер',
         copySelectionToClipboard: 'Копировать выделение в буфер',
+        searchInDocument: 'Найти в документе',
         markupSelection: 'Разметить выделение',
         highlight: 'Выделить',
         underline: 'Подчеркнуть',

@@ -1948,6 +1948,10 @@ export default {
         }),
         forQuery: 'für „{query}“',
         showingRange: 'Treffer {start}–{end}. Mit Weiter oder Zurück fortsetzen.',
+        position: '{current} von {total}',
+        positionPartial: '{current} von {total}+',
+        wrappedToFirst: 'Weiter beim ersten Ergebnis',
+        wrappedToLast: 'Weiter beim letzten Ergebnis',
         page: 'Seite {page}',
         pageWithCount: plural({
             one: 'Seite {page} ({count} Treffer)',
@@ -2004,6 +2008,7 @@ export default {
         openPopUpNote: 'Popup-Notiz öffnen',
         copyTextToClipboard: 'Text in Zwischenablage kopieren',
         copySelectionToClipboard: 'Auswahl in Zwischenablage kopieren',
+        searchInDocument: 'Im Dokument suchen',
         markupSelection: 'Auswahl markieren',
         highlight: 'Hervorheben',
         underline: 'Unterstreichen',

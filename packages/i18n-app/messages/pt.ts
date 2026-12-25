@@ -1934,6 +1934,10 @@ export default {
         }),
         forQuery: 'para “{query}”',
         showingRange: 'Correspondências {start}–{end}. Continue com Seguinte ou Anterior.',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continuação a partir do primeiro resultado',
+        wrappedToLast: 'Continuação a partir do último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             zero: 'Página {page} ({count} correspondências)',
@@ -1991,6 +1995,7 @@ export default {
         openPopUpNote: 'Abrir Nota Pop-up',
         copyTextToClipboard: 'Copiar Texto para a Área de Transferência',
         copySelectionToClipboard: 'Copiar Seleção para a Área de Transferência',
+        searchInDocument: 'Localizar no Documento',
         markupSelection: 'Anotar Seleção',
         highlight: 'Realce',
         underline: 'Sublinhado',
