@@ -445,9 +445,15 @@ fn the_old_app_comes_back_when_another_program_holds_a_file() {
     }
 }
 
-/// An assistant that starts its proxy again as soon as it ends.
+/// An assistant that starts its proxy again when it ends.
 #[test]
-fn a_client_that_reconnects_every_second_does_not_stop_the_update() {
+fn a_client_that_reconnects_does_not_stop_the_update() {
+    for pause in [Duration::from_secs(1), Duration::from_millis(1)] {
+        update_beside_a_client(pause);
+    }
+}
+
+fn update_beside_a_client(pause: Duration) {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -478,20 +484,19 @@ fn a_client_that_reconnects_every_second_does_not_stop_the_update() {
                     proxy = again;
                     starts.fetch_add(1, Ordering::SeqCst);
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(pause);
             }
             drop(proxy.stdin.take());
             proxy.wait().unwrap();
         }
     });
-    // Setup starts while the client is about to connect again, waits for that,
-    // and gives up as one that finds the app open.
+    // Setup gives up as one that finds the app open, once the client has connected
+    // again.
     let seen = starts.clone();
     let platform = Handing {
         setup: Box::new(move |_| {
-            let before = seen.load(Ordering::SeqCst);
             for _ in 0..100 {
-                if seen.load(Ordering::SeqCst) > before {
+                if seen.load(Ordering::SeqCst) > 0 {
                     return InstallerExit::Code(32);
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -512,7 +517,8 @@ fn a_client_that_reconnects_every_second_does_not_stop_the_update() {
         Outcome::InstallerFailed {
             code: 32,
             relaunched: true
-        }
+        },
+        "{pause:?}"
     );
     assert_eq!(platform.starts.borrow().len(), 1);
     assert!(platform.notices.borrow().is_empty());

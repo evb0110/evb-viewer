@@ -1091,16 +1091,27 @@ impl Launcher<'_> {
 
     fn wait_for_quiet_installation(&self, dir: &Path) -> Result<(), Blocked> {
         let deadline = Instant::now() + self.timeouts.residual;
+        let app = dir.join(APP_EXECUTABLE);
         loop {
             // Again each time, because a client can start its proxy anew.
-            self.platform.end_proxies(
-                &dir.join(APP_EXECUTABLE),
-                deadline.saturating_duration_since(Instant::now()),
-            );
+            self.platform
+                .end_proxies(&app, deadline.saturating_duration_since(Instant::now()));
             let running = self
                 .platform
                 .processes_inside(dir)
                 .map_err(|e| format!("listing processes: {e}"))?;
+            // A client that starts its proxy at once leaves no quiet moment. Setup ends
+            // that proxy and moves the folder in the same breath.
+            if !running.is_empty()
+                && running.iter().all(|image| {
+                    image
+                        .file_name()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(APP_EXECUTABLE))
+                })
+                && self.platform.app_runs(&app).is_ok_and(|app_runs| !app_runs)
+            {
+                return Ok(());
+            }
             let reason = if let Some(image) = running.first() {
                 format!(
                     "{} is still running from the installation",
