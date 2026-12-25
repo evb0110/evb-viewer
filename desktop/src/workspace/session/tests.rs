@@ -2028,6 +2028,53 @@ fn w45_clean_open_tab_allows_update_restart_and_checkpoint_lists_it(cx: &mut gpu
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Electron keeps `wasEncrypted` in the tab: the recovered copy still asks before a Save removes the
+/// protection, and the checkpoint written here says so again.
+#[gpui::test]
+fn a_recovered_copy_electron_decrypted_stays_protected(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let _options = test_session(cx);
+        let decode = |tab: serde_json::Value| -> Stored {
+            Stored {
+                directories: [("tab".to_owned(), "book".to_owned())].into(),
+                workspace: checkpoint::Workspace {
+                    native_placement: None,
+                    version: 1,
+                    captured_at: 0,
+                    active_pane_id: None,
+                    active_tab_id: None,
+                    layout: None,
+                    panes: vec![],
+                    tabs: vec![serde_json::from_value(tab).unwrap()],
+                    not_reopened: None,
+                    restoring: false,
+                },
+            }
+        };
+        let tab = json!({"tabId": "tab", "paneId": null, "fileName": "book.pdf",
+            "sourceRef": "/book.pdf", "workingCopyRef": null, "isDjvu": false,
+            "currentPage": null, "zoom": null, "zoomMode": null});
+        for was in [None, Some(false), Some(true)] {
+            let mut tab = tab.clone();
+            if let Some(was) = was {
+                tab["wasEncrypted"] = json!(was);
+            }
+            let stored = decode(tab);
+            assert_eq!(
+                serde_json::to_value(&stored.workspace.tabs[0])
+                    .unwrap()
+                    .get("wasEncrypted"),
+                was.map(|was| json!(was)).as_ref()
+            );
+            let document =
+                cx.new(|cx| SharedDocument::new("/book.pdf".into(), String::new(), None, cx));
+            let shared = BTreeMap::from([("book".to_owned(), document.clone())]);
+            restore_protection(&[stored], &shared, cx);
+            assert_eq!(document.read(cx).protected, was == Some(true));
+        }
+    });
+}
+
 #[gpui::test]
 fn constrained_restore_defers_hidden_clean_tab_until_selected(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
