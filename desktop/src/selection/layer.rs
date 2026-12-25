@@ -468,9 +468,12 @@ impl Layer {
         Some(query)
     }
 
-    /// Answers a DjVu page's text read, as its view session would.
+    /// Reads a DjVu page's text anew and answers, as its view session would.
     #[cfg(test)]
     pub fn answer_djvu_for_test(&mut self, number: usize, value: Value) {
+        if let Some(page) = self.pages.get_mut(&number) {
+            page.state = State::Waiting;
+        }
         self.pending = Some((1, number, Read::Text));
         self.receive(
             1,
