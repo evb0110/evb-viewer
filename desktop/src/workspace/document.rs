@@ -815,6 +815,27 @@ impl SharedDocument {
         receiver
     }
 
+    /// Whether the next start brings back exactly this unsaved work: the store wrote the latest edits
+    /// and notes, and the directory on disk says that it holds them.
+    pub fn unsaved_work_on_disk(&self, cx: &App) -> bool {
+        let latest = self.edits.as_ref().is_some_and(|edits| {
+            self.drafts
+                .stored
+                .as_ref()
+                .is_some_and(|(generation, notes)| {
+                    *generation == edits.generation() && *notes == self.notes
+                })
+        });
+        self.persist
+            && latest
+            && !self.drafts.writing
+            && self.drafts.failure.is_none()
+            && self
+                .directory
+                .as_deref()
+                .is_some_and(|directory| session::holds_unsaved_work(directory, cx))
+    }
+
     /// Answers the waiting flushes once no draft write runs or waits for a Save to settle.
     fn settle_flushes(&mut self) {
         if self.drafts.writing || (self.persist && (self.saving || self.paging)) {
