@@ -177,7 +177,7 @@ test('setup chooses the folder after scope and elevation, and replaces the app i
 });
 
 test('setup keeps a complete app: the old folder moves aside only for a complete new one', () => {
-    for (const { customReplace, evbArm } of setupMacros()) {
+    for (const { customReplace, evbArm, evbEndSetup, evbTakeBack } of setupMacros()) {
         inOrder(customReplace, [
             '!insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside ',
             '!insertmacro evbFlushRegistry',
@@ -202,19 +202,20 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'Rename "$evbStage" "$INSTDIR"',
             'IfErrors 0 evbMoved',
             'Rename "$evbAside" "$INSTDIR"',
-            // The record goes only for a version that is proven in place.
-            'evbStop:',
-            '!insertmacro evbProve "$INSTDIR"',
-            '${if} $evbProven == "true"\n    !insertmacro evbForgetRepair',
-            'Quit',
+            'evbStop:\n  !insertmacro evbEndSetup\n',
             'evbMoved:',
             '!insertmacro evbAwaitPackage',
             '!insertmacro evbProve "$INSTDIR"',
             // A damaged new version makes way for the complete old one, with a message.
-            'evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"',
-            'Call evbPutBack',
-            'Goto evbDamaged',
+            '!insertmacro evbTakeBack\n    Goto evbDamaged',
             'evbRemoveOther SHELL_CONTEXT SHELL_CONTEXT $evbOldFolder',
+        ]);
+        inOrder(evbTakeBack, ['evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"', 'Call evbPutBack']);
+        // The record goes only for a version that is proven in place.
+        inOrder(evbEndSetup, [
+            '!insertmacro evbProve "$INSTDIR"',
+            '${if} $evbProven == "true"\n    !insertmacro evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp',
+            'SetErrorLevel $evbExit\n  Quit',
         ]);
         inOrder(evbArm, ['WriteRegStr', 'ReadRegStr', '${if} $R1 != $R2', 'StrCpy $evbFlushed "false"']);
         // No file is ever copied over an installed one.
@@ -549,6 +550,28 @@ test('a damaged new version goes only for a proven old one, and never a version 
     }
 });
 
+test('a file lost after the new version is registered ends setup like an earlier loss', () => {
+    for (const macros of setupMacros()) {
+        inOrder(macros.customAfterReplace, [
+            '!insertmacro evbProve "$INSTDIR"',
+            '!insertmacro evbForgetRepair\n  ${else}\n    ${if} $evbProven == "false"\n      !insertmacro evbTakeBack',
+            '!insertmacro evbEndSetup',
+        ]);
+        // The list of Windows names the version that is there.
+        const back = macros.customHeader.match(/Function evbPutBack[\s\S]*?FunctionEnd/u)[0];
+        for (const [type, name] of [
+            ['Str', 'DisplayName'],
+            ['Str', 'DisplayVersion'],
+            ['Str', 'DisplayIcon'],
+            ['DWORD', 'EstimatedSize'],
+        ]) {
+            inOrder(macros.customReplace, [`!insertmacro evbKeepEntry ${name}\n`, 'evbFlushRegistry', 'Rename "$INSTDIR" "$evbAside"']);
+            inOrder(back, [`!insertmacro evbReturnEntry ${type} ${name}\n`, 'evbFlushRegistry', 'Rename "$R0" "$R2"']);
+            assert.ok(macros.evbForgetRepair.includes(`"\${EVB_REPAIR_KEY}" ${name}\n`));
+        }
+    }
+});
+
 test('setup tells the app which failures pass by themselves', () => {
     const script = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
     assert.match(script, /^!define EVB_IN_USE 32$/mu);
@@ -563,7 +586,7 @@ test('setup tells the app which failures pass by themselves', () => {
             'StrCpy $evbExit ${EVB_DISK_FULL}',
             'evbDamaged:',
             'evbStop:',
-            'SetErrorLevel $evbExit\n  Quit',
+            '!insertmacro evbEndSetup',
         ]);
     }
 });
@@ -600,8 +623,7 @@ test('a repair without a next one says so in a window, in every setup language',
         inOrder(macros.preInit, ['"--evb-unfinished"', 'evbShowUnfinished', 'quitSuccess', '"--evb-user"']);
         // Every end that keeps the record.
         inOrder(macros.customCheckAppRunning, ['evb_update_app_still_running:', 'evbGiveUp', 'Abort']);
-        inOrder(macros.customReplace, ['evbStop:', 'evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp', 'Quit']);
-        inOrder(macros.customAfterReplace, ['evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp']);
+        inOrder(macros.customAfterReplace, ['evbForgetRepair\n  ${else}\n', '    !insertmacro evbGiveUp']);
     }
 });
 

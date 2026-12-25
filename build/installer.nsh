@@ -73,7 +73,8 @@
 ; also after a cut: the fingerprint does not show a changed file of the same size. Each value under Folders is a folder to
 ; clear, with the place its other files return to. Damaged is the fingerprint of a
 ; new version that was not complete in its place. The complete old one then
-; returns at once, or with the next setup if a file is held. Setup forgets a replacement
+; returns at once, or with the next setup if a file is held, and with it what the
+; list of Windows said of it: DisplayName and the three values like it. Setup forgets a replacement
 ; and clears folders only when a version with one of these fingerprints is in
 ; place. In doubt everything stays.
 ;
@@ -172,6 +173,19 @@
   ${endIf}
 !macroend
 
+!macro evbKeepEntry NAME
+  ReadRegStr $R1 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "${NAME}"
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" "${NAME}" "$R1"
+!macroend
+
+; An old version that was not registered has nothing to return.
+!macro evbReturnEntry TYPE NAME
+  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" "${NAME}"
+  ${if} $R3 != ""
+    WriteReg${TYPE} SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "${NAME}" "$R3"
+  ${endIf}
+!macroend
+
 ; Deletes a key without values and subkeys. /ifempty of NSIS looks only at the
 ; subkeys, and would delete the values.
 !macro evbDropEmptyKey ROOT KEY
@@ -230,6 +244,10 @@
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayName
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayVersion
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" DisplayIcon
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" EstimatedSize
   !insertmacro evbClearFolders
   ; Until here it tells which folder is cleared first, also after a cut.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
@@ -801,6 +819,11 @@
       ${andIfNot} ${FileExists} "$R2"
         StrCpy $evbFlushed "true"
         !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"
+        ; Before the move: a cut after it must not leave the name of the new version.
+        !insertmacro evbReturnEntry Str DisplayName
+        !insertmacro evbReturnEntry Str DisplayVersion
+        !insertmacro evbReturnEntry Str DisplayIcon
+        !insertmacro evbReturnEntry DWORD EstimatedSize
         !insertmacro evbFlushRegistry
         ${if} $evbFlushed == "true"
           StrCpy $R4 0
@@ -1454,6 +1477,39 @@
   ${endIf}
 !macroend
 
+; The new version has lost a file in its place, or one was changed: the complete old
+; one returns. The record tells a later setup that the damaged one is not the work of
+; somebody else.
+!macro evbTakeBack
+  Push "$INSTDIR"
+  Call evbFingerprint
+  Pop $R1
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"
+  ${if} ${FileExists} "$evbAside"
+    Push "$INSTDIR"
+    Push "$evbAside"
+    Call evbPutBack
+    Pop $R0
+  ${endIf}
+!macroend
+
+!macro evbEndSetup
+  ; The record goes if the old version is proven in place, or if there was none.
+  !insertmacro evbProve "$INSTDIR"
+  ${if} $evbUnproven == "false"
+  ${andIfNot} ${FileExists} "$INSTDIR"
+  ${andIfNot} ${FileExists} "$evbAside"
+    StrCpy $evbProven "true"
+  ${endIf}
+  ${if} $evbProven == "true"
+    !insertmacro evbForgetRepair
+  ${else}
+    !insertmacro evbGiveUp
+  ${endIf}
+  SetErrorLevel $evbExit
+  Quit
+!macroend
+
 ; Runs instead of electron-builder's removal of the old version, which came
 ; before the new one was in place.
 !macro customReplace
@@ -1481,6 +1537,12 @@
     Pop $R1
   ${endIf}
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
+  ; What the list of Windows says of it. Its other entries and its shortcuts name only
+  ; the folder and the program, which stay the same.
+  !insertmacro evbKeepEntry DisplayName
+  !insertmacro evbKeepEntry DisplayVersion
+  !insertmacro evbKeepEntry DisplayIcon
+  !insertmacro evbKeepEntry EstimatedSize
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" NewApp
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
@@ -1617,41 +1679,18 @@
   MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
 
   evbStop:
-  ; The record goes if the old version is proven in place, or if there was none.
-  !insertmacro evbProve "$INSTDIR"
-  ${if} $evbUnproven == "false"
-  ${andIfNot} ${FileExists} "$INSTDIR"
-  ${andIfNot} ${FileExists} "$evbAside"
-    StrCpy $evbProven "true"
-  ${endIf}
-  ${if} $evbProven == "true"
-    !insertmacro evbForgetRepair
-  ${else}
-    !insertmacro evbGiveUp
-  ${endIf}
-  SetErrorLevel $evbExit
-  Quit
+  !insertmacro evbEndSetup
 
   evbMoved:
   !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   !insertmacro evbAwaitPackage
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbProven == "false"
-    ; A file was taken or changed after the move. The record tells a later setup
-    ; that this version is not the work of somebody else.
-    Push "$INSTDIR"
-    Call evbFingerprint
-    Pop $R1
-    !insertmacro evbRecord "${EVB_REPAIR_KEY}" Damaged "$R1"
-    ${if} ${FileExists} "$evbAside"
-      Push "$INSTDIR"
-      Push "$evbAside"
-      Call evbPutBack
-      Pop $R0
-    ${else}
-      ; Nothing was replaced here.
+    ${ifNot} ${FileExists} "$evbAside"
+      ; Nothing was replaced here, and nothing is registered yet.
       Rename "$INSTDIR" "$evbStage"
     ${endIf}
+    !insertmacro evbTakeBack
     Goto evbDamaged
   ${endIf}
 
@@ -1798,6 +1837,13 @@
     ${endIf}
     !insertmacro evbForgetRepair
   ${else}
+    ${if} $evbProven == "false"
+      ; The app does not start, and setup has not succeeded. Without an old version in
+      ; this folder the damaged one stays registered until setup runs again.
+      !insertmacro evbTakeBack
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
+      !insertmacro evbEndSetup
+    ${endIf}
     !insertmacro evbGiveUp
   ${endIf}
 !macroend

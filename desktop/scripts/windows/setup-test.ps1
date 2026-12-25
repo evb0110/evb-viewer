@@ -144,10 +144,13 @@ using System.Threading;
 public static class Scanner {
     public static volatile bool Stop, Taken, Held;
     static Thread thread;
-    public static void Start(string file, string hold) {
+    // Waits until this version is registered for the user.
+    public static void Start(string file, string hold, string key = null, string version = null) {
         Stop = Taken = Held = false;
         thread = new Thread(() => {
             FileStream held = null;
+            while (!Stop && key != null &&
+                Microsoft.Win32.Registry.GetValue("HKEY_CURRENT_USER\\" + key, "DisplayVersion", null) as string != version) { }
             while (!Stop) {
                 if (!File.Exists(file)) continue;
                 try {
@@ -744,6 +747,8 @@ switch ($Part) {
         if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
         Invoke-Setup $old "/S /currentuser /D=$app"
         Add-UserFiles $app
+        $oldSize = Value "HKCU:\$uninstall" EstimatedSize
+        Assert $oldSize 'the old version is registered without its size'
         function Assert-Old($when) {
             foreach ($name in 'EVB Viewer.exe', 'ffmpeg.dll', 'resources\app.asar', 'Uninstall EVB Viewer.exe') {
                 Assert (Test-Path -LiteralPath (Join-Path $app $name)) "$when has no $name of the old version"
@@ -751,6 +756,12 @@ switch ($Part) {
             Assert (-not (Test-Path -LiteralPath (Join-Path $app 'evb-engine.exe'))) "$when kept the new version"
             Assert-UserFiles $app $when
             Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $oldVersion) "$when is not registered as $oldVersion"
+            Assert ((Value "HKCU:\$uninstall" DisplayName) -eq "EVB Viewer $oldVersion") "$when is not named as $oldVersion"
+            Assert ((Value "HKCU:\$uninstall" EstimatedSize) -eq $oldSize) "$when has the size of another version"
+            Assert ((Value "HKCU:\Software\$id" InstallLocation) -eq $app) "$when is registered in another folder"
+            $link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EVB Viewer.lnk'
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
+            Assert ($target -eq (Join-Path $app 'EVB Viewer.exe')) "$when has a shortcut to $target"
             Assert ((Get-Leftovers $app).Count -eq 0) "$when left a folder behind"
             Assert (-not (Test-Path -LiteralPath "HKCU:\$record")) "$when left its record"
             Assert-NoEntry $when
@@ -768,6 +779,17 @@ switch ($Part) {
         Assert ([Scanner]::Taken) 'no file of the new version was taken'
         Assert-Old 'A setup whose new version was damaged'
         Write-Host 'ok: the old version returned at once'
+
+        # The scanner takes the file only after the first check, when the new version is
+        # registered. Setup must not succeed, nor start the app it was asked to start.
+        [Scanner]::Start($engine, $null, $uninstall, $Version)
+        Invoke-Setup $Setup '--updated --force-run /S /currentuser' 2
+        [Scanner]::End()
+        Assert ([Scanner]::Taken) 'no file of the registered version was taken'
+        Start-Sleep -Seconds 3
+        Assert (-not (Get-Process -Name 'EVB Viewer' -ErrorAction SilentlyContinue)) 'setup started an app after it had failed'
+        Assert-Old 'A setup whose registered version was damaged'
+        Write-Host 'ok: the old version returned after the new one was registered'
 
         # The scanner holds the folder too, so the old version cannot return at once. It
         # returns with the next setup, although that one meets the same scanner.
