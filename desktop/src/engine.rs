@@ -56,6 +56,7 @@ pub struct PageSizes {
 pub enum UserReason {
     AnnotationGone,
     ReadOnlyLabel,
+    LockedNote,
     FreeTextEmpty,
     TextBoxMoved,
     FreeTextDraftKept,

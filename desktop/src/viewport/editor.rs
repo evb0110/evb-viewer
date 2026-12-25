@@ -1150,9 +1150,10 @@ impl Viewer {
     pub(super) fn sync_note_lock(&mut self, cx: &mut Context<Self>) {
         let waits = self.note_waits_for_pages(cx);
         if let Some(draft) = &self.editor.draft {
+            let locked = waits || crate::pilot_edit::locked(draft.note.annotation());
             draft
                 .field
-                .update(cx, |field, cx| field.set_read_only(waits, cx));
+                .update(cx, |field, cx| field.set_read_only(locked, cx));
         }
     }
 
