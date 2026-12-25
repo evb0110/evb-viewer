@@ -202,10 +202,12 @@ pub trait Platform {
     fn is_locked(&self, path: &Path) -> io::Result<bool>;
     /// Checks a valid Authenticode signature from exactly `publisher`.
     fn verify_publisher(&self, path: &Path, publisher: &str) -> Result<(), String>;
+    /// Which installation `install_dir` is, for the setup that replaces it.
+    fn scope(&self, install_dir: &Path) -> Result<Scope, Blocked>;
     fn run_installer(
         &self,
         installer: &Path,
-        args: &[String; 3],
+        args: &[String; 4],
         install_dir: &Path,
         timeouts: Timeouts,
     ) -> io::Result<InstallerExit>;
@@ -335,13 +337,59 @@ pub(crate) fn setup_problem(code: i64) -> Problem {
     }
 }
 
+/// Whom an installation is for. The setup asks for an administrator only for
+/// [`Scope::AllUsers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    ThisUser,
+    AllUsers,
+}
+
+impl Scope {
+    pub fn argument(self) -> &'static str {
+        match self {
+            Self::ThisUser => "/currentuser",
+            Self::AllUsers => "/allusers",
+        }
+    }
+}
+
+/// The scope of `install_dir` from the folders that the setup has recorded for
+/// this user and for all users. Both can be there, each with a copy of its own.
+pub fn installed_scope(
+    install_dir: &Path,
+    this_user: io::Result<Option<String>>,
+    all_users: io::Result<Option<String>>,
+) -> Result<Scope, Blocked> {
+    let unknown = |detail: String| Blocked::new(Problem::ByHand, detail);
+    let ours = fs::canonicalize(install_dir)
+        .map_err(|error| unknown(format!("installation directory: {error}")))?;
+    // This app runs from its folder, so a folder that cannot be opened is another one.
+    let is_ours = |recorded: io::Result<Option<String>>| {
+        recorded
+            .map(|dir| dir.is_some_and(|dir| fs::canonicalize(dir).is_ok_and(|dir| dir == ours)))
+            .map_err(|error| unknown(format!("reading where the app is installed: {error}")))
+    };
+    match (is_ours(this_user)?, is_ours(all_users)?) {
+        (true, false) => Ok(Scope::ThisUser),
+        (false, true) => Ok(Scope::AllUsers),
+        (true, true) => Err(unknown(
+            "the same folder is recorded for this user and for all users".to_owned(),
+        )),
+        (false, false) => Err(unknown("no setup has recorded this folder".to_owned())),
+    }
+}
+
 /// Arguments for the electron-builder NSIS template. `--updated` selects the
-/// upgrade path, whose running-app check waits instead of prompting; `/S` is
-/// silent; `/D=` must come last and unquoted. `--force-run` is left out: the
-/// launcher starts the app itself once it knows how the installer ended.
-pub fn nsis_arguments(install_dir: &str) -> [String; 3] {
+/// upgrade path, whose running-app check waits instead of prompting; without a
+/// scope the setup takes the installation for all users if there is one, even
+/// if `/D=` names another; `/S` is silent; `/D=` must come last and unquoted.
+/// `--force-run` is left out: the launcher starts the app itself once it knows
+/// how the installer ended.
+pub fn nsis_arguments(install_dir: &str, scope: Scope) -> [String; 4] {
     [
         "--updated".to_owned(),
+        scope.argument().to_owned(),
         "/S".to_owned(),
         format!("/D={install_dir}"),
     ]
@@ -763,10 +811,20 @@ impl Launcher<'_> {
                 relaunched: false,
             };
         }
+        let scope = match self.platform.scope(install_dir) {
+            Ok(scope) => scope,
+            Err(blocked) => {
+                return Outcome::Deferred {
+                    reason: blocked.detail,
+                    problem: blocked.problem,
+                    relaunched: true,
+                };
+            }
+        };
         let installer = installer.to_owned();
         let version = stage.version().to_owned();
         let digest = stage.sha256_hex();
-        let args = nsis_arguments(nsis_dir);
+        let args = nsis_arguments(nsis_dir, scope);
         let exit = self
             .platform
             .run_installer(&installer, &args, install_dir, self.timeouts);

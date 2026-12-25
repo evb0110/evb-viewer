@@ -93,15 +93,25 @@ impl Installer for Windows {
         Ok(result.and_then(|value| {
             let text = |name| value.get(name).and_then(serde_json::Value::as_str);
             let outcome = text("outcome")?.to_owned();
-            // It is in place whatever became of its first start.
-            let installed = outcome == "installed" || text("version") == Some(running.version());
+            // It is in place whatever became of its first start, or a newer one
+            // came another way since.
+            let installed = outcome == "installed"
+                || text("version")
+                    .and_then(ReleaseTag::parse_version)
+                    .is_some_and(|version| version <= *running);
+            // Launchers up to 0.1.637 name no problem.
+            let unnamed = if outcome == "replaced" {
+                Problem::Changed
+            } else {
+                Problem::Other
+            };
             Some(PreviousHandoff::Windows {
                 outcome,
                 problem: (!installed).then(|| {
                     value
                         .get("problem")
                         .and_then(|problem| Problem::deserialize(problem).ok())
-                        .unwrap_or(Problem::Other)
+                        .unwrap_or(unnamed)
                 }),
                 relaunched: value.get("relaunched").and_then(serde_json::Value::as_bool),
                 raw: value.to_string(),
@@ -114,7 +124,7 @@ impl Installer for Windows {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Blocked> {
         if self.running() {
             return Err(Blocked::new(Problem::Busy, "another launcher is active"));

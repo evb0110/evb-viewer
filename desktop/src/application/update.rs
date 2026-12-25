@@ -351,7 +351,13 @@ impl Owner {
     fn summary(&self) -> StateSummary {
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
-            Source::Live(updates) => StateSummary::from(updates.state()),
+            // Nothing can be cancelled any more, though the installer still works.
+            Source::Live(updates) => match updates.state() {
+                State::Rechecking(tag) if !updates.can_cancel() => StateSummary::Exiting {
+                    version: tag.version().to_owned(),
+                },
+                state => StateSummary::from(state),
+            },
             #[cfg(test)]
             Source::Mock(mock) => mock.state.clone(),
         }
@@ -469,6 +475,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::NeedsAdministrator => ("updates.installNeedsAdministrator", Command::DownloadPage),
         Problem::ByHand => ("updates.byHandDescription", Command::DownloadPage),
         Problem::Misplaced => ("updates.installMisplaced", Command::DownloadPage),
+        Problem::UpdateFolder => ("updates.installUpdateFolder", Command::DownloadPage),
         Problem::StillRunning => ("updates.installStillRunning", Command::Install),
         Problem::Unverified => ("updates.installUnverified", Command::Check),
         Problem::Changed => ("updates.installChanged", Command::Check),
@@ -2103,8 +2110,8 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.download_failed = false;
                 owner.last_error = None;
                 owner.clear_toast();
+                session::clear_update_restart(cx);
             }
-            session::clear_update_restart(cx);
         }
     }
     cx.refresh_windows();
@@ -2266,6 +2273,16 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
         }
         InstallStep::Recheck(job) => {
             cx.global_mut::<Owner>().check_origin = Origin::Manual;
+            let (tx, mut rx) = mpsc::unbounded();
+            job.when_cancel_changes(move || {
+                let _ = tx.unbounded_send(());
+            });
+            cx.spawn(async move |cx| {
+                while rx.next().await.is_some() {
+                    cx.update(|cx| cx.refresh_windows());
+                }
+            })
+            .detach();
             run(job, cx);
         }
     }
@@ -2637,6 +2654,7 @@ mod tests {
             Problem::NeedsAdministrator,
             Problem::ByHand,
             Problem::Misplaced,
+            Problem::UpdateFolder,
             Problem::Busy,
             Problem::StillRunning,
             Problem::Dependencies,
@@ -2994,6 +3012,7 @@ mod tests {
                 "updates.installNeedsAdministrator",
                 "updates.installNeedsAdministratorWindows",
                 "updates.installMisplaced",
+                "updates.installUpdateFolder",
                 "updates.installStillRunning",
                 "updates.installUnverified",
                 "updates.installChanged",
