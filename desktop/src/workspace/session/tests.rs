@@ -1564,6 +1564,29 @@ fn tabs_drag_onto_pane_edges_and_across_panes(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[gpui::test]
+fn a_cancelled_preservation_receipt_cannot_settle_a_new_restart(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let options = test_session(cx);
+        cx.global_mut::<Session>().inspected = Some(SessionInspected { documents: 0 });
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.read(can_restart));
+    let first = std::rc::Rc::new(std::cell::Cell::new(None));
+    let second = std::rc::Rc::new(std::cell::Cell::new(None));
+    cx.update(|cx| {
+        let old = first.clone();
+        begin_update_restart(move |written, _| old.set(Some(written)), cx);
+        clear_update_restart(cx);
+        let new = second.clone();
+        begin_update_restart(move |written, _| new.set(Some(written)), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(first.get(), None);
+    assert_eq!(second.get(), Some(true));
+}
+
 /// W45: one clean open PDF tab (alongside Settings) does not block an update
 /// restart, writes a durable checkpoint recording its exact page and zoom, and
 /// restores through the normal W12 session claim.

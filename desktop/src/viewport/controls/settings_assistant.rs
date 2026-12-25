@@ -3638,6 +3638,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unavailable_credentials_are_announced_as_an_alert(cx: &mut TestAppContext) {
+        let (_rig, mut cx) = setup_host(cx);
+        let expected = cx.update(|_, cx| {
+            let failure =
+                crate::assistant::secrets::Failure::Unavailable("locked (synthetic)".into());
+            let expected = format!(
+                "{} ({failure})",
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("dialogs.agentAssistant.secureStorageUnavailable"),
+            );
+            cx.global_mut::<Assistant>().secrets.insert(
+                "codex".into(),
+                vec![("KEY".into(), Secret::Unavailable(failure))],
+            );
+            expected
+        });
+        click("settings-provider-row-codex", &mut cx);
+        assert!(has("Alert", &expected, &mut cx));
+    }
+
+    #[gpui::test]
     fn assistant_settings_renders_wide_narrow_light_and_dark_layouts(cx: &mut TestAppContext) {
         let (host, mut cx) = setup_host(cx);
 
