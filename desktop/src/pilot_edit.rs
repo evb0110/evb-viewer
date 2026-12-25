@@ -207,7 +207,8 @@ struct Slot {
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
-    /// The revision that is known to have no signature, or 0: the question reads every object of a file.
+    /// The revision that is known to have no signature, as its original has none, or 0: the question reads
+    /// every object of a file. An unclear answer never counts.
     unsigned: AtomicU64,
 }
 
@@ -3319,14 +3320,15 @@ fn keep_incomplete_original(
 }
 
 /// Refuses a plain Save over a signed file, or one that may be signed (`shouldForceSaveAsForWorkingCopy`).
-/// `input` can have lost the page with the signature, so the file the first Save would replace is asked too.
-/// One that cannot answer, being damaged or encrypted, has its copy in `input`.
+/// `input` can have lost the page with the signature, so the file the first Save would replace must answer for
+/// itself. The opening did so for a damaged or encrypted one, by its copy.
 fn keep_signed_original(
     document: &mut DocumentDirectory,
     slot: &Slot,
     input: &Path,
 ) -> Result<(), Error> {
-    let Some(destination) = document.state().destination.map(PathBuf::from) else {
+    let state = document.state();
+    let Some(destination) = state.destination.map(PathBuf::from) else {
         return Ok(());
     };
     let unsigned = slot.unsigned.load(Ordering::Relaxed);
@@ -3334,12 +3336,16 @@ fn keep_signed_original(
         return Ok(());
     }
     let mut signed = protected::signed(input);
-    if signed == Some(false)
-        && unsigned == 0
-        && destination != input
-        && protected::signed(&destination) == Some(true)
-    {
-        signed = Some(true);
+    // Without a baseline the store lets no plain Save write there.
+    if signed == Some(false) && unsigned == 0 && destination != input && state.baseline.is_some() {
+        // The store would refuse a file that is gone, but not one that is back by then.
+        if matches!(store::witness::path_fact(&destination), Ok(None)) {
+            return Err(Error::new(
+                "conflict",
+                "The file is no longer there. Your edits are still open: use Save As.",
+            ));
+        }
+        signed = protected::signed(&destination);
     }
     let (reason, message) = match signed {
         Some(false) => return Ok(()),

@@ -24,7 +24,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
 };
 
 /// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
@@ -198,6 +198,7 @@ impl PilotEdit {
                 "The file changed while it was being opened.",
             ));
         }
+        let mut unsigned = false;
         let committed = directory.mutate(
             None,
             Mutation {
@@ -220,6 +221,7 @@ impl PilotEdit {
                 } else if signed_or_inconclusive(prepared) {
                     directory.protect_signed_original(source)
                 } else {
+                    unsigned = true;
                     Ok(())
                 };
                 if let Err(error) = protected {
@@ -236,7 +238,11 @@ impl PilotEdit {
             }
         }
         let mut edits = Self::new(PathBuf::from(source), Some(store.clone()));
-        Arc::make_mut(&mut edits.history).set_revision(super::history_revision(&directory));
+        let revision = super::history_revision(&directory);
+        Arc::make_mut(&mut edits.history).set_revision(revision);
+        if unsigned {
+            edits.document.unsigned.store(revision, Ordering::Relaxed);
+        }
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)
     }
