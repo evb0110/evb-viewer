@@ -16,7 +16,8 @@
 //! (`deletePagesAndPruneBookmarks`, `extractPages`, `reorderPages`), and its rotation and crop indices zero-based
 //! (`pageRotations`, `pageCrops`, `pageCropRemovals`), as `pageStructure.ts` and `crop.ts` send them.
 use super::{
-    Error, PilotEdit, Removal, Slot, ensure_directory, kinds, modified_at, store_error, write,
+    Error, PilotEdit, Removal, Slot, combine_progress::Progress, ensure_directory, kinds,
+    modified_at, store_error, write,
 };
 use crate::{
     engine::{self, Scratch},
@@ -32,10 +33,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 /// Physical points cut from each side of the unrotated MediaBox.
@@ -572,23 +570,28 @@ fn jobs(
     })
 }
 
+/// Where a running operation is.
+#[derive(Clone, Copy, Debug)]
+pub enum PageProgress {
+    /// The engine did so many of so many steps.
+    Steps(u32, u32),
+    /// Insert reads its files, writes their pages, or can no longer stop.
+    Files(Progress),
+}
+
 impl PageTicket {
     /// Runs the operation and commits its result as the working revision. Runs on a worker, holding
     /// the document's directory.
     #[cfg(test)]
     pub fn run(self) -> PagesDone {
-        let never = AtomicBool::new(false);
-        self.run_cancellable(&never, |_, _| {})
+        self.run_cancellable(&Stop::default(), |_| {})
     }
 
-    /// Runs the operation with live progress reporting and cancellation support.
-    pub fn run_cancellable(
-        self,
-        cancelled: &AtomicBool,
-        on_progress: impl FnMut(u32, u32),
-    ) -> PagesDone {
+    /// The same, telling where it is. A `stop` before the commit ends it with the code `cancelled`
+    /// and leaves the document as it was.
+    pub fn run_cancellable(self, stop: &Stop, on_progress: impl FnMut(PageProgress)) -> PagesDone {
         let generation = self.generation;
-        match self.commit(cancelled, on_progress) {
+        match self.commit(stop, on_progress) {
             Ok((committed, equalized)) => PagesDone {
                 generation,
                 equalized,
@@ -604,8 +607,8 @@ impl PageTicket {
 
     fn commit(
         self,
-        cancelled: &AtomicBool,
-        on_progress: impl FnMut(u32, u32),
+        stop: &Stop,
+        on_progress: impl FnMut(PageProgress),
     ) -> Result<(Option<Committed>, Option<EqualizeOutcome>), Error> {
         let Self {
             op,
@@ -620,9 +623,12 @@ impl PageTicket {
             mut kept,
             ..
         } = self;
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(Error::new("cancelled", "Cancelled"));
-        }
+        let stopped = || stop.stopped();
+        let going = || match stopped() {
+            true => Err(Error::new("cancelled", "Cancelled")),
+            false => Ok(()),
+        };
+        going()?;
         let mut slot = document.directory.lock().unwrap();
         crate::store::drill::delay_at("page-operation");
         let directory = ensure_directory(&mut slot, &document, &source, &revision)?;
@@ -644,9 +650,19 @@ impl PageTicket {
             ));
         }
         // Images and several files become one PDF first, on this worker (`prepareInsertionSourcePdf`).
+        going()?;
+        let mut on_progress = on_progress;
         let insertion = match &op {
             PageOp::Insert { sources, .. } => {
-                Some(super::combine::one_pdf(sources).map_err(|error| failed(&op, error))?)
+                let mut told = |at| on_progress(PageProgress::Files(at));
+                told(Progress::new(sources.len()));
+                let made = super::combine::one_pdf_reporting(sources, stop, &mut told);
+                let made = made.map_err(|error| match error {
+                    Some(error) => failed(&op, error),
+                    None => Error::new("cancelled", "Cancelled"),
+                })?;
+                told(Progress::writing(sources.len()));
+                Some(made)
             }
             _ => None,
         };
@@ -659,8 +675,6 @@ impl PageTicket {
             count,
             insertion.as_ref().map(|(_, path, _)| path.as_path()),
         )?;
-        let mut on_progress = on_progress;
-        let stopped = || cancelled.load(Ordering::Relaxed);
         let batch_count = batched_jobs.len() as u64;
         let mut current = base.clone();
         let mut step_scratch = None;
@@ -673,11 +687,11 @@ impl PageTicket {
             let result =
                 engine::run_cancellable(&inputs, &scratch, step, &stopped, |done, total| {
                     if batch_count == 1 || total == 0 {
-                        on_progress(done, total);
+                        on_progress(PageProgress::Steps(done, total));
                     } else {
                         let fraction = 10_000 * u64::from(done.min(total)) / u64::from(total);
                         let overall = (10_000 * index as u64 + fraction) / batch_count;
-                        on_progress(overall as u32, 10_000);
+                        on_progress(PageProgress::Steps(overall as u32, 10_000));
                     }
                 })
                 .map_err(|error| {
@@ -722,7 +736,9 @@ impl PageTicket {
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
+        going()?;
         let parsed = kinds::read(&output)?;
+        going()?;
         let read_metadata = super::metadata::read(&output, predicted)?;
         input.check()?;
         drop(input);
@@ -738,10 +754,11 @@ impl PageTicket {
             // Page numbers and geometry change: search and selection read the text afresh.
             inherit_text_identity: false,
         };
-        // A cancel that arrived after the engine finished still leaves the document as it was.
-        if cancelled.load(Ordering::Relaxed) {
-            return Err(Error::new("cancelled", "Cancelled"));
+        if let PageOp::Insert { sources, .. } = &op {
+            on_progress(PageProgress::Files(Progress::finishing(sources.len())));
         }
+        // A cancel that arrived after the engine finished still leaves the document as it was.
+        going()?;
         match directory.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(committed) => {
                 kept.extend([expected.unwrap_or(1), committed.id]);

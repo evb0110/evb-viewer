@@ -11,18 +11,14 @@ use crate::{
     jobs::Stop,
     layout::PageBox,
     output::pdf_copy::PdfCopy,
-    pilot_edit::{PageOp, Paged, PagesDone, StepDone, StepTicket},
+    pilot_edit::{PageOp, PageProgress, Paged, PagesDone, StepDone, StepTicket},
     scan::review::Carried,
     workspace::close::{Job, JobKind},
 };
 use futures::future::{Either, select};
 use gpui::{Context, Task};
 use serde_json::json;
-use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// How many page maps the document keeps for views that read its bytes later.
 const KEPT_MOVES: usize = 32;
@@ -142,8 +138,7 @@ impl SharedDocument {
         generation: u64,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
-        let never = Arc::new(AtomicBool::new(false));
-        self.run_pages_cancellable(op, pages, generation, never, |_, _| {}, cx)
+        self.run_pages_cancellable(op, pages, generation, Stop::default(), |_| {}, cx)
     }
 
     /// Starts `op` with live progress notifications and cooperative cancellation.
@@ -152,8 +147,8 @@ impl SharedDocument {
         op: PageOp,
         pages: Arc<[PageBox]>,
         generation: u64,
-        cancelled: Arc<AtomicBool>,
-        on_progress: impl FnMut(u32, u32) + Send + 'static,
+        stop: Stop,
+        on_progress: impl FnMut(PageProgress) + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Result<Task<Result<Paged, Error>>, Error> {
         self.current(generation)?;
@@ -187,7 +182,7 @@ impl SharedDocument {
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { ticket.run_cancellable(&cancelled, on_progress) });
+            .spawn(async move { ticket.run_cancellable(&stop, on_progress) });
         Ok(cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |document, cx| document.finish_pages(name, done, cx))
