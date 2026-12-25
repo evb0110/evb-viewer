@@ -1170,6 +1170,11 @@ fn stop_with_a_waiting_steer_shows_it_unsent_and_new_chat_discards_it() {
         rig.chats.apply(event);
     }
     assert!(rig.chats.get(&key).is_none());
+    assert_eq!(
+        noted(&rig.records(), "turn/start").len(),
+        2,
+        "only the two running turns reached the provider, not the discarded steer"
+    );
 }
 
 #[test]

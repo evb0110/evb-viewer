@@ -363,7 +363,20 @@ fn destination_key(entry: &Value) -> Option<String> {
 fn issues(items: &[Value], flat: &[Value]) -> Vec<Value> {
     let mut issues = Vec::new();
     for entry in flat {
-        if entry["pageIndex"].is_null() && named(entry).is_none() {
+        if opens_nothing_here(entry) {
+            // An address or a file is a target too: the model must not repair or drop the entry.
+            let elsewhere = path_value(&entry["path"])
+                .and_then(|path| entry_at(items, &path))
+                .is_some_and(|source| original(source, "originalAction").is_some());
+            if elsewhere {
+                push_issue(
+                    &mut issues,
+                    json!({"severity": "info", "code": "bookmark_opens_elsewhere",
+                        "message": format!("Bookmark \"{}\" runs an action, such as opening a web page or another file. Keep the entry without a page to keep the action.", entry["title"].as_str().unwrap_or_default()),
+                        "path": entry["path"]}),
+                );
+                continue;
+            }
             push_issue(
                 &mut issues,
                 json!({"severity": "warning", "code": "bookmark_without_destination",
@@ -569,9 +582,31 @@ fn original_key(entry: &Value) -> String {
     .to_string()
 }
 
+/// What the catalog read of an entry beside its editable fields.
+const ORIGINALS: [&str; 3] = ["originalDestination", "originalAction", "originalNamedDest"];
+
+fn original<'a>(entry: &'a Value, key: &str) -> Option<&'a Value> {
+    entry.get(key).filter(|value| !value.is_null())
+}
+
+fn keep_originals(entry: &mut Value, source: &Value) {
+    for key in ORIGINALS {
+        if original(entry, key).is_none()
+            && let Some(value) = original(source, key)
+        {
+            entry[key] = value.clone();
+        }
+    }
+}
+
+fn opens_nothing_here(entry: &Value) -> bool {
+    page_index(entry).is_none() && named(entry).is_none()
+}
+
 /// `preserveMatchingOriginalDestinations`: a proposed entry that is unambiguously a current one keeps
-/// the source destination the catalog read.
-fn preserve_destinations(proposed: &mut [Value], current: &[Value]) {
+/// the source destination, name and action the catalog read. An entry that only runs an action also
+/// keeps it when it was retitled in its place.
+fn preserve_originals(proposed: &mut [Value], current: &[Value]) {
     fn index<'a>(items: &'a [Value], out: &mut HashMap<String, Option<&'a Value>>) {
         for entry in items {
             let key = original_key(entry);
@@ -592,18 +627,35 @@ fn preserve_destinations(proposed: &mut [Value], current: &[Value]) {
         counts: &HashMap<String, usize>,
     ) {
         for entry in items {
-            if entry.get("originalDestination").is_none_or(Value::is_null) {
-                let key = original_key(entry);
-                if counts.get(&key) == Some(&1)
-                    && let Some(Some(matched)) = current.get(&key)
-                    && let Some(destination) =
-                        matched.get("originalDestination").filter(|d| !d.is_null())
-                {
-                    entry["originalDestination"] = destination.clone();
-                }
+            let key = original_key(entry);
+            if counts.get(&key) == Some(&1)
+                && let Some(Some(matched)) = current.get(&key)
+            {
+                keep_originals(entry, matched);
             }
             if let Some(children) = entry.get_mut("items").and_then(Value::as_array_mut) {
                 apply(children, current, counts);
+            }
+        }
+    }
+    fn in_place(
+        items: &mut [Value],
+        current: &[Value],
+        by_key: &HashMap<String, Option<&Value>>,
+        counts: &HashMap<String, usize>,
+    ) {
+        for (entry, before) in items.iter_mut().zip(current) {
+            let (key, key_before) = (original_key(entry), original_key(before));
+            let retitled = !by_key.contains_key(&key) && !counts.contains_key(&key_before);
+            if (key == key_before || retitled)
+                && opens_nothing_here(entry)
+                && opens_nothing_here(before)
+                && original(before, "originalAction").is_some()
+            {
+                keep_originals(entry, before);
+            }
+            if let Some(children) = entry.get_mut("items").and_then(Value::as_array_mut) {
+                in_place(children, kids(before), by_key, counts);
             }
         }
     }
@@ -612,6 +664,7 @@ fn preserve_destinations(proposed: &mut [Value], current: &[Value]) {
     let mut counts = HashMap::new();
     count(proposed, &mut counts);
     apply(proposed, &by_key, &counts);
+    in_place(proposed, current, &by_key, &counts);
 }
 
 /// `createAgentBookmarkPlan` and the preview's revision: the proposal, its diff and its issues.
@@ -622,7 +675,7 @@ pub fn plan(
 ) -> Result<(Vec<Value>, Value), String> {
     require_pages(outline.total, id)?;
     let (mode, mut proposed, mut found) = tree_input(input, outline, id)?;
-    preserve_destinations(&mut proposed, outline.items);
+    preserve_originals(&mut proposed, outline.items);
     let current = snapshot(outline.items, outline.dirty);
     let next = snapshot(&proposed, outline.dirty);
     found.extend(next["issues"].as_array().cloned().unwrap_or_default());
@@ -1062,12 +1115,13 @@ pub fn write(outline: &Outline, id: &str, input: &Map<String, Value>) -> Result<
                 _ => changes.get("children").and_then(Value::as_array),
             };
             if let Some(children) = children {
-                updated["items"] = children
+                let mut children = children
                     .iter()
                     .filter_map(Value::as_object)
                     .map(|item| entry(item, outline, id))
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into();
+                    .collect::<Result<Vec<_>, _>>()?;
+                preserve_originals(&mut children, kids(&list[index]));
+                updated["items"] = children.into();
             }
             list[index] = updated;
             check_change(outline, &items, id)?;
@@ -1337,6 +1391,73 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(missing, "bookmarks.update bookmark path was not found.");
+    }
+
+    #[test]
+    fn a_rewritten_outline_keeps_the_web_and_file_bookmarks_and_the_exact_views() {
+        let link = |title: &str, uri: &str| {
+            json!({"title": title, "pageIndex": null, "pageYRatio": null, "namedDest": null,
+                "bold": false, "italic": false, "color": null, "items": [],
+                "originalAction": {"dict": [["S", {"name": "URI"}], ["URI", uri]]}})
+        };
+        let chapter = json!({"title": "one", "pageIndex": 0, "pageYRatio": null, "namedDest": null,
+            "bold": false, "italic": false, "color": null, "items": [link("Errata", "errata")],
+            "originalDestination": {"kind": "Fit", "sourceTarget": 0, "coordinates": []}});
+        let items = vec![
+            link("Site", "site"),
+            chapter,
+            link("Mirror", "first"),
+            link("Mirror", "second"),
+        ];
+        let o = outline(&items);
+        let set = |tree: Value| {
+            write(&o, "bookmarks.set_tree", &object(json!({"items": tree})))
+                .unwrap()
+                .next
+                .unwrap()
+        };
+        let uri = |entry: &Value| entry["originalAction"]["dict"][1][1].clone();
+
+        // The chapter goes to the front with a new title; the rest is sent back as it was read.
+        let next = set(json!([
+            {"title": "One", "page": 1, "items": [{"title": "Errata"}]},
+            {"title": "Site"}, {"title": "Mirror"}, {"title": "Mirror"}]));
+        assert_eq!(uri(&next[0]["items"][0]), "errata");
+        assert_eq!(uri(&next[1]), "site");
+        // Two alike are told apart by their old place.
+        assert_eq!(uri(&next[2]), "first");
+        assert_eq!(uri(&next[3]), "second");
+        let moved = set(json!([{"title": "Mirror"}, {"title": "one", "page": 1}]));
+        assert_eq!(uri(&moved[0]), Value::Null, "which of the two is not known");
+
+        let retitled = set(json!([{"title": "Publisher"}, {"title": "one", "page": 1},
+            {"title": "Mirror"}, {"title": "Mirror"}]));
+        assert_eq!(uri(&retitled[0]), "site");
+        assert_eq!(retitled[1]["originalDestination"]["kind"], "Fit");
+        assert_eq!(uri(&retitled[2]), "first");
+        assert_eq!(uri(&retitled[3]), "second");
+
+        let given_a_page = set(json!([{"title": "Site", "page": 3}]));
+        assert_eq!(uri(&given_a_page[0]), Value::Null);
+        // Another current entry in its place is no retitled one.
+        let swapped = set(json!([{"title": "Errata"}, {"title": "Site"}]));
+        assert_eq!(uri(&swapped[0]), "errata");
+        assert_eq!(uri(&swapped[1]), "site");
+
+        let children = object(json!({"path": [1], "items": [{"title": "Corrections"}]}));
+        let next = write(&o, "bookmarks.update", &children).unwrap().next;
+        let next = next.unwrap();
+        assert_eq!(uri(&next[1]["items"][0]), "errata");
+        assert_eq!(next[1]["originalDestination"]["kind"], "Fit");
+
+        let codes: Vec<Value> = snapshot(&items, false)["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| issue["code"].clone())
+            .collect();
+        assert!(codes.contains(&json!("bookmark_opens_elsewhere")));
+        assert!(!codes.contains(&json!("bookmark_without_destination")));
     }
 
     #[test]
