@@ -218,6 +218,27 @@ pub fn same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// `path` for a Windows call, NUL-terminated and free of the old length limit.
+#[cfg(windows)]
+pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    let path = std::path::absolute(path)?;
+    let (prefix, skip) = match path.components().next() {
+        Some(Component::Prefix(part)) => match part.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+            _ => ("", 0),
+        },
+        _ => ("", 0),
+    };
+    Ok(prefix
+        .encode_utf16()
+        .chain(path.as_os_str().encode_wide().skip(skip))
+        .chain([0])
+        .collect())
+}
+
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
 /// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
@@ -259,26 +280,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
                     };
                     #[cfg(windows)]
                     let moved = {
-                        use std::os::windows::ffi::OsStrExt;
-                        use std::path::{Component, Prefix};
                         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-                        let wide = |path: &Path| -> io::Result<Vec<u16>> {
-                            let path = std::path::absolute(path)?;
-                            let (prefix, skip) = match path.components().next() {
-                                Some(Component::Prefix(part)) => match part.kind() {
-                                    Prefix::Disk(_) => (r"\\?\", 0),
-                                    Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
-                                    _ => ("", 0),
-                                },
-                                _ => ("", 0),
-                            };
-                            Ok(prefix
-                                .encode_utf16()
-                                .chain(path.as_os_str().encode_wide().skip(skip))
-                                .chain([0])
-                                .collect())
-                        };
                         let from = wide(source)?;
                         let to = wide(target)?;
                         // SAFETY: both paths are NUL-terminated and outlive the call.

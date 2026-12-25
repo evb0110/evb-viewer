@@ -229,6 +229,12 @@ impl Manifest {
         }
     }
 
+    /// The baseline is no longer the opened version.
+    pub(super) fn forget_opened(&mut self) {
+        self.extra.remove(OPENED_CONTENT);
+        self.extra.remove(OPENED_PAGES);
+    }
+
     pub fn opened_content(&self) -> Option<&str> {
         self.extra.get(OPENED_CONTENT)?.as_str()
     }
@@ -255,6 +261,7 @@ impl Manifest {
         self.destination = Some(destination);
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
+        self.forget_opened();
     }
 
     /// An open's own decrypted or repaired copy the reader has not edited (M18): only the open made its bytes.

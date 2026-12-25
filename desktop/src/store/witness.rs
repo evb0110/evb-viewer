@@ -102,6 +102,23 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
     content_of_file(&mut File::open(path)?, length)
 }
 
+/// Whether the first `length` bytes of both files are the same; a file that ends sooner is an error.
+pub fn same_bytes(left: &Path, right: &Path, length: u64) -> io::Result<bool> {
+    let (mut left, mut right) = (File::open(left)?, File::open(right)?);
+    let mut buffers = (vec![0; READ_BYTES], vec![0; READ_BYTES]);
+    let mut rest = length;
+    while rest > 0 {
+        let count = READ_BYTES.min(usize::try_from(rest).unwrap_or(READ_BYTES));
+        left.read_exact(&mut buffers.0[..count])?;
+        right.read_exact(&mut buffers.1[..count])?;
+        if buffers.0[..count] != buffers.1[..count] {
+            return Ok(false);
+        }
+        rest -= count as u64;
+    }
+    Ok(true)
+}
+
 /// What Node's bigint `stat` reports of a file, as far as the store compares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
@@ -208,6 +225,68 @@ pub fn path_stat(path: &Path) -> io::Result<Option<Stat>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// Leads the fact of a file's last change of any kind, which only `approval` adds.
+const CHANGED: &str = " changed-v1:";
+
+/// The version of `path` a reader approves replacing: its metadata fact, and when the system last saw the
+/// file change. A program can put the modification time back after a write, but not this one. Where it cannot
+/// be read, the metadata decides alone.
+pub fn approval(path: &Path) -> io::Result<Option<String>> {
+    let file = match open_for_metadata(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let stat = stat(&file)?;
+    let changed = super::drill::point("change-time")
+        .and_then(|()| change_time(&file, &stat))
+        .unwrap_or_default();
+    Ok(Some(format!("{}{CHANGED}{changed}", stat.fact())))
+}
+
+#[cfg(not(windows))]
+fn change_time(_file: &File, stat: &Stat) -> io::Result<i128> {
+    Ok(stat.ctime_ns)
+}
+
+#[cfg(windows)]
+fn change_time(file: &File, _stat: &Stat) -> io::Result<i128> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    // SAFETY: an all-zero FILE_BASIC_INFO is a valid value of this plain C struct.
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle stays open for the call, and `info` is writable and of the size given.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.ChangeTime.into())
+}
+
+/// Whether the file at `path` is still the one a reader approved, by its `approval` or its `file_witness`.
+pub fn is_approved(path: &Path, version: Option<&str>) -> io::Result<bool> {
+    Ok(match version {
+        Some(version) if content_fact(version).is_some() => {
+            same(path_fact(path)?.as_deref(), Some(version))
+        }
+        version => approval(path)?.as_deref() == version,
+    })
+}
+
+/// The metadata fact of an `approval`; `None` for a version that names no last change.
+pub fn approved_fact(version: &str) -> Option<&str> {
+    version.split_once(CHANGED).map(|(fact, _)| fact)
 }
 
 /// The metadata fact of the file at `path`; `None` when nothing is there.
