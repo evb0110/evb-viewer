@@ -269,6 +269,21 @@ fn destinations_exclude_the_application_profile_even_with_a_custom_store() {
 }
 
 #[test]
+fn what_is_made_of_a_whiteboard_may_lie_beside_it_and_nowhere_else_in_the_profile() {
+    let b = Batch::new();
+    let profile = crate::application::profile_root().unwrap();
+    let boards = profile.join(crate::whiteboard::WHITEBOARD_DIRECTORY_NAME);
+    let allowed = |path: PathBuf| Destination::select(&path, &[], &b.store).is_ok();
+    assert!(allowed(boards.join("drawing.png")));
+    assert!(!allowed(boards.clone()));
+    assert!(!allowed(boards.join("nested").join("drawing.png")));
+    assert!(!allowed(boards.join("..").join("settings.png")));
+    assert!(!allowed(profile.join("settings.png")));
+    let store_in_boards = Destination::select(&boards.join("a.png"), &[], &boards);
+    assert!(store_in_boards.is_err());
+}
+
+#[test]
 fn a_recovery_record_cannot_adopt_an_unrelated_staging_file_as_the_original() {
     let b = Batch::new();
     let (journal, files) = b.prepare();
