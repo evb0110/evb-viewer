@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import * as v from 'valibot';
 import { workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
 import { decodeManifest, hasFile, isDirty, MANIFEST_NAME, STORE_ID_PATTERN, type IRevision } from '@document-store/manifest';
@@ -47,6 +47,14 @@ const recent = legacy
       ? v.parse(recentSchema, await json(join(sandbox.userData, 'recentFiles.json')))
       : { files: [] };
 
+/** What a read of the opaque document reports, as `read_metadata` of the native reader. */
+const READ = {
+    bookmarks: [],
+    pageLabels: [{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }],
+};
+/** Drafts may repeat what the bytes hold; only a difference is work. */
+const changed = (value: unknown, read: unknown): unknown => (isDeepStrictEqual(value, read) ? null : (value ?? null));
+
 /** What the released app shows after it replays the drafts over its read of the document. */
 function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: string): TObservedWork {
     const { annotationRecovery, annotationRecoveryInvalid } = app.decodeWorkspaceTabDrafts(stored, () => undefined);
@@ -68,8 +76,8 @@ function replay(app: NonNullable<typeof legacy>, stored: unknown, revision: stri
                 : { ...annotation, contents: draft.text };
         }),
         metadata: {
-            bookmarks: metadata?.bookmarks?.items ?? null,
-            pageLabels: metadata?.pageLabels?.ranges ?? null,
+            bookmarks: changed(metadata?.bookmarks?.items, READ.bookmarks),
+            pageLabels: changed(metadata?.pageLabels?.ranges, READ.pageLabels),
             openingPage: metadata?.openingPage?.page ?? null,
         },
         lostEditors: draftErrors?.length ?? 0,
