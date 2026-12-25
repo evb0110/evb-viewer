@@ -72,11 +72,14 @@ impl Placement {
         }
         let display = window.display(cx)?;
         let (mode, bounds) = match window.window_bounds() {
-            WindowBounds::Fullscreen(bounds) => (Mode::Fullscreen, bounds),
-            // Linux reports the zoomed frame. Win32 already supplies rcNormalPosition.
+            // Linux reports the enlarged frame. Win32 already supplies rcNormalPosition.
+            WindowBounds::Fullscreen(_) if cfg!(target_os = "linux") => {
+                (Mode::Fullscreen, previous.bounds)
+            }
             WindowBounds::Maximized(_) if cfg!(target_os = "linux") => {
                 (Mode::Maximized, previous.bounds)
             }
+            WindowBounds::Fullscreen(bounds) => (Mode::Fullscreen, bounds),
             WindowBounds::Maximized(bounds) => (Mode::Maximized, bounds),
             WindowBounds::Windowed(bounds)
                 if cfg!(target_os = "macos") && window.is_maximized() =>

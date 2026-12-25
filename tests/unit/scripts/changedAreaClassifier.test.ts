@@ -2159,18 +2159,49 @@ describe('changed-area classifier', () => {
                 "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}",
             );
             const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
-                jobs: Record<string, { needs?: string[] }>;
+                jobs: Record<string, { needs?: string | string[]; steps?: { run?: string; with?: Record<string, string> }[] }>;
             };
-            expect(nightly.jobs.nightly_android_build).toBeDefined();
-            expect(nightly.jobs.nightly_android_e2e?.needs).toContain('nightly_android_build');
+            // The macOS build consumes the shared WASM build; a cold build inside it passed its time limit.
+            const macosBuild = nightly.jobs.electron_e2e_macos_build;
+            expect(macosBuild?.needs).toBe('nightly_browser_wasm');
+            expect(macosBuild?.steps?.filter((step) => step.with?.wasm !== undefined)).toEqual([]);
+            expect(macosBuild?.steps?.some((step) => step.run?.includes('run-wasm-transfer.mjs restore browser'))).toBe(true);
+            expect(nightly.jobs.nightly_browser_wasm?.steps?.find((step) => step.with?.wasm === 'true')?.with).toMatchObject({
+                'scan-simd-oracle': 'true',
+            });
+            expect(nightly.jobs.report?.needs).toContain('nightly_browser_wasm');
             expect(nightly.jobs.nightly_desktop_native_release).toBeDefined();
-            expect(nightly.jobs.report?.needs).toEqual(
-                expect.arrayContaining(['nightly_android_build', 'nightly_android_e2e', 'nightly_desktop_native_release']),
-            );
+            expect(nightly.jobs.report?.needs).toContain('nightly_desktop_native_release');
+            // Android runs once a day, in the daily full ci.yml run.
+            expect(Object.keys(nightly.jobs).filter((jobId) => jobId.includes('android'))).toEqual([]);
+            expect(jobs.android_build).toBeDefined();
+            expect(jobs.android_e2e).toBeDefined();
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('changed_areas: cancelled');
             expect(() => requireWorkflowGates(needs, 'push')).toThrow('changed_areas: cancelled');
+        });
+
+        it('leaves nightly desktop Clippy and tests to the daily full CI run where that covers the target', () => {
+            const nightly = parseYaml(readFileSync(resolve(process.cwd(), '.github/workflows/ci-nightly.yml'), 'utf8')) as {
+                jobs: {
+                    nightly_desktop_native_release: {
+                        steps: { name?: string; if?: string }[];
+                        strategy: { matrix: { include: { target: string; check?: boolean }[] } };
+                    };
+                };
+            };
+            const { steps, strategy } = nightly.jobs.nightly_desktop_native_release;
+            expect(strategy.matrix.include).toHaveLength(5);
+            expect(strategy.matrix.include.filter(({ check }) => check).map(({ target }) => target)).toEqual([
+                'aarch64-unknown-linux-gnu',
+                'aarch64-pc-windows-msvc',
+            ]);
+            for (const name of ['Clippy', 'Tests']) {
+                expect(steps.find((step) => step.name === name)?.if, name).toBe('${{ matrix.check == true }}');
+            }
+            expect(steps.find((step) => step.name === 'Release build')).toBeDefined();
+            expect(steps.find((step) => step.name === 'Release build')?.if).toBeUndefined();
         });
 
         it.each(['skipped', 'cancelled', 'failure', 'missing'])(
