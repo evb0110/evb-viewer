@@ -22,7 +22,7 @@ use crate::shell::{
 };
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Global, MouseButton,
-    MouseDownEvent, Pixels, Role, Task, Window, div, prelude::*, size,
+    MouseDownEvent, Pixels, Role, Task, Window, div, prelude::*, px, size,
 };
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -178,7 +178,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut notices = Vec::new();
-        for &(page, paper) in &frame.refused {
+        let refused = frame.refused.iter().map(|notice| (notice, false));
+        let damaged = frame.damaged.iter().map(|notice| (notice, true));
+        for (&(page, paper), painted) in refused.chain(damaged) {
             let Some(visible) = visible_shell_rect(paper, bounds) else {
                 continue;
             };
@@ -188,9 +190,17 @@ impl Viewer {
                 .document
                 .as_ref()
                 .and_then(|document| document.tiles.refusal(page));
-            let (message, retry) = refusal_notice(&settings.strings, error);
+            let (message, retry) = if painted {
+                (
+                    settings.strings.text("common.pageRenderFailed").to_owned(),
+                    None,
+                )
+            } else {
+                refusal_notice(&settings.strings, error)
+            };
             let mut notice = div()
                 .id(("retry-page", page as usize))
+                .debug_selector(|| "page-notice".into())
                 .cursor_default()
                 .role(if retry.is_some() {
                     Role::Button
@@ -236,11 +246,12 @@ impl Viewer {
                 .into_any_element();
             let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
             let measured = notice.layout_as_root(max, window, cx);
-            notice.prepaint_at(
-                Bounds::centered_at(visible.center(), measured).origin,
-                window,
-                cx,
-            );
+            let mut at = Bounds::centered_at(visible.center(), measured).origin;
+            if painted {
+                // Leave the rows that are there to the reader.
+                at.y = (visible.bottom() - measured.height - px(12.)).max(visible.top());
+            }
+            notice.prepaint_at(at, window, cx);
             notices.push(notice);
         }
         notices

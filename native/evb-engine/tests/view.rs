@@ -982,11 +982,15 @@ fn desktop_direct_scan_keeps_its_good_rows_and_matches_both_tile_paths() {
         ])
         .remove(1)
     };
-    assert_eq!(
-        damaged(&plane[..plane.len() - 1], "v2").payload,
-        replies[1].payload
-    );
-    let rejected = damaged(&[0; 64], "v3");
+    let whole = damaged(&plane[..plane.len() - 1], "v2");
+    assert_eq!(whole.payload, replies[1].payload);
+    // Only the checksum is cut, so every row is there.
+    assert_eq!(whole.header["partial"], false);
+    let cut = damaged(&plane[..plane.len() / 2], "v3");
+    assert_eq!(cut.header["partial"], true, "{}", cut.header);
+    // The window shows the last rows, which are lost.
+    assert_eq!(cut.payload, [255; 32 * 32 * 4]);
+    let rejected = damaged(&[0; 64], "v4");
     assert_eq!(rejected.header["code"], "damaged-image");
     assert!(rejected.payload.is_empty());
 }
