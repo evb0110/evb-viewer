@@ -1,0 +1,75 @@
+desktop/src/profile_inspect.rs
+  s_b23b612bb230f1::t_361bf2f2f92781 36,484-486
+packages/i18n-app/messages/pt.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2673-2674
+desktop/src/application/shutdown.rs
+  s_451c95bed59f39::t_9780822a349022 498-499
+packages/i18n-app/messages/en.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2617-2618
+desktop/src/pilot_edit/recovery/tests.rs
+  s_b23b612bb230f1::t_7a361164d22ad7 73-77,87-146,810,827,849,875,880-884,911,914,917,958,1386,1391-1394
+  s_b23b612bb230f1::t_a558415cbc110e 867-874,891-910
+desktop/src/shell/settings.rs
+  s_b23b612bb230f1::t_361bf2f2f92781 876-877
+desktop/src/pilot_edit/recovery.rs
+  s_b23b612bb230f1::t_7a361164d22ad7 5,29-32,59,65,343-380,564-588,616,622,624,852-855,878-882,912-914,936,938-941
+  s_b23b612bb230f1::t_a558415cbc110e 937
+desktop/src/application/graphics.rs
+  s_451c95bed59f39::t_08ae44ef97a019 1-169
+packages/i18n-app/messages/de.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2706-2707
+packages/i18n-app/messages/fr.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2687-2688
+packages/i18n-app/messages/it.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2668-2669
+packages/i18n-app/messages/es.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2654-2655
+desktop/src/probe/teardown.rs
+  s_451c95bed59f39::t_9780822a349022 23,142-184
+  s_451c95bed59f39::t_08ae44ef97a019 84-91,120-121,131
+desktop/src/application.rs
+  s_451c95bed59f39::t_08ae44ef97a019 8-10,645-646,751-752
+  s_451c95bed59f39::t_9780822a349022 52-54
+desktop/src/workspace/recent.rs
+  s_b23b612bb230f1::t_361bf2f2f92781 3-5,27-29,60-84,170-221,235-237,241,243-244,247-257,260-262,393-406,467,484-489,840,847-848,900-981
+packages/i18n-app/messages/ptBr.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2667-2668
+desktop/src/workspace/session.rs
+  s_451c95bed59f39::t_08ae44ef97a019 1161-1170
+desktop/Cargo.toml
+  s_451c95bed59f39::t_d3e2bc0cc48c98 8,18-19
+packages/i18n-app/messages/ru.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2718-2719
+packages/i18n-app/messages/nl.ts
+  s_451c95bed59f39::t_08ae44ef97a019 2670-2671
+desktop/scripts/notices.mjs
+  s_451c95bed59f39::t_08ae44ef97a019 23
+desktop/scripts/notices.test.mjs
+  s_451c95bed59f39::t_08ae44ef97a019 55,89
+scripts/ci/desktop-cargo-cache.mjs
+  s_451c95bed59f39::t_08ae44ef97a019 59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "0c8bbe72a231b2a0f52e91552a7b440ae26e2149",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
