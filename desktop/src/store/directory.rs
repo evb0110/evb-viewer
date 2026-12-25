@@ -1349,8 +1349,13 @@ impl DocumentDirectory {
     /// Removes the directory and its signed-original record: the reader discarded its unsaved work, or
     /// its last view closed with nothing unsaved (`clearAllWorkingCopies` for one document).
     /// A publish that cannot be settled keeps the directory, the only record of where its files are.
+    /// It notes there that the work was given up, so no later start offers it (`Manifest::is_discarded`).
     /// Answers the versions settling kept beside their files.
-    pub fn remove(self) -> Result<Vec<KeptOriginal>, StoreError> {
+    pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
+        self.resolve_pending()?;
+        if self.is_unsettled() && !self.manifest.is_discarded() {
+            self.commit(self.manifest.discarding())?;
+        }
         self.remove_recorded(|root, id| next::let_go(root, DOCUMENTS_DIR, id))
     }
 
@@ -1359,12 +1364,17 @@ impl DocumentDirectory {
         self.remove_recorded(next::clean_up)
     }
 
+    /// Whether the outcome of an interrupted Save is still unknown.
+    fn is_unsettled(&self) -> bool {
+        self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some()
+    }
+
     fn remove_recorded(
         mut self,
         record: impl FnOnce(&Path, &str),
     ) -> Result<Vec<KeptOriginal>, StoreError> {
         self.resolve_pending()?;
-        if self.manifest.pending_publish.is_some() || self.manifest.unsettled.is_some() {
+        if self.is_unsettled() {
             return Err(StoreError::Io(io::Error::other(
                 "an interrupted save is not settled yet",
             )));

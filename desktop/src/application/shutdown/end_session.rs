@@ -9,8 +9,9 @@
 //! window does not exit the process on `WM_ENDSESSION` before preservation
 //! finishes. While unsaved work exists, the window names a block reason
 //! (`ShutdownBlockReasonCreate`), and it refuses the query if preservation has
-//! not settled within Windows' answer time; the process then exits on the
-//! system clock and the end continues.
+//! failed or not settled within Windows' answer time; the process then exits
+//! on the system clock and the end continues. Once the session does end, the
+//! answer waits for the process to exit, within the system clock.
 use std::{cell::RefCell, sync::mpsc, thread, time::Duration};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -93,9 +94,15 @@ unsafe extern "system" fn procedure(
                         unsafe { ShutdownBlockReasonDestroy(window) };
                     },
                     || {
-                        // The session ends once this returns: hold it until preservation settles.
                         super::system_shutdown();
-                        let _ = super::wait_preservation_settled(super::Clocks::BASE.system);
+                        // The session ends once this returns.
+                        super::hold_until_exit(
+                            super::Clocks::BASE.system,
+                            |bound| {
+                                let _ = super::wait_preservation_settled(bound);
+                            },
+                            thread::sleep,
+                        );
                     },
                 );
             });

@@ -154,6 +154,18 @@ pub(crate) fn read_inventory(
     stop: &Stop,
     max_records: usize,
 ) -> Result<Inventoried, Error> {
+    read_inventory_in(&jobs::app()?, path, total_pages, owner, stop, max_records)
+}
+
+/// A Save waits for this read, so it does not wait for long jobs.
+pub(crate) fn read_inventory_in(
+    supervisor: &jobs::Supervisor,
+    path: &Path,
+    total_pages: usize,
+    owner: jobs::OwnerId,
+    stop: &Stop,
+    max_records: usize,
+) -> Result<Inventoried, Error> {
     let run = |job| {
         if stop.stopped() {
             return Err(cancelled());
@@ -164,8 +176,8 @@ pub(crate) fn read_inventory(
             inputs: vec![path.to_owned()],
             resumable: false,
         };
-        jobs::app()?
-            .run(spec, stop, &mut |_, _| {})
+        supervisor
+            .run_short(spec, stop)
             .map_err(|error| error.unwrap_or_else(cancelled))
     };
     let catalog = || {
