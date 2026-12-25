@@ -833,13 +833,14 @@ impl Viewer {
 }
 
 /// The picture formats Paste Image accepts, best first.
-const PASTED: [gpui::ImageFormat; 6] = [
+const PASTED: [gpui::ImageFormat; 7] = [
     gpui::ImageFormat::Png,
     gpui::ImageFormat::Jpeg,
     gpui::ImageFormat::Webp,
     gpui::ImageFormat::Tiff,
     gpui::ImageFormat::Gif,
     gpui::ImageFormat::Bmp,
+    gpui::ImageFormat::Svg,
 ];
 
 /// GPUI reads only the text when a picture was copied with its address or caption, as
