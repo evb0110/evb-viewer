@@ -1,0 +1,19 @@
+desktop/src/viewport/scan/mod.rs
+  s_cc09e35d0974b9::t_f46975afe18b6a 4670
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7323cbd2e50987ac5aa1b9ee48c3748eaff9d0be",
+  "prompts": {},
+  "sessions": {
+    "s_cc09e35d0974b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b272a404-66f2-42d4-8b66-aa598a51da6e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
