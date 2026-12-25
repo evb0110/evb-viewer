@@ -2620,6 +2620,8 @@ export default {
             finishPicture: 'Primeiro, conclua ou cancele a inserção da imagem.',
             finishPageOperation: 'Conclua a operação com as páginas antes de inserir uma imagem.',
             pictureKept: 'O documento mudou. Sua imagem foi mantida.',
+            pictureLost:
+                'A imagem restaurada na página {page} não está mais no arquivo e não resta nenhuma cópia. Exclua-a para salvar as outras alterações.',
             documentNotEditable: 'Não é possível editar o documento no momento.',
             historyBusy: 'O documento está ocupado. Tente novamente em instantes.',
             historyAfterSave: 'Esta alteração não pode ser desfeita nem refeita depois de salvar.',

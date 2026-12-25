@@ -2626,6 +2626,8 @@ export default {
             finishPicture: 'Termine ou cancele primeiro a colocação da imagem.',
             finishPageOperation: 'Termine a operação de páginas antes de colocar uma imagem.',
             pictureKept: 'O documento foi alterado. A sua imagem foi conservada.',
+            pictureLost:
+                'A imagem reposta na página {page} já não está no ficheiro e não resta nenhuma cópia. Elimine-a para guardar as outras alterações.',
             documentNotEditable: 'Não é possível editar o documento neste momento.',
             historyBusy: 'O documento está ocupado. Tente novamente dentro de momentos.',
             historyAfterSave: 'Esta alteração não pode ser anulada nem refeita depois de guardar.',

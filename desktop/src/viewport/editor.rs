@@ -385,6 +385,7 @@ impl Editor {
                 crate::engine::UserReason::PictureKept
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
+                    | crate::engine::UserReason::PictureLost(_)
             )
         );
         self.feedback_notice(

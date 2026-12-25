@@ -2621,6 +2621,8 @@ export default {
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
             pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
+            pictureLost:
+                'De herstelde afbeelding op pagina {page} staat niet meer in het bestand en er is geen kopie van over. Verwijder de afbeelding om de andere wijzigingen op te slaan.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
             historyBusy: 'Het document is bezig. Probeer het zo opnieuw.',
             historyAfterSave: 'Deze wijziging kan na het opslaan niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',

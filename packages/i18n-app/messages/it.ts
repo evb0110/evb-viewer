@@ -2617,6 +2617,8 @@ export default {
             finishPicture: 'Termina o annulla prima il posizionamento dell’immagine.',
             finishPageOperation: 'Completa l’operazione sulle pagine prima di posizionare un’immagine.',
             pictureKept: 'Il documento è cambiato. La tua immagine è stata conservata.',
+            pictureLost:
+                'L’immagine ripristinata a pagina {page} non è più nel file e non ne resta alcuna copia. Eliminala per salvare le altre modifiche.',
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
             historyBusy: 'Il documento è occupato. Riprova tra un momento.',
             historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',

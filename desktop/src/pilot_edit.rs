@@ -3216,7 +3216,7 @@ fn publish(
 
 /// The engine writes the frozen edits onto `input`; the result lives in the returned scratch. A picture
 /// Undo brought back goes to its image object in the file, which an optimized or repaired file has lost:
-/// then its own copy is written.
+/// then its own copy is written. Without a copy the refusal names the picture.
 fn write(
     input: &Path,
     deletes: &[Removal],
@@ -3226,21 +3226,66 @@ fn write(
     slot: Option<&Slot>,
 ) -> Result<(Scratch, PathBuf, Vec<Binding>), Error> {
     write_all(input, deletes, written, metadata, pages, slot).or_else(|error| {
-        let Some(copies) = with_own_pictures(written) else {
-            return Err(error);
+        let error = match with_own_pictures(written) {
+            Some(copies) => match write_all(input, deletes, &copies, metadata, pages, slot) {
+                Ok(saved) => return Ok(saved),
+                Err(_) => error,
+            },
+            None => error,
         };
-        write_all(input, deletes, &copies, metadata, pages, slot).map_err(|_| error)
+        Err(lost_picture(input, written, pages, &error).unwrap_or(error))
     })
+}
+
+/// Whether Undo brought this picture back after a Save had deleted it.
+fn is_restored_picture(entity: &Entity) -> bool {
+    entity.kind == Kind::PlacedImage
+        && entity.identity.pdf_ref.is_none()
+        && kinds::saved_object(entity).is_some()
+}
+
+/// The first restored picture that is neither in the file nor kept. The engine's refusal does not say
+/// which one it means, and a full disk refuses too: the file must take another picture in its place.
+fn lost_picture(
+    input: &Path,
+    written: &[Entity],
+    pages: &[PageBox],
+    refusal: &Error,
+) -> Option<Error> {
+    let takes = |picture: &Entity| {
+        let alone = std::slice::from_ref(picture);
+        write_all(input, &[], alone, &serde_json::Map::new(), pages, None).is_ok()
+    };
+    let lost = written.iter().find(|entity| {
+        if !is_restored_picture(entity) || entity.image_data.is_some() || takes(entity) {
+            return false;
+        }
+        let mut pixel = std::io::Cursor::new(Vec::new());
+        let drawn = image::RgbaImage::new(1, 1).write_to(&mut pixel, image::ImageFormat::Png);
+        let mut other = (*entity).clone();
+        other.fields.insert(
+            "image".into(),
+            raster_record(pixel.get_ref(), "image/png", 1, 1),
+        );
+        other.detach_image_data();
+        drawn.is_ok() && takes(&other)
+    })?;
+    let page = lost.page_index as usize + 1;
+    Some(
+        Error::new(
+            "image",
+            format!(
+                "The restored picture on page {page} is not in the file any more: {}",
+                refusal.message
+            ),
+        )
+        .with_reason(crate::engine::UserReason::PictureLost(page)),
+    )
 }
 
 /// `written` with every restored picture as a new one of its kept pixels; `None` without such a picture.
 fn with_own_pictures(written: &[Entity]) -> Option<Vec<Entity>> {
-    let restored = |entity: &Entity| {
-        entity.kind == Kind::PlacedImage
-            && entity.identity.pdf_ref.is_none()
-            && entity.image_data.is_some()
-            && kinds::saved_object(entity).is_some()
-    };
+    let restored = |entity: &Entity| is_restored_picture(entity) && entity.image_data.is_some();
     written.iter().any(restored).then(|| {
         let copy = |entity: &Entity| {
             let bytes = base64::engine::general_purpose::STANDARD

@@ -2571,6 +2571,8 @@ export default {
             finishPicture: 'Finish or cancel the picture being placed first.',
             finishPageOperation: 'Finish the page operation before placing a picture.',
             pictureKept: 'The document changed. Your picture was kept.',
+            pictureLost:
+                'The restored picture on page {page} is no longer in the file, and no copy of it is left. Delete it to save the other changes.',
             documentNotEditable: 'The document cannot be edited now.',
             historyBusy: 'The document is busy. Try again in a moment.',
             historyAfterSave: 'This change cannot be undone or redone after saving.',
