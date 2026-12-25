@@ -1,0 +1,150 @@
+scripts/release/publish-release-mirror.mjs
+  s_dd2d4ad2f18bf9::t_4cd35bc05dcbbc 294-306,1841-1842,1847,1849-1850,1863,1866-1867
+  s_dd2d4ad2f18bf9::t_45cd53969fb2fa 1843-1846,1868-1875
+  s_dd2d4ad2f18bf9::t_9addc62d79f1ff 1848
+.github/workflows/ci.yml
+  s_82d9e1180e1f86::t_0238734c3835d3 2028
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 138,739-767,2769
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 344,1114-1115,1365-1383,1882-1892,1913-2027,2029-2062,2768
+scripts/release/cut-release.mjs
+  s_dd2d4ad2f18bf9::t_0a0efc1dafc8eb 424
+  s_dd2d4ad2f18bf9::t_ecd17677623057 24
+scripts/ci/run-desktop-engine-tests.mjs
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 1-126
+scripts/release/rehearsal/predecessorFeedConfig.d.mts
+  s_dd2d4ad2f18bf9::t_b817896d306bb7 9-21
+scripts/release/rehearsal/frozenClientProcess.mjs
+  s_dd2d4ad2f18bf9::t_b817896d306bb7 13-14,19,26,28-35,39-43,57,61-62,86-92,100,103-104,111-115,124,144
+  s_dd2d4ad2f18bf9::t_de442a43a4b7b5 1-12,15-18,20-25,27,36-38,44-56,58-60,63-85,93-99,101-102,105-110,116-123,125-143,145-146
+scripts/release/release-status.mjs
+  s_dd2d4ad2f18bf9::t_ecd17677623057 9,35
+scripts/ci/apt-install.sh
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 22
+scripts/release/release-hash.mjs
+  s_dd2d4ad2f18bf9::t_f74055f1dee167 4-6,10
+tests/unit/scripts/releaseStatus.test.ts
+  s_dd2d4ad2f18bf9::t_4847200f801c18 76
+  s_dd2d4ad2f18bf9::t_ecd17677623057 75,77-81
+scripts/release/nativeFeed.ts
+  s_dd2d4ad2f18bf9::t_f74055f1dee167 9-10
+desktop/updater/tests/selector/check-builds.sh
+  s_dd2d4ad2f18bf9::t_0a0efc1dafc8eb 26,30
+desktop/src/store/manifest.rs
+  s_82d9e1180e1f86::t_bf1a626a202810 22,276
+scripts/release/rehearsal/frozenClient.ts
+  s_dd2d4ad2f18bf9::t_de442a43a4b7b5 1-13,15-40,43-49,53-62,67-126
+  s_dd2d4ad2f18bf9::t_22ce3d132c478f 50-52
+  s_dd2d4ad2f18bf9::t_e721431444b755 14,63-66
+  s_dd2d4ad2f18bf9::t_d71562d67481c2 41-42
+packages/contracts/releaseChannels.mjs
+  s_dd2d4ad2f18bf9::t_c176a94f77fd43 45-47,53-54
+tests/unit/scripts/cutRelease.test.ts
+  s_dd2d4ad2f18bf9::t_649b3e06f90014 45-46,502
+scripts/release/assert-final-release-assets.mjs
+  s_dd2d4ad2f18bf9::t_f74055f1dee167 3,15,54-55
+  s_dd2d4ad2f18bf9::t_e7df39587daf9e 7-14,44-49
+  s_dd2d4ad2f18bf9::t_38bbec768f7d36 5,21-27,32-43,52-53,56
+tests/unit/packages/releaseChannels.test.ts
+  s_dd2d4ad2f18bf9::t_b817896d306bb7 75-85
+  s_dd2d4ad2f18bf9::t_ecd17677623057 5,70-74,86-89,97,99-101
+docs/release-channels.md
+  s_dd2d4ad2f18bf9::t_c3c9958bea19d9 136-141,148-157,160-194,198-200
+  s_dd2d4ad2f18bf9::t_45cd53969fb2fa 158-159
+  s_dd2d4ad2f18bf9::t_0a0efc1dafc8eb 206,210,217-218
+  s_82d9e1180e1f86::t_825136624eab50 308-309
+desktop/src/viewport/controls/more_tools.rs
+  s_ccca6e8737f894::t_2fc025159cbf78 1377-1379
+desktop/src/store/publication.rs
+  s_82d9e1180e1f86::t_bf1a626a202810 145,195
+desktop/scripts/package.test.mjs
+  s_dd2d4ad2f18bf9::t_0a0efc1dafc8eb 622,636
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_dd2d4ad2f18bf9::t_e3ffdc5701a2a0 315,1306,1313,1332,1401,1405,1454-1518,2818,2824
+  s_82d9e1180e1f86::t_0238734c3835d3 1307-1309
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 140
+  s_82d9e1180e1f86::t_825136624eab50 1317-1319,1399,1857-1862,1966-1974,2169,2171,2832
+scripts/ci/lanes.ts
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 277-285,836
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 80-102,286-294,827,839-840
+desktop/src/store/witness.rs
+  s_82d9e1180e1f86::t_bf1a626a202810 12,123-126,134-197,203,207-208,210,212-221,224-225,228-241,243,246,253-259,447,450-451,454,459,481
+desktop/src/viewport/tab.rs
+  s_ccca6e8737f894::t_2fc025159cbf78 46-51,2407-2514,2550-2561
+desktop/updater/src/version.rs
+  s_dd2d4ad2f18bf9::t_c176a94f77fd43 62,69-71
+  s_dd2d4ad2f18bf9::t_ecd17677623057 228,230-231
+tests/unit/scripts/ensureGithubReleaseAssets.test.ts
+  s_dd2d4ad2f18bf9::t_ab94e3b9ca99fe 12-13
+  s_dd2d4ad2f18bf9::t_d4a5efd8eae62f 10-11,14-77
+desktop/src/pilot_edit/tests.rs
+  s_82d9e1180e1f86::t_63e0cd602c7ee9 2263
+desktop/src/store/directory.rs
+  s_82d9e1180e1f86::t_bf1a626a202810 315,950,1090
+desktop/updater/tests/selector/build.rs
+  s_dd2d4ad2f18bf9::t_0a0efc1dafc8eb 35
+desktop/scripts/package-plan.mjs
+  s_dd2d4ad2f18bf9::t_f74055f1dee167 11-12
+  s_dd2d4ad2f18bf9::t_c176a94f77fd43 86
+scripts/release/rehearsal/stableSwitchRehearsal.ts
+  s_dd2d4ad2f18bf9::t_e721431444b755 1-141,143-153,155-186,201-206
+  s_dd2d4ad2f18bf9::t_c176a94f77fd43 142,154
+  s_dd2d4ad2f18bf9::t_b817896d306bb7 187-200
+scripts/release/desktopReleaseFiles.d.mts
+  s_dd2d4ad2f18bf9::t_b817896d306bb7 1-4,9-20
+  s_dd2d4ad2f18bf9::t_e7df39587daf9e 5-8
+scripts/ci/classify-changed-areas.mjs
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 948-949,986-990,1508-1511
+  s_82d9e1180e1f86::t_45a33740fd231a 1003-1006
+  s_dd2d4ad2f18bf9::t_f213a49c46a647 25,501-508,997-1001,2056,2070,2094
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_dd2d4ad2f18bf9::t_e721431444b755 967,977-985,991-993,1003
+  s_dd2d4ad2f18bf9::t_e7df39587daf9e 32,963,1000
+tests/unit/contracts/androidBridge.test.ts
+  s_dd2d4ad2f18bf9::t_0e7a5db3ee563f 13-15,33
+scripts/release/ensure-github-release-assets.mjs
+  s_dd2d4ad2f18bf9::t_268182562e124f 23,93-119,272-274,285,306-307,314-316,346,369-370,372
+tests/unit/scripts/runDesktopEngineTests.test.ts
+  s_82d9e1180e1f86::t_45a33740fd231a 6-11,67-72
+  s_82d9e1180e1f86::t_825136624eab50 1-5,12-66,73-82
+tests/unit/scripts/releasePublicationOrder.test.ts
+  s_dd2d4ad2f18bf9::t_d8ab6306ef4797 30-45
+  s_dd2d4ad2f18bf9::t_b817896d306bb7 108-110
+scripts/release/verify-native-stable.mjs
+  s_dd2d4ad2f18bf9::t_e7df39587daf9e 7,17
+tests/unit/scripts/releaseMirrorRetention.test.ts
+  s_dd2d4ad2f18bf9::t_b817896d306bb7 59-61
+  s_dd2d4ad2f18bf9::t_45cd53969fb2fa 37-38,45,48-52,139-158
+  s_dd2d4ad2f18bf9::t_4683018752984e 1-36,39-44,46-47,53-58,62-138,160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7d45a49fc25b3302bc1b6bcf0ad4c0809250ebf4",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_ccca6e8737f894": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77e54318-1142-4a3b-86d3-a95b9c7295ff",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
