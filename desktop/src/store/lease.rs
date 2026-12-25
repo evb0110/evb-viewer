@@ -179,6 +179,7 @@ pub struct ReadLease {
 
 impl ReadLease {
     /// Another one of the same bytes.
+    #[allow(dead_code)]
     pub fn again(&self) -> Self {
         *self
             .leases

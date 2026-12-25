@@ -231,6 +231,7 @@ struct Shown {
 }
 
 impl Shown {
+    #[allow(dead_code)]
     fn again(&self) -> Self {
         Self {
             destination: self.destination.clone(),
