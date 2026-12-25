@@ -2468,6 +2468,8 @@ export default {
             'Inzwischen wurde eine andere Version veröffentlicht oder installiert, Ihre aktuelle Version funktioniert aber weiter: Suchen Sie erneut nach Updates.',
         installDidNotStart:
             'Die neue Version ist nicht gestartet, Ihre aktuelle Version funktioniert aber weiter: Starten Sie den Computer neu und suchen Sie dann erneut nach Updates.',
+        copyKept:
+            'Ein früherer Wechsel zu EVB Viewer hat eine Kopie der App hinterlassen: {path}. Ihre aktuelle Version funktioniert weiter: Verschieben Sie diese Kopie in einen anderen Ordner oder löschen Sie sie, und suchen Sie dann erneut nach Updates.',
         installInterrupted:
             'Ein früheres Update wurde nicht abgeschlossen, Ihre aktuelle Version funktioniert aber weiter: Beenden Sie die App, öffnen Sie sie erneut und suchen Sie nach Updates.',
         installRestartComputer:
@@ -2852,8 +2854,10 @@ export default {
                 'Die ungespeicherten Änderungen an {fileName} liegen in einer Arbeitskopie, die auf diesem Computer fehlt oder nicht gelesen werden konnte, daher wurde das Dokument im zuletzt gespeicherten Stand geöffnet. Die Änderungen bleiben erhalten, falls die Arbeitskopie bei einem späteren Start gefunden wird.',
             changedWhileClosedDescription:
                 '{fileName} wurde geändert, während die App geschlossen war. Ihre ungespeicherten Änderungen werden in der neuen Version angezeigt. Prüfen Sie, ob sie an der richtigen Stelle sind, und verwenden Sie dann „Speichern unter“.',
+            earlierVersionShownDescription:
+                '{fileName} wurde geändert, während die App geschlossen war. Sie sehen die frühere Version mit Ihren ungespeicherten Änderungen, nicht die neue Datei. Um Ihre Änderungen zu behalten, verwenden Sie „Speichern unter“.',
             changesDoNotFitDescription:
-                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen passen nicht zu den Seiten. Sie werden deshalb nicht angezeigt, bleiben aber erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
+                '{fileName} wurde geändert, während die App geschlossen war, und Ihre ungespeicherten Änderungen konnten den Seiten nicht zugeordnet werden. Sie werden deshalb nicht angezeigt, bleiben aber in {path} erhalten. Um sie zurückzuholen, legen Sie die frühere Version der Datei wieder an ihren Platz und starten Sie die App neu.',
         },
         settings: {
             load: 'Einstellungen konnten nicht geladen werden',

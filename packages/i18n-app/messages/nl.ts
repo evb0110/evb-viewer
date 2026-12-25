@@ -2449,6 +2449,8 @@ export default {
             'Er is intussen een andere versie uitgebracht of geïnstalleerd, maar uw huidige versie blijft werken: zoek opnieuw naar updates.',
         installDidNotStart:
             'De nieuwe versie is niet gestart, maar uw huidige versie blijft werken: start uw computer opnieuw op en zoek daarna opnieuw naar updates.',
+        copyKept:
+            'Een eerdere overstap naar EVB Viewer heeft een kopie van de app achtergelaten in {path}. Uw huidige versie blijft werken: verplaats die kopie naar een andere map of verwijder deze en zoek daarna opnieuw naar updates.',
         installInterrupted:
             'Een eerdere update is niet voltooid, maar uw huidige versie blijft werken: sluit de app, open deze opnieuw en zoek naar updates.',
         installRestartComputer: 'De update is pas voltooid na opnieuw opstarten: start uw computer opnieuw op en open daarna de app weer.',
@@ -2814,8 +2816,10 @@ export default {
                 'De niet-opgeslagen wijzigingen in {fileName} staan in een werkkopie die op deze computer ontbreekt of niet kon worden gelezen, dus het document is geopend zoals het het laatst is opgeslagen. De wijzigingen blijven bewaard voor het geval de werkkopie bij een latere start wordt gevonden.',
             changedWhileClosedDescription:
                 '{fileName} is gewijzigd terwijl de app gesloten was. Uw niet-opgeslagen wijzigingen staan op de nieuwe versie. Controleer of ze op de juiste plaats staan en gebruik daarna ‘Opslaan als’.',
+            earlierVersionShownDescription:
+                '{fileName} is gewijzigd terwijl de app gesloten was. U ziet de eerdere versie met uw niet-opgeslagen wijzigingen, niet het nieuwe bestand. Gebruik ‘Opslaan als’ om uw wijzigingen te behouden.',
             changesDoNotFitDescription:
-                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen passen niet op de pagina’s, dus ze worden niet getoond. Ze blijven bewaard. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
+                '{fileName} is gewijzigd terwijl de app gesloten was en uw niet-opgeslagen wijzigingen konden niet aan de pagina’s worden gekoppeld, dus ze worden niet getoond. Ze worden bewaard in {path}. Zet de eerdere versie van het bestand terug en start de app opnieuw om ze terug te krijgen.',
         },
         settings: {
             load: 'Instellingen konden niet worden geladen',

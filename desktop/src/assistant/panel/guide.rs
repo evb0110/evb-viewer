@@ -475,15 +475,22 @@ pub(super) fn guide(window_id: u64, cx: &App) -> Option<AnyElement> {
 }
 
 fn close_guide(window_id: u64, window: &mut Window, cx: &mut App) {
-    let assistant = cx.global_mut::<Assistant>();
-    let open = assistant.guides.remove(&window_id);
-    if assistant.pending.is_some() && assistant.guides.is_empty() {
-        runtime::answer(false, cx);
-    }
+    let open = retire_guide(window_id, cx);
     if let Some(opener) = open.and_then(|open| open.opener) {
         window.focus(&opener, cx);
     }
     cx.refresh_windows();
+}
+
+/// Ends the guide of a dismissed dialog or a closed window. A waiting
+/// confirmation is cancelled when no window shows it any more.
+pub(crate) fn retire_guide(window_id: u64, cx: &mut App) -> Option<OpenGuide> {
+    let assistant = cx.global_mut::<Assistant>();
+    let open = assistant.guides.remove(&window_id)?;
+    if assistant.pending.is_some() && assistant.guides.is_empty() {
+        runtime::answer(false, cx);
+    }
+    Some(open)
 }
 
 #[cfg(test)]
@@ -559,6 +566,40 @@ mod tests {
     impl Render for GuideHost {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().size_full().children(guide(self.window_id, cx))
+        }
+    }
+
+    /// Closing a window ends its guide. The confirmation waits as long as another
+    /// window still shows it, and is cancelled with the last one.
+    #[gpui::test]
+    fn a_closed_window_takes_its_guide_and_the_last_one_cancels(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            crate::ui::install(cx);
+            runtime::install_with(None, false, Vec::new(), cx);
+            Settings::set_agent_mcp(true, cx);
+            cx.global_mut::<Assistant>().pending = Some(runtime::Pending::Enable);
+        });
+        let [plain, first, second] = [(); 3].map(|()| {
+            cx.open_window(size(px(900.), px(800.)), |window, _| GuideHost {
+                window_id: window.window_handle().window_id().as_u64(),
+            })
+        });
+        for host in [first, second] {
+            host.update(cx, |_, window, cx| super::super::show_guide(window, cx))
+                .unwrap();
+        }
+        for (closed, guides, asks) in [(plain, 2, true), (first, 1, true), (second, 0, false)] {
+            closed
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let assistant = cx.global::<Assistant>();
+                assert_eq!(assistant.guides.len(), guides);
+                assert_eq!(assistant.pending.is_some(), asks);
+                assert_eq!(cx.global::<Settings>().active.agent_mcp, asks);
+            });
         }
     }
 

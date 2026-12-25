@@ -41,6 +41,10 @@ viewer's own tests include that file.
 **Show in Explorer.** `src/platform.rs` opens the folder when Explorer answers "file not found" for
 a file that exists. GPUI compared that answer with the wrong number.
 
+**Smallest window.** `handle_get_min_max_info_msg` in `src/events.rs` limits the smallest size to the
+work area of the window's monitor. On a small screen with a high scale it was larger than the screen, so
+the lower part of the window was out of reach.
+
 **Grab cursors.** `src/util.rs` shows the hand for `OpenHand` and `ClosedHand`, which fell back to
 the arrow. Windows has no stock grab cursor.
 
