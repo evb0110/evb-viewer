@@ -98,7 +98,9 @@ export function runEngineTests({ program, tools, work }) {
         writeFileSync(path.resolve(work, `${index}.log`), `${name}\n${output}`);
         if (ranOneTest(result)) {
             const measured = output.split(/\r?\n/u).filter((line) => MEASURED.test(line));
-            process.stdout.write([`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'));
+            process.stdout.write(
+                [`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'),
+            );
         } else {
             failed.push(name);
             process.stdout.write(`FAILED ${name} (${seconds} s)\n${output.trimEnd().split('\n').slice(-SHOWN_LINES).join('\n')}\n`);
