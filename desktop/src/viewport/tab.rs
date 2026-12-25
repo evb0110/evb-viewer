@@ -314,6 +314,10 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// Files dropped on this view's page open in its pane, whichever window was in front.
+    Dropped(Vec<PathBuf>),
+    /// This view's password question waits for the reader, or a typed password is being tried.
+    PasswordQuestion,
     /// A page change needs the window for the question whether to stop OCR.
     StopOcr,
     /// An explicit command such as Combine opens its result in front.
@@ -1297,19 +1301,17 @@ impl Viewer {
             }
             if let Some((open, text, selected, panel)) = view.sidebar {
                 match &mut self.tab.sidebar {
-                    // A reopen keeps the sidebar and its focus handles, so the page list or the
-                    // results list keeps the keyboard (M18). Results named the old bytes; a search
-                    // a page operation moved runs again. A tab that wakes up asks for its own again.
+                    // A reopen keeps the sidebar as it is now, with its focus handles, so the page
+                    // list or the results list keeps the keyboard (M18). Results named the old
+                    // bytes; the search runs again.
+                    Some(sidebar) if self.tab.reopening => sidebar.found = None,
+                    // A tab that wakes up asks for its own again.
                     Some(sidebar) => {
                         sidebar.open = open;
                         sidebar.text = text;
                         sidebar.selected = selected;
                         sidebar.panel = panel;
-                        if self.tab.reopening {
-                            sidebar.found = None;
-                        } else {
-                            self.resume_search(cx);
-                        }
+                        self.resume_search(cx);
                     }
                     None => {
                         let mut sidebar = Sidebar::new(open, text, selected, cx);
@@ -1519,12 +1521,6 @@ impl Viewer {
         if !matches!(moved, Ok(None)) && self.scan_open() {
             self.scan_drop_gestures();
         }
-        let rerun = self
-            .found()
-            .filter(|found| {
-                !found.cancelled && found.error.is_none() && !found.query.text.is_empty()
-            })
-            .map(|found| found.rerun());
         let readers = cx.global::<session::Session>().readers.clone();
         let lease = self.owner().and_then(|owner| owner.read(cx).lease());
         #[cfg(test)]
@@ -1571,6 +1567,8 @@ impl Viewer {
                     let old_tiles = viewer.close_session_for_reopen();
                     viewer.next_document += 1;
                     viewer.tab.pending_view = Some(view);
+                    // What the reader searched or cleared while the new bytes opened counts.
+                    let repeat = viewer.search_to_repeat();
                     viewer.opened(viewer.next_document, Ok(opened), cx);
                     if let (Some(mut pictures), Some(doc)) = (pictures, viewer.document.as_mut()) {
                         pictures.reset_reads();
@@ -1626,8 +1624,8 @@ impl Viewer {
                     viewer.refresh_review(cx);
                     viewer.record(json!({"event": "reopened", "page": viewer.page,
                         "pageSelection": viewer.rail.selection.pages.iter().collect::<Vec<_>>()}));
-                    if let Some((query, ordinal)) = rerun {
-                        viewer.search_from(query, ordinal, cx);
+                    if let Some(repeat) = repeat {
+                        viewer.repeat_search(repeat, cx);
                     }
                     // A change made while this one was read: read it too.
                     if viewer

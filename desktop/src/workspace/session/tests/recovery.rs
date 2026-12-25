@@ -803,6 +803,7 @@ fn held_on_a_full_disk(answers: Confirmations, cx: &mut TestAppContext) -> (Stri
             answers,
             allow_unpreserved: false,
             preserving: true,
+            work_written: false,
             windowless: false,
             ended: false,
         });

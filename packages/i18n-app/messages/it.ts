@@ -23,7 +23,7 @@ export default {
                 matchPageSize: 'Adatta pagina: {value}',
                 pageAlignment: 'Allineamento: {value}',
                 marginsMm: 'Margini: S {left} / A {top} / D {right} / B {bottom} mm',
-                despeckleLevel: 'Rimozione macchie: {value}',
+                despeckleLevel: 'Rimozione puntini: {value}',
                 autoDewarp: 'Curvatura: {value}',
                 skipBlankPages: 'Pagine vuote: {value}',
                 outputMode: 'Output: {value}',
@@ -2325,7 +2325,7 @@ export default {
         checkForUpdates: 'Controlla aggiornamenti',
         assistantPanel: 'EVB Assistant',
         assistantPanelDescription:
-            'Fai domande sul documento aperto. Servono Codex, Claude o Pi su questo computer e il tuo account, che paga l’utilizzo. Le pagine necessarie per una risposta vengono inviate a quel fornitore. Tutto il resto in EVB Viewer funziona senza.',
+            'Fai domande sul documento aperto. Servono Codex, Claude o Pi su questo computer e il tuo account, che paga l’utilizzo. Le pagine necessarie per una risposta vengono inviate a quel provider. Tutto il resto in EVB Viewer funziona senza.',
         assistantPanelToggle: 'Mostra l’assistente',
         assistantPanelStatusEnabled: 'Il pannello dell’assistente è disponibile',
         assistantPanelStatusDisabled: 'Il pannello dell’assistente è nascosto',
@@ -2412,7 +2412,7 @@ export default {
         noNewerVersionDescription: 'Nessuna versione più recente disponibile.',
         noNewerVersionWithLatestDescription: 'Nessuna versione più recente disponibile. Ultima versione pubblicata: {version}.',
         errorTitle: 'Aggiornamento non riuscito',
-        errorDescription: 'Impossibile controllare gli aggiornamenti: {message}',
+        errorDescription: 'Impossibile completare l’aggiornamento: {message}',
         checkFailed:
             'La ricerca degli aggiornamenti non è riuscita, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         checkTimedOut: 'Il tempo per la ricerca degli aggiornamenti è scaduto. Riprova più tardi.',
@@ -2423,7 +2423,8 @@ export default {
             'Non è stato possibile scaricare l’aggiornamento, ma la versione attuale continua a funzionare: riprova tra qualche minuto.',
         downloadStorageFailed:
             'Non è stato possibile salvare l’aggiornamento, ma la versione attuale continua a funzionare: libera spazio su disco e riprova.',
-        installFailed: 'Non è stato possibile installare l’aggiornamento. Scarica la versione manualmente.',
+        installFailed:
+            'Non è stato possibile installare l’aggiornamento, ma la versione attuale continua a funzionare. Cerca gli aggiornamenti e riprova. Se non riesce di nuovo, installa tu stesso la versione dal sito web.',
         installNotConfirmed:
             'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
         installPermissionDenied:
@@ -2433,6 +2434,10 @@ export default {
             'L’aggiornamento non è stato installato perché la password non è stata accettata o la sua finestra è stata chiusa. La versione attuale continua a funzionare: riprova, oppure scarica la versione e installala manualmente.',
         noPasswordDialog:
             'Questo sistema non ha una finestra che possa chiedere la password di amministratore, ma la versione attuale continua a funzionare: scarica la nuova versione e installala manualmente.',
+        stillInstalling:
+            'L’ultimo aggiornamento non è terminato: il sistema lo sta ancora installando. Attendi qualche minuto, poi riapri l’app. Se non termina, riavvia il computer.',
+        installIncomplete:
+            'L’aggiornamento si è fermato a metà, quindi l’app potrebbe non aprirsi più. Se il disco è pieno, libera spazio. Poi apri un terminale ed esegui “sudo dpkg --configure -a”. Se l’app continua a non aprirsi, installala di nuovo dal sito web.',
         packagesBusy:
             'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
         dependenciesMissing:
@@ -2770,11 +2775,11 @@ export default {
                 'L’immagine ripristinata a pagina {page} non è più nel file e non ne resta alcuna copia. Eliminala per salvare le altre modifiche.',
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
             historyBusy: 'Il documento è occupato. Riprova tra un momento.',
-            historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',
+            historyAfterSave: 'Questa modifica non può essere annullata o ripristinata dopo il salvataggio.',
             historyFileChanged: 'Il file è stato modificato o spostato fuori dall’app. Usa «Salva con nome» e riprova.',
             bookmarkDepth: 'I segnalibri non possono avere più di {limit} livelli.',
             update: 'Impossibile aggiornare questa annotazione.',
-            history: 'Impossibile annullare o ripetere questa modifica.',
+            history: 'Impossibile annullare o ripristinare questa modifica.',
             draftKept: 'Impossibile salvare la nota. La tua bozza è stata conservata.',
             bookmarks: 'Impossibile modificare i segnalibri.',
             pageLabels: 'Impossibile modificare le etichette delle pagine.',
@@ -2855,6 +2860,10 @@ export default {
         settings: {
             load: 'Impossibile caricare le impostazioni',
             save: 'Non è stato possibile salvare le impostazioni. Riprova.',
+            refusalNotKeptTitle: 'Una scelta sulla privacy non è stata salvata',
+            refusalNotKept:
+                'Hai disattivato le segnalazioni di errore o il conteggio di utilizzo, ma non è stato possibile salvare la scelta. Al prossimo avvio potrebbe essere di nuovo attivo. Controlla i permessi di scrittura e lo spazio libero su disco, poi riprova.',
+            quitAnyway: 'Esci comunque',
             storageFull: 'Lo spazio di archiviazione è esaurito. Libera spazio e riprova.',
             storageUnavailable: 'L’accesso allo spazio di archiviazione è bloccato. Consenti l’accesso e riprova.',
             recovered:
