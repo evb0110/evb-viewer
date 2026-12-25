@@ -3116,10 +3116,12 @@ impl WorkspaceWindow {
                     reopened = Some(entry);
                     break;
                 }
+                // A folder took the name: there is no file to come back to.
+                Ok(_) => missing.push(entry.title),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     missing.push(entry.title);
                 }
-                _ => {
+                Err(_) => {
                     let strings = &cx.global::<Settings>().active.strings;
                     self.add_notices(
                         vec![format!(
