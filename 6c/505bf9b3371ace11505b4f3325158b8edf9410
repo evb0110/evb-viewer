@@ -1,0 +1,36 @@
+desktop/src/application/startup.rs
+  s_96299d99ffc43a::t_6122163155a6e4 4,45-54
+  s_96299d99ffc43a::t_9394c0ef4db645 517-530
+desktop/src/store/installed/left_out.rs
+  s_96299d99ffc43a::t_6122163155a6e4 439-444,448,453-457,460,464-475,478-505,507,664-665,668-672
+  s_96299d99ffc43a::t_9394c0ef4db645 506,508-512
+desktop/scripts/old-reader/drafts.mjs
+  s_96299d99ffc43a::t_9394c0ef4db645 3-5,8,17,28-30,32,36-37,39,42-45
+  s_96299d99ffc43a::t_9f51ed03834201 31
+desktop/src/application.rs
+  s_96299d99ffc43a::t_6122163155a6e4 720-721,724-725
+desktop/src/store/installed.rs
+  s_96299d99ffc43a::t_9394c0ef4db645 334-344,349,392-393
+desktop/src/pilot_edit/recovery/tests.rs
+  s_96299d99ffc43a::t_5a6b642c4bdb2b 2251-2285
+  s_96299d99ffc43a::t_9394c0ef4db645 2189-2195,2213-2214
+desktop/src/store/installed/tests/way_back.rs
+  s_96299d99ffc43a::t_5a6b642c4bdb2b 193-194,202-204,214-218
+  s_96299d99ffc43a::t_9394c0ef4db645 188-192,195-201,205-213,219-271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "6c505bf9b3371ace11505b4f3325158b8edf9410",
+  "prompts": {},
+  "sessions": {
+    "s_96299d99ffc43a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "98d77531-6534-4fc9-baf6-88b903f9a0a2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
