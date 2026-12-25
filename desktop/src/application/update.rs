@@ -432,15 +432,15 @@ pub(super) fn start(profile: Option<PathBuf>, preferences: &Settings) -> Option<
     {
         return None;
     }
+    let text = |key| preferences.active.strings.text(key).to_owned();
     Some(Updates::start(updates::Settings {
         profile_dir,
         channel,
         cohort: preferences.cohort().map(str::to_owned),
-        still_installing: preferences
-            .active
-            .strings
-            .text("updates.stillInstalling")
-            .to_owned(),
+        notices: updates::Notices {
+            still_installing: text("updates.stillInstalling"),
+            incomplete: text("updates.installIncomplete"),
+        },
     }))
 }
 
@@ -507,18 +507,6 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
 }
 
 fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKind> {
-    if report.previous_handoff == Some(PreviousHandoff::StillInstalling) {
-        let reason = "the system still installs the previous update".to_owned();
-        crate::app_log::error(&format!("update startup install failed: {reason}"));
-        return Some(UpdateToastKind::Error {
-            key: "updates.stillInstalling",
-            version: None,
-            reason,
-            step: UpdateStep::Install,
-            occurred_at: local_time_now(),
-            retry: Some(Command::Check),
-        });
-    }
     if let Some(PreviousHandoff::Unsettled(error)) = &report.previous_handoff {
         let reason = format!("the previous update is not finished: {error}");
         crate::app_log::error(&format!("update startup install failed: {reason}"));
@@ -628,9 +616,7 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
 /// technical details.
 fn handoff_detail(previous: &PreviousHandoff) -> Option<String> {
     match previous {
-        PreviousHandoff::Finalizing
-        | PreviousHandoff::StillInstalling
-        | PreviousHandoff::Unsettled(_) => None,
+        PreviousHandoff::Finalizing | PreviousHandoff::Unsettled(_) => None,
         PreviousHandoff::Windows { raw, .. } => Some(raw.clone()),
         #[cfg(target_os = "macos")]
         PreviousHandoff::Mac(outcome) => Some(format!("{outcome:?}")),
@@ -825,9 +811,6 @@ fn confirm_start(cx: &mut App) {
                     Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
                         "the update is not confirmed yet, so the previous version is kept",
                     ),
-                    Ok(Some(PreviousHandoff::StillInstalling)) => {
-                        crate::app_log::info("the system still installs the previous update");
-                    }
                     Ok(Some(PreviousHandoff::Unsettled(error))) | Err(error) => {
                         crate::app_log::error(&format!("cannot confirm the update: {error}"));
                     }
@@ -2772,20 +2755,6 @@ mod tests {
             startup_report_toast(&report),
             Some(UpdateToastKind::Error { key: "updates.installPreparationFailed", reason, retry: Some(Command::Check), .. })
                 if reason.contains("cannot be read")
-        ));
-    }
-
-    #[test]
-    fn an_installation_that_still_runs_is_told() {
-        let mut report = startup_marker_report("0.1.626", 1.0);
-        report.previous_handoff = Some(PreviousHandoff::StillInstalling);
-        assert!(matches!(
-            startup_report_toast(&report),
-            Some(UpdateToastKind::Error {
-                key: "updates.stillInstalling",
-                retry: Some(Command::Check),
-                ..
-            })
         ));
     }
 

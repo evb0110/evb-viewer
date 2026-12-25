@@ -45,6 +45,7 @@ const DOWNLOADING: Duration = Duration::from_secs(10 * 60);
 const SETTLING: Duration = Duration::from_secs(5 * 60);
 /// For an app that did not hand the message over in the user's language.
 const STILL_INSTALLING: &str = "The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.";
+const INCOMPLETE: &str = "The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.";
 /// dpkg's journal. It holds numbered files only while dpkg works, or after it
 /// was killed.
 const DPKG_JOURNAL: &str = "/var/lib/dpkg/updates";
@@ -78,12 +79,14 @@ pub fn install() -> ExitCode {
 /// commits the install only after `ready` on standard output and exits only
 /// after `committed`, because from then on nobody else keeps the result or
 /// opens the app again. `tag` is the release the installer works on, and `notice`
-/// is shown if that does not end within `patience`. An app from before this
-/// package can have started this without them.
+/// is shown if that does not end within `patience`, `incomplete` if it leaves a
+/// package that dpkg has to finish or an app that does not start. An app from
+/// before this package can have started this without them.
 pub fn relaunch(
     staging: &Path,
     tag: Option<&str>,
     notice: Option<&str>,
+    incomplete: Option<&str>,
     patience: Duration,
 ) -> ExitCode {
     // The package replaces this file, so find the app beside it first.
@@ -142,6 +145,13 @@ pub fn relaunch(
         tell(notice.unwrap_or(STILL_INSTALLING));
         return ExitCode::FAILURE;
     }
+    let incomplete = incomplete.unwrap_or(INCOMPLETE);
+    let known = installed(Identity::THIS_BUILD.package_name())
+        .is_ok_and(|found| found.is_some_and(|it| !it.complete));
+    if known {
+        // The app may be whole all the same, or start and then fail.
+        tell(incomplete);
+    }
     let error = Command::new(&app)
         .stdin(Stdio::null())
         // Its reader was the app that has closed.
@@ -149,6 +159,9 @@ pub fn relaunch(
         .current_dir("/")
         .exec();
     eprintln!("evb-update-helper: {}: {error}", app.display());
+    if !known {
+        tell(incomplete);
+    }
     ExitCode::FAILURE
 }
 
@@ -175,16 +188,36 @@ fn ended(deadline: Instant, mut works: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// In the user's session, whose environment this process has from the app.
-fn tell(notice: &str) {
+/// Shows `notice` in the user's session, whose environment this process has. It
+/// does not wait until the user has read it. No desktop has all three tools.
+pub fn tell(notice: &str) {
     let name = Identity::THIS_BUILD.product_name();
-    let mut command = Command::new("notify-send");
-    command
-        .args(["--urgency=critical", "--app-name", name, name, notice])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    if let Err(error) = status_within(&mut command, ANSWER) {
-        eprintln!("evb-update-helper: notify-send: {error}");
+    let quiet = |program: &str, args: &[&str]| {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        command
+    };
+    let mut notify = quiet(
+        "notify-send",
+        &["--urgency=critical", "--app-name", name, name, notice],
+    );
+    if status_within(&mut notify, ANSWER).is_ok_and(|status| status.success()) {
+        return;
+    }
+    let shown = quiet("kdialog", &["--title", name, "--error", notice])
+        .spawn()
+        .or_else(|_| {
+            quiet(
+                "zenity",
+                &["--error", "--no-markup", "--title", name, "--text", notice],
+            )
+            .spawn()
+        });
+    if let Err(error) = shown {
+        eprintln!("evb-update-helper: cannot show a message: {error}");
     }
 }
 
@@ -289,7 +322,7 @@ fn reserve(file: &mut File) -> io::Result<()> {
     file.sync_all()
 }
 
-fn partial(staging: &Path) -> PathBuf {
+pub(super) fn partial(staging: &Path) -> PathBuf {
     staging.join(format!("{RESULT_FILE}.partial"))
 }
 
@@ -337,15 +370,7 @@ struct System {
 
 impl Packages for System {
     fn installed(&self) -> Result<Option<Installed>, String> {
-        let output = output_within(
-            tool("dpkg-query").args(["-W", "-f=${db:Status-Status}\\t${Version}", self.package]),
-            READING,
-            &|| false,
-        )
-        .map_err(|error| format!("dpkg-query: {error}"))?;
-        // An unknown package is an error exit, a removed one another status.
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(output.status.success().then(|| state(&text)).flatten())
+        installed(self.package)
     }
 
     fn settle(&self) -> Result<(), String> {
@@ -426,14 +451,10 @@ impl Packages for System {
 
     fn install(&self, deb: &Path) -> Result<(), String> {
         let log = self.log()?;
-        let mut done = run(apt(self.detached("apt-get"), 60).arg(deb), &log)?;
-        if !done && self.installed()?.is_some_and(|it| !it.complete) {
-            // Unpacked but not set up: finish it instead of leaving it broken.
-            done = run(
-                self.detached("dpkg").args(CONFIGURE).arg(self.package),
-                &log,
-            )?;
-        }
+        let mut both = self.detached("sh");
+        // systemd reads `$` in an argument as one of its variables.
+        both.args(["-c", &INSTALL.replace('$', "$$"), self.package, "apt-get"]);
+        let done = run(apt(both, 60).arg(deb), &log)?;
         if done { Ok(()) } else { Err(self.logged()) }
     }
 }
@@ -450,12 +471,19 @@ impl System {
     }
 
     fn detached(&self, program: &str) -> Command {
-        detached(self.package, program, systemd())
+        detached(self.package, program)
     }
 }
 
 /// Settings the user changed stay as they are.
 const CONFIGURE: [&str; 3] = ["--force-confdef", "--force-confold", "--configure"];
+
+/// Runs its arguments, which are apt, for the package in `$0`. Unpacked but not
+/// set up: finish it instead of leaving it broken. One unit does both, so that
+/// the end of the unit is the end of all work on the package.
+const INSTALL: &str = r#""$@" && exit
+[ "$(dpkg-query -W -f='${db:Status-Status}' "$0")" = installed ] && exit 1
+exec dpkg --force-confdef --force-confold --configure "$0""#;
 
 /// What `Problem::Busy` is recognised by.
 const UNSETTLED: &str = "the last update is still being installed";
@@ -492,40 +520,36 @@ fn systemd() -> bool {
 /// Whether apt or dpkg still works for an update, with or without the helper
 /// that started it. Everybody may ask that. Without an answer it counts as
 /// working, because nothing may start into a package that is being replaced.
+/// Without systemd there is no such work ([`detached`]).
 pub fn installing(package: &str) -> bool {
     systemd()
         && active(
-            tool("systemctl")
-                .args(["is-active", "--quiet"])
-                .args([unit(package, "apt-get"), unit(package, "dpkg")]),
+            tool("systemctl").args(["is-active", &unit(package)]),
             ANSWER,
         )
 }
 
+/// The exit status is the same for a unit that is just starting or stopping.
 fn active(systemctl: &mut Command, limit: Duration) -> bool {
-    // An inactive unit, and one that systemd does not know (any more).
-    !status_within(systemctl, limit).is_ok_and(|status| matches!(status.code(), Some(3 | 4)))
+    !output_within(systemctl, limit, &|| false)
+        .is_ok_and(|output| matches!(output.stdout.trim_ascii(), b"inactive" | b"failed"))
 }
 
-fn unit(package: &str, program: &str) -> String {
-    format!("{package}-update-{program}.service")
+fn unit(package: &str) -> String {
+    format!("{package}-update.service")
 }
 
 /// A tool that changes packages, out of reach of whatever ends the user's
 /// session or this helper. Being root is not enough: polkit leaves the helper
 /// in the user's control group, and a logout kills that group as a whole. A
 /// system unit has its own. SIGCONT asks for nothing, so a shutdown waits for
-/// the tool to finish instead of cutting it off.
-fn detached(package: &str, program: &str, systemd: bool) -> Command {
-    if !systemd {
-        let mut command = tool("setsid");
-        command.args(["--wait", program]);
-        return command;
-    }
+/// the tool to finish instead of cutting it off. Nobody could tell when a tool
+/// without a unit is done, so a system without systemd is updated by hand.
+fn detached(package: &str, program: &str) -> Command {
     let mut command = tool("systemd-run");
     command
         .args(["--quiet", "--collect", "--wait", "--pipe"])
-        .arg(format!("--unit={}", unit(package, program)))
+        .arg(format!("--unit={}", unit(package)))
         .args(["--property=Type=exec", "--property=KillMode=process"])
         .args([
             "--property=KillSignal=SIGCONT",
@@ -534,6 +558,18 @@ fn detached(package: &str, program: &str, systemd: bool) -> Command {
         .args(ENVIRONMENT.map(|(name, value)| format!("--setenv={name}={value}")))
         .args(["--", program]);
     command
+}
+
+fn installed(package: &str) -> Result<Option<Installed>, String> {
+    let output = output_within(
+        tool("dpkg-query").args(["-W", "-f=${db:Status-Status}\\t${Version}", package]),
+        READING,
+        &|| false,
+    )
+    .map_err(|error| format!("dpkg-query: {error}"))?;
+    // An unknown package is an error exit, a removed one another status.
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(output.status.success().then(|| state(&text)).flatten())
 }
 
 /// What dpkg-query says about our package. Its settings alone are no install.
@@ -601,33 +637,59 @@ mod tests {
 
     #[test]
     fn a_tool_that_changes_packages_leaves_the_session() {
-        let command = detached("evb-viewer", "apt-get", true);
+        let command = detached("evb-viewer", "dpkg");
         let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
         assert!(args.contains(&"systemd-run"));
-        assert!(args.contains(&"--unit=evb-viewer-update-apt-get.service"));
+        assert!(args.contains(&"--unit=evb-viewer-update.service"));
         assert!(args.contains(&"--setenv=LC_ALL=C"));
-        assert_eq!(args[args.len() - 2..], ["--", "apt-get"]);
+        assert_eq!(args[args.len() - 2..], ["--", "dpkg"]);
+    }
 
-        // Field 6 of its stat is the session, field 1 the process itself.
-        let output = detached("evb-viewer", "sh", false)
-            .args([
-                "-c",
-                "read -r pid _ _ _ _ session _ < /proc/$$/stat; echo $pid $session; exit 3",
-            ])
-            .output()
-            .unwrap();
-        let text = String::from_utf8(output.stdout).unwrap();
-        let (pid, session) = text.trim().split_once(' ').unwrap();
-        assert_eq!(pid, session);
-        assert_eq!(output.status.code(), Some(3));
+    #[test]
+    fn only_a_package_that_is_not_set_up_is_finished() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (apt, status, finished, done) in [
+            (0, "installed", false, true),
+            (1, "installed", false, false),
+            (1, "half-configured", true, true),
+        ] {
+            let place = tempfile::tempdir().unwrap();
+            let mark = place.path().join("finished");
+            for (name, text) in [
+                ("apt-get", format!("exit {apt}")),
+                ("dpkg-query", format!("printf {status}")),
+                (
+                    "dpkg",
+                    format!("printf '%s ' \"$@\" > '{}'", mark.display()),
+                ),
+            ] {
+                let path = place.path().join(name);
+                fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let ended = Command::new("/bin/sh")
+                .args(["-c", INSTALL, "evb-viewer", "apt-get", "install"])
+                .env("PATH", place.path())
+                .status()
+                .unwrap();
+            assert_eq!(ended.success(), done, "{apt} {status}");
+            assert_eq!(
+                fs::read_to_string(&mark).ok().as_deref(),
+                finished.then_some("--force-confdef --force-confold --configure evb-viewer "),
+                "{apt} {status}"
+            );
+        }
     }
 
     #[test]
     fn only_a_clear_no_ends_the_wait_for_the_package() {
         let says = |script: &str| active(tool("sh").args(["-c", script]), Duration::from_secs(60));
-        assert!(says("exit 0"));
-        assert!(!says("exit 3"));
-        assert!(!says("exit 4"));
+        for done in ["inactive", "failed"] {
+            assert!(!says(&format!("echo {done}; exit 3")), "{done}");
+        }
+        for works in ["active", "activating", "deactivating", "reloading"] {
+            assert!(says(&format!("echo {works}; exit 3")), "{works}");
+        }
         // No connection to systemd, and no answer from it.
         assert!(says("exit 1"));
         let start = Instant::now();
