@@ -72,7 +72,8 @@ impl Installer for Successor {
         stage: VerifiedStage,
         _: CheckRequest<'_>,
         policy: &PublisherPolicy,
-    ) -> Result<Release, String> {
+        _: &dyn Fn() -> bool,
+    ) -> Result<Release, Unprepared> {
         // It can have been updated since the check.
         if let Some(native) = self.ready_made(stage.tag())
             && native.version.as_ref() != Some(stage.tag())
@@ -84,9 +85,10 @@ impl Installer for Successor {
             return Err(format!(
                 "the setup finished but EVB Viewer {} is not there",
                 stage.tag().version()
-            ));
+            )
+            .into());
         }
-        self.start(&app)
+        Ok(self.start(&app)?)
     }
 
     fn ready_made(&self, tag: &ReleaseTag) -> Option<Native> {

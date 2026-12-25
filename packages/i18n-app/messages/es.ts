@@ -2353,6 +2353,8 @@ export default {
         availableTitle: 'Actualización disponible',
         availableDescription: 'La versión {version} está disponible. ¿Descargarla en segundo plano?',
         offerDescription: 'La versión {version} está disponible.',
+        byHandDescription:
+            'La versión {version} está disponible. Esta copia de EVB Viewer no puede actualizarse sola: descargue la nueva versión e instálela.',
         toolbarAvailableTooltip: 'La actualización {version} está disponible. Haz clic para descargar.',
         toolbarDownloadFailedTooltip: 'Error al descargar {version}. Haz clic para reintentar.',
         toolbarReadyTooltip: 'La versión {version} está lista. Haz clic para instalar y reiniciar.',
@@ -2385,6 +2387,15 @@ export default {
             'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intente actualizar de nuevo o descargue la versión manualmente.',
         installPermissionDenied:
             'No tiene permiso para actualizar esta aplicación. Pida al administrador que instale la actualización o use una copia en su carpeta Aplicaciones.',
+        installPasswordReason: 'Se necesita la contraseña de administrador para actualizar {name}.',
+        installNotAuthorized:
+            'La actualización no se instaló porque no se aceptó la contraseña o se cerró su ventana. Su versión actual sigue funcionando: inténtelo de nuevo o descargue la versión e instálela manualmente.',
+        noPasswordDialog:
+            'Este sistema no tiene ninguna ventana que pueda pedir la contraseña de administrador, pero su versión actual sigue funcionando: descargue la nueva versión e instálela manualmente.',
+        packagesBusy:
+            'Otro programa está instalando software en este momento, pero su versión actual sigue funcionando: inténtelo de nuevo en unos minutos o descargue la versión e instálela manualmente.',
+        dependenciesMissing:
+            'El sistema no pudo proporcionar los paquetes que necesita esta actualización, pero su versión actual sigue funcionando: actualice el sistema e inténtelo de nuevo, o descargue la versión e instálela manualmente.',
         installPreparationFailed: 'No se pudo preparar la actualización para su instalación. Inténtelo de nuevo más tarde.',
         storeUpdates: 'Las actualizaciones de esta compilación se distribuyen mediante Microsoft Store.',
         signedBuildRequired: 'Las actualizaciones requieren una compilación empaquetada y firmada.',
@@ -2401,6 +2412,7 @@ export default {
         systemInstalling: 'Instalando la actualización…',
         installAction: 'Instalar y reiniciar',
         downloadAction: 'Descargar',
+        downloadPageAction: 'Abrir la página de descarga',
         deferAction: 'Más tarde',
         skipAction: 'Omitir esta versión',
         checkingAction: 'Comprobando...',

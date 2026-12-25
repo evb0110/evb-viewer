@@ -110,6 +110,7 @@ struct Receipt {
     models: bool,
     /// The Next app is gone, or was not there or not ours to remove. Another
     /// installation later is the user's own wish.
+    #[serde(default)]
     app_removed: bool,
 }
 
@@ -987,6 +988,10 @@ fn remove_app(profile: &Path) -> io::Result<NextApp> {
 /// After the start and `take_models`, which writes the same record. What the user has to be told.
 /// `root` is the store of this session.
 pub(crate) fn retire_app(profile: &Path, root: &Path) -> Option<Notice> {
+    if cfg!(target_os = "linux") {
+        // The app belongs to the package manager, so nothing here knows whether it is gone.
+        return None;
+    }
     let kept = next_profile().and_then(|next| {
         retire_app_at(&next, profile, root, SystemTime::now(), || {
             remove_app(profile)

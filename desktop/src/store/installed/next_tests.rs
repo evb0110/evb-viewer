@@ -1542,6 +1542,21 @@ fn work_the_user_went_on_with_still_counts_as_taken_over() {
     }
 }
 
+/// A version that could take the work over but not remove the app wrote neither field.
+#[test]
+fn a_receipt_from_before_the_removal_is_read_and_keeps_the_app() {
+    let (pair, before, _) = committed();
+    let mut record = pair.records().remove(0);
+    let fields = record.as_object_mut().unwrap();
+    assert!(fields.remove("work").is_some() && fields.remove("appRemoved").is_some());
+    let name = format!("next-{}.json", record["id"].as_str().unwrap());
+    let path = pair.profile.join("native-migration").join(name);
+    fs::write(path, record.to_string()).unwrap();
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
+    assert!(matches!(retire(&pair), (Ok(None), 0)));
+}
+
 /// Documents without a manifest open in no app, so only the notice says where they are.
 #[test]
 fn the_next_app_stays_until_the_user_was_told_what_is_left_and_where() {
