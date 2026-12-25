@@ -324,7 +324,14 @@ fn main() {
     }));
     tiles::return_freed_buffers();
     let log = options.log.clone();
-    if let Err(failure) = application::run(options, window_size, paths, unknown, combine, reader_teardown) {
+    if let Err(failure) = application::run(
+        options,
+        window_size,
+        paths,
+        unknown,
+        combine,
+        reader_teardown,
+    ) {
         failure.report(log.as_deref());
         app_log::flush();
         std::process::exit(1);
