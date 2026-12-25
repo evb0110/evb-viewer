@@ -1,0 +1,9 @@
+desktop/src/store/witness.rs
+  ai_agent 360-381,447-455
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "720b32ae2fe7a1395141638081849e8df3362171",
+  "prompts": {}
+}
