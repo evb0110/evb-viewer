@@ -2260,7 +2260,7 @@ fn a_save_after_a_crash_still_compares_the_bytes() {
         let (source, store, id) = with_known_bytes(root.path(), copy);
         if named {
             let witness = store::witness::file_witness(&source, true).unwrap();
-            let look = store::witness::Look::at_path(&source).unwrap().unwrap();
+            let look = store::witness::Seen::at_path(&source).unwrap().unwrap();
             DocumentDirectory::open(&store, &id)
                 .unwrap()
                 .rebaseline_seen(witness.unwrap(), look.lasting())
