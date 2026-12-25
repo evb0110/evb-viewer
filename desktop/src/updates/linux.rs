@@ -244,9 +244,9 @@ impl Installer for Linux {
         super::lock_held(&self.dir.join(HANDOFF_LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<Receipt>, String> {
         linux::take_result(&self.dir)
-            .map(|reply| reply.map(PreviousHandoff::Linux))
+            .map(|result| result.map(|(reply, tag)| (PreviousHandoff::Linux(reply), tag)))
             .map_err(|e| e.to_string())
     }
 
@@ -304,6 +304,7 @@ impl Installer for Linux {
         // It reads the installer's last answer in this app's place. Without it
         // nothing would open the app again, so it has to be ready first.
         let mut child = command(&handoff.relaunch)
+            .arg(stage.tag().to_string())
             .stdin(Stdio::from(stdout))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

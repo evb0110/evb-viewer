@@ -2213,7 +2213,7 @@ impl Viewer {
     }
 
     #[cfg(test)]
-    pub(in crate::viewport) fn notice(&self, cx: &mut Context<Self>) -> Option<ToastItem> {
+    pub(crate) fn notice(&self, cx: &mut Context<Self>) -> Option<ToastItem> {
         let entity = cx.entity();
         self.notice_toasts("test", &entity, cx).into_iter().next()
     }
@@ -2630,6 +2630,15 @@ impl Viewer {
                         });
                     },
                 )
+                .primary(),
+            );
+        }
+        if item.tone == ToastTone::Error && self.missed_reopen(cx) {
+            let retry_viewer = weak.clone();
+            item = item.lifetime(ToastLifetime::Persistent).action(
+                ToastAction::new("reopen-retry", text(cx, "common.retry"), move |_, cx| {
+                    let _ = retry_viewer.update(cx, |viewer, cx| viewer.retry_reopen(cx));
+                })
                 .primary(),
             );
         }

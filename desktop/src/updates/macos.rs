@@ -2,7 +2,7 @@ use super::*;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use evb_updater::macos::{
-    self, HandoffChannel, HandoffManifest, HelperHandle, MacVerifier, Placed, Recovery,
+    self, HandoffChannel, HandoffManifest, HelperHandle, Journal, MacVerifier, Placed, Recovery,
 };
 
 pub(super) struct Mac {
@@ -130,7 +130,7 @@ impl Installer for Mac {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
         macos::discard_image(self.verifier.installed(), running);
         let mut settled = self.settled();
         // A bundle or a file that cannot be read now may be readable later.
@@ -139,7 +139,12 @@ impl Installer for Mac {
             previous,
         );
         *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
-        Ok(previous)
+        // It stays until the directory is discarded.
+        let attempted = Journal::load(&self.dir)
+            .ok()
+            .flatten()
+            .and_then(|journal| ReleaseTag::parse_version(&journal.new_version));
+        Ok(previous.map(|previous| (previous, attempted)))
     }
 
     fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
