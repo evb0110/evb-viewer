@@ -277,7 +277,7 @@ pub enum TabEvent {
     /// One affirmative answer. Keep every draft intact until the last answer.
     Discarded {
         scope: Scope,
-        changes: Changes,
+        changes: Box<Changes>,
     },
     Cancelled(Scope),
     /// The view's document opened, or failed to.
@@ -294,6 +294,8 @@ pub enum TabEvent {
     Chosen(usize),
     /// The protected PDF at this path needs the window for its password question (M18).
     Unlock(PathBuf),
+    /// A page change needs the window for the question whether to stop OCR.
+    StopOcr,
     /// An explicit command such as Combine opens its result in front.
     OpenDocument {
         document: Entity<SharedDocument>,

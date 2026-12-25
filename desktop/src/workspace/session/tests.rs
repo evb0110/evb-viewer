@@ -9851,7 +9851,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         let doc = shared.read(cx);
         crate::workspace::close::Changes {
             document: Some((doc.key, doc.edits.as_ref().unwrap().generation())),
-            note: None,
+            ..Default::default()
         }
     });
     cx.update(|cx| {

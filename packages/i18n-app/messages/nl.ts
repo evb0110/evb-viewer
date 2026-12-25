@@ -962,6 +962,13 @@ export default {
         confirmCloseWindowDirtyDescription:
             'Er zijn niet-opgeslagen wijzigingen. Sla ze op voordat u het venster sluit, verwerp ze of annuleer.',
         discardChanges: 'Wijzigingen verwerpen',
+        stopOcrTitle: 'Tekstherkenning in {name} stoppen?',
+        stopCleanupTitle: 'Opschonen van {name} stoppen?',
+        jobPagesDone: '{done} van {total} pagina’s zijn klaar.',
+        closeStopsOcr: 'Sluiten stopt de OCR.',
+        closeStopsCleanup: 'Sluiten stopt het opschonen.',
+        keepJobRunning: 'Laten doorgaan',
+        closeAndStopJob: 'Sluiten en stoppen',
         transferErrors: {
             targetWindowsUnavailable: 'De andere vensters konden niet worden weergegeven.',
             sourceChanged: 'Het document is gewijzigd tijdens het verplaatsen van het tabblad.',
@@ -1299,6 +1306,13 @@ export default {
         exportDocx: 'DOCX exporteren',
         start: 'OCR starten',
         cancel: 'OCR annuleren',
+        stillRunning: {
+            title: 'OCR is nog bezig',
+            pages: 'Door deze wijziging wordt het OCR-resultaat onbruikbaar.',
+            save: 'Als u nu opslaat, wordt het OCR-resultaat onbruikbaar.',
+            wait: 'Wachten op OCR',
+            stop: 'OCR stoppen en doorgaan',
+        },
         copyLogs: 'Logboeken kopiëren',
         logsCopied: 'Logboeken gekopieerd',
         logsCopyFailed: 'Logboeken kopiëren mislukt',

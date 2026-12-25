@@ -964,6 +964,13 @@ export default {
         confirmCloseWindowDirtyDescription:
             'Des modifications ne sont pas enregistrées. Enregistrez-les avant de fermer la fenêtre, abandonnez-les ou annulez.',
         discardChanges: 'Abandonner les modifications',
+        stopOcrTitle: 'Arrêter la reconnaissance du texte dans {name} ?',
+        stopCleanupTitle: 'Arrêter le nettoyage de {name} ?',
+        jobPagesDone: '{done} pages sur {total} sont terminées.',
+        closeStopsOcr: 'La fermeture arrête l’OCR.',
+        closeStopsCleanup: 'La fermeture arrête le nettoyage.',
+        keepJobRunning: 'Laisser continuer',
+        closeAndStopJob: 'Fermer et arrêter',
         transferErrors: {
             targetWindowsUnavailable: 'Impossible de lister les autres fenêtres.',
             sourceChanged: 'Le document a changé pendant le déplacement de l’onglet.',
@@ -1302,6 +1309,13 @@ export default {
         exportDocx: 'Exporter DOCX',
         start: 'Lancer l’OCR',
         cancel: 'Annuler l’OCR',
+        stillRunning: {
+            title: 'L’OCR est encore en cours',
+            pages: 'Cette modification rend le résultat de l’OCR inutilisable.',
+            save: 'Enregistrer maintenant rend le résultat de l’OCR inutilisable.',
+            wait: 'Attendre la fin de l’OCR',
+            stop: 'Arrêter l’OCR et continuer',
+        },
         copyLogs: 'Copier les journaux',
         logsCopied: 'Journaux copiés',
         logsCopyFailed: 'Échec de la copie des journaux',

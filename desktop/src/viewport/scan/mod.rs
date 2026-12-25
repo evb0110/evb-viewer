@@ -1085,6 +1085,17 @@ impl Viewer {
             })
             .unwrap_or((None, None, false, None, None));
 
+        let estimate = self.shared().and_then(|shared| {
+            let rev = &shared.read(cx).scan;
+            match (&rev.run, &rev.detecting) {
+                (Some(run), _) => run.estimate.left(),
+                (None, detecting) => detecting.as_ref()?.estimate.left(),
+            }
+        });
+        let time_left = estimate
+            .filter(|_| !self.scan_narrow())
+            .map(|left| crate::jobs::eta::phrase(left, &strings));
+
         let is_running = running.is_some() || queued;
         let can_run = self.scan_has_included_page(cx);
         let back_label = strings.text("common.back").to_owned();
@@ -1239,6 +1250,17 @@ impl Viewer {
                                             .text_color(theme.muted)
                                             .whitespace_nowrap()
                                             .child(format!("· {cnt}")),
+                                    )
+                                })
+                                .when_some(time_left, |el, time| {
+                                    el.child(
+                                        div()
+                                            .debug_selector(|| "scan-time-left".into())
+                                            .flex_none()
+                                            .text_size(s(tokens::TEXT_SIZE_KICKER))
+                                            .text_color(theme.muted)
+                                            .whitespace_nowrap()
+                                            .child(format!("· {time}")),
                                     )
                                 }),
                         )

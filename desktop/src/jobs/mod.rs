@@ -12,6 +12,7 @@
 //! proven stays locked until this process ends, and the next start's sweep
 //! removes it.
 pub mod checkpoint;
+pub mod eta;
 pub mod scratch;
 pub mod shutdown;
 
@@ -271,6 +272,8 @@ pub struct JobSummary {
     pub phase: Phase,
     pub engine_pid: Option<u32>,
     pub progress: Option<(u32, u32)>,
+    /// Seconds left, once the job has run long enough to tell.
+    pub left: Option<u64>,
 }
 
 /// The worker's ending, judged by the supervisor.
@@ -298,6 +301,7 @@ struct Job {
     phase: Phase,
     engine_pid: Option<u32>,
     progress: Option<(u32, u32)>,
+    estimate: eta::Estimate,
     updates: mpsc::Sender<Update>,
     control: Option<mpsc::Sender<Msg>>,
 }
@@ -393,6 +397,7 @@ impl Supervisor {
             phase: Phase::Queued,
             engine_pid: None,
             progress: None,
+            estimate: Default::default(),
             updates,
             control: None,
         };
@@ -443,6 +448,7 @@ impl Supervisor {
         job.phase = Phase::Queued;
         job.engine_pid = None;
         job.progress = None;
+        job.estimate = Default::default();
         state.queue.push_back(id);
         self.shared.admit(&mut state);
         Ok(attempt)
@@ -516,6 +522,7 @@ impl Supervisor {
                 phase: job.phase,
                 engine_pid: job.engine_pid,
                 progress: job.progress,
+                left: job.estimate.left(),
             })
             .collect();
         out.sort_by_key(|j| j.id);
@@ -709,7 +716,10 @@ impl Shared {
             Some(job) if job.attempt == attempt && job.phase == Phase::Running => {
                 match &report {
                     Report::Started { engine, .. } => job.engine_pid = Some(*engine),
-                    Report::Progress(p) => job.progress = Some((p.completed, p.total)),
+                    Report::Progress(p) => {
+                        job.progress = Some((p.completed, p.total));
+                        job.estimate.observe(p.completed, p.total);
+                    }
                     _ => {}
                 }
                 Self::send_to(id, job, report)
