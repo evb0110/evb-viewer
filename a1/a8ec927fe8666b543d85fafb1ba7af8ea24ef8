@@ -1,0 +1,9 @@
+desktop/src/store/kept_notices.rs
+  ai_agent 102-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a1a8ec927fe8666b543d85fafb1ba7af8ea24ef8",
+  "prompts": {}
+}
