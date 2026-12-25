@@ -368,7 +368,7 @@ fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::Tes
         let toasts = handle.read(cx).unwrap().toasts();
         let host = toasts.read(cx);
         let item = host.item_for_test("settings-load-error").unwrap();
-        assert_eq!(item.title.as_ref(), "Failed to load settings");
+        assert_eq!(item.title.as_ref(), "Could not load the settings");
         assert_eq!(
             item.description.as_deref(),
             Some("Access to storage is blocked. Allow access and try again."),
@@ -4164,7 +4164,7 @@ fn open_failure_messages_follow_each_file_across_retry_and_tab_reuse(
         let ids = host.ids();
         for (id, name) in ids.iter().zip(["first.pdf", "second.pdf"]) {
             let item = host.item_for_test(id).unwrap();
-            assert_eq!(item.title.as_ref(), "Failed to open file");
+            assert_eq!(item.title.as_ref(), "Could not open the file");
             assert!(item.description.as_ref().unwrap().contains(name));
             assert!(item.details.is_some());
         }

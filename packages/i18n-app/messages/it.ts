@@ -2037,11 +2037,11 @@ export default {
         lettersUpper: 'Lettere (A, B)',
         prefixOnly: 'Solo prefisso',
         rangeError: 'Inserisci una pagina (7) o un intervallo (7-14).',
-        targetUnavailableRange: 'Destinazione non disponibile: inserisci una pagina (7) o un intervallo (7-14).',
+        targetUnavailableRange: 'Inserisci una pagina (7) o un intervallo (7-14).',
         targetPages: 'Destinazione: pagine {range}.',
         targetSelectedPages: 'Destinazione: pagine selezionate {range}.',
         targetAllPages: 'Destinazione: tutte le pagine ({count}).',
-        targetUnavailableNonContiguous: 'Destinazione non disponibile: la selezione non è contigua.',
+        targetUnavailableNonContiguous: 'Seleziona pagine consecutive, senza interruzioni.',
         targetNone: 'Destinazione: nessuna. Inserisci un intervallo o seleziona miniature contigue.',
         pageWord: plural({
             one: 'pagina',
@@ -2414,7 +2414,7 @@ export default {
         },
         recent: {
             load: 'Impossibile caricare i file recenti',
-            remove: 'Impossibile rimuovere il file',
+            remove: 'Impossibile rimuovere il file dall’elenco',
             clear: 'Impossibile cancellare i file recenti',
             notFoundTitle: 'Il file recente non è più disponibile',
             notFoundDescription: '«{name}» non è stato trovato ed è stato rimosso dai file recenti',
@@ -2422,10 +2422,10 @@ export default {
         },
         file: {
             renderFailedDescription: 'Non è stato possibile visualizzare la pagina. Riprova.',
-            renderMemoryTiles: 'Il limite di memoria ha impedito di caricare le tessere dell’immagine ({count}).',
-            renderUndrawnTiles: 'Non è stato possibile visualizzare alcune tessere dell’immagine ({count}).',
-            renderEngineSilent: 'Il motore del documento non ha risposto.',
-            renderIncomplete: 'La pagina non è stata visualizzata completamente.',
+            renderMemoryTiles: 'Memoria insufficiente per mostrare questa pagina. Chiudi altre schede e riprova.',
+            renderUndrawnTiles: 'Non è stato possibile visualizzare alcune parti di questa pagina. Riprova.',
+            renderEngineSilent: 'Questa pagina impiega molto tempo ad apparire. Attendi un momento, poi riprova.',
+            renderIncomplete: 'Questa pagina non è stata visualizzata completamente. Riprova.',
             open: 'Impossibile aprire il file',
             openDescription: 'Impossibile aprire il file. «Copia dettagli» include il motivo tecnico.',
             unsupportedFileType: 'Tipo di file non supportato. EVB Viewer apre file PDF, DjVu e immagini.',
@@ -2517,6 +2517,7 @@ export default {
                 'Il file è in uso da un altro programma, quindi non è stato possibile scriverlo. Chiudi quel programma e riprova, oppure scegli «Salva con nome» per salvare le modifiche altrove.',
             diskFull: 'Il disco è pieno. Libera spazio o usa «Salva con nome» su un altro disco.',
             writeFailed: 'Impossibile scrivere il file. Controlla i permessi di scrittura e lo spazio libero, oppure salvalo altrove.',
+            otherFailure: 'Impossibile salvare. Le modifiche restano aperte qui. Prova Salva con nome in un’altra cartella.',
             annotationIdentityTooLong:
                 'L’identificatore di un’annotazione importata supera il limite di {limit} byte UTF-8. Elimina o ricrea l’annotazione in un altro editor PDF, poi riapri il PDF. Le tue modifiche restano aperte qui.',
             nativeFailure: 'Il motore PDF non ha potuto applicare le modifiche. Restano aperte qui.',
@@ -2531,8 +2532,8 @@ export default {
         },
         export: {
             documentChanged: 'Il documento è stato modificato prima dell’esportazione. Non è stato scritto nulla. Riaprilo e riprova.',
-            images: 'Esportazione immagini non riuscita',
-            multiPageTiff: 'Esportazione TIFF non riuscita',
+            images: 'Impossibile esportare le immagini',
+            multiPageTiff: 'Impossibile esportare il TIFF',
             alreadyRunning: 'Un’esportazione è già in corso',
             permissionDenied:
                 'EVB Viewer non ha il permesso di scrivere in quella cartella. Scegli un’altra cartella o controllane i permessi.',
@@ -2571,7 +2572,7 @@ export default {
             noLanguages: 'Seleziona una lingua OCR',
             noValidPages: 'Nessuna pagina valida selezionata',
             timeout: 'Operazione OCR scaduta dopo 30 minuti',
-            start: 'Impossibile avviare il processo OCR',
+            start: 'Impossibile avviare l’OCR',
             noPdfData: 'Nessun dato PDF o percorso nella risposta',
             createSearchablePdf: 'Impossibile creare il PDF ricercabile',
             changedReload:
@@ -2586,7 +2587,7 @@ export default {
             errorCode: {
                 invalidPayload: 'La richiesta OCR non è valida',
                 internal: 'L’OCR ha avuto un errore imprevisto',
-                queueBackpressure: 'La coda OCR è piena',
+                queueBackpressure: 'Un altro riconoscimento del testo è in attesa. Avvia questo quando sarà terminato.',
                 workerUnavailable: 'Il worker OCR non è disponibile',
                 workerMessageError: 'Il worker OCR non ha potuto consegnare il risultato',
                 toolsValidationFailed: 'Gli strumenti OCR non sono pronti',
@@ -2598,6 +2599,7 @@ export default {
             },
         },
         pageOps: {
+            unchanged: 'Il documento è rimasto invariato.',
             prepare:
                 'Non è stato possibile preparare il documento in modo sicuro per questa operazione. Le modifiche rimangono aperte qui.',
             deleteAll: 'Impossibile eliminare tutte le pagine dal documento',
@@ -2608,7 +2610,7 @@ export default {
             insert: 'Impossibile inserire le pagine',
             insertFile: 'Impossibile inserire le pagine dal file',
             dropCancelled: 'Il trascinamento è stato annullato perché le pagine sono cambiate. Puoi trascinare di nuovo i file.',
-            reorder: 'Impossibile riordinare le pagine',
+            reorder: 'Impossibile spostare le pagine',
             crop: 'Impossibile ritagliare le pagine',
             removeCrop: 'Impossibile rimuovere il ritaglio',
             equalizeSizes: 'Impossibile ridimensionare le pagine',

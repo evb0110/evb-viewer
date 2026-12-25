@@ -259,7 +259,7 @@ describe('browser document lifecycle UI', () => {
             await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
             await page.screenshot({ path: resolve(evidenceDir, 'appearance-refused.png') });
             expect(
-                await page.getByRole('alert').filter({ hasText: 'Unable to load the document workspace' }).count(),
+                await page.getByRole('alert').filter({ hasText: 'Could not load the document workspace' }).count(),
                 'Native appearance refusal must not escape into the workspace crash boundary',
             ).toBe(0);
             expect(await editor.textContent()).toBe(draft);

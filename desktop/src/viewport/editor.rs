@@ -376,6 +376,10 @@ impl Editor {
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
     }
+    /// A page operation that failed: the document is as it was before it.
+    pub(super) fn feedback_unchanged(&mut self, key: &'static str, detail: Option<String>) {
+        self.feedback_notice(NoticeText::Unchanged(key), detail, false);
+    }
     pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&detail);
@@ -1676,7 +1680,7 @@ impl Viewer {
             "unchanged" => "errors.save.noPendingEdits",
             "unprotected" => "errors.save.unencryptedDescription",
             "busy" => "errors.save.applyingOperation",
-            _ => "errors.file.save",
+            _ => "errors.save.otherFailure",
         };
         self.editor.feedback_error(key, &error);
     }

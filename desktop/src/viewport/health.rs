@@ -461,13 +461,13 @@ impl Viewer {
             (
                 "memory-refused",
                 format!("{} tiles refused by the memory budget", tiles.missing()),
-                NoticeText::Count("errors.file.renderMemoryTiles", tiles.missing()),
+                NoticeText::Key("errors.file.renderMemoryTiles"),
             )
         } else if tiles.undrawn() > 0 {
             (
                 "not-drawn",
                 format!("{} tile images were made but never drawn", tiles.undrawn()),
-                NoticeText::Count("errors.file.renderUndrawnTiles", tiles.undrawn()),
+                NoticeText::Key("errors.file.renderUndrawnTiles"),
             )
         } else if waiting {
             (

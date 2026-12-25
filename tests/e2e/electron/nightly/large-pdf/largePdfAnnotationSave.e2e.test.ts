@@ -213,7 +213,7 @@ largePdfDescribe('Electron E2E - Large PDF Annotation Save', () => {
                     .map((element) => element.textContent ?? ''),
             );
             expect(
-                visibleToasts.some((text) => text.includes('Failed to save file')),
+                visibleToasts.some((text) => text.includes('Could not save the file')),
                 JSON.stringify({ visibleToasts }),
             ).toBe(false);
 
