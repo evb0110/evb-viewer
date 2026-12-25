@@ -1,0 +1,160 @@
+desktop/scripts/package.mjs
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 29,37
+desktop/updater/tests/selector/build.rs
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 35
+scripts/release/rehearsal/hostedRunner.ts
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 2,37
+desktop/src/engine.rs
+  s_451c95bed59f39::t_f282ca1b105be0 25,250,282,296-297,303-313,338,506-510,699-712
+  s_451c95bed59f39::t_08a4e4e7226965 1225-1248
+  s_451c95bed59f39::t_45c9062883bda4 1129-1146
+  s_451c95bed59f39::t_90be8f1d761cf5 26
+.github/workflows/offload.yml
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 59-63,510-523
+  s_dd2d4ad2f18bf9::t_559efc45a199c2 526,529
+desktop/updater/src/version.rs
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 61-62,65-71
+packages/contracts/releaseChannels.d.mts
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 10
+packages/i18n-app/messages/en.ts
+  s_451c95bed59f39::t_587b8809410006 2648-2649
+packages/i18n-app/messages/it.ts
+  s_451c95bed59f39::t_587b8809410006 2700-2701
+tests/unit/server/latestReleaseEndpointPolicy.test.ts
+  s_dd2d4ad2f18bf9::t_0790371c786365 124,131,521-522,524
+  s_dd2d4ad2f18bf9::t_1475e259923ae6 470-487,489-520,523,525-527
+  s_dd2d4ad2f18bf9::t_86c26b501fcd77 488
+desktop/scripts/build-payload.mjs
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 4,24
+  s_451c95bed59f39::t_90be8f1d761cf5 54-57
+desktop/scripts/package.test.mjs
+  s_dd2d4ad2f18bf9::t_559efc45a199c2 280-311
+desktop/src/workspace/window.rs
+  s_451c95bed59f39::t_90be8f1d761cf5 1983
+packages/i18n-app/messages/pt.ts
+  s_451c95bed59f39::t_587b8809410006 2705-2706
+desktop/src/updates.rs
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 41,243
+  s_dd2d4ad2f18bf9::t_c91f8688a72122 15-16,239-240,245-258,757-779
+desktop/src/shell/settings.rs
+  s_451c95bed59f39::t_b387bc92d26c6b 883-889,937,956-957,984,998,1006,1010,1016-1022,1025,1264-1267,1427,1444-1447,1631-1636,1643,1650-1655,1659-1709
+  s_451c95bed59f39::t_f282ca1b105be0 4-7,538-539,641,803,1023,1261-1263,1268,1838-1845
+docs/release-channels.md
+  s_dd2d4ad2f18bf9::t_559efc45a199c2 133-163
+desktop/src/workspace/session/tests.rs
+  s_451c95bed59f39::t_57e3786c683c91 7700-7753
+desktop/updater/tests/selector.rs
+  s_dd2d4ad2f18bf9::t_0790371c786365 11,917,937-941,944,961-965,979
+  s_dd2d4ad2f18bf9::t_1475e259923ae6 10,91,96-99,102,127-136,139-140,146-151,162,165,168,172-174,185-215,231-240,547,828-916,918-936,942-943,945-960,966-978,980-1039
+desktop/updater/src/bin/evb-update-launcher.rs
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 30,41
+desktop/src/application.rs
+  s_451c95bed59f39::t_587b8809410006 653
+  s_451c95bed59f39::t_57e3786c683c91 760-761
+  s_451c95bed59f39::t_e9803f5679bc7f 599,621-623
+  s_451c95bed59f39::t_f282ca1b105be0 629-630,762
+landing/server/api/releases/latest.get.ts
+  s_dd2d4ad2f18bf9::t_86c26b501fcd77 218-219
+packages/i18n-app/messages/de.ts
+  s_451c95bed59f39::t_587b8809410006 2739-2740
+tests/unit/scripts/privateUpdateFeed.test.ts
+  s_dd2d4ad2f18bf9::t_559efc45a199c2 110-122
+packages/i18n-app/messages/ru.ts
+  s_451c95bed59f39::t_587b8809410006 2750-2751
+scripts/release/rehearsal/privateFeed.ts
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 6,24,27-32,34,63
+packages/i18n-app/messages/nl.ts
+  s_451c95bed59f39::t_587b8809410006 2702-2703
+desktop/src/application/graphics.rs
+  s_451c95bed59f39::t_65795ce9b23a17 441-443
+  s_451c95bed59f39::t_587b8809410006 3-4,75-79,82-85,89-92,95-98,121-155,184,189-332,337-357,392-440,444-523
+  s_451c95bed59f39::t_08a4e4e7226965 15-20
+desktop/src/jobs/mod.rs
+  s_451c95bed59f39::t_f282ca1b105be0 785,857
+desktop/src/application/startup.rs
+  s_451c95bed59f39::t_587b8809410006 24-32,66-67,69-72,75-86
+packages/i18n-app/messages/es.ts
+  s_451c95bed59f39::t_587b8809410006 2686-2687
+desktop/scripts/package-plan.mjs
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 9,42,47,55,68-70,84-86,157
+desktop/updater/src/selector.rs
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 25,38-39,97-111,117,158-166
+desktop/updater/tests/windows_handoff.rs
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 1134
+native/pdf-page-ops/src/tests/placed_image_raster.rs
+  s_bea5fd14593519::t_54912cbd0edd71 156-201
+packages/i18n-app/messages/ptBr.ts
+  s_451c95bed59f39::t_587b8809410006 2699-2700
+desktop/src/app_log.rs
+  s_451c95bed59f39::t_f282ca1b105be0 502
+desktop/updater/tests/selector/check-builds.sh
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 26,30
+desktop/src/application/update.rs
+  s_dd2d4ad2f18bf9::t_8be80f013b4e2e 16
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 402-403,408,2590
+desktop/src/viewport/comments.rs
+  s_451c95bed59f39::t_a711b4d33aa804 70,311-326,355-365,367,501-502,1145-1155,1489-1492,1501-1511,1587-1591,1963-1966,1969,1975-1983,1986-1988,1995-1996,2013-2016,2023,2037,2098
+desktop/ARCHITECTURE.md
+  s_451c95bed59f39::t_08a4e4e7226965 89
+packages/contracts/releaseChannels.mjs
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 43-55
+desktop/src/session.rs
+  s_451c95bed59f39::t_57e3786c683c91 384-386
+  s_451c95bed59f39::t_f282ca1b105be0 383,387,390-392
+  s_451c95bed59f39::t_45c9062883bda4 340-341,388-389
+desktop/src/updates/tests.rs
+  s_dd2d4ad2f18bf9::t_c91f8688a72122 1238-1286
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 109,677-682
+desktop/updater/src/bin/evb-update-helper.rs
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 112,186-191
+packages/i18n-app/messages/fr.ts
+  s_451c95bed59f39::t_587b8809410006 2720-2721
+desktop/updater/src/identity.rs
+  s_dd2d4ad2f18bf9::t_708d39beaf1b79 4-5,82-91,94,131-132
+desktop/src/viewport/controls/settings_page.rs
+  s_451c95bed59f39::t_57e3786c683c91 16,1867,1875,1877,1880
+  s_451c95bed59f39::t_90be8f1d761cf5 72,264-265,388-389,1122-1138,1140,1859,1861-1865,1868,1870-1871,1874,1876,1878-1879,1881-1889,1891,1895-1900,1903-1927,1932,2955-2983,3173-3179
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_dd2d4ad2f18bf9::t_8919fbd3740944 17,20,169-170,263-264,295,323,331-332,334-343,345-360,520-522,1008-1009
+desktop/src/main.rs
+  s_451c95bed59f39::t_a711b4d33aa804 296-298,300
+  s_451c95bed59f39::t_e9803f5679bc7f 120-128,245,299,341,351-364
+  s_451c95bed59f39::t_587b8809410006 335-336
+  s_451c95bed59f39::t_f282ca1b105be0 40,332
+desktop/Cargo.toml
+  s_451c95bed59f39::t_587b8809410006 105
+desktop/build.rs
+  s_451c95bed59f39::t_b387bc92d26c6b 1-5,18-19,32-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "22fdf20b66d16e14153701e6538f21d7531fe1f8",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_bea5fd14593519": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0f2713eb-bae2-4a27-b6e5-e3b93cd37ae5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
