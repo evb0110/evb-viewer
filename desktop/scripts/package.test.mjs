@@ -102,44 +102,110 @@ test('Next can open every Stable file type and never claims to be its default', 
     assert.doesNotMatch(installer, /WriteRegStr HKCU "Software\\Classes\\\.\$\{EXT\}"/u);
 });
 
-test('setup unpacks the new version before it removes the old one and forgets its repair entry last', () => {
+// The macros each Windows setup gets. NSIS stops at a second definition.
+const setupMacros = () => {
+    const shared = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const native = readFileSync(new URL('./windows/stable.nsh', import.meta.url), 'utf8');
+    const [common, electron, next] = shared.split(/^!ifndef EVB_NATIVE\n|^!else\n/mu);
+    const customInit = electron.slice(0, electron.indexOf('!if '));
+    return [common + customInit + next, common + native].map((setup) => {
+        const macros = [...setup.matchAll(/^!macro (\w+).*\n([\s\S]*?)^!macroend$/gmu)];
+        const names = macros.map(([, name]) => name);
+        assert.deepEqual(names, [...new Set(names)]);
+        return Object.fromEntries(macros.map(([, name, text]) => [name, text.replace(/^\s*;.*\n/gmu, '')]));
+    });
+};
+const inOrder = (text, steps) => {
+    let from = 0;
+    for (const step of steps) {
+        const found = text.indexOf(step, from);
+        assert.ok(found >= 0, `${step} is missing or too early`);
+        from = found + step.length;
+    }
+};
+
+test('setup chooses the folder after scope and elevation, and replaces the app in its own steps', () => {
     const require = createRequire(import.meta.url);
     const templates = path.join(
         path.dirname(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib/package.json')),
         'templates/nsis',
     );
-    const section = readFileSync(path.join(templates, 'installSection.nsh'), 'utf8');
-    const steps = [
-        'stageAppPackage',
-        'customBeforeReplace',
-        'uninstallOldVersion SHELL_CONTEXT',
-        'placeAppPackage',
-        'customInstall',
-        'customAfterReplace',
-    ];
-    const positions = steps.map((step) => section.indexOf(`!insertmacro ${step}\n`));
-    assert.ok(positions.every((position) => position >= 0));
-    assert.deepEqual(
-        positions,
-        positions.toSorted((a, b) => a - b),
-    );
+    inOrder(readFileSync(path.join(templates, 'installer.nsi'), 'utf8'), [
+        '!insertmacro setInstallModePerAllUsers\n',
+        '!include "installSection.nsh"',
+    ]);
+    inOrder(readFileSync(path.join(templates, 'installSection.nsh'), 'utf8'), [
+        '!insertmacro customSectionStart\n',
+        'StrCpy $appExe "$INSTDIR',
+        '!insertmacro customReplace\n!else\n!insertmacro uninstallOldVersion SHELL_CONTEXT\n',
+        '!insertmacro registryAddInstallInfo\n',
+        '!insertmacro customInstall\n',
+        '!insertmacro customAfterReplace\n',
+    ]);
+    for (const macros of setupMacros()) {
+        assert.match(macros.customInit, /!insertmacro evbLeaveFolder\n/u);
+        assert.doesNotMatch(macros.customInit, /\$INSTDIR/u);
+        assert.match(macros.customSectionStart, /StrCpy \$INSTDIR "\$R0"/u);
+    }
 });
 
-test('the setups of Next and of EVB Viewer each define every step of the repair once', () => {
-    const shared = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
-    const native = readFileSync(new URL('./windows/stable.nsh', import.meta.url), 'utf8');
-    const [common, electron, next] = shared.split(/^!ifndef EVB_NATIVE\n|^!else\n/mu);
-    const customInit = electron.slice(0, electron.indexOf('!if '));
-    for (const setup of [common + customInit + next, common + native]) {
-        const macros = [...setup.matchAll(/^!macro (\w+).*\n([\s\S]*?)^!macroend$/gmu)];
-        const names = macros.map(([, name]) => name);
-        assert.deepEqual(names, [...new Set(names)]);
-        const body = Object.fromEntries(macros.map(([, name, text]) => [name, text]));
-        for (const name of ['customBeforeReplace', 'customBeforePlace', 'customReplaceFailed', 'customAfterReplace']) {
-            assert.ok(body[name], name);
-        }
-        assert.match(body.customInit, /!insertmacro evbResumeRepair\n/u);
-        assert.match(body.customUnInstall, /!insertmacro evbCancelRepair\n/u);
+test('setup keeps a complete app: the old folder moves aside only for a complete new one', () => {
+    for (const { customReplace } of setupMacros()) {
+        inOrder(customReplace, [
+            'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage',
+            'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside ',
+            '!insertmacro evbFlushRegistry',
+            'kernel32::CreateDirectory',
+            'Nsis7z::Extract',
+            '${if} $R0 < $R1\n    Goto evbUnpackFailed',
+            'File "/oname=$evbStage\\${UNINSTALL_FILENAME}"',
+            'IfErrors evbUnpackFailed',
+            'Call evbFlushFolder',
+            'WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}"',
+            '!insertmacro evbFlushRegistry',
+            'Rename "$INSTDIR" "$evbAside"',
+            'Rename "$evbStage" "$INSTDIR"',
+            'IfErrors 0 evbMoved',
+            'Rename "$evbAside" "$INSTDIR"',
+            'Quit',
+            'evbMoved:',
+            '!insertmacro uninstallOldVersion SHELL_CONTEXT',
+            '!insertmacro uninstallOldVersion HKEY_CURRENT_USER',
+        ]);
+        // No file is ever copied over an installed one.
+        assert.doesNotMatch(customReplace, /CopyFiles|SetOutPath "?\$INSTDIR/u);
+    }
+});
+
+test('setup deletes only the folders it recorded, and a foreign folder keeps its files', () => {
+    for (const macros of setupMacros()) {
+        const deletions = Object.entries(macros).flatMap(([name, text]) =>
+            [...text.matchAll(/RMDir \/r .*/gu)].map(([line]) => [name, line]),
+        );
+        assert.deepEqual(deletions, [['evbDeleteRecorded', 'RMDir /r "$R3"']]);
+        inOrder(macros.evbDeleteAside, ['AsideIsOurs', '${if} $R3 == "1"', 'evbDeleteRecorded Aside', '${else}']);
+        inOrder(macros.customSectionStart, [
+            'evbChooseFolder:',
+            '${andIfNot} ${FileExists} "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
+            'StrCpy $INSTDIR "$INSTDIR\\${APP_FILENAME}"',
+        ]);
+    }
+});
+
+test('a repair restores a moved folder, respects a removal and leaves another user alone', () => {
+    for (const macros of setupMacros()) {
+        inOrder(macros.customSectionStart, [
+            'Rename "$R1" "$R0"',
+            '!insertmacro evbDeleteRecorded Stage',
+            '"--evb-repair"',
+            '${ifNot} ${FileExists} "$R0\\${APP_EXECUTABLE_FILENAME}"',
+            '${orIfNot} ${FileExists} "$R1\\*.*"',
+            '!insertmacro quitSuccess',
+            '${andIf} $evbRepair == "false"\n    ReadRegStr $evbUserFolder HKCU',
+        ]);
+        assert.match(macros.customReplace, /\$evbUserFolder != ""[\s\S]*uninstallOldVersion HKEY_CURRENT_USER/u);
+        assert.match(macros.customUnInstall, /!insertmacro evbCancelRepair\n/u);
+        assert.match(macros.customAfterReplace, /evbFlushRegistry\n\s*!insertmacro evbForgetRepair\n/u);
     }
 });
 

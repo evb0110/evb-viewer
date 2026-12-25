@@ -32,14 +32,29 @@
     ${endIf}
 !macroend
 
-; A power cut can stop an update after the old version is removed. Setup
-; therefore leaves an entry that runs it again at the next sign-in, and removes
-; the entry when the new version is complete. Windows keeps an entry whose name
-; starts with "!" until its command has ended, so a second cut is covered too.
+; Setup never leaves the computer without a complete app. It unpacks the new
+; version beside the installed one, moves the old folder aside, moves the new one
+; into its place and deletes the old one last. Both folders have names that did
+; not exist before, and are recorded before they are used. Only recorded folders
+; are ever deleted.
+;
+; Should a power cut stop this, an entry runs setup again at the next sign-in.
+; Windows keeps an entry whose name starts with "!" until its command has ended,
+; so a second cut is covered too.
 !define EVB_REPAIR_KEY "Software\${APP_GUID}-setup"
 !define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
 !define EVB_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
+
+; Writes a file, and with it the NTFS log up to now, through to the disk.
+!macro evbFlushFile FILE
+  StrCpy $R4 "${FILE}"
+  System::Call 'kernel32::CreateFile(t R4, i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R3'
+  ${if} $R3 != -1
+    System::Call 'kernel32::FlushFileBuffers(p R3)'
+    System::Call 'kernel32::CloseHandle(p R3)'
+  ${endIf}
+!macroend
 
 ; Flushing a root key itself need not reach the file that holds its subkeys.
 !macro evbFlushKey ROOT KEY
@@ -57,115 +72,360 @@
   ${endIf}
 !macroend
 
+; What cannot be deleted now stays recorded for the next setup.
+!macro evbDeleteRecorded NAME
+  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" "${NAME}"
+  ${if} $R3 != ""
+    RMDir /r "$R3"
+    ${ifNot} ${FileExists} "$R3"
+      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" "${NAME}"
+    ${endIf}
+  ${endIf}
+!macroend
+
+; A folder that setup did not install keeps its new name.
+!macro evbDeleteAside
+  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" AsideIsOurs
+  ${if} $R3 == "1"
+    !insertmacro evbDeleteRecorded Aside
+  ${else}
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+  ${endIf}
+!macroend
+
 !macro evbForgetRepair
   DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
-  DeleteRegKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+  !insertmacro evbDeleteRecorded Stage
+  !insertmacro evbDeleteAside
+  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage
+  ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+  ${if} "$R3$R4" == ""
+    DeleteRegKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
+  ${endIf}
   !insertmacro evbFlushRegistry
-!macroend
-
-; Setup for all users also replaces the version of the current user.
-!macro evbReadOldVersion VAR
-  ReadRegStr ${VAR} SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
-  ${if} ${VAR} == ""
-  ${andIf} $installMode == "all"
-    ReadRegStr ${VAR} HKCU "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
-  ${endIf}
-!macroend
-
-!macro customBeforeReplace
-  !insertmacro evbReadOldVersion $R0
-  ${if} $R0 != ""
-    StrCpy $R1 "/currentuser"
-    ${if} $installMode == "all"
-      StrCpy $R1 "/allusers"
-    ${endIf}
-    StrCpy $R2 '"$EXEPATH" ${EVB_REPAIR_ARGUMENTS} $R1'
-    StrLen $R3 $R2
-    ; Windows ignores a longer entry.
-    ${if} $R3 >= 260
-      GetFullPathName /SHORT $R2 "$EXEPATH"
-      StrCpy $R2 '"$R2" ${EVB_REPAIR_ARGUMENTS} $R1'
-      StrLen $R3 $R2
-    ${endIf}
-    ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
-    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
-    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldFolder "$R1"
-    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" From "$R0"
-    ${if} $R3 < 260
-      WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"
-    ${endIf}
-    !insertmacro evbFlushRegistry
-  ${endIf}
-!macroend
-
-; A cut can leave a part of the old version without its uninstaller. Only the
-; old version's own folder is emptied, never another one the user has chosen.
-!macro customBeforePlace
-  ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldFolder
-  ${if} $R0 != ""
-  ${andIf} $R0 == $INSTDIR
-    RMDir /r "$INSTDIR"
-  ${endIf}
-!macroend
-
-!macro customReplaceFailed
-  ; The old uninstaller puts its files back when it fails, and removes its
-  ; entry only after the files are gone.
-  !insertmacro evbReadOldVersion $R1
-  ${if} $R1 != ""
-    !insertmacro evbForgetRepair
-  ${endIf}
-!macroend
-
-!macro customAfterReplace
-  Push "$INSTDIR"
-  Call flushDirectory
-  !insertmacro evbFlushRegistry
-  !insertmacro evbForgetRepair
-!macroend
-
-; Belongs into customInit.
-!macro evbResumeRepair
-  ${GetParameters} $R0
-  ClearErrors
-  ${GetOptions} $R0 "--evb-repair" $R1
-  ${ifNot} ${errors}
-    ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
-    ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" From
-    ReadRegStr $R2 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
-    ; Any other version was installed after the cut and stays.
-    ${if} $R2 != ""
-    ${andIf} $R2 != $R1
-    ${andIf} $R2 != "${VERSION}"
-      StrCpy $R0 ""
-    ${endIf}
-    ${if} $R0 == ""
-      !insertmacro evbForgetRepair
-      !insertmacro quitSuccess
-    ${endIf}
-    StrCpy $INSTDIR "$R0"
-    ; Setup for all users reads the folder again. The old version's uninstaller
-    ; needs its own folder, if that is still registered.
-    ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
-    ${if} $R1 == ""
-      WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation "$R0"
-    ${endIf}
-  ${endIf}
 !macroend
 
 ; Belongs into customUnInstall. What the user removes must not come back.
 !macro evbCancelRepair
   ${ifNot} ${isUpdated}
     !insertmacro evbForgetRepair
-    RMDir /r "$INSTDIR.new-version"
   ${endIf}
+!macroend
+
+; Belongs into customInit. The folder an app was started from is the current
+; folder of its setup, and Windows does not rename a current folder. This also
+; covers the instance that waits for the elevated one.
+!macro evbLeaveFolder
+  SetOutPath $TEMP
+!macroend
+
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    Var packageArch
+    Var evbRepair
+    Var evbStage
+    Var evbAside
+    Var evbOldFolder
+    Var evbOldElsewhere
+    Var evbUserFolder
+    Var evbUserReplaced
+
+    Function evbFlushFolder
+      Exch $R0
+      Push $R1
+      Push $R2
+      Push $R3
+      Push $R4
+
+      FindFirst $R1 $R2 "$R0\*.*"
+      ${DoWhile} $R2 != ""
+        ${if} $R2 != "."
+        ${andIf} $R2 != ".."
+          ${if} ${FileExists} "$R0\$R2\*.*"
+            Push "$R0\$R2"
+            Call evbFlushFolder
+          ${else}
+            !insertmacro evbFlushFile "$R0\$R2"
+          ${endIf}
+        ${endIf}
+        FindNext $R1 $R2
+      ${Loop}
+      FindClose $R1
+
+      Pop $R4
+      Pop $R3
+      Pop $R2
+      Pop $R1
+      Pop $R0
+    FunctionEnd
+  !endif
+!macroend
+
+; Runs once the scope is chosen and setup is elevated, because both read the
+; installation folder again.
+!macro customSectionStart
+  !insertmacro evbLeaveFolder
+
+  ; Finish or undo what an interrupted setup has left.
+  ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+  ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+  ${if} $R0 != ""
+  ${andIf} $R1 != ""
+  ${andIfNot} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+    ; It was stopped between the two moves: the old version returns.
+    StrCpy $R2 0
+    ${DoWhile} ${FileExists} "$R1\*.*"
+      ${if} $R2 >= 15
+        ${ExitDo}
+      ${endIf}
+      ${if} $R2 > 0
+        Sleep 1000
+      ${endIf}
+      IntOp $R2 $R2 + 1
+      RMDir "$R0"
+      Rename "$R1" "$R0"
+    ${Loop}
+  ${endIf}
+  !insertmacro evbDeleteRecorded Stage
+  ${if} $R0 == ""
+  ${orIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+    !insertmacro evbDeleteAside
+  ${endIf}
+
+  StrCpy $evbRepair "false"
+  ${GetParameters} $R2
+  ClearErrors
+  ${GetOptions} $R2 "--evb-repair" $R3
+  ${ifNot} ${errors}
+    StrCpy $evbRepair "true"
+    ; Without the app and without its moved folder, the user has removed it.
+    ${ifNot} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+      ${if} $R0 == ""
+      ${orIf} $R1 == ""
+      ${orIfNot} ${FileExists} "$R1\*.*"
+        !insertmacro evbForgetRepair
+        !insertmacro quitSuccess
+      ${endIf}
+    ${endIf}
+    StrCpy $INSTDIR "$R0"
+  ${endIf}
+
+  ReadRegStr $evbOldFolder SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ; Setup for all users also replaces the version of the current user. A repair
+  ; can run for another administrator, whose own version is none of its business.
+  StrCpy $evbUserFolder ""
+  ${if} $installMode == "all"
+  ${andIf} $evbRepair == "false"
+    ReadRegStr $evbUserFolder HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${endIf}
+
+  !insertmacro evbTrimFolder $INSTDIR
+  !insertmacro evbTrimFolder $evbOldFolder
+  !insertmacro evbTrimFolder $evbUserFolder
+
+  ; The app never shares a folder with files of the user. It gets its own
+  ; folder inside.
+  evbChooseFolder:
+  RMDir "$INSTDIR"
+  ${if} ${FileExists} "$INSTDIR\*.*"
+  ${andIf} $INSTDIR != $evbOldFolder
+  ${andIf} $INSTDIR != $evbUserFolder
+  ${andIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ${andIfNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+    StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
+    Goto evbChooseFolder
+  ${endIf}
+  ; Nor can it live inside the folder of the version that is removed.
+  !insertmacro evbLeaveOldFolder $evbOldFolder
+  !insertmacro evbLeaveOldFolder $evbUserFolder
+!macroend
+
+!macro evbTrimFolder FOLDER
+  StrCpy $R2 "${FOLDER}" "" -1
+  ${if} $R2 == "\"
+    StrCpy ${FOLDER} "${FOLDER}" -1
+  ${endIf}
+!macroend
+
+!macro evbLeaveOldFolder FOLDER
+  ${if} ${FOLDER} != ""
+    StrLen $R1 "${FOLDER}\"
+    StrCpy $R2 "$INSTDIR" $R1
+    ${if} $R2 == "${FOLDER}\"
+      StrCpy $INSTDIR "${FOLDER}"
+    ${endIf}
+  ${endIf}
+!macroend
+
+; Runs instead of electron-builder's removal of the old version, which came
+; before the new one was in place.
+!macro customReplace
+  evbChooseNames:
+  System::Call 'kernel32::GetTickCount() i .R0'
+  IntFmt $R0 "%08X" $R0
+  StrCpy $evbStage "$INSTDIR.new-$R0"
+  StrCpy $evbAside "$INSTDIR.old-$R0"
+  ${if} ${FileExists} "$evbStage"
+  ${orIf} ${FileExists} "$evbAside"
+    Sleep 50
+    Goto evbChooseNames
+  ${endIf}
+
+  ; Only an installation is deleted, and only from its registered folder.
+  StrCpy $R1 "0"
+  ${if} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+    ${if} $INSTDIR == $evbOldFolder
+    ${orIf} $INSTDIR == $evbUserFolder
+    ${orIf} $evbRepair == "true"
+      StrCpy $R1 "1"
+    ${endIf}
+  ${endIf}
+  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
+  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage "$evbStage"
+  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside "$evbAside"
+  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" AsideIsOurs "$R1"
+  !insertmacro evbFlushRegistry
+
+  !ifdef COMPRESS
+    SetCompress off
+  !endif
+  !insertmacro identify_package
+  !insertmacro compute_files_for_current_arch
+  !ifdef COMPRESS
+    SetCompress "${COMPRESS}"
+  !endif
+
+  Push "$INSTDIR"
+  Call GetFileParent
+  Pop $R0
+  CreateDirectory "$R0"
+  ; Unlike CreateDirectory of NSIS, this fails if the folder exists.
+  StrCpy $R1 "$evbStage"
+  System::Call 'kernel32::CreateDirectory(t R1, p 0) i .R0'
+  ${if} $R0 = 0
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage
+    Goto evbUnpackFailed
+  ${endIf}
+  SetOutPath "$evbStage"
+  Nsis7z::Extract "$PLUGINSDIR\app-$packageArch.7z"
+  !insertmacro evbLeaveFolder
+
+  ; Nsis7z reports no error, for example on a full disk.
+  SectionGetSize ${INSTALL_SECTION_ID} $R1
+  ${GetSize} "$evbStage" "/S=0K" $R0 $R2 $R3
+  IntOp $R0 $R0 + 1
+  ${if} $R0 < $R1
+    Goto evbUnpackFailed
+  ${endIf}
+  ClearErrors
+  File "/oname=$evbStage\${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
+  IfErrors evbUnpackFailed
+  Push "$evbStage"
+  Call evbFlushFolder
+
+  ; Windows ignores an entry of 260 characters or more. The moves below stay
+  ; safe without the entry: some app is always complete, except between them.
+  StrCpy $R1 "/currentuser"
+  ${if} $installMode == "all"
+    StrCpy $R1 "/allusers"
+  ${endIf}
+  StrCpy $R2 '"$EXEPATH" ${EVB_REPAIR_ARGUMENTS} $R1'
+  StrLen $R3 $R2
+  ${if} $R3 >= 260
+    GetFullPathName /SHORT $R2 "$EXEPATH"
+    StrCpy $R2 '"$R2" ${EVB_REPAIR_ARGUMENTS} $R1'
+    StrLen $R3 $R2
+  ${endIf}
+  ${if} $R3 < 260
+    WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"
+  ${endIf}
+  !insertmacro evbFlushRegistry
+
+  StrCpy $R1 0
+  evbMove:
+  ClearErrors
+  ${if} ${FileExists} "$INSTDIR\*.*"
+    Rename "$INSTDIR" "$evbAside"
+  ${endIf}
+  ${ifNot} ${errors}
+    ; Another spelling of the same folder has vanished with it.
+    StrCpy $evbOldElsewhere "false"
+    ${if} $evbOldFolder != ""
+    ${andIf} ${FileExists} "$evbOldFolder\*.*"
+      StrCpy $evbOldElsewhere "true"
+    ${endIf}
+    StrCpy $evbUserReplaced "true"
+    ${if} $evbUserFolder != ""
+    ${andIf} ${FileExists} "$evbUserFolder\*.*"
+      StrCpy $evbUserReplaced "false"
+    ${endIf}
+    ClearErrors
+    Rename "$evbStage" "$INSTDIR"
+    IfErrors 0 evbMoved
+    Rename "$evbAside" "$INSTDIR"
+  ${endIf}
+  ; A virus scanner can hold a file for a while.
+  IntOp $R1 $R1 + 1
+  ${if} $R1 < 15
+    Sleep 1000
+    Goto evbMove
+  ${endIf}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY evbMove
+  Goto evbStop
+
+  evbUnpackFailed:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
+
+  evbStop:
+  ; If the old version could not return, its record and the entry must stay.
+  ${if} ${FileExists} "$INSTDIR\*.*"
+  ${orIfNot} ${FileExists} "$evbAside\*.*"
+    !insertmacro evbForgetRepair
+  ${endIf}
+  SetErrorLevel 2
+  Quit
+
+  evbMoved:
+  !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+
+  ; The new version takes over the entries of the one it replaced in the same
+  ; folder. A version in another folder is removed by its own uninstaller.
+  ${if} $evbOldElsewhere == "true"
+    StrCpy $keepShortcuts "false"
+    !insertmacro uninstallOldVersion SHELL_CONTEXT
+    !insertmacro handleUninstallResult SHELL_CONTEXT
+  ${endIf}
+  ${if} $evbUserFolder != ""
+    ${if} $evbUserReplaced == "true"
+      ; Its uninstaller must not touch the new version in that folder.
+      WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "$evbAside"
+    ${endIf}
+    !insertmacro uninstallOldVersion HKEY_CURRENT_USER
+    !insertmacro handleUninstallResult HKEY_CURRENT_USER
+  ${endIf}
+!macroend
+
+; The new version is in place by now, so its setup goes on.
+!macro customUnInstallCheck
+  DetailPrint "Uninstaller of the old version: $R0"
+!macroend
+!macro customUnInstallCheckCurrentUser
+  !insertmacro customUnInstallCheck
+!macroend
+
+!macro customAfterReplace
+  !insertmacro evbFlushFile "$newStartMenuLink"
+  !insertmacro evbFlushFile "$newDesktopLink"
+  !insertmacro evbFlushRegistry
+  !insertmacro evbForgetRepair
 !macroend
 
 ; Next shares the graceful shutdown check but never owns the Electron shell command.
 ; desktop/scripts/windows/stable.nsh brings the native app's own hooks.
 !ifndef EVB_NATIVE
 !macro customInit
-  !insertmacro evbResumeRepair
+  !insertmacro evbLeaveFolder
 !macroend
 
 !if "${APP_ID}" == "com.evb.viewer"

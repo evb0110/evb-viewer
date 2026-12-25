@@ -15,7 +15,7 @@
     SetErrorLevel 1
     Quit
   ${endIf}
-  !insertmacro evbResumeRepair
+  !insertmacro evbLeaveFolder
 !macroend
 
 ; Settings > Default apps lists the app under this name.

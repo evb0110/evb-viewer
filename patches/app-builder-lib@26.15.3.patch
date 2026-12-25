@@ -48,217 +48,69 @@ index bee12b64d777332cb095efcc700cdec0b64cb0c0..934d0069efa6cb0160c2190f817cdacb
            ],
            "type": "string"
          },
-diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
-index 47367741632726ba0886ac516461dbe98b7aea58..d7ee72901b09ea16c285985012f9e8891422005b 100644
---- a/templates/nsis/include/installUtil.nsh
-+++ b/templates/nsis/include/installUtil.nsh
-@@ -1,3 +1,148 @@
-+!ifndef APP_BUILD_DIR
-+  !ifndef APP_PACKAGE_URL
-+    !define STAGE_APP_PACKAGE
-+    Var stageDir
-+    Var packageArch
-+  !endif
-+!endif
-+
-+# Writes a file, and with it the NTFS log up to now, through to the disk.
-+!macro flushFile FILE
-+  System::Call 'kernel32::CreateFile(t "${FILE}", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .R3'
-+  ${if} $R3 != -1
-+    System::Call 'kernel32::FlushFileBuffers(p R3)'
-+    System::Call 'kernel32::CloseHandle(p R3)'
-+  ${endIf}
-+!macroend
-+
-+Function flushDirectory
-+  Exch $R0
-+  Push $R1
-+  Push $R2
-+  Push $R3
-+
-+  FindFirst $R1 $R2 "$R0\*.*"
-+  ${DoWhile} $R2 != ""
-+    ${if} $R2 != "."
-+    ${andIf} $R2 != ".."
-+      ${if} ${FileExists} "$R0\$R2\*.*"
-+        Push "$R0\$R2"
-+        Call flushDirectory
-+      ${else}
-+        !insertmacro flushFile "$R0\$R2"
-+      ${endIf}
-+    ${endIf}
-+    FindNext $R1 $R2
-+  ${Loop}
-+  FindClose $R1
-+
-+  Pop $R3
-+  Pop $R2
-+  Pop $R1
-+  Pop $R0
-+FunctionEnd
-+
-+# Unpacks beside the installation, so that placing it is one rename.
-+!macro stageAppPackage
-+  # An interrupted setup leaves it. Its space may be needed for the package.
-+  StrCpy $stageDir "$INSTDIR.new-version"
-+  RMDir /r "$stageDir"
-+
-+  !ifdef COMPRESS
-+    SetCompress off
-+  !endif
-+
-+  !insertmacro identify_package
-+  !insertmacro compute_files_for_current_arch
-+
-+  !ifdef COMPRESS
-+    SetCompress "${COMPRESS}"
-+  !endif
-+
-+  ClearErrors
-+  CreateDirectory "$stageDir"
-+  ${if} ${errors}
-+    # The parent folder is read-only. The files are copied into place then.
-+    StrCpy $stageDir "$PLUGINSDIR\7z-out"
-+    CreateDirectory "$stageDir"
-+  ${endIf}
-+  SetOutPath "$stageDir"
-+  Nsis7z::Extract "$PLUGINSDIR\app-$packageArch.7z"
-+  # The current directory can be neither renamed nor removed.
-+  SetOutPath $PLUGINSDIR
-+
-+  # Nsis7z reports no error, for example on a full disk.
-+  SectionGetSize ${INSTALL_SECTION_ID} $R1
-+  ${GetSize} "$stageDir" "/S=0K" $R0 $R2 $R3
-+  IntOp $R0 $R0 + 1
-+  ${if} $R0 < $R1
-+    RMDir /r "$stageDir"
-+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
-+    SetErrorLevel 2
-+    Quit
-+  ${endIf}
-+
-+  Push "$stageDir"
-+  Call flushDirectory
-+!macroend
-+
-+!macro placeAppPackage
-+  SetOutPath $PLUGINSDIR
-+  !ifmacrodef customBeforePlace
-+    !insertmacro customBeforePlace
-+  !endif
-+
-+  # The old version's folder can contain the new one, and is gone by now.
-+  ${ifNot} ${FileExists} "$stageDir\*.*"
-+    Goto overwriteApp
-+  ${endIf}
-+
-+  # Retry counter
-+  StrCpy $R1 0
-+
-+  placeApp:
-+    IntOp $R1 $R1 + 1
-+
-+    # Removes only an empty folder.
-+    RMDir "$INSTDIR"
-+    ClearErrors
-+    Rename "$stageDir" "$INSTDIR"
-+    IfErrors 0 placedApp
-+
-+    ${if} $R1 < 3
-+      # A virus scanner can hold a new file for a moment.
-+      Sleep 500
-+      Goto placeApp
-+    ${endIf}
-+
-+    # The folder is in use or not empty, or on another drive.
-+    CreateDirectory "$INSTDIR"
-+    ClearErrors
-+    CopyFiles /SILENT "$stageDir\*" "$INSTDIR"
-+    IfErrors 0 copiedApp
-+
-+    DetailPrint `Can't modify "${PRODUCT_NAME}"'s files.`
-+    ${if} $R1 < 7
-+      # Try copying a few times before asking for a user action.
-+      Sleep 1000
-+      Goto placeApp
-+    ${endIf}
-+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDRETRY IDRETRY overwriteApp
-+    RMDir /r "$stageDir"
-+    Quit
-+
-+  overwriteApp:
-+    # As an absolutely last resort overwrite everything and ignore errors.
-+    SetOutPath $INSTDIR
-+    Nsis7z::Extract "$PLUGINSDIR\app-$packageArch.7z"
-+    SetOutPath $PLUGINSDIR
-+
-+  copiedApp:
-+    RMDir /r "$stageDir"
-+
-+  placedApp:
-+!macroend
-+
- !macro moveFile FROM TO
-   ClearErrors
-   Rename `${FROM}` `${TO}`
-@@ -126,6 +271,13 @@ Function handleUninstallResult
-   Return
- 
-   ${if} $R0 != 0
-+    # Before the message, which can stay open until Windows ends.
-+    !ifdef STAGE_APP_PACKAGE
-+      RMDir /r "$stageDir"
-+    !endif
-+    !ifmacrodef customReplaceFailed
-+      !insertmacro customReplaceFailed
-+    !endif
-     MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
-     DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
-     SetErrorLevel 2
 diff --git a/templates/nsis/include/installer.nsh b/templates/nsis/include/installer.nsh
-index 300ef3dd699d0f5a081b1934fcc22dbe12025bdb..6330c08efbd33a912b5a1c459183e94bbe2a1c5a 100644
+index 300ef3dd699d0f5a081b1934fcc22dbe12025bdb..c5b9d5ed9f02fc720645b485fdde907c73c986ca 100644
 --- a/templates/nsis/include/installer.nsh
 +++ b/templates/nsis/include/installer.nsh
-@@ -85,7 +85,7 @@
+@@ -85,7 +85,11 @@
            SetShellVarContext all
          ${endif}
      !else
 -      !insertmacro extractEmbeddedAppPackage
-+      !insertmacro custom_files_post_decompression
++      !ifmacrodef customReplace
++        !insertmacro custom_files_post_decompression
++      !else
++        !insertmacro extractEmbeddedAppPackage
++      !endif
        # electron always uses per user app data
        ${if} $installMode == "all"
          SetShellVarContext current
+@@ -97,7 +101,9 @@
+     !endif
+   !endif
+ 
+-  File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
++  !ifmacrondef customReplace
++    File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
++  !endif
+ !macroend
+ 
+ !macro registryAddInstallInfo
 diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
-index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..231e946dbf75e57a2b5b818f6df0043f96323167 100644
+index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..31477fe750cca544f0f5c88baf8aa22631745a43 100644
 --- a/templates/nsis/installSection.nsh
 +++ b/templates/nsis/installSection.nsh
-@@ -49,6 +49,14 @@ ${if} $isTryToKeepShortcuts == "true"
+@@ -6,6 +6,10 @@ ${IfNot} ${Silent}
+   SetDetailsPrint none
+ ${endif}
+ 
++!ifmacrodef customSectionStart
++  !insertmacro customSectionStart
++!endif
++
+ StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+ 
+ # must be called before uninstallOldVersion
+@@ -49,6 +53,10 @@ ${if} $isTryToKeepShortcuts == "true"
    ${endIf}
  ${endif}
  
-+# Unpack and flush the new version while the old one is still complete.
-+!ifdef STAGE_APP_PACKAGE
-+  !insertmacro stageAppPackage
-+!endif
-+!ifmacrodef customBeforeReplace
-+  !insertmacro customBeforeReplace
-+!endif
-+
++# Puts the application files in place itself.
++!ifmacrodef customReplace
++  !insertmacro customReplace
++!else
  !insertmacro uninstallOldVersion SHELL_CONTEXT
  !insertmacro handleUninstallResult SHELL_CONTEXT
  
-@@ -57,6 +65,10 @@ ${if} $installMode == "all"
+@@ -56,6 +64,7 @@ ${if} $installMode == "all"
+   !insertmacro uninstallOldVersion HKEY_CURRENT_USER
    !insertmacro handleUninstallResult HKEY_CURRENT_USER
  ${endIf}
- 
-+!ifdef STAGE_APP_PACKAGE
-+  !insertmacro placeAppPackage
 +!endif
-+
+ 
  SetOutPath $INSTDIR
  
- !ifdef UNINSTALLER_ICON
-@@ -82,6 +94,10 @@ ${endIf}
+@@ -82,6 +91,10 @@ ${endIf}
    !insertmacro customInstall
  !endif
  
