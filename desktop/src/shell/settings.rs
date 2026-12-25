@@ -184,15 +184,7 @@ impl PenPressure {
 
 /// Normalizes a `#rrggbb` hex color string, falling back to `DEFAULT_ANNOTATION_COLOR`.
 pub fn normalize_annotation_color(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() == 7
-        && trimmed.starts_with('#')
-        && trimmed[1..].bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        trimmed.to_ascii_lowercase()
-    } else {
-        DEFAULT_ANNOTATION_COLOR.to_owned()
-    }
+    normalize_hex_color_opt(raw).unwrap_or_else(|| DEFAULT_ANNOTATION_COLOR.to_owned())
 }
 
 pub(crate) fn normalize_hex_color_opt(raw: &str) -> Option<String> {
