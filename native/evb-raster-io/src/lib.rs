@@ -1804,6 +1804,25 @@ impl PngHeader {
                     .ok_or_else(|| RasterError::invalid("Invalid PNG image data length"))
             })
     }
+
+    /// The most compressed data an image may have. Valid files can be larger than their pixels:
+    /// noise by 0.2 %, and a writer that ends or flushes a block at every row adds a cost per row
+    /// that outweighs the few pixels of a narrow image. The data is held beside the pixels, so it
+    /// may take as much memory as they do, twice over, and a bounded amount for its rows.
+    fn max_compressed_len(self) -> Result<usize, RasterError> {
+        /// The header of a stored block and the empty block of a flush, each padded to a byte.
+        const ROW_FRAMING: usize = 5 + 5;
+        const MAX_FRAMING: usize = 64 * 1024 * 1024;
+        // The seven passes of Adam7 have at most twice the rows of the image.
+        let passes = if self.interlace_method == 0 { 1 } else { 2 };
+        let framing = (self.height as usize)
+            .saturating_mul(passes * ROW_FRAMING)
+            .min(MAX_FRAMING);
+        self.expected_data_len()?
+            .checked_mul(2)
+            .and_then(|value| value.checked_add(framing + 64 * 1024))
+            .ok_or_else(|| RasterError::invalid("Invalid PNG compressed image data limit"))
+    }
 }
 struct WalkedPng {
     header: PngHeader,
@@ -1999,9 +2018,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 let compressed_limit = match mode {
                     WalkMode::Metadata(_)
                     | WalkMode::Passthrough(_)
-                    | WalkMode::PassthroughOrMetadata(_) => {
-                        max_png_compressed_length(parsed_header.expected_data_len()?)?
-                    }
+                    | WalkMode::PassthroughOrMetadata(_) => parsed_header.max_compressed_len()?,
                     WalkMode::Decode(limits) => limits.max_compressed_bytes,
                     WalkMode::Dimensions(_) => {
                         return Err(RasterError::invalid(
@@ -2318,15 +2335,6 @@ fn validate_inflated_rows(
     }
     Ok(())
 }
-/// The most compressed data an image may have. Valid files can be larger than their pixels: noise
-/// packed by a common writer by 0.2 %, a narrow scan stored one row per block by a tenth. The data
-/// is held beside the pixels, so it may take as much memory as they do, twice over.
-fn max_png_compressed_length(uncompressed: usize) -> Result<usize, RasterError> {
-    uncompressed
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(64 * 1024))
-        .ok_or_else(|| RasterError::invalid("Invalid PNG compressed image data limit"))
-}
 fn read_phys_density(data: &[u8; 9]) -> Option<PngDensity> {
     let x = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
     let y = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
@@ -2540,6 +2548,31 @@ mod tests {
         };
         // Only pass 1 has samples (1 filter byte + 3 RGB bytes); empty passes emit no filter byte.
         assert_eq!(header.expected_data_len().unwrap(), 4);
+    }
+
+    #[test]
+    fn compressed_data_limit_leaves_room_for_every_row_and_stays_bounded() {
+        let limit = |width, height, interlace_method| {
+            PngHeader {
+                width,
+                height,
+                color_type: PngColorType::Gray8,
+                bit_depth: 8,
+                interlace_method,
+                ihdr: [0; 13],
+            }
+            .max_compressed_len()
+            .unwrap()
+        };
+        const FIXED: usize = 64 * 1024;
+        assert_eq!(limit(1, 40_000, 0), 40_000 * (2 * 2 + 10) + FIXED);
+        // Adam7 has 75,000 rows here, each with a filter byte and framing of its own.
+        assert!(limit(8, 40_000, 1) >= 2 * (320_000 + 75_000) + 75_000 * 10);
+        // Rows alone never admit more than 64 MiB over twice the pixels.
+        assert_eq!(
+            limit(1, 100_000_000, 0),
+            2 * 200_000_000 + 64 * 1024 * 1024 + FIXED
+        );
     }
 
     #[test]
