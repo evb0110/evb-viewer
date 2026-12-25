@@ -1656,11 +1656,6 @@ impl Viewer {
             .to_owned();
         let unsaved = document.dirty();
         let line = summary_text(summary, unsaved, strings);
-        let text_lost = summary
-            .source_text_omission
-            .as_ref()
-            .is_some_and(|omission| omission.count > 0);
-        let offers_ocr = text_lost || !document.scan.made_from_text;
         let warning = summary.lost_source_content();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
@@ -1678,16 +1673,14 @@ impl Viewer {
         } else {
             ToastLifetime::Default
         });
-        if offers_ocr {
+        // Neither button closes the notice: the picker or OCR can still be cancelled or fail.
+        if document.scan.made_offers_ocr {
             let viewer = viewer.downgrade();
             item = item.action(ToastAction::new(
                 "recognize-text",
                 strings.text("ocr.runTitle").to_owned(),
                 move |window, cx| {
-                    let _ = viewer.update(cx, |viewer, cx| {
-                        viewer.forget_scan_summary(cx);
-                        viewer.open_ocr(window, cx);
-                    });
+                    let _ = viewer.update(cx, |viewer, cx| viewer.open_ocr(window, cx));
                 },
             ));
         }
@@ -1696,7 +1689,6 @@ impl Viewer {
             strings.text("scanCleanup.saveAs").to_owned(),
             move |window, cx| {
                 let _ = save_viewer.update(cx, |viewer, cx| {
-                    viewer.forget_scan_summary(cx);
                     let target = viewer.document.as_ref().map(|doc| doc.id);
                     viewer.dispatch(
                         Action::Reader(Command::SaveAs),
@@ -1726,17 +1718,6 @@ impl Viewer {
                 });
             });
         Some(item)
-    }
-
-    /// The reader answered the notice that the cleanup is complete.
-    fn forget_scan_summary(&self, cx: &mut Context<Self>) {
-        if let Some(shared) = self.shared().cloned() {
-            shared.update(cx, |document, cx| {
-                document.scan.made = None;
-                document.scan.made_partial = false;
-                cx.notify();
-            });
-        }
     }
 
     /// The view has read text on each of these pages, numbered from one.
@@ -1978,10 +1959,13 @@ mod tests {
         },
         *,
     };
-    use crate::scan::{
-        findings,
-        job::{self, Layout},
-        review::PageRunState,
+    use crate::{
+        ocr::session::Outcome,
+        scan::{
+            findings,
+            job::{self, Layout},
+            review::PageRunState,
+        },
     };
     use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
 
@@ -4637,6 +4621,7 @@ mod tests {
                     ..Summary::default()
                 });
                 doc.scan.made_partial = false;
+                doc.scan.made_offers_ocr = true;
             });
             let toast = view
                 .read(cx)
@@ -4652,20 +4637,9 @@ mod tests {
             assert_eq!(toast.actions[1].label.as_ref(), "Save as…");
 
             // Pages that had text and kept it need no OCR.
-            shared.update(cx, |doc, _| doc.scan.made_from_text = true);
+            shared.update(cx, |doc, _| doc.scan.made_offers_ocr = false);
             let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             assert_eq!(toast.actions.len(), 1);
-            shared.update(cx, |doc, _| {
-                doc.scan.made.as_mut().unwrap().source_text_omission = Some(job::Omission {
-                    count: 1,
-                    pages: vec![2],
-                });
-            });
-            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
-            assert_eq!(toast.actions.len(), 2, "a page lost its text");
-            shared.update(cx, |doc, _| {
-                doc.scan.made.as_mut().unwrap().source_text_omission = None;
-            });
 
             shared.update(cx, |doc, _| doc.scan.made_partial = true);
             let partial_toast = view
@@ -4673,16 +4647,65 @@ mod tests {
                 .scan_toast("tab-1", &view, cx)
                 .expect("partial toast");
             assert_eq!(partial_toast.title.as_ref(), "Selected pages cleaned");
-            shared.update(cx, |doc, _| doc.scan.made_from_text = false);
+            shared.update(cx, |doc, _| doc.scan.made_offers_ocr = true);
         });
 
-        // The button opens OCR for this file, and the answered notice goes.
+        // The button opens OCR for this file. The notice waits, because OCR can still be cancelled.
         cx.update(|window, cx| {
             let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             (toast.actions[0].on_click)(window, cx);
             assert_eq!(view.read(cx).controls.dialog_kind(), Some("ocr"));
-            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_none());
+            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_some());
+
+            let shared = view.read(cx).shared().cloned().unwrap();
+            let mut end_ocr = |outcome| {
+                shared.update(cx, |document, cx| document.finish_ocr(outcome, cx));
+                let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+                toast.actions.len()
+            };
+            assert_eq!(end_ocr(Outcome::Cancelled), 2);
+            let outline = Default::default();
+            assert_eq!(end_ocr(Outcome::Applied { outline }), 1, "only Save as");
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_notice_of_what_a_cleanup_lost_stays_until_its_result_is_saved(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{pilot_edit::Saved, workspace::document::FailedSave};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("scan-loss-notice", cx);
+        let shared = cx.read(|cx| view.read(cx).shared().cloned().unwrap());
+        let mut save = |saved: Option<fn() -> Saved>| {
+            cx.update(|_, cx| {
+                shared.update(cx, |document, _| {
+                    document.scan.made = Some(Summary {
+                        accessibility_tags_removed: Some(true),
+                        ..Summary::default()
+                    });
+                    if let Some(saved) = saved {
+                        let edits = document.edits.as_mut().unwrap();
+                        edits.fake_publish_as_for_test(saved);
+                    }
+                });
+                let copy = FailedSave::SaveAs {
+                    path: dir.join("copy.pdf"),
+                    fact: None,
+                };
+                view.update(cx, |viewer, cx| viewer.publish(copy, cx));
+            });
+            cx.run_until_parked();
+            cx.read(|cx| view.read(cx).scan_toast("tab-1", &view, cx))
+        };
+        // Without a store this Save As fails.
+        let toast = save(None).expect("a failed Save As keeps the notice");
+        assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+        assert!(
+            save(Some(|| Saved::Unadopted)).is_some(),
+            "the tab still holds the unsaved result"
+        );
+        assert!(save(Some(|| Saved::Done)).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4696,40 +4719,83 @@ mod tests {
         let cleaned = dir.join("cleaned.pdf");
         std::fs::write(&cleaned, crate::whiteboard::build_blank_pdf(1)).unwrap();
         // The reader shows page 1, which has text. Page 2 has not been read.
-        let mut offers_ocr = |pages: Vec<u32>, changed: bool| {
-            cx.update(|_, cx| {
-                view.update(cx, |viewer, _| {
-                    viewer.document.as_mut().unwrap().text =
-                        crate::selection::tests::linked_page(json!([]));
-                });
-                let shared = view.read(cx).shared().cloned().unwrap();
-                let name = dir.join("cleaned-output.pdf");
-                let made =
-                    crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &cleaned)
-                        .unwrap();
-                shared.update(cx, |document, cx| {
-                    let options = document.scan.options.clone();
-                    let serial = document.scan.begin_run(pages, options).serial;
-                    let read = document.generation + u64::from(changed);
-                    document.end_scan_run(
-                        serial,
-                        read,
-                        Ok((made, Summary::default(), name)),
-                        true,
-                        view.downgrade(),
-                        cx,
-                    );
-                    let output = document.scan.output.take().expect("the cleanup's output");
-                    !output.document.read(cx).scan.made_from_text
+        let mut offers_ocr =
+            |pages: Vec<u32>, changed: bool, summary: Summary, layout: PageLayout| {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, _| {
+                        viewer.document.as_mut().unwrap().text =
+                            crate::selection::tests::linked_page(json!([]));
+                    });
+                    let shared = view.read(cx).shared().cloned().unwrap();
+                    let name = dir.join("cleaned-output.pdf");
+                    let made =
+                        crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &cleaned)
+                            .unwrap();
+                    shared.update(cx, |document, cx| {
+                        let mut options = document.scan.options.clone();
+                        options.edit_page(1, |page| page.layout_override = layout);
+                        let serial = document.scan.begin_run(pages, options).serial;
+                        let read = document.generation + u64::from(changed);
+                        document.end_scan_run(
+                            serial,
+                            read,
+                            Ok((made, summary, name)),
+                            true,
+                            view.downgrade(),
+                            cx,
+                        );
+                        let output = document.scan.output.take().expect("the cleanup's output");
+                        output.document.read(cx).scan.made_offers_ocr
+                    })
                 })
-            })
-        };
-        assert!(!offers_ocr(vec![1], false), "its only page has text");
-        assert!(offers_ocr(vec![2], false), "the text is on another page");
-        assert!(offers_ocr(vec![1, 2], false), "one page is unknown");
+            };
+        let whole = Summary::default;
         assert!(
-            offers_ocr(vec![1], true),
+            !offers_ocr(vec![1], false, whole(), PageLayout::Auto),
+            "its only page has text"
+        );
+        assert!(
+            offers_ocr(vec![2], false, whole(), PageLayout::Auto),
+            "the text is on another page"
+        );
+        assert!(
+            offers_ocr(vec![1, 2], false, whole(), PageLayout::Auto),
+            "one page is unknown"
+        );
+        assert!(
+            offers_ocr(vec![1], true, whole(), PageLayout::Auto),
             "the pages changed during the run"
+        );
+        let split = Summary {
+            spreads_split: 1,
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, split, PageLayout::Auto),
+            "the text may be on the other half"
+        );
+        let cut = Summary {
+            offcuts_discarded: 1,
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, cut, PageLayout::Auto),
+            "the text may be on the discarded part"
+        );
+        let lost = Summary {
+            source_text_omission: Some(job::Omission {
+                count: 1,
+                pages: vec![1],
+            }),
+            ..whole()
+        };
+        assert!(
+            offers_ocr(vec![1], false, lost, PageLayout::Auto),
+            "a page lost its text"
+        );
+        assert!(
+            offers_ocr(vec![1], false, whole(), PageLayout::KeepLeft),
+            "the text may be on the half left out"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -223,7 +223,10 @@ impl SharedDocument {
         self.finish_ocr(outcome, cx);
     }
 
-    fn finish_ocr(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+    pub(crate) fn finish_ocr(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        if matches!(outcome, Outcome::Applied { .. }) {
+            self.scan.made_offers_ocr = false;
+        }
         let event = match &outcome {
             Outcome::Cancelled => "cancelled".to_owned(),
             Outcome::Applied { .. } => "applied".to_owned(),

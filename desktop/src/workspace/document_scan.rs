@@ -9,7 +9,7 @@ use crate::{
         job::{self, Basis},
         output, preferences,
         review::{Ended, LoadState, PendingOutput, QueuedRun, RunEnd},
-        settings::Options,
+        settings::{Options, PageLayout},
     },
 };
 use futures::{StreamExt, channel::oneshot};
@@ -271,13 +271,19 @@ impl SharedDocument {
             _ => None,
         };
         // Pages changed since the run read them no longer tell what it cleaned.
-        let cleaned = self
-            .scan
-            .run
-            .as_ref()
+        let run = self.scan.run.as_ref();
+        let cleaned = run
             .filter(|_| generation == self.generation)
             .map(|run| run.pages.clone())
             .unwrap_or_default();
+        let kept_half = run.is_some_and(|run| {
+            run.pages.iter().any(|&page| {
+                matches!(
+                    run.options.page(page).layout_override,
+                    PageLayout::KeepLeft | PageLayout::KeepRight
+                )
+            })
+        });
         if !self.scan.end_run(serial, end) {
             if let Some((made, _)) = made {
                 let _ = made.retire(true);
@@ -294,10 +300,21 @@ impl SharedDocument {
             let from_text = source
                 .upgrade()
                 .is_some_and(|viewer| viewer.read(cx).shows_text_on(&cleaned));
+            // The text of a source page that was cut may all be on one of its parts.
+            let offers_ocr = !from_text
+                || kept_half
+                || summary.as_ref().is_none_or(|summary| {
+                    summary.spreads_split > 0
+                        || summary.offcuts_discarded > 0
+                        || summary
+                            .source_text_omission
+                            .as_ref()
+                            .is_some_and(|omission| omission.count > 0)
+                });
             document.update(cx, |document, _| {
                 document.scan.made = summary;
                 document.scan.made_partial = partial;
-                document.scan.made_from_text = from_text;
+                document.scan.made_offers_ocr = offers_ocr;
             });
             self.scan.output = Some(PendingOutput { source, document });
         }

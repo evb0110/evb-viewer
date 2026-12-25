@@ -65,7 +65,6 @@ pub struct Running {
     /// Edits hide the frozen run's receipts until it next reports a conversion.
     hide_receipts: bool,
     /// Frozen settings snapshot captured when this cleanup run was requested.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub options: Options,
 }
 
@@ -268,8 +267,8 @@ pub struct Review {
     pub made: Option<Summary>,
     /// Whether `made` came from a selected-pages partial cleanup run.
     pub made_partial: bool,
-    /// Each cleaned page was seen to have text, so the output needs no OCR.
-    pub made_from_text: bool,
+    /// Some page of the output may have no text, and OCR has not run on it yet.
+    pub made_offers_ocr: bool,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.

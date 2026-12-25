@@ -959,6 +959,9 @@ impl SharedDocument {
             if !matches!(saved, crate::pilot_edit::Saved::Unadopted) {
                 // The file it wrote has no protection to lose.
                 self.protected = false;
+                // The reader has kept the cleanup's result, so its notice has done its work.
+                self.scan.made = None;
+                self.scan.made_partial = false;
             }
         }
         if changed_bytes {
