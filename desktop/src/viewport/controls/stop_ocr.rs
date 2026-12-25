@@ -603,11 +603,11 @@ mod tests {
             let shared = viewer.shared().unwrap().clone();
             shared.update(cx, |shared, _| shared.protected = true);
             viewer.save_guarded(Saving::Save, window, cx);
-            assert_eq!(viewer.unprotected_rows()[2], "continue");
+            assert_eq!(viewer.unprotected_rows()[3], "continue");
         });
         read_text(&view, cx);
         view.update_in(cx, |viewer, window, cx| {
-            viewer.unprotected_row(2, window, cx);
+            viewer.unprotected_row(3, window, cx);
         });
         assert!(asking(&view, cx));
         assert!(untouched(&view, cx));

@@ -773,11 +773,23 @@ fn rect(value: Option<&Value>) -> Option<Rect> {
         .filter(Rect::valid)
 }
 
-fn on_page(value: Option<&Value>) -> bool {
-    let inside = |n: f64| (-1e-9..=1.0 + 1e-9).contains(&n);
-    let point = |p: &Value| {
-        finite(p.get("x")).is_some_and(inside) && finite(p.get("y")).is_some_and(inside)
-    };
+/// The limits of the shape writer (`validate_shape_geometry`): the rounding it takes at the page edge,
+/// how many page sizes a line or drawing may reach, and the widest stroke in points.
+const PAGE_EDGE_SLACK: f64 = 1e-6;
+const SHAPE_REACH: f64 = 10_000.;
+const MAX_SHAPE_STROKE_WIDTH: f64 = 1_000_000.;
+
+fn on_page(n: f64) -> bool {
+    (-PAGE_EDGE_SLACK..=1. + PAGE_EDGE_SLACK).contains(&n)
+}
+
+fn in_reach(n: f64) -> bool {
+    n.abs() <= SHAPE_REACH
+}
+
+fn points_fit(value: Option<&Value>, fits: fn(f64) -> bool) -> bool {
+    let point =
+        |p: &Value| finite(p.get("x")).is_some_and(fits) && finite(p.get("y")).is_some_and(fits);
     value.is_none_or(|v| {
         v.as_array().is_some_and(|items| {
             items.iter().all(|item| match item {
@@ -868,24 +880,30 @@ fn validate(entity: &Entity, page: PageBox) -> Result<(), &'static str> {
             let bounds: Option<Rect> = fields
                 .get("rect")
                 .and_then(|r| serde_json::from_value(r.clone()).ok());
+            // A line or drawing of another program can reach past the page.
+            let fits = match text("tool") {
+                Some("rectangle" | "circle") => on_page,
+                _ => in_reach,
+            };
             matches!(
                 text("tool"),
                 Some("draw" | "rectangle" | "circle" | "line" | "arrow")
             ) && bounds.is_some_and(|r| {
                 r.width >= 0.
                     && r.height >= 0.
-                    && r.left >= -1e-9
-                    && r.top >= -1e-9
-                    && r.left + r.width <= 1.0 + 1e-9
-                    && r.top + r.height <= 1.0 + 1e-9
-            }) && rgb(fields.get("strokeColor")).is_some()
-                && finite(fields.get("strokeWidth")).is_some_and(|n| n > 0.)
+                    && [r.left, r.top, r.left + r.width, r.top + r.height]
+                        .into_iter()
+                        .all(fits)
+            }) && (text("strokeColor") == Some("transparent")
+                || rgb(fields.get("strokeColor")).is_some())
+                && finite(fields.get("strokeWidth"))
+                    .is_some_and(|n| (0. ..=MAX_SHAPE_STROKE_WIDTH).contains(&n))
                 && fields
                     .get("fill")
                     .is_some_and(|v| v.is_null() || v == "transparent" || rgb(Some(v)).is_some())
                 && finite(fields.get("opacity")).is_some_and(|n| (0.0..=1.0).contains(&n))
-                && on_page(fields.get("points"))
-                && on_page(fields.get("strokes"))
+                && points_fit(fields.get("points"), fits)
+                && points_fit(fields.get("strokes"), fits)
                 && ["pdfSubtype", "lineStartStyle", "lineEndStyle"]
                     .iter()
                     .all(|key| fields.get(*key).is_none_or(Value::is_string))

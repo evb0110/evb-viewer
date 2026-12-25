@@ -36,7 +36,7 @@ fn language_of(profile: &Path) -> Strings {
 }
 
 fn language_in(settings: &[u8]) -> Option<usize> {
-    let settings: serde_json::Value = serde_json::from_slice(settings).ok()?;
+    let settings: serde_json::Value = crate::bounded_json::from_slice(settings).ok()?;
     Some(language(settings["locale"].as_str()?))
 }
 
@@ -413,6 +413,8 @@ mod tests {
         }
         std::fs::remove_dir_all(base).unwrap();
         assert_eq!(language_in(b"\0\0"), None);
+        let half = br#"{"authorName":"half \ud83d","locale":"de"}"#;
+        assert_eq!(language_in(half), language_in(br#"{"locale":"de"}"#));
         let german = Strings::new(language_in(br#"{"locale":"de"}"#).unwrap());
         assert!(describe(&german, &io::ErrorKind::Other.into()).starts_with("Die App"));
     }

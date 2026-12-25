@@ -490,43 +490,43 @@ impl Viewer {
         error: &Error,
         cx: &mut Context<Self>,
     ) {
-        let key = match error.code.as_str() {
-            // A refusal names its catalog key.
-            "busy" if error.message == "errors.pageOps.prepare" => Some("errors.pageOps.prepare"),
-            "busy" => Some("pageOps.operationInProgress"),
-            "stale" => Some("errors.pageOps.changed"),
-            "note" | "picture" | "revision" | "extract" => None,
-            _ if error.message.contains("Cannot delete all pages") => {
-                Some("errors.pageOps.deleteAll")
-            }
-            _ => Some(match name {
-                "rotate" => "errors.pageOps.rotate",
-                "delete" => "errors.pageOps.delete",
-                "reorder" => "errors.pageOps.reorder",
-                "insert" => "errors.pageOps.insertFile",
-                "crop" => "errors.pageOps.crop",
-                "removeCrop" => "errors.pageOps.removeCrop",
-                "equalizeSizes" => "errors.pageOps.equalizeSizes",
-                _ => "errors.pageOps.extract",
-            }),
-        };
         let detail = format!("[{}] {}", error.code, error.message);
         if !matches!(error.code.as_str(), "busy" | "stale") {
             crate::app_log::error(&format!("page operation '{name}' refused: {detail}"));
         }
-        match key {
-            Some(key) if !matches!(error.code.as_str(), "busy" | "stale") => {
-                self.editor.feedback_key_with_detail(key, detail)
+        match error.code.as_str() {
+            // A refusal names its catalog key.
+            "busy" if error.message == "errors.pageOps.prepare" => {
+                self.editor.feedback_key("errors.pageOps.prepare")
             }
-            Some(key) => self.editor.feedback_key(key),
-            None => self.editor.feedback_error(
-                match error.code.as_str() {
-                    "note" => "errors.annotation.finishNote",
-                    "picture" => "errors.annotation.finishPicture",
-                    "revision" => "errors.pageOps.changed",
+            "busy" => self.editor.feedback_key("pageOps.operationInProgress"),
+            "stale" => self.editor.feedback_key("errors.pageOps.changed"),
+            "note" => self
+                .editor
+                .feedback_error("errors.annotation.finishNote", error),
+            "picture" => self
+                .editor
+                .feedback_error("errors.annotation.finishPicture", error),
+            "revision" => self.editor.feedback_error("errors.pageOps.changed", error),
+            _ if error.message.contains("Cannot delete all pages") => self
+                .editor
+                .feedback_key_with_detail("errors.pageOps.deleteAll", detail),
+            _ if error.user_reason == Some(crate::engine::UserReason::ChangeUncertain) => self
+                .editor
+                .feedback_error("errors.pageOps.uncertain", error),
+            // Every other refusal comes before the store took the new pages.
+            _ => self.editor.feedback_unchanged(
+                match name {
+                    "rotate" => "errors.pageOps.rotate",
+                    "delete" => "errors.pageOps.delete",
+                    "reorder" => "errors.pageOps.reorder",
+                    "insert" => "errors.pageOps.insertFile",
+                    "crop" => "errors.pageOps.crop",
+                    "removeCrop" => "errors.pageOps.removeCrop",
+                    "equalizeSizes" => "errors.pageOps.equalizeSizes",
                     _ => "errors.pageOps.extract",
                 },
-                error,
+                Some(detail),
             ),
         }
         self.record(json!({"event": "page-operation-refused", "operation": name,
@@ -785,7 +785,7 @@ impl Viewer {
         ));
         if let Err(error) = std::fs::write(&temp_path, crate::whiteboard::build_blank_pdf(1)) {
             self.editor
-                .feedback_key_with_detail("errors.pageOps.insert", error.to_string());
+                .feedback_unchanged("errors.pageOps.insert", Some(error.to_string()));
             cx.notify();
             return;
         }
@@ -1345,6 +1345,49 @@ mod tests {
             assert!(detail.contains(refused), "{detail}");
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn a_failed_page_operation_says_the_document_is_unchanged(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            viewer.page_op_failed("delete", &Error::new("io", "ENGINE_SENTINEL"), cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            assert_eq!(
+                toast.title.as_ref(),
+                "Could not delete the pages. The document is unchanged."
+            );
+            assert!(toast.details.unwrap().contains("ENGINE_SENTINEL"));
+        });
+    }
+
+    /// The store cannot say whether it took the new pages, so the reader hears that and what to do.
+    #[gpui::test]
+    fn a_page_operation_that_may_have_landed_does_not_say_unchanged(cx: &mut gpui::TestAppContext) {
+        crate::viewport::tab::tests::with_reader(cx, |viewer, _, cx| {
+            let error = Error::new("store", "ENGINE_SENTINEL")
+                .with_reason(crate::engine::UserReason::ChangeUncertain);
+            viewer.page_op_failed("delete", &error, cx);
+            let toast = viewer
+                .collect_toasts("t", &cx.entity(), cx)
+                .into_iter()
+                .find(|toast| toast.id.as_ref() == "viewer-editor-t")
+                .unwrap();
+            let strings = &cx.global::<Settings>().active.strings;
+            assert_eq!(
+                toast.title.as_ref(),
+                strings.text("errors.pageOps.uncertain")
+            );
+            assert!(
+                !toast
+                    .title
+                    .contains(strings.text("errors.pageOps.unchanged"))
+            );
+            assert!(toast.title.contains(strings.text("pageOps.extractPages")));
+        });
     }
 
     #[gpui::test]

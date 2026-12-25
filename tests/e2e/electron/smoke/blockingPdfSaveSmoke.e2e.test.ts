@@ -167,8 +167,8 @@ async function waitForSaveAsOutcome(page: Page, savedPath: string) {
         if (existsSync(savedPath)) {
             return 'saved';
         }
-        if ((await page.evaluate(() => document.body.innerText)).includes('Failed to save file')) {
-            return 'Failed to save file';
+        if ((await page.evaluate(() => document.body.innerText)).includes('Could not save the file')) {
+            return 'Could not save the file';
         }
         await delay(150);
     }
