@@ -2358,6 +2358,8 @@ export default {
         availableTitle: 'Aggiornamento disponibile',
         availableDescription: 'È disponibile la versione {version}. Scaricarla in background?',
         offerDescription: 'La versione {version} è disponibile.',
+        byHandDescription:
+            'La versione {version} è disponibile. Questa copia di EVB Viewer non può aggiornarsi da sola: scarica la nuova versione e installala.',
         toolbarAvailableTooltip: 'È disponibile l’aggiornamento {version}. Fai clic per scaricare.',
         toolbarDownloadFailedTooltip: 'Download di {version} non riuscito. Fai clic per riprovare.',
         toolbarReadyTooltip: 'La versione {version} è pronta. Fai clic per installare e riavviare.',
@@ -2387,6 +2389,15 @@ export default {
             'Dopo la richiesta di aggiornamento è stata avviata una versione diversa. L’installazione non è stata confermata. Riprova ad aggiornare o scarica la versione manualmente.',
         installPermissionDenied:
             'Non hai il permesso di aggiornare questa app. Chiedi all’amministratore di installare l’aggiornamento o usa una copia nella tua cartella Applicazioni.',
+        installPasswordReason: 'Per aggiornare {name} è necessaria la password di amministratore.',
+        installNotAuthorized:
+            'L’aggiornamento non è stato installato perché la password non è stata accettata o la sua finestra è stata chiusa. La versione attuale continua a funzionare: riprova, oppure scarica la versione e installala manualmente.',
+        noPasswordDialog:
+            'Questo sistema non ha una finestra che possa chiedere la password di amministratore, ma la versione attuale continua a funzionare: scarica la nuova versione e installala manualmente.',
+        packagesBusy:
+            'Un altro programma sta installando software in questo momento, ma la versione attuale continua a funzionare: riprova tra qualche minuto, oppure scarica la versione e installala manualmente.',
+        dependenciesMissing:
+            'Il sistema non ha potuto fornire i pacchetti necessari per questo aggiornamento, ma la versione attuale continua a funzionare: aggiorna il sistema e riprova, oppure scarica la versione e installala manualmente.',
         installPreparationFailed: 'Non è stato possibile preparare l’aggiornamento per l’installazione. Riprova più tardi.',
         storeUpdates: 'Gli aggiornamenti di questa versione vengono distribuiti tramite Microsoft Store.',
         signedBuildRequired: 'Gli aggiornamenti richiedono una versione dell’applicazione distribuita e firmata.',
@@ -2403,6 +2414,7 @@ export default {
         systemInstalling: 'Installazione dell’aggiornamento…',
         installAction: 'Installa e riavvia',
         downloadAction: 'Scarica',
+        downloadPageAction: 'Apri la pagina di download',
         deferAction: 'Più tardi',
         skipAction: 'Salta questa versione',
         checkingAction: 'Controllo...',
@@ -2661,8 +2673,9 @@ export default {
             inkTooComplex: 'Questo disegno è troppo complesso. Suddividilo in tratti separati.',
             markupFragments:
                 'Questa evidenziazione comprende troppi frammenti di testo (massimo {limit}). Suddividila in evidenziazioni più piccole.',
-            imageFormat: 'Scegli un’immagine PNG, JPEG, WebP, TIFF, GIF o BMP.',
+            imageFormat: 'Scegli un’immagine PNG, JPEG, WebP, TIFF, GIF, BMP o SVG.',
             imageTooLarge: 'Questa immagine è troppo grande per essere inserita.',
+            imageHtml: 'Questo SVG contiene testo HTML che non può essere inserito. Esportalo come immagine PNG.',
             imageBytesMissing: 'I dati dell’immagine non sono più disponibili. L’immagine non è ancora stata salvata.',
             finishNote: 'Termina o annulla prima la nota che stai scrivendo.',
             finishPicture: 'Termina o annulla prima il posizionamento dell’immagine.',

@@ -2380,6 +2380,8 @@ export default {
         availableTitle: 'Mise à jour disponible',
         availableDescription: 'La version {version} est disponible. La télécharger en arrière-plan ?',
         offerDescription: 'La version {version} est disponible.',
+        byHandDescription:
+            'La version {version} est disponible. Cette copie d’EVB Viewer ne peut pas se mettre à jour elle-même : téléchargez la nouvelle version et installez-la.',
         toolbarAvailableTooltip: 'La mise à jour {version} est disponible. Cliquez pour télécharger.',
         toolbarDownloadFailedTooltip: 'Échec du téléchargement de {version}. Cliquez pour réessayer.',
         toolbarReadyTooltip: 'La version {version} est prête. Cliquez pour installer et redémarrer.',
@@ -2409,6 +2411,15 @@ export default {
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
             'Vous n’avez pas l’autorisation de mettre à jour cette application. Demandez à votre administrateur d’installer la mise à jour ou utilisez une copie dans votre dossier Applications.',
+        installPasswordReason: 'Le mot de passe administrateur est nécessaire pour mettre à jour {name}.',
+        installNotAuthorized:
+            'La mise à jour n’a pas été installée, car le mot de passe n’a pas été accepté ou sa fenêtre a été fermée. Votre version actuelle continue de fonctionner : réessayez, ou téléchargez la version et installez-la vous-même.',
+        noPasswordDialog:
+            'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
+        packagesBusy:
+            'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
+        dependenciesMissing:
+            'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
         storeUpdates: 'Les mises à jour de cette version sont fournies par Microsoft Store.',
         signedBuildRequired: 'Les mises à jour nécessitent une version de l’application distribuée et signée.',
@@ -2425,6 +2436,7 @@ export default {
         systemInstalling: 'Installation de la mise à jour…',
         installAction: 'Installer et redémarrer',
         downloadAction: 'Télécharger',
+        downloadPageAction: 'Ouvrir la page de téléchargement',
         deferAction: 'Plus tard',
         skipAction: 'Ignorer cette version',
         checkingAction: 'Vérification...',
@@ -2682,8 +2694,9 @@ export default {
             inkTooShort: 'Tracez un trait plus long.',
             inkTooComplex: 'Ce dessin est trop complexe. Divisez-le en plusieurs traits.',
             markupFragments: 'Ce surlignage couvre trop de fragments de texte (maximum {limit}). Divisez-le en surlignages plus petits.',
-            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
+            imageHtml: 'Ce SVG contient du texte HTML qui ne peut pas être inséré. Exportez-le en image PNG.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',
             finishPicture: 'Terminez ou annulez d’abord le placement de l’image en cours.',
