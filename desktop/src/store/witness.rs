@@ -116,14 +116,15 @@ pub fn content_of_path(path: &Path, length: u64) -> io::Result<String> {
 
 /// What `read` finds in the file at `path`, given its length. `None` where the file changes while it is read, or
 /// the path names another one by then: who deletes a file by its bytes must keep it. A sync program can mark a
-/// file without changing it, so where only the time of the last change moved, it is read once more. Where that time
-/// is not told, two reads must find the same: the clock of such a volume can miss a write during the first.
+/// file without changing it, and a volume can show the time of a rename late, so a file of the same length is
+/// read again. Where the time of the last change is not told, two undisturbed reads must find the same: the
+/// clock of such a volume can miss a write during the first.
 pub fn read_unchanged<T: PartialEq>(
     path: &Path,
     mut read: impl FnMut(&mut File, u64) -> io::Result<T>,
 ) -> io::Result<Option<T>> {
     let mut first = None;
-    for _ in 0..2 {
+    for _ in 0..3 {
         let mut file = File::open(path)?;
         let before = stat(&file)?;
         let approved = approval_of(&file, &before);
@@ -136,7 +137,7 @@ pub fn read_unchanged<T: PartialEq>(
             }
             first = Some(found);
         }
-        if now.as_deref().and_then(approved_fact) != approved_fact(&approved) {
+        if !same_length(now.as_deref(), Some(&approved)) {
             break;
         }
     }
@@ -548,6 +549,20 @@ pub fn same_version(left: Option<&str>, right: Option<&str>) -> bool {
         Some((parts.next()?.to_owned(), parts.next()?.to_owned()))
     };
     version(left).is_some_and(|left| version(right) == Some(left))
+}
+
+/// Whether two witnesses name files of one length. With another time or other numbers that can still be one
+/// file: a sync program marks it, and FAT on macOS 15 shows the time of a rename seconds later. Then only its
+/// bytes tell, so who takes it for the same must read it.
+pub fn same_length(left: Option<&str>, right: Option<&str>) -> bool {
+    let length = |witness: &str| {
+        let fact = witness
+            .split(' ')
+            .find_map(|fact| fact.strip_prefix("file-v2:"))?;
+        fact.split(':').next().map(str::to_owned)
+    };
+    let left = left.and_then(length);
+    left.is_some() && left == right.and_then(length)
 }
 
 #[cfg(test)]

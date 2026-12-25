@@ -47,9 +47,8 @@ pub struct Installed {
 }
 
 impl Installed {
-    /// The witness of the file while it holds what the Save approved. Reads it only where its size, time and id
-    /// are the staged ones and the time of its last change moved or is not told, or where the move into place
-    /// gave it another id.
+    /// The witness of the file while it holds what the Save approved. Reads it where the time of its last change
+    /// moved or is not told, and where the move into place gave it another time or id.
     pub fn witness(&mut self) -> Option<String> {
         let found = witness::approval(&self.destination).ok().flatten()?;
         let fact = witness::approved_fact(&found)?;
@@ -57,40 +56,34 @@ impl Installed {
             .compared
             .as_deref()
             .is_some_and(|compared| witness::proves_unchanged(compared, &found));
-        let is_known = if fact == self.staged {
-            self.stamp.proves(&found) || is_compared
-        } else if witness::renumbered(Some(fact), Some(&self.staged)) {
-            is_compared
-        } else {
-            return None;
-        };
-        if !is_known && !self.compare(fact).is_ok_and(|same| same) {
-            return None;
+        if is_compared || (fact == self.staged && self.stamp.proves(&found)) {
+            return Some(fact.into());
         }
-        Some(fact.into())
+        self.compare().ok().flatten()
     }
 
-    /// Compares the file with the revision through one handle. The answer counts only for a file nothing
-    /// changed meanwhile, so it is read a second time if something did.
-    fn compare(&mut self, fact: &str) -> io::Result<bool> {
+    /// The fact of the file if it holds the bytes of the revision, compared through one handle. The answer
+    /// counts only for a file nothing changed meanwhile, so it is read a second time if something did.
+    fn compare(&mut self) -> io::Result<Option<String>> {
         for _ in 0..2 {
             drill::point("installed-compare")?;
             let mut file = fs::File::open(&self.destination)?;
             let before = witness::approval_of_file(&file)?;
-            if witness::approved_fact(&before) != Some(fact)
+            let fact = witness::approved_fact(&before).map(str::to_owned);
+            if !witness::same_length(fact.as_deref(), Some(&self.staged))
                 || !witness::same_as_file(&self.revision, &mut file, self.length)?
             {
-                return Ok(false);
+                return Ok(None);
             }
             drill::point("installed-compared")?;
             if witness::approval_of_file(&file)? == before
                 && witness::approval(&self.destination)?.as_ref() == Some(&before)
             {
                 self.compared = Some(before);
-                return Ok(true);
+                return Ok(fact);
             }
         }
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -116,6 +109,21 @@ impl Expected {
             Self::Any => true,
             Self::Missing => found.is_none(),
             Self::Version(expected) => witness::same(found, Some(expected)),
+        }
+    }
+
+    /// Whether the file at `destination` is the approved one. Under another time or other numbers its bytes
+    /// decide, where they are known: that reads the whole file.
+    fn is_at(&self, destination: &Path, original: Option<&Original>) -> io::Result<bool> {
+        let found = witness::path_fact(destination)?;
+        if self.matches(found.as_deref()) {
+            return Ok(true);
+        }
+        match original {
+            Some(original) if witness::same_length(found.as_deref(), self.version()) => {
+                original.compare(destination)
+            }
+            _ => Ok(false),
         }
     }
 }
@@ -172,21 +180,27 @@ pub enum Destination {
 /// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
 /// by a read of the whole file: equal metadata counts only where nothing is known of them.
 pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
-    let Some(fact) = witness::path_fact(path)? else {
-        return Ok(Destination::Missing);
-    };
-    let Some(known) = Original::of_version(Some(baseline)).or(original) else {
-        return Ok(if witness::same(Some(&fact), Some(baseline)) {
-            Destination::Same(fact)
-        } else if witness::same_version(Some(&fact), Some(baseline)) {
-            Destination::Unproven
-        } else {
-            Destination::Other
-        });
-    };
-    // The bytes just read are those of `fact` only if nothing changed the file meanwhile.
-    if known.compare(path)? && witness::path_fact(path)?.as_deref() == Some(&*fact) {
-        return Ok(Destination::Same(fact));
+    let known = Original::of_version(Some(baseline)).or(original);
+    for _ in 0..2 {
+        let Some(fact) = witness::path_fact(path)? else {
+            return Ok(Destination::Missing);
+        };
+        let Some(known) = &known else {
+            return Ok(if witness::same(Some(&fact), Some(baseline)) {
+                Destination::Same(fact)
+            } else if witness::same_version(Some(&fact), Some(baseline)) {
+                Destination::Unproven
+            } else {
+                Destination::Other
+            });
+        };
+        if !known.compare(path)? {
+            break;
+        }
+        // The bytes just read are those of `fact` only if nothing changed the file meanwhile.
+        if witness::path_fact(path)?.as_deref() == Some(&*fact) {
+            return Ok(Destination::Same(fact));
+        }
     }
     Ok(Destination::Other)
 }
@@ -449,7 +463,7 @@ pub fn settle(
     let after = witness::path_fact(destination)?;
     let mut installed_content = None;
     if let (Some(found), Some((length, expected))) = (&after, expected)
-        && witness::same_version(Some(found), published)
+        && witness::same_length(Some(found), published)
     {
         let content = witness::content_of_path(destination, length)?;
         if expected().is_ok_and(|expected| expected == content)
@@ -533,7 +547,7 @@ pub fn publish(
     kept_originals.extend(keep_displaced(destination)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
-    if !expected.matches(existing.as_deref()) {
+    if !expected.is_at(destination, original)? {
         return Ok(Outcome::Conflict {
             kept_original: None,
         });
@@ -570,11 +584,10 @@ pub fn publish(
             if matches!(expected, Expected::Any) {
                 return assert_writable(destination);
             }
-            let found = witness::path_fact(destination)?;
-            if !expected.matches(found.as_deref()) {
+            if !expected.is_at(destination, original)? {
                 return Err(replace::changed());
             }
-            if found.is_some() {
+            if existing.is_some() {
                 assert_writable(destination)?;
             }
             Ok(())

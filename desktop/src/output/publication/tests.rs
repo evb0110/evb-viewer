@@ -753,6 +753,51 @@ fn a_move_that_gives_another_id_is_no_change_of_the_file() {
     }
 }
 
+/// The volume shows the time of the move for both files. Their bytes decide.
+#[test]
+fn a_move_that_shows_another_time_is_no_change_of_the_file() {
+    for changes in [None, Some("target"), Some("replaced")] {
+        let b = Batch::new();
+        let path = b.path("book.docx");
+        fs::write(&path, b"approved").unwrap();
+        let folder = path.parent().unwrap().to_owned();
+        testing::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
+        testing::on("s4-displaced", move || {
+            for entry in fs::read_dir(&folder)? {
+                let hidden = entry?.path();
+                if hidden.extension().is_none_or(|kind| kind != "tmp") {
+                    continue;
+                }
+                let is_replaced = fs::read(&hidden)? == b"approved";
+                let mut file = OpenOptions::new().write(true).open(&hidden)?;
+                let modified = file.metadata()?.modified()?;
+                if changes == Some(if is_replaced { "replaced" } else { "target" }) {
+                    file.write_all(b"other's!")?;
+                }
+                file.set_modified(modified + std::time::Duration::from_secs(6))?;
+            }
+            Ok(())
+        });
+        let result = b
+            .select("book.docx")
+            .write(&b.store, &|| Ok(()), |out| out.write_all(b"complete"));
+        testing::clear();
+        assert_eq!(result.is_ok(), changes.is_none(), "{changes:?}");
+        let beside: Vec<Vec<u8>> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| fs::read(entry.unwrap().path()).ok())
+            .collect();
+        if changes.is_none() {
+            assert_eq!(beside, [b"complete"]);
+        } else {
+            assert!(beside.contains(&b"other's!".to_vec()), "{changes:?}");
+        }
+        if changes == Some("target") {
+            assert!(beside.contains(&b"approved".to_vec()));
+        }
+    }
+}
+
 /// The process ends at each point of an export that gave its files another id. The next start settles it.
 #[test]
 fn an_interrupted_export_with_another_id_is_settled_at_the_next_start() {

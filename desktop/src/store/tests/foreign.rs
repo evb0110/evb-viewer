@@ -479,6 +479,169 @@ fn touch(path: &Path) -> io::Result<()> {
     file.set_modified(file.metadata()?.modified()?)
 }
 
+/// Moves the time of the file, as FAT on macOS 15 does by itself some seconds after a rename, and with
+/// `writes` also changes its bytes, not its length.
+fn show_another_time(path: &Path, writes: bool) -> io::Result<()> {
+    if writes {
+        change_in_place(path)?;
+    }
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    file.set_modified(file.metadata()?.modified()? + Duration::from_secs(6))
+}
+
+/// The volume shows another time after the replacement: at once, while the new file is read, or later. Its bytes
+/// decide, before the replaced version is removed.
+#[test]
+fn a_new_file_under_another_time_is_judged_by_its_bytes() {
+    for has_change_time in [true, false] {
+        for exchange in [true, false] {
+            for point in ["s4-replaced", "installed-compared", "s5-before-acknowledge"] {
+                for writes in [false, true] {
+                    let case = format!("{has_change_time} {exchange} {point} {writes}");
+                    let fixture = Fixture::new("late-time");
+                    let book = fixture.file("Book.pdf", ORIGINAL);
+                    let mut doc = fixture.open_from(&book);
+                    append(&mut doc, EDIT_A);
+                    if !exchange {
+                        no_exchange();
+                    }
+                    if !has_change_time {
+                        hooks::on("change-time", || Err(io::Error::other(drill::Forced)));
+                    }
+                    if point == "installed-compared" {
+                        let moved = book.clone();
+                        hooks::on("s4-replaced", move || show_another_time(&moved, false));
+                    }
+                    let shown = book.clone();
+                    let mut first = true;
+                    hooks::on(point, move || {
+                        if std::mem::take(&mut first) {
+                            show_another_time(&shown, writes)?;
+                        }
+                        Ok(())
+                    });
+                    let result = save(&mut doc);
+                    hooks::clear();
+                    if writes {
+                        let SaveResult::Conflict { kept_original, .. } = result else {
+                            panic!("{case}: {result:?}");
+                        };
+                        let kept = kept_original.map(|kept| fs::read(kept).unwrap());
+                        let expected =
+                            (point != "s5-before-acknowledge").then(|| ORIGINAL.to_vec());
+                        assert_eq!(kept, expected, "{case}");
+                        assert!(doc.state().dirty, "{case}");
+                        continue;
+                    }
+                    assert_saved(&result);
+                    assert!(!doc.state().dirty, "{case}");
+                    assert_eq!(
+                        doc.state().baseline,
+                        witness::path_fact(&book).unwrap(),
+                        "{case}"
+                    );
+                    append(&mut doc, EDIT_B);
+                    assert_saved(&save(&mut doc));
+                    assert_eq!(
+                        fs::read(&book).unwrap(),
+                        concat(&[ORIGINAL, EDIT_A, EDIT_B])
+                    );
+                    assert_eq!(fixture.beside(), ["Book.pdf"], "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// The time moves after the Save was done, up to the next replacement. The next Save reads the file then and
+/// refuses other bytes before it moves anything. It refuses a file it cannot read, too.
+#[test]
+fn the_next_save_judges_a_file_under_another_time_by_its_bytes() {
+    for point in [None, Some("s3-staged")] {
+        for (writes, unreadable) in [(false, false), (true, false), (false, true)] {
+            let case = format!("{point:?} {writes} {unreadable}");
+            let fixture = Fixture::new("late-time-next");
+            let book = fixture.file("Book.pdf", ORIGINAL);
+            let mut doc = fixture.open_from(&book);
+            append(&mut doc, EDIT_A);
+            assert_saved(&save(&mut doc));
+            append(&mut doc, EDIT_B);
+            let shown = book.clone();
+            let mut show = move || {
+                show_another_time(&shown, writes)?;
+                if unreadable {
+                    let mut fails = true;
+                    hooks::on("content-read", move || {
+                        if std::mem::take(&mut fails) {
+                            return Err(io::Error::from_raw_os_error(5));
+                        }
+                        Ok(())
+                    });
+                }
+                Ok(())
+            };
+            match point {
+                None => show().unwrap(),
+                Some(point) => hooks::on(point, show),
+            }
+            let state = doc.state();
+            let result = doc.save(SaveOptions {
+                expected: state.current.map(|current| current.id),
+                byte_revision: Some(state.byte_revision),
+                ..SaveOptions::default()
+            });
+            hooks::clear();
+            let saved = concat(&[ORIGINAL, EDIT_A]);
+            let edited = concat(&[ORIGINAL, EDIT_A, EDIT_B]);
+            assert_eq!(fixture.beside(), ["Book.pdf"], "{case}");
+            assert_eq!(current_bytes(&doc), edited, "{case}");
+            let found = fs::read(&book).unwrap();
+            if writes {
+                assert!(
+                    matches!(
+                        result,
+                        Ok(SaveResult::Conflict {
+                            kept_original: None,
+                            ..
+                        })
+                    ),
+                    "{case}: {result:?}"
+                );
+                assert_eq!(found, changed(&saved), "{case}");
+            } else if unreadable {
+                assert!(result.is_err(), "{case}: {result:?}");
+                assert_eq!(found, saved, "{case}");
+                assert_saved(&save(&mut doc));
+            } else {
+                assert_saved(&result.unwrap());
+                assert_eq!(found, edited, "{case}");
+            }
+        }
+    }
+}
+
+/// The app ended before it wrote the Save down, and the volume showed another time since.
+#[test]
+fn a_start_judges_a_save_under_another_time_by_its_bytes() {
+    for writes in [false, true] {
+        let fixture = Fixture::new("late-time-start");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        hooks::on("s5-before-acknowledge", || {
+            Err(io::Error::from_raw_os_error(28))
+        });
+        save(&mut doc);
+        hooks::clear();
+        assert!(doc.snapshot().pending_publish.is_some());
+        drop(doc);
+        show_another_time(&book, writes).unwrap();
+        let doc = fixture.reopen();
+        assert_eq!(doc.state().dirty, writes);
+        assert_eq!(fixture.beside(), ["Book.pdf"]);
+    }
+}
+
 /// The change time moved, so the new file is read once more. What happens to it meanwhile counts too.
 #[test]
 fn a_change_while_the_new_file_is_compared_is_no_save() {
