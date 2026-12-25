@@ -664,6 +664,18 @@ pub struct Preview {
     pub detected: bool,
 }
 
+/// Confidence from which the engine keeps the layout a page has by itself. Below it the other
+/// pages of the document can still turn a sheet into a spread
+/// (`MANIFEST_RECONCILIATION_POLICY.minimum_confidence`).
+const PROVEN_LAYOUT_CONFIDENCE: f64 = 0.60;
+
+/// Whether the page alone, without the records of its document, settled its layout.
+pub fn layout_proven(page_metadata: &Value) -> bool {
+    page_metadata["layoutConfidence"]
+        .as_f64()
+        .is_some_and(|confidence| confidence >= PROVEN_LAYOUT_CONFIDENCE)
+}
+
 fn decode(bytes: &[u8]) -> Result<image::RgbaImage, engine::Error> {
     image::load_from_memory(bytes)
         .map(|image| image.into_rgba8())
@@ -991,6 +1003,15 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_proves_its_layout_only_with_enough_confidence() {
+        let proven = |confidence| layout_proven(&json!({ "layoutConfidence": confidence }));
+        assert!(proven(json!(0.60)) && proven(json!(1)));
+        // The engine caps an undecided layout at 0.50, and a whole sheet scores near 0.
+        assert!(!proven(json!(0.50)) && !proven(json!(0.0002)) && !proven(json!(null)));
+        assert!(!layout_proven(&json!({})));
+    }
 
     #[test]
     fn a_preview_without_records_says_detection_is_open() {

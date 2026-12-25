@@ -4929,6 +4929,20 @@ fn page_picture(buffer: image::RgbaImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new([image::Frame::new(image)])))
 }
 
+/// The white paper of a page on the canvas, with the shadow of the Electron reader: its offset
+/// and blur scale with the page (#2516). The reader and Scan Cleanup both draw their sheets here.
+fn paint_paper(window: &mut Window, page: Bounds<Pixels>, zoom: f32) {
+    let shadow = [BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.18),
+        offset: point(px(0.0), px(zoom)),
+        blur_radius: px(4.0 * zoom),
+        spread_radius: px(0.0),
+        inset: false,
+    }];
+    window.paint_drop_shadows(page, Corners::default(), &shadow);
+    window.paint_quad(fill(page, rgb(0xffffff)));
+}
+
 fn paint_page_picture(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -5197,18 +5211,8 @@ impl Render for Viewer {
                         }
                     },
                     move |_area, (frame, mut fading, notices, strip), window, cx| {
-                        // The paper shadow of the Electron reader, offset and
-                        // blur scaled with the page (#2516).
-                        let shadow = [BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.18),
-                            offset: point(px(0.0), px(frame.zoom)),
-                            blur_radius: px(4.0 * frame.zoom),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }];
                         for page in &frame.pages {
-                            window.paint_drop_shadows(*page, Corners::default(), &shadow);
-                            window.paint_quad(fill(*page, rgb(0xffffff)));
+                            paint_paper(window, *page, frame.zoom);
                         }
                         for (page, label) in &frame.shell_labels {
                             paint_shell_page_label(*page, _area, label, window, cx);

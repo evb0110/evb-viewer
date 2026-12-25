@@ -148,6 +148,10 @@ impl Handle {
     pub(super) fn is_placement(&self) -> bool {
         matches!(self.target, Target::Placement(_))
     }
+
+    pub(super) fn is_box(&self) -> bool {
+        matches!(self.target, Target::ContentBox(..))
+    }
 }
 
 fn label(target: Target, strings: &Strings) -> String {
@@ -224,6 +228,7 @@ impl Viewer {
         let Some(shown) = self
             .scan_current_preview(cx)
             .filter(|shown| !running && shown.rotation == page.rotation_degrees)
+            .filter(|_| !self.scan_awaits_detection(cx))
         else {
             return places;
         };
@@ -237,14 +242,6 @@ impl Viewer {
                         Target::Placement(output.half),
                         Place::Over(sheet, Area::PAGE),
                     ));
-                }
-                if options.crop && self.scan_box(shown, output, &page).is_some() {
-                    places.extend(BOX_GRIPS.map(|(grip, _)| {
-                        (
-                            Target::ContentBox(output.half, grip),
-                            Place::At(sheet, output.canvas_content, grip),
-                        )
-                    }));
                 }
             }
             if outputs.len() == 2 {
@@ -374,6 +371,11 @@ impl Viewer {
             .iter()
             .find(|handle| handle.focus.is_focused(window))
             .map(|handle| handle.target)
+    }
+
+    /// Whether the keyboard is on the divider of the spread, so its handle shows.
+    pub(super) fn scan_cutter_handle_focused(&self, window: &Window) -> bool {
+        self.scan_focused_handle(window) == Some(Target::Cutter)
     }
 
     /// Whether the keyboard is on a handle of this content box, so its grips show.

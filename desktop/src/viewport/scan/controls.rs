@@ -2497,7 +2497,8 @@ impl Viewer {
         let page = self.scan.page;
         match answer {
             FindingAnswer::CheckCrop(half) => {
-                self.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                // The box is shown and changed on the source page.
+                self.scan.preview_view_mode = PreviewViewMode::Original;
                 self.scan.zone_editing = false;
                 self.scan.zone_mode = ZoneToolMode::Off;
                 self.scan.zone_drag = None;
@@ -5450,7 +5451,7 @@ mod tests {
 
         cx.update(|window, cx| {
             let v = view.read(cx);
-            assert_eq!(v.scan.preview_view_mode, PreviewViewMode::Cleaned);
+            assert_eq!(v.scan.preview_view_mode, PreviewViewMode::Original);
             assert!(!v.scan.zone_editing);
             assert_eq!(v.scan.zone_mode, ZoneToolMode::Off);
             assert!(!v.scan.compare_original_held);
@@ -5556,6 +5557,7 @@ mod tests {
                     rotation: 0,
                     outputs: Vec::new(),
                     detected: true,
+                    layout_known: true,
                 }));
                 v.scan.drag = Some(Drag {
                     half: Half::Full,

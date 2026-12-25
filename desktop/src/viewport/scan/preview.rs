@@ -1,15 +1,14 @@
 //! Scan cleanup preview stage: header bar, zone editor controls, matched-size banner,
 //! single-stage Cleaned/Original canvas, zoom/pan, detail tiles, and loading/error states.
 
-use super::super::Viewer;
+use super::super::{Viewer, paint_paper};
 use super::{
     Area, DetailKey, DetailTile, Key, PreviewViewMode, RawKey, Rendered, ScanPreview, Shown,
     ZoneDragMode, ZoneKind, ZoneToolMode,
     controls::{half_key, short_mode_key},
     overlays::{
-        BoxOverlay, CutterLine, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
-        paint_content_box, paint_original_overlays, paint_paper_backdrop, paint_paper_border,
-        paint_spread_cutter, projected_cleaned_content, zone_drag_area, zone_layer_key,
+        BoxOverlay, CutterLine, CutterState, OverlayColors, ZoneOverlay, paint_cleaned_overlays,
+        paint_original_overlays, paint_spread_cutter, zone_drag_area, zone_layer_key,
     },
 };
 use crate::shell::status::{Message as _, Voice};
@@ -19,7 +18,10 @@ use crate::{
     ocr::session::fill,
     scan::{
         findings, job,
-        settings::{Half, Options, OutputMode, PageOverride, PictureZoneLayer, ReadingOrder},
+        settings::{
+            Half, LayoutMode, Options, OutputMode, PageLayout, PageOverride, PictureZoneLayer,
+            ReadingOrder,
+        },
     },
     shell::{
         settings::Settings,
@@ -424,6 +426,12 @@ impl Rendered {
             .as_ref()
             .map(|o| o.page(key.page).margins_mm.unwrap_or(o.margins_mm));
         let old_matched = old_options.as_ref().is_some_and(|o| o.match_page_size);
+        let layout_chosen = old_options.as_ref().is_some_and(|o| {
+            let page = o.page(key.page);
+            o.layout_mode != LayoutMode::Auto
+                || page.layout_override != PageLayout::Auto
+                || page.manual_split.is_some()
+        });
         let outputs = outputs
             .into_iter()
             .filter_map(|output| {
@@ -467,6 +475,7 @@ impl Rendered {
             rotation,
             outputs,
             detected,
+            layout_known: detected || layout_chosen || job::layout_proven(page_metadata),
         }
     }
 }
@@ -661,6 +670,31 @@ impl Viewer {
         let generation = self.shared().map(|shared| shared.read(cx).generation);
         self.scan.shown_rendered().map(Arc::as_ref).filter(|shown| {
             shown.key.page == self.scan.page && Some(shown.key.generation) == generation
+        })
+    }
+
+    /// Whether only the rest of the document can tell how the shown page is cut, and that is still
+    /// being found out. Its preview is then no result, and nothing on it can be edited yet.
+    pub(super) fn scan_awaits_detection(&self, cx: &gpui::App) -> bool {
+        let Some(shown) = self
+            .scan_current_preview(cx)
+            .filter(|shown| !shown.layout_known)
+        else {
+            return false;
+        };
+        self.shared().is_some_and(|shared| {
+            let document = shared.read(cx);
+            let (scan, generation) = (&document.scan, document.generation);
+            if scan.options.page(shown.key.page).excluded {
+                false
+            } else if scan.current(generation).is_some() {
+                // The records are here and the preview made from them is on its way.
+                self.scan
+                    .shown_error(shown.key.page, Some(generation))
+                    .is_none()
+            } else {
+                scan.ended(generation).is_none()
+            }
         })
     }
 
@@ -1851,6 +1885,85 @@ impl Viewer {
             .into_any_element()
     }
 
+    /// The source page while detection still has to find out how it is cut: faded, with a word
+    /// about it, so it does not pass for a cleaned page.
+    fn scan_detecting_stage(
+        &self,
+        theme: &Theme,
+        shown: &Rendered,
+        text: String,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entity = cx.entity();
+        let image = shown.original.clone();
+        let (width, height) = (shown.turned.0 as f32, shown.turned.1 as f32);
+        let (zoom, pan, veil) = (self.scan.zoom, self.scan.pan, theme.page.opacity(0.6));
+        div()
+            .id("scan-detecting")
+            .debug_selector(|| "scan-detecting".into())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let unzoomed = fit(bounds, width, height);
+                        let scale_factor = window.scale_factor();
+                        entity.update(cx, |viewer, _| {
+                            let ui = &mut viewer.scan.preview_ui;
+                            ui.stage_bounds = Some(bounds);
+                            ui.fitted = Some(unzoomed);
+                            ui.stage_scale_factor = scale_factor;
+                            ui.cleaned_cutter = None;
+                            viewer.scan.output_bounds.clear();
+                        });
+                        zoomed_bounds(unzoomed, zoom, pan)
+                    },
+                    move |_, fitted, window, _| {
+                        paint_paper(window, fitted, zoom);
+                        let _ =
+                            window.paint_image(fitted, fitted, Default::default(), image, 0, false);
+                        window.paint_quad(gpui::fill(fitted, veil));
+                    },
+                )
+                .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("scan-detecting-message")
+                            .message(Voice::Status, text.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(tokens::SPACE_5XL * scale))
+                            .px(px(tokens::SPACE_9XL * scale))
+                            .py(px(tokens::SPACE_5XL * scale))
+                            .rounded(px(tokens::RADIUS_MD))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.chrome)
+                            .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
+                            .text_color(theme.text)
+                            .child(crate::ui::motion::icon(
+                                "ph:circle-notch",
+                                px(tokens::ICON_SIZE_XS * scale),
+                                theme.primary,
+                            ))
+                            .child(text),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn scan_preview(
         &self,
         theme: &Theme,
@@ -1860,10 +1973,9 @@ impl Viewer {
     ) -> AnyElement {
         let entity = cx.entity();
         let active = &cx.global::<Settings>().active;
-        let dark = active.dark;
         let scale = active.scale();
         let strings = active.strings.clone();
-        let palette = crate::ui::contrast::palette(dark);
+        let palette = crate::ui::contrast::palette(active.dark);
         let amber: Hsla = rgba(palette.warning).into();
         let field_border: Hsla = rgba(palette.field_border).into();
         let page = self.scan.page;
@@ -1894,8 +2006,12 @@ impl Viewer {
             chrome: theme.chrome,
             page: theme.page,
         };
-        let border_color = theme.border;
         let theme_copy = *theme;
+        let awaits_detection = self.scan_awaits_detection(cx);
+        let detecting_text = fill(
+            strings.text("scanCleanup.pages.detectionPending"),
+            &[("page", page.to_string())],
+        );
 
         let header = self.scan_preview_header(theme, &options, running, cx);
         let zone_bar = (self.scan.zone_editing && !options.preserve_original_quality)
@@ -1939,6 +2055,8 @@ impl Viewer {
                     .text_color(theme.muted)
                     .child(msg)
                     .into_any_element()
+            } else if awaits_detection && !showing_original {
+                self.scan_detecting_stage(theme, shown, detecting_text.clone(), scale, cx)
             } else if showing_original {
                 let original_label = fill(
                     strings.text("scanCleanup.preview.originalAlt"),
@@ -1966,10 +2084,15 @@ impl Viewer {
                     .collect();
                 let current_record = self.scan_page_record(cx);
                 let rotation_matches = self.scan_rotation_matches(&own, cx);
-                let cutter_paint = rotation_matches
+                let cutter_paint = (rotation_matches && !awaits_detection)
                     .then(|| {
+                        let state = CutterState {
+                            dragging: self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved),
+                            focused: self.scan_cutter_handle_focused(window),
+                            quiet: false,
+                        };
                         self.scan_cutter_x(Some(shown), &own, current_record.as_ref())
-                            .map(|x| (x, self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved)))
+                            .map(|x| (x, state))
                     })
                     .flatten();
                 let live_zone_area = |kind: ZoneKind, idx: usize, fallback: Area| {
@@ -2053,6 +2176,7 @@ impl Viewer {
                 }
                 let show_original_boxes = shown_matches_page
                     && rotation_matches
+                    && !awaits_detection
                     && self.scan_original_boxes_shown(&options);
                 let (original_image, (orig_w, orig_h)) = (shown.original.clone(), shown.turned);
                 let zoom = self.scan.zoom;
@@ -2096,7 +2220,7 @@ impl Viewer {
                                         (fitted, original_image, over)
                                     },
                                     move |_, (fitted, image, over), window, cx| {
-                                        paint_paper_backdrop(window, fitted, dark);
+                                        paint_paper(window, fitted, zoom);
                                         let _ = window.paint_image(
                                             fitted,
                                             fitted,
@@ -2105,7 +2229,6 @@ impl Viewer {
                                             0,
                                             false,
                                         );
-                                        paint_paper_border(window, fitted, border_color);
                                         paint_original_overlays(
                                             window,
                                             cx,
@@ -2173,12 +2296,10 @@ impl Viewer {
                 struct CleanedOutputPaint {
                     image: Arc<RenderImage>,
                     canvas_content: Area,
-                    crop_outline_content: Area,
                     margin_guide: Option<(Area, Area)>,
                     fold_clip: (f64, f64),
                     detail_tile: Option<(Area, Arc<RenderImage>)>,
                     show_placement_anchors: bool,
-                    crop_focused: bool,
                     active_alignment: crate::scan::settings::Alignment,
                 }
 
@@ -2249,40 +2370,32 @@ impl Viewer {
                         .and_then(|(_, tiles)| tiles.as_ref())
                         .and_then(|tiles| tiles.iter().find(|t| t.half == half))
                         .map(|t| (t.region, t.image.clone()));
-                    let dragging_crop_this_half =
-                        self.scan.drag.as_ref().is_some_and(|d| d.half == half);
                     paint_outputs.push(CleanedOutputPaint {
                         image: output.image.clone(),
                         canvas_content: output.canvas_content,
-                        crop_outline_content: projected_cleaned_content(
-                            output,
-                            self.scan.drag.as_ref(),
-                        ),
                         fold_clip: output.fold_clip,
                         margin_guide: output.margin_geometry.map(|m| {
                             m.guide(output.canvas_content, output.fold_clip, resolved, fresh)
                         }),
                         detail_tile,
-                        show_placement_anchors: show_placement_anchors && !dragging_crop_this_half,
-                        crop_focused: (crop_focus == Some(half) && self.scan_focused(window))
-                            || self.scan_box_handle_focused(half, window)
-                            || dragging_crop_this_half,
+                        show_placement_anchors,
                         active_alignment,
                     });
                 }
 
                 let cleaned_label = labels.join(" / ");
-                let show_content_boxes = shown_matches_page
+                let margin_guide = shown_matches_page
                     && self.scan_rotation_matches(&own, cx)
                     && options.crop
                     && !options.preserve_original_quality
-                    && !self.scan.zone_editing;
-                let (show_content_boxes, margin_guide) = super::overlays::cleaned_overlay_flags(
-                    show_content_boxes,
-                    self.scan.drag.is_none()
-                        && (self.scan.margin_boundary_visible || margin_focused),
-                );
+                    && !self.scan.zone_editing
+                    && (self.scan.margin_boundary_visible || margin_focused);
                 let cutter_dragging = self.scan.cutter_drag.as_ref().is_some_and(|d| d.moved);
+                let cutter_state = CutterState {
+                    dragging: cutter_dragging,
+                    focused: self.scan_cutter_handle_focused(window),
+                    quiet: true,
+                };
                 let cutter_sign =
                     if options.reading_order == ReadingOrder::Rtl && shown.outputs.len() > 1 {
                         -1.0_f32
@@ -2364,7 +2477,7 @@ impl Viewer {
                                         for (item, &fitted_half) in
                                             paint_outputs.iter().zip(half_rects.iter())
                                         {
-                                            paint_paper_backdrop(window, fitted_half, dark);
+                                            paint_paper(window, fitted_half, zoom);
                                             let (image_bounds, clip_bounds) = detail_tile_geometry(
                                                 fitted_half,
                                                 item.canvas_content,
@@ -2412,17 +2525,6 @@ impl Viewer {
                                                     },
                                                 );
                                             }
-                                            paint_paper_border(window, fitted_half, border_color);
-                                            if show_content_boxes {
-                                                paint_content_box(
-                                                    window,
-                                                    &over,
-                                                    fitted_half,
-                                                    item.crop_outline_content,
-                                                    item.crop_focused,
-                                                    overlay_colors,
-                                                );
-                                            }
                                             paint_cleaned_overlays(
                                                 window,
                                                 fitted_half,
@@ -2444,7 +2546,7 @@ impl Viewer {
                                                 cx,
                                                 &over,
                                                 line,
-                                                cutter_dragging,
+                                                cutter_state,
                                                 overlay_colors,
                                             );
                                         }
@@ -2468,9 +2570,6 @@ impl Viewer {
                             if viewer.scan_cleaned_cutter_press(event, running, cx) {
                                 return;
                             }
-                            if viewer.scan_cleaned_crop_press(event, running, cx) {
-                                return;
-                            }
                             if event.click_count == 2 {
                                 viewer.scan_toggle_zoom(cx);
                             } else if viewer.scan.zoom > PREVIEW_ZOOM_FIT + PREVIEW_ZOOM_EPSILON {
@@ -2486,7 +2585,6 @@ impl Viewer {
                         if event.dragging()
                             && !viewer.scan_move_pan(event.position, cx)
                             && !viewer.scan_cleaned_cutter_move(event, cx)
-                            && !viewer.scan_cleaned_crop_move(event, cx)
                         {
                             viewer.scan_placement_move(event, cx);
                         }
@@ -2496,7 +2594,6 @@ impl Viewer {
                         cx.listener(|viewer, event: &MouseUpEvent, window, cx| {
                             viewer.scan_finish_pan(cx);
                             viewer.scan_cleaned_cutter_release(cx);
-                            viewer.scan_cleaned_crop_release(cx);
                             viewer.scan_placement_release(event, window, cx);
                         }),
                     )
@@ -2505,36 +2602,41 @@ impl Viewer {
                         cx.listener(|viewer, event: &MouseUpEvent, window, cx| {
                             viewer.scan_finish_pan(cx);
                             viewer.scan_cleaned_cutter_release(cx);
-                            viewer.scan_cleaned_crop_release(cx);
                             viewer.scan_placement_release(event, window, cx);
                         }),
                     )
                     .into_any_element()
             };
 
-            let caption = (!shown.detected).then(|| {
-                div()
-                    .id("scan-preview-caption")
-                    .message(
-                        Voice::Status,
-                        strings
-                            .text("scanCleanup.preview.matchedCanvasProvisional")
-                            .to_owned(),
-                    )
-                    .flex_none()
-                    .w_full()
-                    .text_center()
-                    .whitespace_normal()
-                    .pt(px(tokens::SPACE_SM * scale))
-                    .px(px(tokens::SPACE_3XL * scale))
-                    .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
-                    .text_color(theme.muted)
-                    .child(
-                        strings
-                            .text("scanCleanup.preview.matchedCanvasProvisional")
-                            .to_owned(),
-                    )
-            });
+            // Its line is always there, so the pages keep their size when it falls silent.
+            let caption_text = if awaits_detection {
+                showing_original.then_some(detecting_text)
+            } else {
+                (!shown.detected).then(|| {
+                    strings
+                        .text("scanCleanup.preview.matchedCanvasProvisional")
+                        .to_owned()
+                })
+            };
+            let caption = div()
+                .flex_none()
+                .w_full()
+                .min_h(px(tokens::TEXT_SIZE_KICKER
+                    * tokens::LINE_HEIGHT_BODY
+                    * scale))
+                .mt(px(tokens::SPACE_SM * scale))
+                .px(px(tokens::SPACE_3XL * scale))
+                .text_center()
+                .whitespace_normal()
+                .text_size(px(tokens::TEXT_SIZE_KICKER * scale))
+                .line_height(relative(tokens::LINE_HEIGHT_BODY))
+                .text_color(theme.muted)
+                .children(caption_text.map(|text| {
+                    div()
+                        .id("scan-preview-caption")
+                        .message(Voice::Status, text.clone())
+                        .child(text)
+                }));
 
             let refresh_error_bar = current_error.map(|err| {
                 let details_open = self.scan.preview_ui.error_details_open;
@@ -2652,7 +2754,7 @@ impl Viewer {
                 .overflow_hidden()
                 .p(px(tokens::SPACE_9XL * scale))
                 .child(main_canvas)
-                .children(caption)
+                .child(caption)
                 // Top 2px accent progress bar while refreshing over a retained frame (after 300 ms, no layout shift).
                 .when(waiting_shown, |el| {
                     el.child(

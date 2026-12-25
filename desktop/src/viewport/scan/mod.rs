@@ -174,6 +174,9 @@ pub(super) struct Rendered {
     pub(super) rotation: u16,
     pub(super) outputs: Vec<Shown>,
     pub(super) detected: bool,
+    /// Its halves are final: from the records, chosen by hand, or clear from the page alone.
+    /// Otherwise only the whole document can tell whether this sheet is a spread.
+    pub(super) layout_known: bool,
 }
 
 /// Answer stored inside [`Workspace::preview`]: keeps the last rendered picture
@@ -2170,6 +2173,7 @@ mod tests {
                 rotation: 0,
                 outputs: Vec::new(),
                 detected: true,
+                layout_known: true,
             })
         };
 
@@ -2988,6 +2992,7 @@ mod tests {
                         },
                     ],
                     detected: true,
+                    layout_known: true,
                 };
                 let mut page_override = PageOverride::default();
                 page_override.manual_content_boxes.set(
@@ -3395,6 +3400,7 @@ mod tests {
                         margin_geometry: None,
                     }],
                     detected: true,
+                    layout_known: true,
                 });
                 viewer.scan.set_shown_rendered(shown);
                 let stage = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(800.)));
@@ -3503,6 +3509,7 @@ mod tests {
                 margin_geometry: None,
             }],
             detected: true,
+            layout_known: true,
         };
         let needed = [(
             Half::Full,
@@ -3820,11 +3827,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cleaned_crop_handle_drag_updates_manual_crop_without_changing_placement(
+    fn a_crop_drag_on_the_original_writes_the_box_and_a_click_in_it_does_not(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) =
-            crate::viewport::tab::tests::uneditable_tab("scan-cleaned-crop-drag", cx);
+            crate::viewport::tab::tests::uneditable_tab("scan-original-crop-drag", cx);
         cx.update(|window, cx| {
             view.update(cx, |viewer, cx| {
                 viewer.toggle_scan(window, cx);
@@ -3867,12 +3874,12 @@ mod tests {
                         margin_geometry: None,
                     }],
                     detected: true,
+                    layout_known: true,
                 }));
-                viewer.scan.output_bounds = vec![(Half::Full, fitted)];
+                viewer.scan.image = Some(fitted);
 
-                // Content outline on Cleaned is at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590.
-                // Dragging the left-middle handle inward by +32 px (10% of 320 px content width)
-                // should shift manual box left edge by +0.08 (10% of 0.8) and keep placement empty.
+                // The box is painted at x = 100 + 40 = 140..460, y = 50 + 60 = 110..590 in the
+                // default output mode too. 32 px of the 400 px page are 0.08.
                 let press = gpui::MouseDownEvent {
                     button: MouseButton::Left,
                     position: point(px(140.), px(350.)),
@@ -3880,13 +3887,13 @@ mod tests {
                     click_count: 1,
                     first_mouse: false,
                 };
-                assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
+                assert!(viewer.scan_press(&press, cx));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),
                     pressed_button: Some(MouseButton::Left),
                     modifiers: gpui::Modifiers::none(),
                 };
-                assert!(viewer.scan_cleaned_crop_move(&move_ev, cx));
+                viewer.scan_move(&move_ev, cx);
                 // Escape ends only the drag: Scan Cleanup stays open and nothing is written.
                 let escape = gpui::KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("escape").unwrap(),
@@ -3895,7 +3902,7 @@ mod tests {
                 };
                 assert!(viewer.scan_key(&escape, window, cx));
                 assert!(viewer.scan_open());
-                assert!(!viewer.scan_cleaned_crop_release(cx));
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
                 assert!(
                     viewer
                         .scan_options(cx)
@@ -3905,20 +3912,20 @@ mod tests {
                         .is_none()
                 );
 
-                assert!(viewer.scan_cleaned_crop_press(&press, false, cx));
+                assert!(viewer.scan_press(&press, cx));
                 let move_ev = gpui::MouseMoveEvent {
                     position: point(px(172.), px(350.)),
                     pressed_button: Some(MouseButton::Left),
                     modifiers: gpui::Modifiers::none(),
                 };
-                assert!(viewer.scan_cleaned_crop_move(&move_ev, cx));
-                assert!(viewer.scan_cleaned_crop_release(cx));
+                viewer.scan_move(&move_ev, cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
 
                 let page1 = viewer.scan_options(cx).page(1);
                 let manual = page1
                     .manual_content_boxes
                     .get(Half::Full)
-                    .expect("expected manual crop box after Cleaned handle drag");
+                    .expect("expected manual crop box after the edge drag");
                 assert!(
                     (manual.x_normalized - 0.18).abs() < 1e-3,
                     "expected left edge ~0.18, got {}",
@@ -3932,29 +3939,49 @@ mod tests {
                 assert_eq!(
                     page1.placement_overrides.get(Half::Full),
                     None,
-                    "dragging a Cleaned crop handle must not alter placement"
+                    "dragging a crop edge must not alter placement"
                 );
 
-                // Interior press (center of sheet, away from edges) must NOT engage crop drag.
+                // Inside the box a click changes nothing and a real drag moves the box whole.
                 let interior = gpui::MouseDownEvent {
-                    button: MouseButton::Left,
                     position: point(px(300.), px(350.)),
-                    modifiers: gpui::Modifiers::none(),
-                    click_count: 1,
-                    first_mouse: false,
+                    ..press.clone()
                 };
-                assert!(!viewer.scan_cleaned_crop_press(&interior, false, cx));
-
-                // The Original view takes a press on a content box only while it shows the boxes.
-                viewer.scan.image = Some(fitted);
-                assert!(
-                    !viewer.scan_press(&interior, cx),
-                    "a hidden box was grabbed"
-                );
-                assert!(viewer.scan.drag.is_none());
-                viewer.scan_edit(|options| options.preserve_original_quality = true, cx);
+                let to = |x| gpui::MouseMoveEvent {
+                    position: point(px(x), px(350.)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui::Modifiers::none(),
+                };
+                let left = |viewer: &Viewer, cx: &App| {
+                    let boxes = viewer.scan_options(cx).page(1).manual_content_boxes;
+                    boxes.get(Half::Full).unwrap().x_normalized
+                };
                 assert!(viewer.scan_press(&interior, cx));
-                assert!(viewer.scan.drag.is_some());
+                viewer.scan_move(&to(302.), cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert!((left(viewer, cx) - 0.18).abs() < 1e-3);
+                assert!(viewer.scan_press(&interior, cx));
+                viewer.scan_move(&to(280.), cx);
+                viewer.scan_release(&MouseUpEvent::default(), window, cx);
+                assert!((left(viewer, cx) - 0.13).abs() < 1e-3);
+
+                // Double-click there zooms and a zoomed page pans. The box stays as it is.
+                let second = gpui::MouseDownEvent {
+                    click_count: 2,
+                    ..interior.clone()
+                };
+                assert!(!viewer.scan_press(&second, cx));
+                viewer.scan.zoom = 2.0;
+                assert!(!viewer.scan_press(&interior, cx));
+                viewer.scan.zoom = PREVIEW_ZOOM_FIT;
+
+                // Without the crop, and while zones are drawn, no box is shown or grabbed.
+                viewer.scan_edit(|options| options.crop = false, cx);
+                assert!(!viewer.scan_press(&press, cx));
+                viewer.scan_edit(|options| options.crop = true, cx);
+                viewer.scan.zone_editing = true;
+                assert!(!viewer.scan_press(&press, cx));
+                assert!(viewer.scan.drag.is_none());
             });
         });
         let _ = std::fs::remove_dir_all(dir);
@@ -4032,6 +4059,7 @@ mod tests {
                     rotation: 0,
                     outputs: vec![half(Half::Left, 0.0), half(Half::Right, 0.5)],
                     detected: true,
+                    layout_known: true,
                 }));
                 viewer.scan.preview_view_mode = PreviewViewMode::Original;
                 viewer.scan.zone_editing = true;
@@ -4115,24 +4143,11 @@ mod tests {
             assert!(viewer.scan_open() && viewer.scan_focused(window));
         });
 
-        // On the cleaned pages the cut goes the way it moves on screen, also right to left.
-        cx.update(|_, cx| {
-            view.update(cx, |viewer, cx| {
-                viewer.scan.zone_editing = false;
-                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
-                viewer.scan_edit(
-                    |o| o.reading_order = crate::scan::settings::ReadingOrder::Rtl,
-                    cx,
-                );
-            });
-        });
+        // The content box belongs to the source page, in the default output mode too.
+        cx.update(|_, cx| view.update(cx, |viewer, _| viewer.scan.zone_editing = false));
         cx.run_until_parked();
-        tab_to(&cutter, cx);
-        cx.simulate_keystrokes("right");
-        near(page(cx).manual_split.unwrap().x_normalized, 0.45);
-
-        // The right edge of the left page moves by 1% of that page's width.
         let left = "scanCleanup.preview.outputHalf.left";
+        // The right edge of the left page moves by 1% of that page's width.
         let edge = name(
             "scanCleanup.preview.resizeContent",
             &[
@@ -4147,23 +4162,45 @@ mod tests {
         near(area.width_normalized, 0.405);
         near(area.height_normalized, 0.8);
 
+        // On the cleaned pages the cut goes the way it moves on screen, also right to left.
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                viewer.scan_edit(
+                    |o| o.reading_order = crate::scan::settings::ReadingOrder::Rtl,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        tab_to(&cutter, cx);
+        cx.simulate_keystrokes("right");
+        near(page(cx).manual_split.unwrap().x_normalized, 0.45);
+        let offered = cx.read(|cx| {
+            let handles = &view.read(cx).scan.handles;
+            handles.iter().filter(|handle| handle.is_box()).count()
+        });
+        assert_eq!(offered, 0, "the result has no crop handles");
+
         let placement = name("scanCleanup.preview.placement", &[("half", left)], cx);
         tab_to(&placement, cx);
         cx.simulate_keystrokes("up");
         assert!(page(cx).placement_overrides.get(Half::Left).is_some());
 
         // A zoomed preview scrolls to the handle that gets the keyboard.
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.scan_set_zoom(4.0, cx)));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                viewer.scan_set_zoom(4.0, cx);
+            });
+        });
         cx.run_until_parked();
         let corner_in_view = |cx: &gpui::VisualTestContext| {
             cx.read(|cx| {
                 let scan = &view.read(cx).scan;
-                let (_, sheet) = scan
-                    .output_bounds
-                    .iter()
-                    .find(|(half, _)| *half == Half::Left)?;
+                let sheet = scan.image?;
                 let corner = point(
-                    sheet.left() + sheet.size.width * 0.1,
+                    sheet.left() + sheet.size.width * 0.05,
                     sheet.top() + sheet.size.height * 0.1,
                 );
                 Some(scan.preview_ui.stage_bounds?.contains(&corner))
@@ -4180,6 +4217,13 @@ mod tests {
         );
         tab_to(&corner, cx);
         assert_eq!(corner_in_view(cx), Some(true));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+                viewer.scan_set_zoom(PREVIEW_ZOOM_FIT, cx);
+            });
+        });
+        cx.run_until_parked();
 
         // Pages keep their own size: there is no place to choose, by pointer or by key.
         let press = MouseDownEvent {
@@ -4369,6 +4413,7 @@ mod tests {
                     rotation: 0,
                     outputs: Vec::new(),
                     detected: true,
+                    layout_known: true,
                 }));
                 viewer.scan.image = Some(Bounds::new(
                     point(px(100.), px(100.)),
@@ -4539,6 +4584,7 @@ mod tests {
                     rotation: 0,
                     outputs,
                     detected: true,
+                    layout_known: true,
                 }));
 
                 // Switch to RTL reading order and verify Cleaned layout places Right left of Left.
@@ -5139,6 +5185,124 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_undecided_sheet_is_no_result_until_its_document_is_read(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::Ended;
+
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-undecided", cx);
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        let whole = |page, settings: &str, generation, layout_known| {
+            let img = preview::image_of(image::RgbaImage::new(300, 200), 0);
+            Arc::new(Rendered {
+                key: Key {
+                    page,
+                    settings: settings.to_owned(),
+                    records: 0,
+                    generation,
+                },
+                original: img.clone(),
+                turned: (300, 200),
+                rotation: 0,
+                outputs: vec![Shown {
+                    half: Half::Full,
+                    image: img,
+                    canvas_size: (300.0, 200.0),
+                    mode: OutputMode::Bw,
+                    region: Area::PAGE,
+                    content: Some(Area::PAGE),
+                    canvas_content: Area::PAGE,
+                    fold_clip: (0.0, 0.0),
+                    margin_geometry: None,
+                }],
+                detected: false,
+                layout_known,
+            })
+        };
+        let show = |layout_known, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.shared().unwrap().read(cx).generation;
+                    let settings = viewer.scan_options(cx).engine_settings().to_string();
+                    let shown = whole(1, &settings, generation, layout_known);
+                    viewer.scan.set_shown_rendered(shown);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+        };
+        let stage = |cx: &mut gpui::VisualTestContext| {
+            let detecting = cx.debug_bounds("scan-detecting").is_some();
+            let cleaned = cx.debug_bounds("scan-cleaned").is_some();
+            let handles = cx.read(|cx| view.read(cx).scan.handles.len());
+            (detecting, cleaned, handles)
+        };
+        let serial = cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |document, _| {
+                    let basis = job::Basis {
+                        input: "scan.pdf".into(),
+                        generation: document.generation,
+                        file_revision: None,
+                    };
+                    let serial = document.scan.begin(basis, 116).serial;
+                    // The counter has long left page 1, which still has no record.
+                    assert!(document.scan.progress(serial, 80, 116));
+                    serial
+                })
+            })
+        });
+
+        // Nothing clear from the page alone: no sheet that looks done and nothing to edit.
+        show(false, cx);
+        assert_eq!(stage(cx), (true, false, 0));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, cx| {
+                let image = viewer.scan.image.expect("the original is painted");
+                assert!(viewer.scan.handles.is_empty());
+                let press = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: image.origin,
+                    click_count: 1,
+                    ..Default::default()
+                };
+                assert!(!viewer.scan_press(&press, cx), "a hidden box was grabbed");
+                viewer.scan.preview_view_mode = PreviewViewMode::Cleaned;
+            });
+        });
+
+        // A page that is clear by itself is shown cleaned while the others are still read.
+        show(true, cx);
+        let (detecting, cleaned, _) = stage(cx);
+        assert!(!detecting && cleaned);
+
+        // Detection that ends without records leaves the page's own answer, not a wait for ever.
+        show(false, cx);
+        assert!(stage(cx).0);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let shared = viewer.shared().cloned().unwrap();
+                shared.update(cx, |document, _| {
+                    assert!(document.scan.settle(serial, Err(Ended::Stopped)));
+                });
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let (detecting, cleaned, _) = stage(cx);
+        assert!(!detecting && cleaned);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn crop_handles_hide_when_shown_rotation_mismatches_after_undo(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-rot-undo-crop", cx);
         cx.update(|window, cx| {
@@ -5159,6 +5323,7 @@ mod tests {
                     rotation: 90,
                     outputs: Vec::new(),
                     detected: true,
+                    layout_known: true,
                 }));
                 assert!(viewer.scan_rotation_matches(&viewer.scan_options(cx).page(1), cx));
 
@@ -5325,6 +5490,7 @@ mod tests {
                             margin_geometry: None,
                         }],
                         detected: true,
+                        layout_known: true,
                     })
                 };
                 let r1 = make(key1.clone());
