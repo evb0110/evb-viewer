@@ -276,9 +276,13 @@ impl SharedDocument {
         session::log(line, cx);
         if let Some((made, name)) = made {
             let document = super::recovered(name, made, Default::default(), cx);
+            let from_text = source
+                .upgrade()
+                .is_some_and(|viewer| viewer.read(cx).shows_text());
             document.update(cx, |document, _| {
                 document.scan.made = summary;
                 document.scan.made_partial = partial;
+                document.scan.made_from_text = from_text;
             });
             self.scan.output = Some(PendingOutput { source, document });
         }

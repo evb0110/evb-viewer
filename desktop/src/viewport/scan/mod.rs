@@ -959,6 +959,7 @@ impl Viewer {
             return None;
         }
         let records = document.scan.current(document.generation);
+        let mut input_pages: u32 = 0;
         let mut output_pages: u32 = 0;
         let mut exact = true;
         for page in 1..=total {
@@ -984,6 +985,7 @@ impl Viewer {
                     }
                 },
             };
+            input_pages += 1;
             output_pages += delta;
         }
         if options.skip_blank_pages {
@@ -998,7 +1000,7 @@ impl Viewer {
         Some(fill(
             strings.text(key),
             &[
-                ("input", total.to_string()),
+                ("input", input_pages.to_string()),
                 ("output", output_pages.to_string()),
             ],
         ))
@@ -1640,7 +1642,13 @@ impl Viewer {
                 "scanCleanup.completedTitle"
             })
             .to_owned();
-        let line = summary_text(summary, strings);
+        let unsaved = document.dirty();
+        let line = summary_text(summary, unsaved, strings);
+        let text_lost = summary
+            .source_text_omission
+            .as_ref()
+            .is_some_and(|omission| omission.count > 0);
+        let offers_ocr = text_lost || !document.scan.made_from_text;
         let warning = summary.lost_source_content();
         let save_viewer = viewer.downgrade();
         let mut item = ToastItem::new(
@@ -1653,16 +1661,30 @@ impl Viewer {
             title,
         )
         .description(line)
-        .lifetime(if warning {
+        .lifetime(if warning || unsaved {
             ToastLifetime::Persistent
         } else {
             ToastLifetime::Default
-        })
-        .action(ToastAction::new(
+        });
+        if offers_ocr {
+            let viewer = viewer.downgrade();
+            item = item.action(ToastAction::new(
+                "recognize-text",
+                strings.text("ocr.runTitle").to_owned(),
+                move |window, cx| {
+                    let _ = viewer.update(cx, |viewer, cx| {
+                        viewer.forget_scan_summary(cx);
+                        viewer.open_ocr(window, cx);
+                    });
+                },
+            ));
+        }
+        item = item.action(ToastAction::new(
             "save-as",
             strings.text("scanCleanup.saveAs").to_owned(),
             move |window, cx| {
                 let _ = save_viewer.update(cx, |viewer, cx| {
+                    viewer.forget_scan_summary(cx);
                     let target = viewer.document.as_ref().map(|doc| doc.id);
                     viewer.dispatch(
                         Action::Reader(Command::SaveAs),
@@ -1692,6 +1714,24 @@ impl Viewer {
                 });
             });
         Some(item)
+    }
+
+    /// The reader answered the notice that the cleanup is complete.
+    fn forget_scan_summary(&self, cx: &mut Context<Self>) {
+        if let Some(shared) = self.shared().cloned() {
+            shared.update(cx, |document, cx| {
+                document.scan.made = None;
+                document.scan.made_partial = false;
+                cx.notify();
+            });
+        }
+    }
+
+    /// The view has read text on a page it shows.
+    pub(crate) fn shows_text(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(|document| document.text.has_text())
     }
 
     /// The toolbar, drawn in the window's shared toolbar row.
@@ -1826,7 +1866,11 @@ impl Viewer {
 
 /// What a finished cleanup says (`scanCleanupRunCoordinator.ts` `handleTerminalState`): pages in and out,
 /// what was split, discarded, skipped or left out, and the source pages whose text was not kept.
-fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> String {
+fn summary_text(
+    summary: &Summary,
+    unsaved: bool,
+    strings: &crate::shell::catalog::Strings,
+) -> String {
     let mut lines = vec![fill(
         strings.text("scanCleanup.summary"),
         &[
@@ -1834,6 +1878,9 @@ fn summary_text(summary: &Summary, strings: &crate::shell::catalog::Strings) -> 
             ("output", summary.output_pages.to_string()),
         ],
     )];
+    if unsaved {
+        lines.push(strings.text("scanCleanup.notSavedYet").to_owned());
+    }
     for (key, count) in [
         ("scanCleanup.summaryDetails.spreads", summary.spreads_split),
         (
@@ -1989,7 +2036,7 @@ mod tests {
             accessibility_tags_removed: Some(true),
             ..Default::default()
         };
-        let line = summary_text(&summary, &strings);
+        let line = summary_text(&summary, false, &strings);
         assert!(
             line.contains(strings.text("scanCleanup.accessibilityTagsRemoved")),
             "expected accessibility tags notice in: {line}"
@@ -4427,11 +4474,76 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_unsaved_cleanup_says_so_and_its_notice_waits(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("scan-completion-unsaved", cx);
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().cloned().unwrap();
+            shared.update(cx, |doc, _| {
+                doc.scan.made = Some(Summary {
+                    input_pages: 4,
+                    output_pages: 8,
+                    ..Summary::default()
+                });
+            });
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Default);
+            assert!(!toast.description.unwrap().contains("Not saved yet."));
+
+            view.update(cx, |viewer, cx| {
+                let (document, mut edits) = viewer.edit_snapshot().unwrap();
+                let page = document.pages[0];
+                edits
+                    .highlight(0, page, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                    .unwrap();
+                viewer.commit_edits(edits, cx);
+            });
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(toast.lifetime, crate::ui::ToastLifetime::Persistent);
+            assert!(toast.description.unwrap().contains("Not saved yet."));
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_output_estimate_counts_only_included_pages(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-estimate", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_scan(window, cx);
+                let total = viewer.scan_page_count();
+                assert!(total > 1);
+                viewer.scan_edit(
+                    |options| {
+                        options.layout_mode = LayoutMode::ForceTwoPage;
+                        options.skip_blank_pages = false;
+                        options.edit_page(1, |page| page.excluded = true);
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    viewer.scan_output_estimate(cx).unwrap(),
+                    format!(
+                        "{} source pages → {} output pages",
+                        total - 1,
+                        2 * (total - 1)
+                    )
+                );
+            });
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn scan_completion_toast_has_title_description_and_save_as_action(
         cx: &mut gpui::TestAppContext,
     ) {
         let (dir, view, cx) =
             crate::viewport::tab::tests::uneditable_tab("scan-completion-toast", cx);
+        // The OCR dialog reads the model states on its own thread.
+        cx.executor().allow_parking();
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().cloned().unwrap();
             shared.update(cx, |doc, _| {
@@ -4450,9 +4562,27 @@ mod tests {
             assert_eq!(toast.title.as_ref(), "Scan cleanup complete");
             let desc = toast.description.as_deref().unwrap_or("");
             assert!(desc.contains("4") && desc.contains("8"), "desc={desc}");
+            assert_eq!(toast.actions.len(), 2);
+            assert_eq!(toast.actions[0].id.as_ref(), "recognize-text");
+            assert_eq!(toast.actions[0].label.as_ref(), "Recognize text");
+            assert_eq!(toast.actions[1].id.as_ref(), "save-as");
+            assert_eq!(toast.actions[1].label.as_ref(), "Save as…");
+
+            // Pages that had text and kept it need no OCR.
+            shared.update(cx, |doc, _| doc.scan.made_from_text = true);
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             assert_eq!(toast.actions.len(), 1);
-            assert_eq!(toast.actions[0].id.as_ref(), "save-as");
-            assert_eq!(toast.actions[0].label.as_ref(), "Save as…");
+            shared.update(cx, |doc, _| {
+                doc.scan.made.as_mut().unwrap().source_text_omission = Some(job::Omission {
+                    count: 1,
+                    pages: vec![2],
+                });
+            });
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            assert_eq!(toast.actions.len(), 2, "a page lost its text");
+            shared.update(cx, |doc, _| {
+                doc.scan.made.as_mut().unwrap().source_text_omission = None;
+            });
 
             shared.update(cx, |doc, _| doc.scan.made_partial = true);
             let partial_toast = view
@@ -4460,6 +4590,15 @@ mod tests {
                 .scan_toast("tab-1", &view, cx)
                 .expect("partial toast");
             assert_eq!(partial_toast.title.as_ref(), "Selected pages cleaned");
+            shared.update(cx, |doc, _| doc.scan.made_from_text = false);
+        });
+
+        // The button opens OCR for this file, and the answered notice goes.
+        cx.update(|window, cx| {
+            let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
+            (toast.actions[0].on_click)(window, cx);
+            assert_eq!(view.read(cx).controls.dialog_kind(), Some("ocr"));
+            assert!(view.read(cx).scan_toast("tab-1", &view, cx).is_none());
         });
         let _ = std::fs::remove_dir_all(dir);
     }

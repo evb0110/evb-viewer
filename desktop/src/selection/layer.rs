@@ -378,6 +378,13 @@ impl Layer {
         }
     }
 
+    /// A page read for this view has text on it.
+    pub fn has_text(&self) -> bool {
+        self.pages
+            .values()
+            .any(|page| matches!(&page.state, State::Ready(text) if !text.text().trim().is_empty()))
+    }
+
     pub fn reading(&self) -> bool {
         self.pending.is_some()
     }

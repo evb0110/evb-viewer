@@ -268,6 +268,8 @@ pub struct Review {
     pub made: Option<Summary>,
     /// Whether `made` came from a selected-pages partial cleanup run.
     pub made_partial: bool,
+    /// The pages shown before the cleanup had text, so its output needs no OCR.
+    pub made_from_text: bool,
     /// Whether the saved choices have been read (or failed to read).
     pub load_state: LoadState,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
