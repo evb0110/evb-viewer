@@ -1286,6 +1286,63 @@ fn prepare_image_converts_webp_to_png_and_draft_clamps_clicked_point_inside_page
     );
 }
 
+/// A PNG too varied to pack: its cut end is missing pixels.
+pub(super) fn noise_png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_fn(64, 48, |x, y| {
+        let n = (x * 7919 + y * 104_729).wrapping_mul(2_654_435_761);
+        image::Rgba([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, 255])
+    })
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    png
+}
+
+/// Save refuses these pictures, and with them every other change of the document.
+#[test]
+fn a_picture_save_cannot_write_is_refused_or_written_anew_when_it_is_placed() {
+    use base64::Engine as _;
+    let whole = noise_png();
+    let placed = |bytes: &[u8]| {
+        super::prepare_image(bytes).map(|prepared| {
+            let raster = prepared.raster;
+            assert_eq!(raster["mimeType"], "image/png");
+            base64::engine::general_purpose::STANDARD
+                .decode(raster["dataBase64"].as_str().unwrap())
+                .unwrap()
+        })
+    };
+    assert_eq!(placed(&whole).unwrap(), whole, "a whole PNG stays as it is");
+
+    let cut = placed(&whole[..whole.len() / 2]);
+    assert!(cut.is_err(), "a PNG without its lower half was placed");
+    let mut changed = whole.clone();
+    changed[whole.len() / 2] ^= 0x55;
+    assert!(
+        placed(&changed).is_err(),
+        "a PNG with changed bytes was placed"
+    );
+
+    // Every pixel is there, only the mark of the end is not.
+    let rewritten = placed(&whole[..whole.len() - 12]).unwrap();
+    assert!(rewritten.ends_with(b"IEND\xAE\x42\x60\x82"));
+    let pixels = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
+    assert_eq!(pixels(&rewritten), pixels(&whole));
+
+    // Save writes grey and RGB JPEGs only. Print work often has CMYK ones.
+    let cmyk =
+        super::prepare_image(include_bytes!("../../tests/fixtures/images/cmyk.jpg")).unwrap();
+    assert_eq!(cmyk.raster["mimeType"], "image/png");
+    let [r, g, b, _] = pixels(
+        &base64::engine::general_purpose::STANDARD
+            .decode(cmyk.raster["dataBase64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .get_pixel(8, 4)
+    .0;
+    assert!(r > 180 && g < 80 && b < 80, "red became {r} {g} {b}");
+}
+
 #[test]
 fn prepare_image_refuses_the_pixel_count_that_save_refuses() {
     // Only the header says how large the picture is, so nothing of that size is decoded here.

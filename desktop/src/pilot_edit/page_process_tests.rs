@@ -186,6 +186,40 @@ fn annotation_time_keeps_utc_when_the_note_is_saved() {
     }
 }
 
+/// An earlier version placed damaged pictures. Save names the one it cannot write, and once that is
+/// deleted it writes everything else.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn save_names_a_draft_picture_it_cannot_write_and_keeps_the_other_changes() {
+    let mut doc = check("damaged-picture", 3);
+    let pages = boxes(&doc);
+    let whole = super::tests::noise_png();
+    let mut prepared = super::prepare_image(&whole).unwrap();
+    prepared.raster = super::raster_record(&whole[..whole.len() / 2], "image/png", 64, 48);
+    let damaged = PilotEdit::image_draft_from_prepared(2, pages[2], prepared, None);
+    let damaged = doc.edits.accept_image(damaged).unwrap();
+    let mut note = super::NoteDraft::sticky(0, pages[0], [45., 155.], "#ffc400").unwrap();
+    note.text = "Kept".into();
+    doc.edits.accept_sticky(note).unwrap();
+    let whole = super::prepare_image(&whole).unwrap();
+    let whole = PilotEdit::image_draft_from_prepared(2, pages[2], whole, None);
+    doc.edits.accept_image(whole).unwrap();
+
+    let error = doc.edits.save(None, &doc.revision, &pages).unwrap_err();
+    assert_eq!(
+        error.message,
+        "The picture on page 3 (64 x 48 pixels) cannot be saved."
+    );
+    assert_eq!(fs::read(&doc.source).unwrap(), doc.original);
+    assert!(doc.edits.dirty());
+    assert!(doc.edits.get(&damaged).is_some());
+
+    doc.edits.remove(&damaged).unwrap();
+    doc.edits.save(None, &doc.revision, &pages).unwrap();
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 2, "the note and the whole picture");
+}
+
 /// A saved picture reads back with its colours and its clear parts, and is still whole after a move.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
