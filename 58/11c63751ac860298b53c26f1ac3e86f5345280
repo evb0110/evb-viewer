@@ -1,0 +1,23 @@
+.github/workflows/platform-breakpoint.yml
+  s_eb308f48f68db5::t_431570c3a75e1c 237-241,243,363-367,369
+desktop/src/application/shutdown.rs
+  s_eb308f48f68db5::t_431570c3a75e1c 720-728,738-741,750,941,979,1011,1023,1033,1040,1050,1072,1079
+.github/workflows/offload.yml
+  s_eb308f48f68db5::t_431570c3a75e1c 411
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5811c63751ac860298b53c26f1ac3e86f5345280",
+  "prompts": {},
+  "sessions": {
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
