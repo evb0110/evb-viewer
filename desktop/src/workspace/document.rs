@@ -1159,7 +1159,7 @@ impl SharedDocument {
         // A Save As that picked the protected file itself is no copy.
         let copy = match &intent {
             FailedSave::SaveAs { path, fact } => !self.is_own_file(path, fact.as_deref()),
-            FailedSave::Save | FailedSave::PickSaveAs | FailedSave::Repair => false,
+            FailedSave::Save | FailedSave::Repair => false,
         };
         if self.asks_before_save(copy, cx) {
             return Some(Err(Error::new(
