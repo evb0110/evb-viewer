@@ -468,9 +468,9 @@ impl SharedDocument {
     }
 
     /// Reads the saved preferences and what the old app saved for these exact bytes once
-    /// (`scan-cleanup-settings.json`), then starts detection: a workspace opened for the first time does not measure under defaults it is about
-    /// to replace. Edits made while loading are merged into what is read, and no write happens
-    /// until the load succeeds (PR-S03).
+    /// (`scan-cleanup-settings.json`), then starts detection: a workspace opened for the first time
+    /// does not measure under defaults it is about to replace. Edits made while loading are merged
+    /// into what is read, and no write happens until the load succeeds (PR-S03).
     pub fn open_scan(&mut self, pages: u32, cx: &mut Context<Self>) {
         match self.scan.load_state {
             LoadState::Loaded => {
