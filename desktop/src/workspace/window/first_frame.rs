@@ -668,6 +668,56 @@ fn the_automatic_size_follows_the_display_scale(cx: &mut TestAppContext) {
     assert_eq!(size(&mut rig, 1.5), 1.);
 }
 
+/// Two windows on displays of different scales each have the size for their own.
+#[gpui::test]
+fn every_window_has_the_automatic_size_of_its_own_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(crate::store::testing::scratch("two-displays"), cx);
+    rig.view.update(|_, cx| {
+        cx.global_mut::<Settings>().active.follow_display_for_test();
+    });
+    let toolbar = |view: &mut VisualTestContext| {
+        view.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        view.debug_bounds("reader-toolbar").unwrap().size.height
+    };
+    let mut on = |scale: f32| {
+        rig.view.simulate_scale_factor_change(scale);
+        rig.view.run_until_parked();
+        toolbar(&mut rig.view)
+    };
+    let (small, full) = (on(1.5), on(1.));
+    assert!(small < full, "{small:?} {full:?}");
+
+    rig.run(Action::MoveTabToNewWindow);
+    rig.view.run_until_parked();
+    let first = rig.handle.window_id();
+    let second = rig
+        .view
+        .read(session::workspaces)
+        .into_iter()
+        .find(|window| window.window_id() != first)
+        .unwrap();
+    let mut other = VisualTestContext::from_window(second.window(), cx);
+    other.simulate_scale_factor_change(1.5);
+    other.run_until_parked();
+    for _ in 0..2 {
+        assert_eq!(toolbar(&mut rig.view), full);
+        assert_eq!(toolbar(&mut other), small);
+    }
+
+    // The second window was drawn last. Input in the first one still reads the first one's size.
+    let size = |view: &VisualTestContext| view.read(|cx| cx.global::<Settings>().active.scale());
+    assert!(size(&rig.view) < 0.9);
+    rig.view.simulate_mouse_move(
+        gpui::point(px(400.), px(400.)),
+        None::<MouseButton>,
+        Modifiers::none(),
+    );
+    assert_eq!(size(&rig.view), 1.);
+}
+
 /// The toolbar fits the pages to the area it computes before the layout. That area is the measured
 /// one to the pixel, so a change of one pixel counts and the pages are fitted once.
 #[gpui::test]

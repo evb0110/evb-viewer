@@ -578,8 +578,9 @@ pub struct Preferences {
     /// Whether the automatic size makes up for the display scale: on Windows only, as in Stable.
     /// Tests lay out the same on every platform.
     follows_display: bool,
-    /// The scale of the display the front window is on.
-    display_scale: f32,
+    /// The display scale of the window being drawn or handling input; `follow_display` sets it.
+    /// Windows draw one at a time, so each gets the size for its own display.
+    display_scale: std::cell::Cell<f32>,
     #[cfg(test)]
     scale_override: Option<f32>,
 }
@@ -689,7 +690,7 @@ impl Preferences {
                 .position(|(id, _, _)| data["uiScale"] == *id)
                 .unwrap_or(0),
             follows_display: cfg!(all(windows, not(test))),
-            display_scale: 1.0,
+            display_scale: std::cell::Cell::new(1.0),
             #[cfg(test)]
             scale_override: None,
         }
@@ -701,7 +702,7 @@ impl Preferences {
             return scale;
         }
         match SCALES[self.scale] {
-            ("auto", ..) if self.follows_display => auto_scale(self.display_scale),
+            ("auto", ..) if self.follows_display => auto_scale(self.display_scale.get()),
             (_, _, scale) => scale,
         }
     }
@@ -1034,7 +1035,7 @@ impl Settings {
         let mut reloaded = Self::load(profile.as_deref());
         let shown = &cx.global::<Self>().active;
         reloaded.active.follows_display = shown.follows_display;
-        reloaded.active.display_scale = shown.display_scale;
+        reloaded.active.display_scale = shown.display_scale.clone();
         let ok = reloaded.error.is_none();
         let language_changed = reloaded.active.strings.language != prev_language;
         for waiter in waiters {
@@ -1047,14 +1048,11 @@ impl Settings {
         cx.refresh_windows();
     }
 
-    /// The front window is on a display of this scale.
-    pub fn follow_display(scale: f32, cx: &mut App) {
+    /// `scale` is for this window from here on. Nothing needs to be drawn again for it: a window whose
+    /// own display scale changes is redrawn by GPUI.
+    pub fn follow_display(window: &gpui::Window, cx: &App) {
         let active = &cx.global::<Self>().active;
-        if !active.follows_display || active.display_scale == scale {
-            return;
-        }
-        cx.global_mut::<Self>().active.display_scale = scale;
-        cx.refresh_windows();
+        active.display_scale.set(window.scale_factor());
     }
 
     #[allow(clippy::too_many_arguments)]
