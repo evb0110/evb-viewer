@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::staging_beside;
-use super::install::{LaunchServices, Launcher, bundle_idle, check_target, lasting};
+use super::install::{LaunchServices, Launcher, Room, bundle_idle, check_target, lasting};
 use super::process::shipit_install_running;
 use super::signature::MacVerifier;
 use super::swap::{check_writable, classify, exchange, sync_dir, sync_exchange, write_durable};
@@ -174,12 +174,10 @@ fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
             "the app runs from a translocated copy; move it to Applications",
         ));
     }
-    let device = |path: &Path| {
-        fs::metadata(path)
-            .map(|metadata| metadata.dev())
-            .map_err(|error| Error::io("inspecting the installation", error))
-    };
-    if device(staged)? != device(parent)? {
+    let there = fs::metadata(parent)
+        .map_err(|error| Error::io("inspecting the installation", error))?
+        .dev();
+    if Room::of(staged)?.device != there {
         return Err(Error::new(
             Reason::CrossVolume,
             "the staging directory is on another volume",

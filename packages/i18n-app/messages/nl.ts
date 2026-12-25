@@ -2434,6 +2434,8 @@ export default {
             'Alleen een beheerder kan deze app wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en installeer deze alleen voor uzelf.',
         installMisplaced:
             'De app kan zichzelf niet bijwerken vanaf de plek waar deze nu staat, maar uw huidige versie blijft werken: sluit de app, verplaats deze naar de map Apps en open de app daar.',
+        installUpdateFolder:
+            'EVB Viewer mag niet schrijven in de map waarin updates worden bewaard, maar uw huidige versie blijft werken: vraag een beheerder om toegang tot die map, of download de nieuwe versie en installeer deze zelf.',
         installStillRunning:
             'De app was nog niet helemaal afgesloten, dus de update is niet geïnstalleerd, maar uw huidige versie blijft werken: probeer het opnieuw en start uw computer opnieuw op als het nog een keer gebeurt.',
         installUnverified:

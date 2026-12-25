@@ -1,7 +1,6 @@
 //! Whether this user can get a setup past the question for an administrator.
 
 use std::ffi::c_void;
-use std::fs;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -11,31 +10,38 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
     TOKEN_QUERY, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
 };
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use super::successor::registry_text;
-use super::{NEXT_KEY, STABLE_KEY};
+use super::successor::registry_value;
+use super::{NEXT_KEY, STABLE_KEY, Scope, installed_scope};
 use crate::{Blocked, Identity, Problem};
 
 /// What stands in the way of the setup that replaces `install_dir`. An
 /// installation for all users needs an administrator. Windows asks for one,
 /// except where the policy refuses standard users without a question.
 pub fn obstacle(install_dir: &Path) -> Option<Blocked> {
+    match scope(install_dir) {
+        Ok(Scope::ThisUser) => None,
+        Ok(Scope::AllUsers) => refused(),
+        Err(blocked) => Some(blocked),
+    }
+}
+
+/// Which installation of this app `install_dir` is.
+pub(super) fn scope(install_dir: &Path) -> Result<Scope, Blocked> {
     let key = match Identity::THIS_BUILD {
         Identity::Stable | Identity::Store => STABLE_KEY,
         Identity::Development | Identity::Next => NEXT_KEY,
     };
-    let everyone = registry_text(
-        HKEY_LOCAL_MACHINE,
-        &format!(r"Software\{key}"),
-        "InstallLocation",
-    )?;
-    let same = matches!(
-        (fs::canonicalize(everyone), fs::canonicalize(install_dir)),
-        (Ok(everyone), Ok(ours)) if everyone == ours
-    );
-    if same { refused() } else { None }
+    let recorded = |root| registry_value(root, &format!(r"Software\{key}"), "InstallLocation");
+    installed_scope(
+        install_dir,
+        recorded(HKEY_CURRENT_USER),
+        recorded(HKEY_LOCAL_MACHINE),
+    )
 }
 
 /// The obstacle of any setup for all users.

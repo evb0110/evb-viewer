@@ -522,6 +522,29 @@ fn a_refused_password_keeps_the_download_for_another_try() {
 }
 
 #[test]
+fn rights_lost_after_the_download_stop_the_install_before_the_quit() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "the policy changed");
+    *probe.obstacle.lock().unwrap() = Some(obstacle);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(
+        app.finish(job.run()),
+        Event::InstallBlocked(Problem::NeedsAdministrator, "the policy changed".into())
+    );
+    assert_eq!(app.state(), &State::Ready(release(VERSION)));
+    assert!(app.accepts_mutations());
+    probe.uncharged();
+
+    *probe.obstacle.lock().unwrap() = None;
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+}
+
+#[test]
 fn an_install_the_system_refused_after_the_app_quit_is_no_failed_version() {
     let (probe, server) = (Probe::new(), feed());
     let refused = Reply::Refused {
@@ -1898,10 +1921,27 @@ fn a_windows_result_says_why_and_counts_only_against_a_version_that_ran() {
             Some(Problem::Other),
             true,
         ),
+        // From a launcher of 0.1.637 or older, which names no problem.
+        (
+            r#"{"finished_at_unix":1766500000,"outcome":"replaced","reason":"the staged release was withdrawn","relaunched":true}"#,
+            Some(Problem::Changed),
+            false,
+        ),
         // The new version runs, so whatever stopped its first start is over.
         (
             r#"{"outcome":"installed-unverified","version":"0.1.630","problem":"other"}"#,
             None,
+            true,
+        ),
+        // A newer version than that one was installed by hand since.
+        (
+            r#"{"outcome":"installed-unverified","version":"0.1.629","problem":"other"}"#,
+            None,
+            true,
+        ),
+        (
+            r#"{"outcome":"installed-unverified","version":"0.1.631","problem":"other"}"#,
+            Some(Problem::Other),
             true,
         ),
     ] {

@@ -88,6 +88,8 @@ pub enum Reason {
     NeedsAuthorization,
     /// The staged copy and the installed bundle are on different volumes.
     CrossVolume,
+    /// The user may not write to the staging directory.
+    Staging,
     /// The volume cannot exchange two directories atomically.
     SwapUnsupported,
     /// The app or another process from the bundle did not exit in time.
@@ -116,6 +118,7 @@ impl From<Reason> for Problem {
             Reason::Version => Self::Changed,
             Reason::ReadOnly | Reason::CrossVolume | Reason::SwapUnsupported => Self::Misplaced,
             Reason::NeedsAuthorization => Self::NeedsAdministrator,
+            Reason::Staging => Self::UpdateFolder,
             Reason::AppStillRunning => Self::StillRunning,
             Reason::ShipItActive | Reason::Busy => Self::Busy,
             Reason::Unavailable => Self::Network,

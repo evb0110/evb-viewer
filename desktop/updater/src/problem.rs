@@ -20,6 +20,8 @@ pub enum Problem {
     ByHand,
     /// The app cannot be replaced where it is, such as on a disk image.
     Misplaced,
+    /// The folder for downloads is there, but this user may not write to it.
+    UpdateFolder,
     /// Another program is installing software.
     Busy,
     /// The app, or something that holds its files, did not end.
@@ -50,6 +52,7 @@ impl Problem {
             | Self::NeedsAdministrator
             | Self::ByHand
             | Self::Misplaced
+            | Self::UpdateFolder
             | Self::Busy
             | Self::StillRunning
             | Self::Dependencies

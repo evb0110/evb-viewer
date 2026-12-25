@@ -974,6 +974,10 @@ impl Updates {
                         return Ok(Done::Kept(refusal));
                     }
                 }
+                // The rights can have changed since the offer.
+                if let Some(blocked) = engine.installer.obstacle(&tag) {
+                    return Ok(Done::Prepared(Err(blocked)));
+                }
                 let stage = match engine.updater.recheck(
                     &request,
                     engine.installer.dir(),

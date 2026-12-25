@@ -298,28 +298,64 @@ pub fn obstacle(target: &Path, staging: &Path) -> Option<Blocked> {
     lasting(staging, || check_target(target, staging))
 }
 
-/// The answer of `check` once it can look at `staging`, if it is about the
-/// place of the app or the rights of the user.
+/// The answer of `check`, then of the staging directory itself, if it is about
+/// the place of the app or the rights of the user. Creates nothing.
 pub(super) fn lasting(
     staging: &Path,
     check: impl FnOnce() -> Result<(), Error>,
 ) -> Option<Blocked> {
-    fs::create_dir_all(staging)
-        .map_err(|error| {
-            Error::new(
-                classify(&error),
-                format!("cannot create {}: {error}", staging.display()),
-            )
-        })
-        .and_then(|()| check())
+    check()
+        .and_then(|()| Room::of(staging)?.check_usable())
         .err()
         .map(Blocked::from)
         .filter(|blocked| {
             matches!(
                 blocked.problem,
-                Problem::Misplaced | Problem::NeedsAdministrator
+                Problem::Misplaced | Problem::NeedsAdministrator | Problem::UpdateFolder
             )
         })
+}
+
+/// A staging directory as it is, or as it would be if it were made now.
+pub(super) struct Room {
+    /// The directory itself, or the nearest one above it that exists.
+    dir: PathBuf,
+    pub(super) device: u64,
+    owner: u32,
+}
+
+impl Room {
+    pub(super) fn of(staging: &Path) -> Result<Self, Error> {
+        for dir in staging.ancestors() {
+            match fs::metadata(dir) {
+                Ok(metadata) => {
+                    return Ok(Self {
+                        device: metadata.dev(),
+                        owner: if dir == staging {
+                            metadata.uid()
+                        } else {
+                            super::swap::this_user()
+                        },
+                        dir: dir.to_owned(),
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Self::closed(dir, &error)),
+            }
+        }
+        Err(Error::new(Reason::Invalid, "the staging path is relative"))
+    }
+
+    fn check_usable(&self) -> Result<(), Error> {
+        super::swap::check_usable(&self.dir).map_err(|error| Self::closed(&self.dir, &error))
+    }
+
+    fn closed(dir: &Path, error: &io::Error) -> Error {
+        Error::new(
+            Reason::Staging,
+            format!("cannot keep updates in {}: {error}", dir.display()),
+        )
+    }
 }
 
 /// Where the bundle may be replaced from, checked before the app quits.
@@ -352,15 +388,15 @@ pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
     let metadata = |path: &Path| {
         fs::metadata(path).map_err(|error| Error::io("inspecting the installation", error))
     };
-    let (target_meta, parent_meta, staging_meta) =
-        (metadata(target)?, metadata(parent)?, metadata(staging)?);
-    if parent_meta.dev() != staging_meta.dev() || target_meta.dev() != staging_meta.dev() {
+    let (target_meta, parent_meta, room) =
+        (metadata(target)?, metadata(parent)?, Room::of(staging)?);
+    if parent_meta.dev() != room.device || target_meta.dev() != room.device {
         return Err(Error::new(
             Reason::CrossVolume,
             "the staging directory is on another volume",
         ));
     }
-    if target_meta.uid() != staging_meta.uid() {
+    if target_meta.uid() != room.owner {
         return Err(Error::new(
             Reason::NeedsAuthorization,
             "the app bundle belongs to another user",
