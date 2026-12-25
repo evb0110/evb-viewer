@@ -545,11 +545,15 @@ describe('desktop document store', () => {
         expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
         await restart();
         store.getDocumentStore().publication.settle = refuse;
+        expect.soft(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
         await store.collectStaleDocuments();
         expect(existsSync(join(tempRoot, 'store', manifest))).toBe(true);
         expect(await readFile(displaced(pdf))).toEqual(Buffer.from(ORIGINAL));
+        await expect(store.reopenStoredDocument(entry.doc.id, { ownerWebContentsId: 8 })).rejects.toThrow();
         await restart();
+        expect.soft(await store.unheldUnsavedDocuments()).not.toContain(entry.doc.id);
         await store.collectStaleDocuments();
+        expect(existsSync(join(tempRoot, 'store', manifest))).toBe(false);
         expect(await readFile(pdf)).toEqual(Buffer.from(ORIGINAL));
         expect(existsSync(displaced(pdf))).toBe(false);
     });
