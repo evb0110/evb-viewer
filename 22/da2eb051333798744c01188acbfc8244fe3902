@@ -1,0 +1,9 @@
+desktop/updater/tests/selector/server.rs
+  ai_agent 117-123,156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "22da2eb051333798744c01188acbfc8244fe3902",
+  "prompts": {}
+}
