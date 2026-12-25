@@ -8,7 +8,7 @@ use crate::{
     scan::{
         job::{self, Basis},
         output, preferences,
-        review::{Ended, LoadState, PendingOutput, QueuedRun, RunEnd},
+        review::{Ended, LoadState, OcrOffer, PendingOutput, QueuedRun, RunEnd},
         settings::{Options, PageLayout},
     },
 };
@@ -314,7 +314,9 @@ impl SharedDocument {
             document.update(cx, |document, _| {
                 document.scan.made = summary;
                 document.scan.made_partial = partial;
-                document.scan.made_offers_ocr = offers_ocr;
+                document.scan.ocr_offer = offers_ocr.then(|| {
+                    OcrOffer::new(document.edits.as_ref().map_or(1, PilotEdit::file_revision))
+                });
             });
             self.scan.output = Some(PendingOutput { source, document });
         }

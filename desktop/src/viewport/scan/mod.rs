@@ -1674,7 +1674,7 @@ impl Viewer {
             ToastLifetime::Default
         });
         // Neither button closes the notice: the picker or OCR can still be cancelled or fail.
-        if document.scan.made_offers_ocr {
+        if document.offers_ocr() {
             let viewer = viewer.downgrade();
             item = item.action(ToastAction::new(
                 "recognize-text",
@@ -1960,12 +1960,17 @@ mod tests {
         *,
     };
     use crate::{
-        ocr::{chooser::Pages, run::Outline, session::Outcome},
+        ocr::{
+            chooser::Pages,
+            run::{Finish, Outline},
+        },
+        pilot_edit::Adopted,
         scan::{
             findings,
             job::{self, Layout},
-            review::PageRunState,
+            review::{OcrOffer, PageRunState},
         },
+        workspace::document::SharedDocument,
     };
     use gpui::{Modifiers, MouseMoveEvent, MouseUpEvent, point, size};
 
@@ -4621,7 +4626,7 @@ mod tests {
                     ..Summary::default()
                 });
                 doc.scan.made_partial = false;
-                doc.scan.made_offers_ocr = true;
+                doc.scan.ocr_offer = Some(OcrOffer::new(1));
             });
             let toast = view
                 .read(cx)
@@ -4637,7 +4642,7 @@ mod tests {
             assert_eq!(toast.actions[1].label.as_ref(), "Save as…");
 
             // Pages that had text and kept it need no OCR.
-            shared.update(cx, |doc, _| doc.scan.made_offers_ocr = false);
+            shared.update(cx, |doc, _| doc.scan.ocr_offer = None);
             let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
             assert_eq!(toast.actions.len(), 1);
 
@@ -4647,7 +4652,7 @@ mod tests {
                 .scan_toast("tab-1", &view, cx)
                 .expect("partial toast");
             assert_eq!(partial_toast.title.as_ref(), "Selected pages cleaned");
-            shared.update(cx, |doc, _| doc.scan.made_offers_ocr = true);
+            shared.update(cx, |doc, _| doc.scan.ocr_offer = Some(OcrOffer::new(1)));
         });
 
         // The button opens OCR for this file. The notice waits, because OCR can still be cancelled.
@@ -4659,23 +4664,29 @@ mod tests {
 
             let shared = view.read(cx).shared().cloned().unwrap();
             shared.update(cx, |document, _| document.set_total_pages(8));
-            let mut end_ocr = |outcome| {
-                shared.update(cx, |document, cx| document.finish_ocr(outcome, cx));
+            let mut buttons = |end: &dyn Fn(&mut SharedDocument, &mut Context<SharedDocument>)| {
+                shared.update(cx, end);
                 let toast = view.read(cx).scan_toast("tab-1", &view, cx).unwrap();
                 toast.actions.len()
             };
-            assert_eq!(end_ocr(Outcome::Cancelled), 2);
-            let applied = |first, last, errors: &[&str]| Outcome::Applied {
-                pages: Pages::Ranges(vec![(first, last)]),
-                outline: Outline {
-                    errors: errors.iter().map(ToString::to_string).collect(),
-                    ..Outline::default()
-                },
+            assert_eq!(
+                buttons(&|document, cx| document.end_ocr(Finish::Cancelled, 1, cx)),
+                2
+            );
+            let mut applied = |first, last, errors: &[&str]| {
+                buttons(&|document, cx| {
+                    let outline = Outline {
+                        errors: errors.iter().map(ToString::to_string).collect(),
+                        ..Outline::default()
+                    };
+                    let pages = Pages::Ranges(vec![(first, last)]);
+                    document.ocr_committed(Adopted { after: 2 }, pages, outline, cx);
+                })
             };
-            assert_eq!(end_ocr(applied(1, 1, &[])), 2, "seven pages are left");
-            assert_eq!(end_ocr(applied(1, 8, &["page 3 failed"])), 2);
-            assert_eq!(end_ocr(applied(2, 5, &[])), 2, "three pages are left");
-            assert_eq!(end_ocr(applied(6, 8, &[])), 1, "only Save as");
+            assert_eq!(applied(1, 1, &[]), 2, "seven pages are left");
+            assert_eq!(applied(1, 8, &["page 3 failed"]), 2);
+            assert_eq!(applied(2, 5, &[]), 2, "three pages are left");
+            assert_eq!(applied(6, 8, &[]), 1, "only Save as");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4755,7 +4766,7 @@ mod tests {
                             cx,
                         );
                         let output = document.scan.output.take().expect("the cleanup's output");
-                        output.document.read(cx).scan.made_offers_ocr
+                        output.document.read(cx).offers_ocr()
                     })
                 })
             };

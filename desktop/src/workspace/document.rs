@@ -10,6 +10,7 @@ use super::session;
 use crate::{
     application::grant::Grant,
     engine::Error,
+    history::pages::PageMap,
     jobs::Stop,
     pilot_edit::{
         AnnotationInventory, DocumentProjection, NoteDraft, NoteDrafts, PilotEdit, SaveDone,
@@ -100,7 +101,7 @@ pub struct SharedDocument {
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
-    moves: Vec<(u64, std::sync::Arc<crate::history::pages::PageMap>)>,
+    moves: Vec<(u64, std::sync::Arc<PageMap>)>,
     /// The newest generation whose page map is no longer kept: pages chosen before it cannot be followed.
     forgotten: u64,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.
@@ -492,13 +493,17 @@ impl SharedDocument {
     }
 
     /// Advances the document's byte generation and drops any queued scan run whose admitted basis
-    /// is now stale so its working read lease is released immediately.
-    pub(super) fn advance_generation(&mut self) {
+    /// is now stale so its working read lease is released immediately. `edits` hold the new bytes
+    /// already; `map` says where the change moved pages.
+    pub(super) fn advance_generation(&mut self, map: Option<&PageMap>) {
         // A draft receipt still naming the previous bytes cannot change the new
         // revision's directory, lease, or flush acknowledgement.
         self.drafts.reset();
         self.generation += 1;
         self.scan.expire_queued_run(self.generation);
+        if let (Some(offer), Some(edits)) = (&mut self.scan.ocr_offer, &self.edits) {
+            offer.revised(edits.file_revision(), map);
+        }
     }
 
     /// Replaces the history after a change made in one view; every view projects it.
@@ -529,18 +534,21 @@ impl SharedDocument {
             }
             self.adopt_projection(edits.projection());
         }
-        if changed_bytes {
-            self.advance_generation();
-            if !edits.same_page_order() {
-                self.moved(edits.moved(), edits.moved_checkpoint());
-            }
-        }
+        let movement = (changed_bytes && !edits.same_page_order())
+            .then(|| (edits.moved(), edits.moved_checkpoint()));
         if self.saving
             && let Some(current) = &self.edits
         {
             edits.keep_saves_of(current);
         }
         self.edits = Some(edits);
+        if changed_bytes {
+            let map = movement.as_ref().and_then(|(moved, _)| moved.as_deref());
+            self.advance_generation(map);
+        }
+        if let Some((moved, checkpoint)) = movement {
+            self.moved(moved, checkpoint);
+        }
         self.persist_drafts(cx);
         if !changed_bytes {
             self.refresh_previews(cx);
@@ -965,7 +973,7 @@ impl SharedDocument {
             }
         }
         if changed_bytes {
-            self.advance_generation();
+            self.advance_generation(None);
         }
         self.drafts.stored = None;
         self.persist_drafts(cx);

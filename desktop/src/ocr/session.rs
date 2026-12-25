@@ -1,7 +1,7 @@
 //! A document's OCR: its chosen settings and its one run, which every view of the document shows
 //! and none of them owns (Electron's "The document's OCR run: views show it, none of them owns it").
 use super::{
-    chooser::{Pages, Settings},
+    chooser::Settings,
     models::{Models, State},
     registry,
     run::{Handle, Outline, Phase},
@@ -14,8 +14,6 @@ use std::{collections::HashMap, path::PathBuf};
 pub enum Outcome {
     Cancelled,
     Applied {
-        /// The pages the run was asked for.
-        pages: Pages,
         outline: Outline,
     },
     NothingToDo {
@@ -190,7 +188,7 @@ pub fn outcome(outcome: &Outcome, strings: &Strings) -> (String, bool, Vec<Strin
             false,
             Vec::new(),
         ),
-        Outcome::Applied { outline, .. } => {
+        Outcome::Applied { outline } => {
             let mut lines: Vec<String> = outline
                 .errors
                 .iter()
