@@ -142,8 +142,34 @@ struct Record {
 /// Slots as directories under `<root>/engine-checkpoints`.
 pub struct DirCheckpoints {
     root: PathBuf,
-    /// When this process first saw a slot since its last use, and its age then.
-    known: Mutex<HashMap<PathBuf, (Instant, Duration)>>,
+    known: Mutex<Known>,
+}
+
+/// What this process knows of the slots.
+#[derive(Default)]
+struct Known {
+    slots: HashMap<PathBuf, Seen>,
+    /// Whether it has looked at all of them before.
+    is_swept: bool,
+}
+
+/// A slot as this process first saw it since its last use.
+struct Seen {
+    /// The time its record has. Another running copy of the app can use the slot too.
+    touched: Option<SystemTime>,
+    since: Instant,
+    /// Its age then.
+    age: Duration,
+}
+
+impl Seen {
+    fn now(dir: &Path, age: Duration) -> Self {
+        Self {
+            touched: DirCheckpoints::touched(dir),
+            since: Instant::now(),
+            age,
+        }
+    }
 }
 
 impl DirCheckpoints {
@@ -177,6 +203,14 @@ impl DirCheckpoints {
         fs::remove_dir(dir)
     }
 
+    /// When a slot was last used by the clock of that moment.
+    fn touched(dir: &Path) -> Option<SystemTime> {
+        fs::metadata(dir.join(RECORD_FILE))
+            .or_else(|_| fs::metadata(dir))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    }
+
     /// How old a slot last used at `touched` is by the clock. One from the
     /// future was used before the clock was set back, so its age starts now.
     fn age(dir: &Path, touched: SystemTime, now: SystemTime) -> Duration {
@@ -189,12 +223,15 @@ impl DirCheckpoints {
 
     /// `now` is what the clock says. It can have been set forward since this
     /// process knew a slot as fresh, so a slot must also have been here for
-    /// the rest of its time.
+    /// the rest of its time. Only the first sweep takes the age from the clock
+    /// alone: a slot that is new or used since the last one starts at zero.
     fn sweep_at(&self, max_age: Duration, now: SystemTime) -> usize {
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        let is_first = !std::mem::replace(&mut known.is_swept, true);
+        let slots = &mut known.slots;
         let Ok(entries) = fs::read_dir(&self.root) else {
             return 0;
         };
-        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
         let mut removed = 0;
         for entry in entries.flatten() {
             let dir = entry.path();
@@ -207,22 +244,22 @@ impl DirCheckpoints {
             let Ok(Some(owner)) = Self::lock(&dir) else {
                 continue;
             };
-            let age = fs::metadata(dir.join(RECORD_FILE))
-                .or_else(|_| fs::metadata(&dir))
-                .and_then(|metadata| metadata.modified())
-                .map_or(max_age, |touched| Self::age(&dir, touched, now));
-            let here = known
-                .get(&dir)
-                .map_or(age, |(seen, before)| *before + seen.elapsed());
+            let age = Self::touched(&dir).map_or(max_age, |touched| Self::age(&dir, touched, now));
+            // Read again: the age of one from the future was written anew.
+            let found = Seen::now(&dir, if is_first { age } else { Duration::ZERO });
+            let slot = match slots.remove(&dir) {
+                Some(slot) if slot.touched == found.touched => slot,
+                _ => found,
+            };
+            let here = slot.age + slot.since.elapsed();
+            slots.insert(dir.clone(), slot);
             if age < max_age || here < max_age {
-                known.entry(dir).or_insert((Instant::now(), age));
                 release(owner);
             } else if Self::discard(&dir, owner).is_ok() {
-                known.remove(&dir);
                 removed += 1;
             }
         }
-        known.retain(|dir, _| dir.is_dir());
+        slots.retain(|dir, _| dir.is_dir());
         removed
     }
 }
@@ -266,7 +303,8 @@ impl CheckpointStore for DirCheckpoints {
                 let _ = fs::write(slot.dir.join(RECORD_FILE), bytes);
             }
             let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
-            known.insert(slot.dir.clone(), (Instant::now(), Duration::ZERO));
+            let seen = Seen::now(&slot.dir, Duration::ZERO);
+            known.slots.insert(slot.dir.clone(), seen);
             return;
         }
         if let Some(owner) = slot.owner.take() {
@@ -456,6 +494,36 @@ mod tests {
         // A day old by the clock for a session that never saw it fresh.
         assert_eq!(DirCheckpoints::new(&root).sweep_at(MAX_AGE, now), 1);
         assert!(!dir.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Two copies of the app share the slots, and the clock is set forward while both run.
+    #[test]
+    fn what_another_copy_of_the_app_used_since_starts_to_age_again() {
+        let root = root("shared");
+        let (open, other) = (DirCheckpoints::new(&root), DirCheckpoints::new(&root));
+        let use_slot = |key: &str| {
+            let slot = other.claim(&identity(&key.repeat(64), "e"), 1).unwrap();
+            let slot = slot.unwrap();
+            let dir = slot.dir.clone();
+            other.settle(slot, true);
+            dir
+        };
+        let [renewed, left] = ["1", "2"].map(use_slot);
+        // Both have a moment left of their day when the open copy first looks.
+        let now = SystemTime::now();
+        let moment = Duration::from_millis(50);
+        for dir in [&renewed, &left] {
+            let record = File::options().write(true).open(dir.join(RECORD_FILE));
+            let used = now - MAX_AGE + moment;
+            record.unwrap().set_modified(used).unwrap();
+        }
+        assert_eq!(open.sweep_at(MAX_AGE, now), 0);
+        std::thread::sleep(moment);
+        assert_eq!(use_slot("1"), renewed);
+        let new = use_slot("3");
+        assert_eq!(open.sweep_at(MAX_AGE, now + 2 * MAX_AGE), 1);
+        assert!(renewed.is_dir() && new.is_dir() && !left.exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
