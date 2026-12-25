@@ -1259,6 +1259,53 @@ impl gpui::Render for A11yProbeView {
     }
 }
 
+/// OCR of a tagged scan adds text that no tag names. A screen reader said nothing on such a page.
+#[gpui::test]
+fn text_and_links_that_no_tag_names_are_still_spoken(cx: &mut gpui::TestAppContext) {
+    let figure = json!({"role": "Figure", "children": []});
+    for children in [json!([]), json!([figure])] {
+        let mut text = layer::Layer::default();
+        text.place([placed(1)].into_iter());
+        assert!(text.request(1, 1).is_some());
+        let inventory = marked_inventory(&[("mc0", "Read by OCR", 72.0, 720.0)]);
+        text.receive(1, Some(layer::PageData::Text(inventory)));
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "structure");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "structure", "tree": {"role": "Root", "children": children}
+            })),
+        );
+        assert_eq!(text.request(1, 1).unwrap()["kind"], "annotations");
+        text.receive(
+            1,
+            layer::PageData::decode(json!({
+                "kind": "annotations",
+                "annotations": [
+                    {"subtype": "Link", "id": "19R", "rect": [72, 395, 160, 415], "url": "https://example.invalid"}
+                ]
+            })),
+        );
+        let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let layer = text.clone();
+            let actions = actions.clone();
+            move |_, _| A11yProbeView {
+                layer: layer.clone(),
+                actions: actions.clone(),
+            }
+        });
+        cx.simulate_accessibility_activation();
+        let tree = cx.update(|window, cx| {
+            window.refresh();
+            let _ = window.draw(cx);
+            window.debug_a11y_tree_json().expect("a11y tree")
+        });
+        assert!(tree.contains("Read by OCR"), "{tree}");
+        assert_eq!(actions.borrow().len(), 1);
+    }
+}
+
 #[gpui::test]
 fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
     cx: &mut gpui::TestAppContext,
