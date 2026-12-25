@@ -453,6 +453,7 @@ export default {
             noSource: 'Ouvrez un PDF source avant de lancer le nettoyage.',
             allBlank: 'Il ne reste aucune page. Décochez « Ignorer les pages blanches ».',
             noIncludedPages: 'Incluez au moins une page avant de lancer le nettoyage.',
+            loadingChoices: 'Lecture des réglages…',
             invalidMargins: 'Les marges doivent être comprises entre 0 et 25 mm.',
             unavailable: 'Le nettoyage des scans n’est pas disponible sur ce système.',
             otherDocumentRunning: 'Un autre document est en cours de nettoyage. Lancez celui-ci une fois terminé.',
@@ -466,6 +467,13 @@ export default {
         },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
+        choicesNotStored: {
+            title: 'Ces choix de nettoyage ne sont pas enregistrés',
+            fileChanged: 'Le fichier a été modifié après son ouverture. Vos choix s’appliquent jusqu’à sa fermeture.',
+            tooManyPages:
+                'Les choix pour plus de {max} pages ne peuvent pas être enregistrés. Ils s’appliquent jusqu’à la fermeture du fichier.',
+            failed: 'Impossible d’écrire le fichier de paramètres. Vos choix s’appliquent jusqu’à la fermeture du fichier.',
+        },
         notSavedYet: 'Pas encore enregistré.',
         openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
         outputClosedBeforeSaveAs:
@@ -1117,6 +1125,8 @@ export default {
         noMarkedText: '[aucun texte sous cette marque]',
         unreadMarkedText: '[le texte de cette page n’a pas pu être lu]',
         unreadMarks: 'Marques dont le texte n’a pas pu être lu : {count}.',
+        partlyReadMarks: 'Une partie du texte sous les marques n’a pas pu être lue. Des mots peuvent manquer.',
+        fileChangedWhileReading: 'Le fichier a été modifié pendant la lecture du texte marqué. Ouvrez-le à nouveau.',
         openNote: 'Ouvrir la note',
         delete: 'Supprimer',
         inventoryIncompleteTitle: "Liste d'annotations incomplète",

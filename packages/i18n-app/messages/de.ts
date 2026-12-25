@@ -461,6 +461,7 @@ export default {
             noSource: 'Öffnen Sie vor dem Start der Bereinigung eine Quell-PDF.',
             allBlank: 'Keine Seiten übrig. Deaktivieren Sie „Leere Seiten überspringen“.',
             noIncludedPages: 'Nehmen Sie vor dem Start der Bereinigung mindestens eine Seite in die Ausgabe auf.',
+            loadingChoices: 'Einstellungen laden…',
             invalidMargins: 'Die Ränder müssen zwischen 0 und 25 mm liegen.',
             unavailable: 'Die Scanbereinigung ist auf diesem System nicht verfügbar.',
             otherDocumentRunning: 'Ein anderes Dokument wird gerade bereinigt. Starten Sie dieses, wenn es fertig ist.',
@@ -474,6 +475,13 @@ export default {
         },
         completedTitle: 'Scanbereinigung abgeschlossen',
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
+        choicesNotStored: {
+            title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
+            fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie sie schließen.',
+            tooManyPages:
+                'Einstellungen für mehr als {max} Seiten können nicht gespeichert werden. Sie gelten, bis Sie die Datei schließen.',
+            failed: 'Die Einstellungsdatei konnte nicht geschrieben werden. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
+        },
         notSavedYet: 'Noch nicht gespeichert.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
         outputClosedBeforeSaveAs:
@@ -1122,6 +1130,8 @@ export default {
         noMarkedText: '[kein Text unter dieser Markierung]',
         unreadMarkedText: '[der Text dieser Seite konnte nicht gelesen werden]',
         unreadMarks: 'Markierungen, deren Text nicht gelesen werden konnte: {count}.',
+        partlyReadMarks: 'Ein Teil des Textes unter den Markierungen konnte nicht gelesen werden. Es können Wörter fehlen.',
+        fileChangedWhileReading: 'Die Datei wurde geändert, während der markierte Text gelesen wurde. Öffnen Sie sie erneut.',
         openNote: 'Notiz öffnen',
         delete: 'Löschen',
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',

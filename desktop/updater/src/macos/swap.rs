@@ -12,8 +12,43 @@ unsafe extern "C" {
     // <stdio.h>, macOS 10.12+. APFS and HFS+ support RENAME_SWAP.
     fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
     // <unistd.h>
+    fn getattrlist(
+        path: *const c_char,
+        asked: *const AttributeList,
+        answer: *mut VolumeAnswer,
+        size: usize,
+        options: c_uint,
+    ) -> c_int;
     fn access(path: *const c_char, mode: c_int) -> c_int;
 }
+
+/// `struct attrlist` of <sys/attr.h>.
+#[repr(C)]
+#[derive(Default)]
+struct AttributeList {
+    count: u16,
+    reserved: u16,
+    common: u32,
+    volume: u32,
+    folder: u32,
+    file: u32,
+    fork: u32,
+}
+
+/// What `getattrlist` writes for `ATTR_VOL_CAPABILITIES`: its length and `vol_capabilities_attr_t`.
+#[repr(C)]
+#[derive(Default)]
+struct VolumeAnswer {
+    length: u32,
+    capabilities: [u32; 4],
+    valid: [u32; 4],
+}
+
+const ATTR_BIT_MAP_COUNT: u16 = 5;
+const ATTR_VOL_INFO: u32 = 0x8000_0000;
+const ATTR_VOL_CAPABILITIES: u32 = 0x0002_0000;
+const VOL_CAPABILITIES_INTERFACES: usize = 1;
+const VOL_CAP_INT_RENAME_SWAP: u32 = 0x0004_0000;
 
 const W_OK: c_int = 1 << 1;
 
@@ -27,6 +62,33 @@ const EINVAL: i32 = 22;
 const EROFS: i32 = 30;
 const ENOTSUP: i32 = 45;
 
+/// Whether the volume of `path` says it can swap two names. FAT32 on macOS 15 and 26 says no, but answers
+/// `RENAME_SWAP` with success and does a plain rename, which destroys the file at the target. So every swap
+/// asks first, and each time anew: another volume can be at the same place later.
+pub fn can_swap(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let asked = AttributeList {
+        count: ATTR_BIT_MAP_COUNT,
+        volume: ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES,
+        ..AttributeList::default()
+    };
+    let mut answer = VolumeAnswer::default();
+    // SAFETY: the path is NUL-terminated, and `answer` is writable and of the size given.
+    let answered = unsafe {
+        getattrlist(
+            path.as_ptr(),
+            &asked,
+            &mut answer,
+            size_of::<VolumeAnswer>(),
+            0,
+        )
+    } == 0;
+    let of = VOL_CAPABILITIES_INTERFACES;
+    answered && answer.valid[of] & answer.capabilities[of] & VOL_CAP_INT_RENAME_SWAP != 0
+}
+
 /// Exchanges the directory entries `left` and `right` in one step: either
 /// both moved or neither did, whatever interrupts the process.
 pub(crate) fn exchange(left: &Path, right: &Path) -> Result<(), Error> {
@@ -35,6 +97,12 @@ pub(crate) fn exchange(left: &Path, right: &Path) -> Result<(), Error> {
             .map_err(|_| Error::new(Reason::Invalid, "path contains NUL"))
     };
     let (from, to) = (to_c(left)?, to_c(right)?);
+    if fs::symlink_metadata(right).is_ok() && !can_swap(right) {
+        return Err(Error::new(
+            Reason::SwapUnsupported,
+            format!("the volume of {} cannot swap two names", right.display()),
+        ));
+    }
     // SAFETY: both pointers are NUL-terminated strings that outlive the call.
     if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_SWAP) } != 0 {
         let error = io::Error::last_os_error();

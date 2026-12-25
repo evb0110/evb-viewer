@@ -467,11 +467,20 @@ fn fit_bounding_links_keep_their_height() {
     }
 }
 
+/// `linked_page` without links, with text that could not all be read.
+pub(crate) fn page_with_unreadable_text() -> layer::Layer {
+    page_of(inventory_partial(), json!([]))
+}
+
 pub(crate) fn linked_page(annotations: Value) -> layer::Layer {
+    page_of(inventory("emoji"), annotations)
+}
+
+fn page_of(page: Inventory, annotations: Value) -> layer::Layer {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(1, Some(layer::PageData::Text(page)));
     text.request(1, 1);
     text.receive(1, Some(layer::PageData::Structure(None)));
     text.request(1, 1);
@@ -782,6 +791,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, Some(layer::PageData::Text(inventory_partial())));
     assert_eq!(text.status(2), layer::TextStatus::Partial);
     assert_eq!(text.status(2).as_str(), "partial");
+    assert!(!text.has_text_on(2), "the rest of the page may have none");
 
     // Failed / unavailable text read.
     assert!(text.request(1, 1).is_some());
@@ -794,6 +804,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, Some(layer::PageData::Text(inventory("emoji"))));
     assert_eq!(text.status(4), layer::TextStatus::Ready);
     assert_eq!(text.status(4).as_str(), "ready");
+    assert!(text.has_text_on(4));
 }
 
 fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {

@@ -145,8 +145,23 @@ impl PageMap {
         self.previous
     }
 
+    /// The one-based pages of the result that are not a page of before as it was: added, or drawn
+    /// anew in place.
+    pub fn not_as_before(&self) -> Vec<u32> {
+        (0u32..)
+            .zip(&self.pages)
+            .filter(|(page, slot)| matches!(slot, Slot::Inserted) || self.redrawn(*page))
+            .map(|(page, _)| page + 1)
+            .collect()
+    }
+
     pub fn next_count(&self) -> u32 {
         self.pages.len() as u32
+    }
+
+    /// Whether zero-based result page `page` was turned, cropped or resized in place.
+    pub fn redrawn(&self, page: u32) -> bool {
+        self.touched.binary_search(&page).is_ok()
     }
 
     /// Where each page of the result came from.
@@ -179,7 +194,7 @@ impl PageMap {
             .enumerate()
             .filter(|(index, slot)| {
                 !matches!(slot, Slot::From(page) if *page == *index as u32)
-                    || self.touched.binary_search(&(*index as u32)).is_ok()
+                    || self.redrawn(*index as u32)
             })
             .map(|(index, _)| index as u32)
     }
@@ -193,7 +208,7 @@ impl PageMap {
                 pages[*page as usize] = Slot::From(index as u32);
             }
         }
-        let touched = self
+        let mut touched: Vec<u32> = self
             .touched
             .iter()
             .filter_map(|&page| match self.pages.get(page as usize) {
@@ -201,6 +216,7 @@ impl PageMap {
                 _ => None,
             })
             .collect();
+        touched.sort_unstable();
         Self {
             previous: self.next_count(),
             pages,
@@ -340,5 +356,11 @@ mod tests {
         assert_eq!(map.changed().collect::<Vec<_>>(), [0, 2]);
         assert_eq!(map.invert().changed().collect::<Vec<_>>(), [0, 2]);
         assert_eq!(PageMap::touch(3, &[3]), Err(MapError::Page));
+        // Seen from before a turn of the last two pages, a move to the front and a deletion.
+        let map = map
+            .then(&PageMap::reorder(&[2, 0, 1]).unwrap())
+            .then(&PageMap::delete(3, &[2]).unwrap());
+        assert_eq!(sources(&map.invert()), [Some(1), None, Some(0)]);
+        assert_eq!(map.invert().not_as_before(), [1, 2, 3]);
     }
 }

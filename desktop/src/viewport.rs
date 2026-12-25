@@ -1214,10 +1214,7 @@ impl Viewer {
 
     fn join_pool(options: &Options, cx: &mut Context<Self>) -> Ledger {
         if !cx.has_global::<MemoryPool>() {
-            let mode = cx
-                .try_global::<Settings>()
-                .map(|settings| settings.active.performance_mode)
-                .unwrap_or_default();
+            let mode = crate::ledger::resources::start_mode();
             let host = options
                 .memory
                 .is_none()
@@ -5787,6 +5784,7 @@ impl Viewer {
         if let Some(scan) = self.scan_toast(tab_id, viewer, cx) {
             items.push(scan);
         }
+        items.extend(self.scan_choices_toast(cx));
         if let Some(export) = self.export_toast(tab_id, viewer, cx) {
             items.push(export);
         }
