@@ -1,0 +1,9 @@
+desktop/updater/src/windows/sys.rs
+  ai_agent 48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "1cdff4dfdfb48cbcaf434fce3691aedbfe5bbd28",
+  "prompts": {}
+}
