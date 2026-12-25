@@ -1,0 +1,9 @@
+desktop/src/jobs/scratch.rs
+  ai_agent 371,379-381,383-384,479-480
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "5d4f68a5626bb509cd1e36639a0675c02235d04c",
+  "prompts": {}
+}
