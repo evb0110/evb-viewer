@@ -26,12 +26,11 @@ pub(crate) const COPY_PORTION_PAGES: usize = 64;
 /// Upper bound on clipboard text size (256 MiB) so extreme copies fail cleanly
 /// with a user-visible notice instead of exhausting memory.
 pub(crate) const MAX_COPY_BYTES: usize = 256 << 20;
-const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// A large file, or one whose index must be rebuilt, takes long to open.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often a wait for the engine asks whether the reading was stopped.
 const STOP_POLL: Duration = Duration::from_millis(50);
-/// As for the search of a DjVu: a large file takes long to open.
-const DJVU_OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CopyRequest {
@@ -399,11 +398,9 @@ impl TextSource {
     fn open(&self, stopped: &dyn Fn() -> bool) -> Result<Session, String> {
         match &self.components {
             None => open_copy_session(&self.grant.path, &self.revision, stopped),
-            Some(components) => {
-                djvu::reopen(&self.grant, &self.revision, components, DJVU_OPEN_TIMEOUT)
-                    .map(|(session, _)| session)
-                    .map_err(|error| error.message)
-            }
+            Some(components) => djvu::reopen(&self.grant, &self.revision, components, OPEN_TIMEOUT)
+                .map(|(session, _)| session)
+                .map_err(|error| error.message),
         }
     }
 }
