@@ -933,15 +933,15 @@ fn write(path: &Path, before: Option<&[u8]>, bytes: &[u8]) -> io::Result<()> {
     fsio::write_atomic(path, bytes)
 }
 
-/// What stands for settings that exist but cannot be read. The user may have refused, so nothing is sent.
-fn unreadable() -> Value {
-    json!({
-        "clientDiagnosticsPreference": "denied",
-    })
-}
-
 /// Moves a damaged profile file aside as `<file>.<ms>.corrupt`.
 pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
+    let aside = aside(path);
+    fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// A free name for a damaged profile file.
+fn aside(path: &Path) -> PathBuf {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -953,11 +953,20 @@ pub(crate) fn quarantine_corrupt_file(path: &Path) -> io::Result<PathBuf> {
         };
         let candidate = PathBuf::from(format!("{}.{suffix}", path.display()));
         if fs::symlink_metadata(&candidate).is_err() {
-            fs::rename(path, &candidate)?;
-            return Ok(candidate);
+            return candidate;
         }
     }
     unreachable!("attempt counter is unbounded")
+}
+
+/// Stands in for settings that cannot be read, in memory and as the new file.
+/// The user may have refused what is on by default, so unreadable means no consent.
+fn unreadable() -> Value {
+    json!({
+        "version": VERSION,
+        "usageCountEnabled": false,
+        "clientDiagnosticsPreference": "denied",
+    })
 }
 
 impl Settings {
@@ -1002,19 +1011,36 @@ impl Settings {
         if let Some(data) = parsed {
             return Self::from_state(profile, path, data, Some(bytes), None, None, None, true);
         }
-        // Corrupt or newer-version file: quarantine it aside, write writable defaults, and tell
+        // Corrupt or newer-version file: keep a copy aside, write writable defaults, and tell
         // the user at startup (W24; D29 keeps Next's profile separate from Electron's).
-        match quarantine_corrupt_file(file) {
-            Ok(quarantined) => {
-                let mut data = unreadable();
-                data["version"] = VERSION.into();
+        // The defaults replace the file in one step. Were it missing for a moment, a crash
+        // would make the next start a first start, with everything on that the user refused.
+        let quarantined = aside(file);
+        match fsio::write_atomic(&quarantined, &bytes) {
+            Ok(()) => {
+                let data = unreadable();
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
-                let (saved, error, error_detail) = match fsio::write_atomic(file, &default_bytes) {
+                let mut written = write(file, Some(&bytes), &default_bytes);
+                if written.is_err() {
+                    match read(file) {
+                        Ok(None) => written = write(file, None, &default_bytes),
+                        // Another program, such as a sync tool, has put other settings there.
+                        Ok(Some(now)) if now != bytes && now != default_bytes => {
+                            return Self::load(profile.as_deref());
+                        }
+                        _ => {}
+                    }
+                }
+                let (saved, error, error_detail) = match written {
                     Ok(()) => (Some(default_bytes), None, None),
                     Err(error) => {
                         let detail = format!("{}: {error}", file.display());
                         crate::app_log::error(&format!("cannot write default settings: {detail}"));
-                        (None, Some("errors.settings.save"), Some(detail))
+                        // The damaged file may still be there. Its copy is safe, so a later save
+                        // replaces it, but no file from another program.
+                        let current = read(file).ok().flatten();
+                        let current = current.filter(|now| *now == bytes || *now == default_bytes);
+                        (current, Some("errors.settings.save"), Some(detail))
                     }
                 };
                 Self::from_state(
@@ -1704,6 +1730,9 @@ mod tests {
                 "quarantined settings must start writable on defaults (W24)"
             );
             assert!(recovered.error.is_none());
+            assert!(!recovered.active.usage_count, "no consent can be read");
+            let again = Settings::load(Some(&dir));
+            assert!(!again.active.usage_count, "the next start keeps it off");
             let Some(StartupNotice::Recovered(Some(quarantined))) = recovered.startup_notice else {
                 panic!("expected quarantine startup notice for {bad}");
             };
@@ -1724,6 +1753,8 @@ mod tests {
         fs::create_dir(&file).unwrap();
         let unreadable = Settings::load(Some(&dir));
         assert!(!unreadable.writable);
+        assert!(!unreadable.active.usage_count, "no consent can be read");
+        assert!(!crate::assistant::usage::State::from_settings(&unreadable.data).enabled);
         assert_eq!(unreadable.active.error_reports, Consent::Denied);
         assert_eq!(unreadable.error, Some("errors.settings.storageUnavailable"));
         assert_eq!(
@@ -1738,6 +1769,99 @@ mod tests {
             "a new profile is asked"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_recovery_of_damaged_settings_never_turns_the_count_on() {
+        use crate::store::drill::{Forced, testing as drill};
+        for point in ["manifest-temp-written", "atomic-directory-sync"] {
+            for write in 1..=2 {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("settings.json");
+                let damaged = br#"{"usageCountEnabled":false,"#;
+                fs::write(&file, damaged).unwrap();
+                let mut seen = 0;
+                drill::on(point, move || {
+                    seen += 1;
+                    if seen == write {
+                        return Err(io::Error::other(Forced));
+                    }
+                    Ok(())
+                });
+                let stopped = Settings::load(Some(dir.path()));
+                drill::clear();
+                assert!(!stopped.active.usage_count);
+                let next = Settings::load(Some(dir.path()));
+                assert!(!next.active.usage_count, "{point} {write}");
+                assert_eq!(
+                    next.active.error_reports,
+                    Consent::Denied,
+                    "{point} {write}"
+                );
+                let kept = fs::read_dir(dir.path())
+                    .unwrap()
+                    .any(|entry| fs::read(entry.unwrap().path()).unwrap() == damaged);
+                assert!(kept, "{point} {write}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_restored_during_the_recovery_are_used_and_not_overwritten() {
+        use crate::store::drill::testing as drill;
+        let restored = br#"{"version":2,"authorName":"Ada","usageCountEnabled":false}"#;
+        for back in [Some(restored), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(&file, b"damaged").unwrap();
+            let place = file.clone();
+            let mut first = true;
+            drill::on("manifest-temp-written", move || {
+                if std::mem::take(&mut first) {
+                    match back {
+                        Some(bytes) => fs::write(&place, bytes)?,
+                        None => fs::remove_file(&place)?,
+                    }
+                }
+                Ok(())
+            });
+            let store = Settings::load(Some(dir.path()));
+            drill::clear();
+            assert!(store.writable);
+            assert_eq!(store.error, None);
+            assert!(!store.active.usage_count);
+            assert_eq!(store.saved, read(&file).unwrap());
+            if let Some(bytes) = back {
+                assert_eq!(store.active.author_name, "Ada");
+                assert_eq!(fs::read(&file).unwrap(), bytes);
+                assert_eq!(store.startup_notice, None);
+            } else {
+                assert!(!Settings::load(Some(dir.path())).active.usage_count);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_replace_the_damaged_file_when_the_defaults_could_not() {
+        use crate::store::drill::{Forced, testing as drill};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(&file, b"damaged").unwrap();
+        let mut seen = 0;
+        drill::on("manifest-temp-written", move || {
+            seen += 1;
+            if seen == 2 {
+                return Err(io::Error::other(Forced));
+            }
+            Ok(())
+        });
+        let store = Settings::load(Some(dir.path()));
+        drill::clear();
+        assert!(store.writable);
+        assert_eq!(store.error, Some("errors.settings.save"));
+        let chosen = br#"{"version":2,"usageCountEnabled":true}"#;
+        write(&file, store.saved.as_deref(), chosen).unwrap();
+        assert!(Settings::load(Some(dir.path())).active.usage_count);
     }
 
     #[gpui::test]

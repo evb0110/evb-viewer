@@ -26,6 +26,7 @@ pub enum FileOperation {
     OverlayTextFile,
     PrintLayoutFile,
     EmbeddedShapeIndex,
+    PlacedImageSource,
     CropFile,
     RemoveCropFile,
     EqualizePageSizes,
@@ -90,6 +91,14 @@ pub trait FileRequestIo: Clone {
     /// further tile follows.
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn holds_tile_picture(&self) -> bool {
+        false
+    }
+
+    /// A tile draws a picture whose data ends early, so its last rows are
+    /// blank. Only a host that puts tiles on a screen takes it. For any other,
+    /// and for print, the tile fails.
+    #[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+    fn shows_partial_tile(&self) -> bool {
         false
     }
 
@@ -371,6 +380,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             EmbeddedShapeIndex => {
                 return self.embedded_shape_index_to_sink(pages, tail, source_count)
             }
+            PlacedImageSource => {
+                return self.placed_image_source_to_sink(pages, tail, source_count)
+            }
             CropFile => return self.crop_file(after_page != 0, pages, tail, source_count),
             RemoveCropFile => return self.remove_crop_file(pages, tail, source_count),
             EqualizePageSizes => return self.equalize_page_sizes_file(pages, tail, source_count),
@@ -383,7 +395,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             RenderPageTile => {
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 use evb_pdf_tile::ViewRect;
-                use evb_pdf_tile::{SinglePageSlice, TileBackground, MAX_TILE_PIXELS};
+                use evb_pdf_tile::{Rendered, SinglePageSlice, TileBackground, MAX_TILE_PIXELS};
 
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -571,6 +583,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                     };
                     #[cfg(any(target_family = "wasm", target_os = "android"))]
                     let drawn = page.render_tile(width, bottom - top, background, matrix);
+                    let drawn = drawn.and_then(|tile| match tile {
+                        Rendered::Partial(pixels)
+                            if !is_for_print(options) && self.host.shows_partial_tile() =>
+                        {
+                            Ok(pixels)
+                        }
+                        tile => tile.complete(),
+                    });
                     let mut pixels = match drawn {
                         Ok(pixels) => pixels,
                         Err(error) => {
@@ -1081,6 +1101,33 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(written_response(page_count))
     }
 
+    fn placed_image_source_to_sink(
+        &self,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<FileReport> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Image {
+            object_number: u32,
+            generation_number: u16,
+        }
+        if source_count != 1 || !pages.is_empty() {
+            return Err("A placed image source takes one source and no pages".into());
+        }
+        let image: Image = parse_json_sidecar_bytes(tail, "placed image")?;
+        let len = self.source_len(0)?;
+        self.sink_len.set(0);
+        let bytes = placed_image_source(
+            self.source(0),
+            len,
+            (image.object_number, image.generation_number),
+        )?;
+        self.sink().write_all(&bytes).map_err(io_domain_error)?;
+        Ok(written_response(0))
+    }
+
     fn crop_file(
         &self,
         physical: bool,
@@ -1457,6 +1504,20 @@ impl FileReport {
             data,
         })
     }
+}
+
+#[cfg(any(not(target_family = "wasm"), feature = "optimization"))]
+fn is_for_print(slice: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Purpose {
+        intent: Option<String>,
+        layer_intent: Option<String>,
+    }
+    // The reader accepted these options, so they parse. If not, stay strict.
+    serde_json::from_str::<Purpose>(slice).map_or(true, |purpose| {
+        [purpose.intent, purpose.layer_intent].contains(&Some("print".into()))
+    })
 }
 
 fn written_response(page_count: u32) -> FileReport {

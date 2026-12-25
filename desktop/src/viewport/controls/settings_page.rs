@@ -21,7 +21,10 @@ use crate::{
         settings::{PerformanceMode, PreferenceEdit, Settings, TabMemoryPolicy, ViewMode, ZOOMS},
         theme::{KeyboardControl, Theme},
     },
-    ui::{self, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _, tokens},
+    ui::{
+        self, Heading as _, SegmentOption, SelectIcon, SelectOption, SwitchSize, TooltipExt as _,
+        tokens,
+    },
     workspace::session,
 };
 use gpui::{
@@ -150,7 +153,7 @@ pub(super) fn start_layout(viewport_width: f32, scale: f32) -> StartLayout {
 
 /// Stable's `--app-start-bg` surface colour in light and dark modes.
 pub(super) fn start_bg(dark: bool) -> Hsla {
-    let palette = if dark { tokens::DARK } else { tokens::LIGHT };
+    let palette = crate::ui::contrast::palette(dark);
     rgba(palette.start_bg).into()
 }
 
@@ -184,7 +187,11 @@ fn zoom_options(cx: &App) -> Vec<SelectOption<usize>> {
             let label = match *preset {
                 "fit-width" => text(cx, "zoom.fitWidth"),
                 "fit-height" => text(cx, "zoom.fitHeight"),
-                other => format!("{other}%"),
+                other => cx
+                    .global::<Settings>()
+                    .active
+                    .strings
+                    .format_percent(other.parse().unwrap_or_default()),
             };
             SelectOption::new(idx, label)
         })
@@ -1032,11 +1039,7 @@ impl Viewer {
     ) -> AnyElement {
         let settings = cx.global::<Settings>();
         let active = &settings.active;
-        let palette = if active.dark {
-            tokens::DARK
-        } else {
-            tokens::LIGHT
-        };
+        let palette = crate::ui::contrast::palette(active.dark);
         let t = |key: &'static str| text(cx, key);
 
         if let Some(error_key) = settings.error {
@@ -1213,7 +1216,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-title")
-                                        .role(Role::Heading)
+                                        .heading(2)
                                         .aria_label(t("about.title"))
                                         .font_family(display_font)
                                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1231,7 +1234,7 @@ impl Viewer {
                                 .child(
                                     div()
                                         .id("settings-about-legal-heading")
-                                        .role(Role::Heading)
+                                        .heading(3)
                                         .aria_label(t("about.legalHeading"))
                                         .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                         .font_weight(FontWeight::SEMIBOLD)
@@ -1251,6 +1254,15 @@ impl Viewer {
                                             t("about.thirdPartyNoticesLinkLabel"),
                                         )
                                         .on_click(|_, _, cx| open_third_party_notices(cx)),
+                                    ),
+                                )
+                                .child(
+                                    div().flex().child(
+                                        link(
+                                            "settings-about-privacy",
+                                            t("about.privacyPolicyLinkLabel"),
+                                        )
+                                        .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
                                     ),
                                 ),
                         )
@@ -1407,7 +1419,7 @@ impl Viewer {
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-heading")))
-                        .role(Role::Heading)
+                        .heading(2)
                         .aria_label(title.clone())
                         .font_family(display_font)
                         .text_size(px(tokens::TEXT_SIZE_TITLE_LG * scale))
@@ -1997,6 +2009,7 @@ impl Viewer {
                 &[&updates_title, &check_updates_label, &t("updates.channel")],
             )
         {
+            let offer = update::offer(cx).0;
             let checking = update::is_checking(cx);
             let downloading = update::is_downloading(cx);
             let panel_status = update::panel_status(cx);
@@ -2036,11 +2049,7 @@ impl Viewer {
                 );
             }
 
-            let palette = if active.dark {
-                tokens::DARK
-            } else {
-                tokens::LIGHT
-            };
+            let palette = crate::ui::contrast::palette(active.dark);
             let primary_fg: gpui::Hsla = gpui::rgb(palette.primary_fg).into();
             let primary_hover: gpui::Hsla = gpui::rgb(palette.primary_hover).into();
             let action_btn = |id: &'static str,
@@ -2136,14 +2145,14 @@ impl Viewer {
                         update::Command::Defer.enabled(cx),
                         update::Command::Defer,
                     ));
-            } else if update::Command::Download.enabled(cx) {
+            } else if offer.enabled(cx) {
                 actions = actions
                     .child(action_btn(
                         "settings-updates-download",
-                        t(update::Command::Download.label(cx)),
+                        t(offer.label(cx)),
                         true,
                         true,
-                        update::Command::Download,
+                        offer,
                     ))
                     .child(action_btn(
                         "settings-updates-skip",
@@ -2217,6 +2226,7 @@ impl Viewer {
         let legal_title = t("about.legalHeading");
         let license_label = t("about.licenseLinkLabel");
         let notices_label = t("about.thirdPartyNoticesLinkLabel");
+        let policy_label = t("about.privacyPolicyLinkLabel");
         let mut about_haystacks = vec![
             about_title.as_str(),
             &about_desc,
@@ -2225,6 +2235,7 @@ impl Viewer {
             &legal_title,
             &license_label,
             &notices_label,
+            &policy_label,
         ];
         if is_nightly {
             about_haystacks.push(&nightly_label);
@@ -3016,6 +3027,7 @@ mod tests {
         assert!(cx.debug_bounds("settings-about-page").is_some());
         assert!(cx.debug_bounds("settings-about-license").is_some());
         assert!(cx.debug_bounds("settings-about-notices").is_some());
+        assert!(cx.debug_bounds("settings-about-privacy").is_some());
         assert!(cx.debug_bounds("settings-about-sentry").is_none());
         let back = cx
             .debug_bounds("settings-about-back")

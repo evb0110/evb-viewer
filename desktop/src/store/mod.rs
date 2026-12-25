@@ -45,6 +45,8 @@ pub enum StoreError {
     Refused(String),
     /// Save As would replace a protected signed original.
     SignedOriginal,
+    /// Save As would replace a damaged original that may hold pages the working copy lacks.
+    IncompleteOriginal,
     /// Save As to a path the store reserves or cannot publish to.
     ReservedTarget(String),
     /// The store root lies in a live profile of an installed EVB Viewer.
@@ -89,6 +91,9 @@ impl fmt::Display for StoreError {
             Self::SignedOriginal => f.write_str(
                 "Cannot overwrite the signed original PDF; choose a different file location.",
             ),
+            Self::IncompleteOriginal => f.write_str(
+                "Cannot overwrite the damaged original PDF, which may hold more pages; choose a different file location.",
+            ),
             Self::ReservedTarget(reason) => write!(f, "Invalid file path: {reason}"),
             Self::LiveProfile(root) => write!(
                 f,
@@ -126,6 +131,8 @@ pub struct Store {
 }
 
 struct Ownership {
+    // Released before the profile, so the next start finds both free.
+    _store: Option<installed::lock::StoreLock>,
     _instance: crate::application::Instance,
     activation: Option<installed::Activation>,
 }
@@ -159,9 +166,10 @@ impl Store {
 
     /// Only the application instance owns a live profile. Diagnostics have no instance. They get
     /// the folder that `EVB_NEXT_STORE_DIR` names in a development build, or one of their own.
+    /// `chosen` is the store of the owner's installed profile.
     pub fn for_session(
         owner: Option<crate::application::Instance>,
-        settings_error: Option<&'static str>,
+        chosen: Option<installed::Chosen>,
     ) -> io::Result<Option<Self>> {
         let named = || {
             (!crate::version::is_packaged())
@@ -173,27 +181,26 @@ impl Store {
         let Some(owner) = owner else {
             return Self::diagnostic(named()).map(Some);
         };
-        let (mut store, activation) = if let Some(profile) = owner.installed_profile() {
-            if let Some(reason) = settings_error {
-                return Err(fsio::invalid(reason));
-            }
-            let (root, refused, activation) = installed::prepare(profile)?;
-            let store = Self {
-                root,
-                refused: refused.into(),
-                owner: None,
+        let (mut store, activation, lock) =
+            if let Some((profile, chosen)) = owner.installed_profile().zip(chosen) {
+                let prepared = installed::prepare(profile, chosen)?;
+                let store = Self {
+                    root: prepared.root,
+                    refused: prepared.refused.into(),
+                    owner: None,
+                };
+                (store, prepared.activation, prepared.lock)
+            } else if crate::version::product_name() == crate::version::NEXT_NAME {
+                let root = match named() {
+                    Some(root) => root,
+                    None => crate::application::profile_root()?.join("document-store"),
+                };
+                (Self::open(&root).map_err(io::Error::other)?, None, None)
+            } else {
+                return Ok(None);
             };
-            (store, activation)
-        } else if crate::version::product_name() == crate::version::NEXT_NAME {
-            let root = match named() {
-                Some(root) => root,
-                None => crate::application::profile_root()?.join("document-store"),
-            };
-            (Self::open(&root).map_err(io::Error::other)?, None)
-        } else {
-            return Ok(None);
-        };
         store.owner = Some(std::sync::Arc::new(Ownership {
+            _store: lock,
             _instance: owner,
             activation,
         }));

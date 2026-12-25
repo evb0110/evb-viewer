@@ -4,6 +4,7 @@ use super::*;
 use base64::Engine as _;
 use evb_updater::fixture::FixtureConfig;
 use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
+use evb_updater::successor::{Native, Place};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
 };
@@ -17,6 +18,10 @@ use tempfile::TempDir;
 #[path = "../../updater/tests/selector/server.rs"]
 mod server;
 use server::{Response, Server};
+
+#[cfg(target_os = "linux")]
+#[path = "tests/linux.rs"]
+mod linux_handoff;
 
 const COHORT: &str = "0f3c-11aa-22bb-33cc";
 const LATEST: &str = "/landing/api/releases/next";
@@ -38,14 +43,27 @@ fn installer(version: &str) -> String {
 
 /// Publishes a complete release and makes it the one Landing selects.
 fn publish(server: &Server, version: &str) {
+    let tag = format!("next-v{version}");
     let artifact = installer(version);
+    let names = ["next-win-x64.yml", artifact.as_str()];
+    publish_as(server, version, &tag, LATEST, names, &[]);
+}
+
+fn publish_as(
+    server: &Server,
+    version: &str,
+    tag: &str,
+    landing: &str,
+    [feed, artifact]: [&str; 2],
+    more: &[&str],
+) {
     let digest = base64::engine::general_purpose::STANDARD.encode(Sha512::digest(BYTES));
     let metadata = format!(
         "version: {version}\nfiles:\n  - url: {artifact}\n    sha512: {digest}\n    size: {}\npath: {artifact}\nsha512: {digest}\n",
         BYTES.len()
     );
     let asset = |name: &str, bytes: &[u8]| {
-        let path = format!("/gh/evb0110/evb-viewer/releases/download/next-v{version}/{name}");
+        let path = format!("/gh/evb0110/evb-viewer/releases/download/{tag}/{name}");
         // The feed has one name in every release, the installer has not.
         let target = if name == artifact {
             format!("/assets/{name}")
@@ -60,21 +78,21 @@ fn publish(server: &Server, version: &str) {
             "browser_download_url": format!("{}{path}", server.origin),
         })
     };
+    let mut assets = vec![asset(feed, metadata.as_bytes()), asset(artifact, BYTES)];
+    assets.extend(more.iter().map(|name| asset(name, b"{}")));
     let record = serde_json::json!({
-        "tag_name": format!("next-v{version}"), "draft": false, "prerelease": true,
-        "assets": [asset("next-win-x64.yml", metadata.as_bytes()), asset(&artifact, BYTES)],
+        "tag_name": tag, "draft": false, "prerelease": landing == LATEST, "assets": assets,
     });
     server.set(
-        &format!("/api/repos/evb0110/evb-viewer/releases/tags/next-v{version}"),
+        &format!("/api/repos/evb0110/evb-viewer/releases/tags/{tag}"),
         Response::ok(record.to_string()),
     );
     server.set(
-        LATEST,
-        Response::ok(serde_json::json!({"release":{"tag":format!("next-v{version}")}}).to_string())
-            .header(
-                "Set-Cookie",
-                &format!("evb_release_cohort={COHORT}; Secure"),
-            ),
+        landing,
+        Response::ok(serde_json::json!({"release":{"tag":tag}}).to_string()).header(
+            "Set-Cookie",
+            &format!("evb_release_cohort={COHORT}; Secure"),
+        ),
     );
 }
 
@@ -98,6 +116,10 @@ fn release(version: &str) -> ReleaseTag {
 }
 
 fn updater(server: &Server) -> Result<Updater, Refusal> {
+    updater_of(server, Channel::Nightly)
+}
+
+fn updater_of(server: &Server, channel: Channel) -> Result<Updater, Refusal> {
     Updater::fixture(FixtureConfig {
         origin: server.origin.clone(),
         ca_der: server.ca.clone(),
@@ -106,7 +128,8 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
             arch: Arch::X64,
         },
         policy: PublisherPolicy::WindowsUnenrolled,
-        channel: Channel::Nightly,
+        channel,
+        native_only: channel == Channel::Stable,
     })
 }
 
@@ -114,10 +137,15 @@ struct Probe {
     root: TempDir,
     dir: PathBuf,
     releases: Arc<AtomicUsize>,
+    confirmed: AtomicUsize,
+    disk_full: AtomicBool,
     refuse: AtomicBool,
     previous: Mutex<Option<PreviousHandoff>>,
     /// What `prepare` does instead of preparing, as the macOS helper can.
     unprepared: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Why the system refuses, as polkit and dpkg can.
+    blocked: Mutex<Option<Problem>>,
+    by_hand: AtomicBool,
 }
 
 impl Probe {
@@ -128,9 +156,13 @@ impl Probe {
             root,
             dir,
             releases: Arc::default(),
+            confirmed: AtomicUsize::new(0),
+            disk_full: AtomicBool::new(false),
             refuse: AtomicBool::new(false),
             previous: Mutex::default(),
             unprepared: Mutex::default(),
+            blocked: Mutex::default(),
+            by_hand: AtomicBool::new(false),
         })
     }
 
@@ -178,6 +210,9 @@ impl Installer for Probe {
     fn verifier(&self) -> &dyn PublisherVerifier {
         self
     }
+    fn by_hand(&self) -> bool {
+        self.by_hand.load(Ordering::SeqCst)
+    }
     fn running(&self) -> bool {
         false
     }
@@ -185,12 +220,25 @@ impl Installer for Probe {
         Ok(self.previous.lock().unwrap().take())
     }
 
+    fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        assert_eq!(running.version(), VERSION);
+        self.confirmed.fetch_add(1, Ordering::SeqCst);
+        if self.disk_full.load(Ordering::SeqCst) {
+            return Err("no space left".into());
+        }
+        Ok(None)
+    }
+
     fn prepare(
         &self,
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         _: &PublisherPolicy,
-    ) -> Result<Release, String> {
+        _: &dyn Fn() -> bool,
+    ) -> Result<Release, Unprepared> {
+        if let Some(problem) = self.blocked.lock().unwrap().take() {
+            return Err(Unprepared::Blocked(problem, "the system refused".into()));
+        }
         if let Some(meanwhile) = &*self.unprepared.lock().unwrap() {
             meanwhile();
             return Err("the helper refused".into());
@@ -448,6 +496,61 @@ fn a_release_replaced_after_the_app_quit_is_not_counted_as_a_failed_update() {
     assert_eq!(app.startup_report().unwrap().legacy, None);
     probe.uncharged();
     ready(&mut app);
+}
+
+#[test]
+fn a_refused_password_keeps_the_download_for_another_try() {
+    let (probe, server) = (Probe::new(), feed());
+    let mut app = probe.start(&server, "0.1.630");
+    ready(&mut app);
+    *probe.blocked.lock().unwrap() = Some(Problem::NotAuthorized);
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(
+        app.finish(job.run()),
+        Event::InstallBlocked(Problem::NotAuthorized, "the system refused".into())
+    );
+    assert_eq!(app.state(), &State::Ready(release(VERSION)));
+    assert!(app.accepts_mutations());
+    probe.uncharged();
+
+    let ticket = app.begin_install().unwrap();
+    let job = preserved(&mut app, ticket);
+    assert_eq!(app.finish(job.run()), Event::Exit);
+}
+
+#[test]
+fn an_install_the_system_refused_after_the_app_quit_is_no_failed_version() {
+    let (probe, server) = (Probe::new(), feed());
+    let refused = Reply::Refused {
+        problem: Problem::Busy,
+        detail: "locked".into(),
+    };
+    for _ in 0..4 {
+        let _commit = probe.store().commit_install(VERSION).unwrap();
+        *probe.previous.lock().unwrap() = Some(PreviousHandoff::Linux(refused.clone()));
+        let mut app = probe.start(&server, "0.1.630");
+        let report = app.startup_report().unwrap();
+        assert_eq!(report.legacy, None);
+        assert_eq!(
+            report.previous_handoff,
+            Some(PreviousHandoff::Linux(refused.clone()))
+        );
+        ready(&mut app);
+    }
+    probe.uncharged();
+}
+
+#[test]
+fn an_installation_updated_by_hand_offers_but_never_downloads() {
+    let (probe, server) = (Probe::new(), feed());
+    probe.by_hand.store(true, Ordering::SeqCst);
+    let mut app = offered(&probe, &server);
+    assert!(app.by_hand() && app.download(|_| {}).is_none());
+    assert!(matches!(app.state(), State::Available(_)));
+    assert!(!requested(&server, VERSION) && !probe.dir.exists());
+    app.dismiss_offer();
+    assert_eq!(app.state(), &State::Idle);
 }
 
 #[test]
@@ -844,6 +947,100 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     );
 }
 
+/// The app calls `confirm_start` at its first drawn page or Start page.
+#[test]
+fn an_update_is_confirmed_only_when_asked_even_if_updates_are_unavailable() {
+    let probe = Probe::new();
+    for (previous, wanted) in [(None, 0), (Some(PreviousHandoff::Finalizing), 1)] {
+        *probe.previous.lock().unwrap() = previous;
+        let launch = Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version(VERSION)),
+            probe.settings(),
+            || Err(Refusal::UnsupportedTarget("unsupported")),
+            || Ok(probe.clone()),
+        );
+        let Launch::Run(mut app) = launch else {
+            panic!("unexpected yield")
+        };
+        assert!(matches!(app.state(), State::Disabled(_)));
+        assert_eq!(probe.confirmed.load(Ordering::SeqCst), 0);
+        if let Some(confirm) = app.confirm_start() {
+            confirm().unwrap();
+        }
+        assert_eq!(probe.confirmed.load(Ordering::SeqCst), wanted);
+    }
+}
+
+#[test]
+fn a_failed_confirmation_is_tried_again_without_a_restart() {
+    let (probe, server) = (Probe::new(), feed());
+    *probe.previous.lock().unwrap() = Some(PreviousHandoff::Finalizing);
+    probe.disk_full.store(true, Ordering::SeqCst);
+    let mut app = probe.start(&server, VERSION);
+    let confirm = app.confirm_start().unwrap();
+    assert!(confirm().is_err());
+    let job = app.check().unwrap();
+    assert!(matches!(
+        app.finish(job.run()),
+        Event::Refused(Refusal::Storage(_))
+    ));
+    assert!(server.requests().is_empty());
+
+    probe.disk_full.store(false, Ordering::SeqCst);
+    assert_eq!(confirm(), Ok(None));
+    let job = app.check().unwrap();
+    assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
+    assert_eq!(probe.confirmed.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn an_unreadable_handoff_at_startup_recovers_without_a_restart() {
+    let (probe, server) = (Probe::new(), feed());
+    let unsettled = || Some(PreviousHandoff::Unsettled("cannot be read".into()));
+    *probe.previous.lock().unwrap() = unsettled();
+    let mut app = probe.start(&server, VERSION);
+    assert_eq!(app.state(), &State::Idle);
+    assert_eq!(app.startup_report().unwrap().previous_handoff, unsettled());
+
+    *probe.previous.lock().unwrap() = unsettled();
+    let job = app.check().unwrap();
+    assert_eq!(
+        app.finish(job.run()),
+        Event::Refused(Refusal::Storage("cannot be read".into()))
+    );
+    assert!(server.requests().is_empty());
+
+    let confirm = app.confirm_start().unwrap();
+    assert_eq!(confirm(), Ok(None));
+    let job = app.check().unwrap();
+    assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_handoff_that_cannot_be_read_stays_open_until_it_can() {
+    use evb_updater::macos::{JOURNAL_FILE, MacVerifier};
+    let probe = Probe::new();
+    fs::create_dir(&probe.dir).unwrap();
+    let mac = macos::Mac {
+        dir: probe.dir.clone(),
+        verifier: MacVerifier::new(probe.root.path().join("unused")),
+        settled: Mutex::default(),
+    };
+    let running = ReleaseTag::parse_version(VERSION).unwrap();
+    let journal = probe.dir.join(JOURNAL_FILE);
+    fs::write(&journal, b"{").unwrap();
+    assert!(matches!(
+        mac.recover(&running),
+        Ok(Some(PreviousHandoff::Unsettled(_)))
+    ));
+    assert!(mac.confirm(&running).is_err());
+    assert!(!*mac.settled.lock().unwrap());
+    fs::remove_file(journal).unwrap();
+    assert_eq!(mac.confirm(&running), Ok(None));
+    assert!(*mac.settled.lock().unwrap());
+}
+
 #[test]
 fn unsupported_selector_keeps_candidate_health_without_offer() {
     let probe = Probe::new();
@@ -873,7 +1070,7 @@ fn unsupported_selector_keeps_candidate_health_without_offer() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() {
+fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes() {
     use evb_updater::macos::{ACK_FILE, JOURNAL_FILE, LOCK_FILE, MacVerifier, Outcome};
     use std::time::{Duration, Instant};
     let (probe, server) = (Probe::new(), feed());
@@ -886,6 +1083,7 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
     let mac = Arc::new(macos::Mac {
         dir: dir.clone(),
         verifier: MacVerifier::new(target.clone()),
+        settled: Mutex::default(),
     });
     let _commit = probe
         .store()
@@ -899,6 +1097,32 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
     });
     fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
     fs::write(dir.join(ARTIFACT), BYTES).unwrap();
+    let launch = Updates::assemble(
+        admit(
+            Some("direct"),
+            ReleaseTag::parse_version("0.1.631-nightly.20261220.2"),
+        ),
+        probe.settings(),
+        || updater(&server),
+        || Ok(mac),
+    );
+    let Launch::Run(mut app) = launch else {
+        panic!("the candidate must run")
+    };
+    assert_eq!(
+        app.startup_report().unwrap().previous_handoff,
+        Some(PreviousHandoff::Finalizing)
+    );
+    let job = app.check().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
+    assert!(!dir.join(ACK_FILE).exists(), "no page was drawn yet");
+    let confirm = app.confirm_start().unwrap();
+    // The receipt cannot be written now, but a little later it can.
+    let obstacle = dir.join(ACK_FILE).with_extension("json.tmp");
+    fs::create_dir(&obstacle).unwrap();
+    assert!(confirm().is_err());
+    assert!(!dir.join(ACK_FILE).exists());
+    fs::remove_dir(obstacle).unwrap();
     let helper = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(6);
         while !dir.join(ACK_FILE).is_file() {
@@ -910,23 +1134,13 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
         fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
         drop(lock);
     });
-    let launch = Updates::assemble(
-        admit(
-            Some("direct"),
-            ReleaseTag::parse_version("0.1.631-nightly.20261220.2"),
-        ),
-        probe.settings(),
-        || updater(&server),
-        || Ok(mac),
-    );
+    let confirmed = confirm().unwrap();
     helper.join().unwrap();
-    let Launch::Run(mut app) = launch else {
-        panic!("new candidate must acknowledge")
-    };
     assert!(matches!(
-        app.startup_report().unwrap().previous_handoff,
+        confirmed,
         Some(PreviousHandoff::Mac(Outcome::Installed { .. }))
     ));
+    assert_eq!(confirm(), Ok(None));
     assert!(!probe.dir.join(ARTIFACT).exists());
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
@@ -941,6 +1155,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     let mac = Arc::new(macos::Mac {
         dir: probe.dir.clone(),
         verifier: MacVerifier::new(probe.root.path().join("unused")),
+        settled: Mutex::default(),
     });
     let _commit = probe
         .store()
@@ -1283,4 +1498,336 @@ fn only_the_files_of_the_electron_updater_are_removed() {
     remove_electron_updater(&caches, &profile, true);
     assert!(!shipit.exists());
     assert!(native.join("file").exists() && profile.join("file").exists());
+}
+
+/// The first EVB Viewer that is the native app.
+const SUCCESSOR: &str = "0.1.700";
+
+fn publish_evb_viewer(server: &Server, native: bool) {
+    let artifact = format!("EVB-Viewer-{SUCCESSOR}-x64-setup.exe");
+    let marker: &[&str] = if native {
+        &["evb-viewer-native.json"]
+    } else {
+        &[]
+    };
+    publish_as(
+        server,
+        SUCCESSOR,
+        &format!("v{SUCCESSOR}"),
+        "/landing/api/releases/latest",
+        ["latest-win-x64.yml", &artifact],
+        marker,
+    );
+}
+
+/// What an EVB Viewer does after the system has started it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Start {
+    #[default]
+    Works,
+    /// The system does not start it at all.
+    Refused,
+    /// It ends, or hangs, before it has claimed its profile.
+    Silent,
+    /// It ends just after that.
+    Dies,
+}
+
+/// A computer on which EVB Viewer can be installed, run and started.
+#[derive(Default)]
+struct Computer {
+    root: PathBuf,
+    /// EVB Viewer's profile.
+    profile: PathBuf,
+    installed: Mutex<Option<(ReleaseTag, Start)>>,
+    /// How an app starts that the setup installed.
+    setup: Mutex<Start>,
+    claim: Mutex<Option<StageLock>>,
+    running: AtomicBool,
+    broken_setup: AtomicBool,
+    starts: AtomicUsize,
+}
+
+impl Computer {
+    fn put(&self, version: &str, start: Start) {
+        let version = ReleaseTag::parse_version(version).unwrap();
+        *self.installed.lock().unwrap() = Some((version, start));
+    }
+
+    /// The start of an instance, as `application::Instance::claim` does it.
+    fn claim(&self) {
+        fs::create_dir_all(&self.profile).unwrap();
+        let lock = File::create(self.profile.join("native-instance.lock")).unwrap();
+        *self.claim.lock().unwrap() = Some(StageLock::try_lock(lock).unwrap());
+        let id = format!("start {}", self.starts.load(Ordering::SeqCst));
+        fs::write(self.profile.join("native-instance"), id).unwrap();
+    }
+}
+
+impl PublisherVerifier for Computer {
+    fn verify(&self, _: &Path, _: &Path, _: &PublisherPolicy) -> Result<String, String> {
+        panic!("the unenrolled test policy uses independent digests")
+    }
+}
+
+impl Place for Computer {
+    fn staging(&self) -> &Path {
+        &self.root
+    }
+    fn native(&self) -> Option<Native> {
+        let installed = self.installed.lock().unwrap();
+        installed.as_ref().map(|(version, _)| Native {
+            app: "EVB Viewer".into(),
+            version: Some(version.clone()),
+        })
+    }
+    fn occupied(&self) -> Result<bool, String> {
+        Ok(self.running.load(Ordering::SeqCst))
+    }
+    fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, String> {
+        assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
+        if self.broken_setup.load(Ordering::SeqCst) {
+            return Err("the disk is full".into());
+        }
+        self.put(stage.tag().version(), *self.setup.lock().unwrap());
+        Ok("EVB Viewer".into())
+    }
+    fn launch(&self, app: &Path) -> Result<(), String> {
+        assert_eq!(app, Path::new("EVB Viewer"));
+        let start = self.installed.lock().unwrap().as_ref().unwrap().1;
+        if start == Start::Refused {
+            return Err("it does not start".into());
+        }
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        if start != Start::Silent {
+            self.claim();
+        }
+        if start == Start::Dies {
+            // A crash leaves the id.
+            self.claim.lock().unwrap().take();
+        }
+        Ok(())
+    }
+}
+
+/// EVB Viewer Next, up to date, on a computer beside EVB Viewer's own feed.
+struct Moving {
+    probe: Arc<Probe>,
+    server: Server,
+    computer: Arc<Computer>,
+    app: Box<Updates>,
+}
+
+impl Moving {
+    fn new(native: bool) -> Self {
+        let (probe, server) = (Probe::new(), feed());
+        publish_evb_viewer(&server, native);
+        let computer = Arc::new(Computer {
+            root: probe.root.path().join("successor"),
+            profile: probe.root.path().join("EVB Viewer"),
+            ..Computer::default()
+        });
+        let mut app = probe.start(&server, VERSION);
+        app.follow(
+            updater_of(&server, Channel::Stable),
+            Ok(Arc::new(successor::Successor {
+                place: computer.clone(),
+                profile: probe.root.path().to_owned(),
+                target: computer.profile.clone(),
+                patience: std::time::Duration::from_millis(600),
+            })),
+        );
+        Self {
+            probe,
+            server,
+            computer,
+            app,
+        }
+    }
+
+    fn check(&mut self) -> Event {
+        let job = self.app.check().unwrap();
+        self.app.finish(job.run())
+    }
+
+    fn ready(&mut self) {
+        assert_eq!(self.check(), Event::Available);
+        let job = self.app.download(|_| {}).unwrap();
+        assert_eq!(self.app.finish(job.run()), Event::Ready);
+        assert_eq!(self.app.state(), &State::Ready(release(SUCCESSOR)));
+    }
+
+    fn install(&mut self) -> Event {
+        let ticket = self.app.begin_install().unwrap();
+        let job = preserved(&mut self.app, ticket);
+        self.app.finish(job.run())
+    }
+
+    fn starts(&self) -> usize {
+        self.computer.starts.load(Ordering::SeqCst)
+    }
+
+    fn handover(&self) -> bool {
+        self.probe.root.path().join(HANDOVER_FILE).exists()
+    }
+
+    fn downloaded(&self) -> bool {
+        self.server
+            .requests()
+            .iter()
+            .any(|(url, _)| url.ends_with("-setup.exe"))
+    }
+
+    /// Next keeps working and nothing counts as a failed update of it.
+    fn stays(&self) {
+        assert!(self.app.accepts_mutations());
+        assert!(!self.handover());
+        self.probe.uncharged();
+    }
+}
+
+#[test]
+fn next_installs_evb_viewer_hands_over_and_exits() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.stays();
+    assert_eq!(moving.starts(), 0);
+    assert_eq!(moving.install(), Event::Exit);
+    assert!(!moving.app.accepts_mutations());
+    assert!(moving.handover());
+    assert_eq!(moving.starts(), 1);
+    moving.probe.uncharged();
+}
+
+#[test]
+fn an_electron_release_is_never_offered_to_next() {
+    let mut moving = Moving::new(false);
+    assert!(matches!(moving.check(), Event::UpToDate(_)));
+    publish_evb_viewer(&moving.server, true);
+    assert_eq!(moving.check(), Event::Available);
+    // The website is down for EVB Viewer only. That is no failure of Next.
+    moving
+        .server
+        .set("/landing/api/releases/latest", Response::status(503));
+    assert!(matches!(moving.check(), Event::UpToDate(_)));
+    moving.stays();
+}
+
+#[test]
+fn next_updates_itself_before_it_moves() {
+    let mut moving = Moving::new(true);
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.check(), Event::Available);
+    assert!(matches!(moving.app.state(), State::Available(offer) if offer.tag == release(NEWER)));
+}
+
+#[test]
+fn an_installed_native_evb_viewer_is_only_started() {
+    for version in [SUCCESSOR, "0.1.701"] {
+        let mut moving = Moving::new(true);
+        moving.computer.put(version, Start::Works);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit);
+        assert!(moving.handover());
+        assert_eq!(moving.starts(), 1);
+        assert!(!moving.downloaded());
+    }
+}
+
+#[test]
+fn an_older_native_evb_viewer_is_replaced_before_it_starts() {
+    let mut moving = Moving::new(true);
+    moving.computer.put("0.1.699", Start::Works);
+    moving.ready();
+    assert!(moving.downloaded());
+    assert_eq!(moving.install(), Event::Exit);
+    assert_eq!(moving.starts(), 1);
+    let installed = moving.computer.native().unwrap().version;
+    assert_eq!(installed, Some(release(SUCCESSOR)));
+}
+
+#[test]
+fn an_installed_evb_viewer_that_does_not_run_is_installed_again() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        moving.computer.put(SUCCESSOR, start);
+        moving.ready();
+        assert!(!moving.downloaded());
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+        assert!(moving.downloaded() && moving.handover());
+    }
+}
+
+#[test]
+fn a_newer_evb_viewer_that_does_not_run_is_not_replaced_by_an_older_one() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        moving.computer.put("0.1.701", start);
+        for _ in 0..2 {
+            moving.ready();
+            let event = moving.install();
+            assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+            moving.stays();
+            let installed = moving.computer.native().unwrap().version;
+            assert_eq!(installed, Some(release("0.1.701")));
+            assert!(!moving.downloaded());
+        }
+        moving.computer.put("0.1.701", Start::Works);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+    }
+    // It arrives after Next has downloaded the older one.
+    let mut moving = Moving::new(true);
+    moving.ready();
+    assert!(moving.downloaded());
+    moving.computer.put("0.1.701", Start::Silent);
+    assert!(matches!(moving.install(), Event::InstallFailed(_)));
+    let installed = moving.computer.native().unwrap().version;
+    assert_eq!(installed, Some(release("0.1.701")));
+}
+
+#[test]
+fn next_stays_open_until_evb_viewer_runs() {
+    for start in [Start::Refused, Start::Silent, Start::Dies] {
+        let mut moving = Moving::new(true);
+        *moving.computer.setup.lock().unwrap() = start;
+        moving.ready();
+        let event = moving.install();
+        assert!(matches!(event, Event::InstallFailed(_)), "{start:?}");
+        moving.stays();
+        // The next try installs it again, and that one runs.
+        *moving.computer.setup.lock().unwrap() = Start::Works;
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "{start:?}");
+    }
+}
+
+#[test]
+fn an_evb_viewer_that_runs_has_to_quit_first() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.computer.running.store(true, Ordering::SeqCst);
+    assert_eq!(moving.install(), Event::Occupied);
+    assert_eq!(moving.app.state(), &State::Ready(release(SUCCESSOR)));
+    moving.stays();
+    moving.computer.running.store(false, Ordering::SeqCst);
+    // The same, seen by its hold on its profile.
+    moving.computer.claim();
+    assert_eq!(moving.install(), Event::Occupied);
+    moving.stays();
+    assert_eq!(moving.starts(), 0);
+    moving.computer.claim.lock().unwrap().take();
+    assert_eq!(moving.install(), Event::Exit);
+}
+
+#[test]
+fn a_move_that_fails_leaves_next_as_it_was() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.computer.broken_setup.store(true, Ordering::SeqCst);
+    assert!(matches!(moving.install(), Event::InstallFailed(_)));
+    moving.stays();
+    moving.computer.broken_setup.store(false, Ordering::SeqCst);
+    moving.ready();
+    assert_eq!(moving.install(), Event::Exit);
 }

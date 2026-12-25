@@ -61,12 +61,21 @@ pub fn retry_windows<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Res
     }
 }
 
+/// Brings the bytes of an open file or folder to the disk. Use it for every such write: `File::sync_all` alone
+/// fails on some network shares under macOS.
+pub fn sync_file(file: &File) -> io::Result<()> {
+    evb_updater::sync_file_with(file, |file| {
+        super::drill::point("full-sync")?;
+        file.sync_all()
+    })
+}
+
 /// Makes `dir`'s entries durable. Windows cannot open a directory for flushing; NTFS journals entries.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
-    File::open(dir)?.sync_all()
+    sync_file(&File::open(dir)?)
 }
 
 pub fn sync_parent(path: &Path) {
@@ -108,7 +117,7 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
             .create_new(true)
             .open(&temp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        sync_file(&file)?;
         drop(file);
         super::drill::point("manifest-temp-written")?;
         retry_windows(|| fs::rename(&temp, target))
@@ -339,6 +348,35 @@ pub fn list(dir: &Path) -> io::Result<Vec<String>> {
         Err(error) if is_missing(&error) => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+/// An error together with the folder the user has to look at.
+#[derive(Debug)]
+struct Located {
+    folder: PathBuf,
+    error: io::Error,
+}
+
+impl std::fmt::Display for Located {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Located {}
+
+/// Keeps the first folder: the place closest to the failure knows best.
+pub(crate) fn at(folder: &Path, error: io::Error) -> io::Error {
+    if folder_of(&error).is_some() {
+        return error;
+    }
+    let folder = folder.to_owned();
+    io::Error::new(error.kind(), Located { folder, error })
+}
+
+pub(crate) fn folder_of(error: &io::Error) -> Option<&Path> {
+    let located = error.get_ref()?.downcast_ref::<Located>()?;
+    Some(&located.folder)
 }
 
 pub fn invalid(message: impl Into<String>) -> io::Error {

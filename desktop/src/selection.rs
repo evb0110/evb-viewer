@@ -376,9 +376,13 @@ impl Inventory {
 
     /// The logical UTF-16 offset of a UTF-16 offset inside one item.
     fn item_offset(&self, entry: usize, unit: usize) -> Option<usize> {
-        let run = self.runs.iter().find(|run| run.index == entry)?;
-        let start = self.text[..run.bytes.start].encode_utf16().count();
-        Some(start + unit)
+        let run = self.runs.binary_search_by_key(&entry, |run| run.index);
+        let start = self.runs[run.ok()?].bytes.start;
+        // Every match in view asks on every frame, so count from the nearest
+        // stop: an item can begin inside a grapheme, but never far into one.
+        let stop = self.stops.partition_point(|stop| stop.byte <= start);
+        let stop = &self.stops[stop.checked_sub(1)?];
+        Some(stop.utf16 + self.text[stop.byte..start].encode_utf16().count() + unit)
     }
 
     /// Map this result window through the displayed page's source spans
@@ -459,6 +463,26 @@ impl Inventory {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The words inside PDF rectangles, in the order of the text.
+    fn words_in(&self, rects: &[[f64; 4]]) -> String {
+        let mut covered: Vec<_> = self
+            .runs
+            .iter()
+            .flat_map(|run| run.bytes_in(rects))
+            .collect();
+        covered.sort_by_key(|bytes| bytes.start);
+        let mut words = String::new();
+        let mut end = None;
+        for bytes in covered {
+            if end.is_some_and(|end| end != bytes.start) {
+                words.push(' ');
+            }
+            end = Some(bytes.end);
+            words.push_str(&self.text[bytes]);
+        }
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     pub fn incomplete(&self) -> bool {

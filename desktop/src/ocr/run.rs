@@ -106,10 +106,18 @@ impl Outline {
 
     /// `countKeptExistingTextPages`.
     pub fn kept_pages(&self) -> usize {
+        self.kept().count()
+    }
+
+    /// The pages that were read and seen to have text of their own.
+    pub fn pages_with_text(&self) -> impl Iterator<Item = u32> {
+        self.kept().filter_map(|d| d.page)
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics
             .iter()
             .filter(|d| d.info && d.code == "OCR_EXISTING_TEXT_SKIPPED")
-            .count()
     }
 
     /// Warnings worth showing after a run that wrote text: a page read without words is not one.
@@ -606,6 +614,8 @@ print(json.dumps({"type":"result","result":{"report":{"data":{"pageCount":1,"pag
             .args([
                 "--exact",
                 "ocr::run::tests::ocr_p10_stopping_during_geometry_does_not_read_the_candidate",
+                // Lets the copy find the stand-in engine beside it.
+                "--include-ignored",
                 "--nocapture",
             ])
             .env(CHILD, dir.path())

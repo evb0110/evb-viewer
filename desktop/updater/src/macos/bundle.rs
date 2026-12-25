@@ -61,6 +61,19 @@ pub(crate) fn info(bundle: &Path) -> Result<BundleInfo, Error> {
     })
 }
 
+/// Whether the bundle holds the Electron edition. The signature seals both
+/// paths, and no native package has either of them.
+pub(crate) fn is_electron(bundle: &Path) -> bool {
+    let kind = |path: &str| {
+        bundle
+            .join(path)
+            .symlink_metadata()
+            .map(|data| data.file_type())
+    };
+    kind("Contents/Resources/app.asar").is_ok_and(|kind| kind.is_file())
+        && kind("Contents/Frameworks/Electron Framework.framework").is_ok_and(|kind| kind.is_dir())
+}
+
 /// Files whose first bytes are a Mach-O or universal header. Symlinks are
 /// not followed; `codesign --strict` already refuses links out of the bundle.
 pub(crate) fn macho_files(bundle: &Path) -> io::Result<Vec<PathBuf>> {

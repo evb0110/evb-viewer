@@ -5,6 +5,9 @@
 #[path = "selector/server.rs"]
 mod server;
 
+#[path = "selector/linux.rs"]
+mod linux;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use evb_updater::{
     Arch, Candidate, Channel, CheckRequest, Disposition, Os, PublisherEvidence, PublisherPolicy,
@@ -34,6 +37,10 @@ const ARM: Target = Target {
 const MAC: Target = Target {
     os: Os::MacOs,
     arch: Arch::Arm64,
+};
+const LINUX: Target = Target {
+    os: Os::Linux,
+    arch: Arch::X64,
 };
 const UNSIGNED: PublisherPolicy = PublisherPolicy::WindowsUnenrolled;
 const SIGNED: PublisherPolicy = PublisherPolicy::WindowsAuthenticode {
@@ -89,6 +96,7 @@ fn config(server: &Server, target: Target, policy: PublisherPolicy) -> FixtureCo
         target,
         policy,
         channel: Channel::Nightly,
+        native_only: false,
     }
 }
 
@@ -134,6 +142,8 @@ impl Release {
             WIN => ("win-x64", "x64-setup.exe"),
             ARM => ("win-arm64", "arm64-setup.exe"),
             MAC => ("mac", "arm64.zip"),
+            // Only the deb. This name appears in no release.
+            LINUX => ("linux", "amd64.deb"),
             _ => unreachable!(),
         };
         let metadata = format!("{feed_name}-{system}.yml");
@@ -147,7 +157,11 @@ impl Release {
             landing(&server, LATEST, "v9.0.0");
             landing(&server, NEXT, &github);
         }
-        let assets = [(&metadata, feed.as_bytes()), (&artifact, BYTES)].map(|(name, bytes)| {
+        let mut files = vec![(&metadata, feed.as_bytes()), (&artifact, BYTES)];
+        if target == LINUX {
+            files.remove(0);
+        }
+        let assets = files.into_iter().map(|(name, bytes)| {
             let download = format!("{DOWNLOAD}/{github}/{name}");
             let asset = format!("/assets/{version_tag}/{name}?signed=1");
             server.redirect(&download, 302, &asset);
@@ -159,6 +173,7 @@ impl Release {
             server.set(&object, Response::ok(bytes));
             json!({"name":name, "size":bytes.len(), "state":"uploaded", "digest":format!("sha256:{}",digest_hex(bytes)), "browser_download_url":format!("{}{download}",server.origin)})
         });
+        let assets: Vec<Value> = assets.collect();
         let record = json!({"tag_name":github,"draft":false,"prerelease":nightly,"assets":assets});
         let release = Self {
             server,
@@ -297,6 +312,7 @@ fn authenticated_download_and_locked_handoff_for_each_direct_target() {
         (WIN, UNSIGNED, ""),
         (ARM, SIGNED, "Example"),
         (MAC, APPLE, "TEST000001"),
+        (LINUX, PublisherPolicy::LinuxPackage, ""),
     ] {
         let release = Release::new(target, TAG);
         let updater = release.updater(target, policy);
@@ -547,23 +563,24 @@ fn refuses_untrusted_tls_and_unsupported_distribution_or_policy() {
         Updater::for_this_build(),
         Err(Refusal::UnsupportedTarget(_))
     ));
-    assert!(matches!(
-        Updater::fixture(config(&release.server, MAC, UNSIGNED)),
-        Err(Refusal::UnsupportedTrustPath(_))
-    ));
-    for os in [Os::Linux, Os::MacOs] {
+    for (target, policy) in [
+        (MAC, UNSIGNED),
+        (LINUX, UNSIGNED),
+        (WIN, PublisherPolicy::LinuxPackage),
+    ] {
         assert!(matches!(
-            Updater::fixture(config(
-                &release.server,
-                Target {
-                    os,
-                    arch: Arch::X64
-                },
-                UNSIGNED
-            )),
-            Err(Refusal::UnsupportedTarget(_))
+            Updater::fixture(config(&release.server, target, policy)),
+            Err(Refusal::UnsupportedTrustPath(_))
         ));
     }
+    let old_mac = Target {
+        arch: Arch::X64,
+        ..MAC
+    };
+    assert!(matches!(
+        Updater::fixture(config(&release.server, old_mac, UNSIGNED)),
+        Err(Refusal::UnsupportedTarget(_))
+    ));
 }
 
 #[test]
@@ -990,6 +1007,65 @@ fn stable_obeys_percentage_and_withdrawal_on_the_mirror_path_too() {
         updater.check(&request),
         Ok(Selection::UpToDate { latest: None, .. })
     ));
+}
+
+/// The last Next asks for EVB Viewer's own release, but takes only one that
+/// carries the native app.
+#[test]
+fn a_successor_is_offered_only_from_a_release_marked_as_native() {
+    for (target, policy, signer) in [
+        (WIN, UNSIGNED, ""),
+        (ARM, SIGNED, "Example"),
+        (MAC, APPLE, "TEST000001"),
+    ] {
+        let mut release = Release::new(target, LATER);
+        let updater = Updater::fixture(FixtureConfig {
+            channel: Channel::Stable,
+            native_only: true,
+            ..config(&release.server, target, policy)
+        })
+        .unwrap();
+        // A Next user has no EVB Viewer version to compare with.
+        let running = tag("v0.0.0");
+        let request = stable(&running);
+        let root = tempfile::tempdir().unwrap();
+        // The Electron release on the same feed.
+        assert!(matches!(
+            updater.check(&request),
+            Ok(Selection::NoFeed { .. })
+        ));
+
+        let name = "evb-viewer-native.json";
+        let url = format!("{}{}", release.server.origin, release.download(name));
+        let marker = json!({
+            "name": name, "size": 2, "state": "uploaded",
+            "digest": format!("sha256:{}", digest_hex(b"{}")),
+            "browser_download_url": url,
+        });
+        release.record["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(marker);
+        release.publish();
+        staged(&updater, &request, root.path(), signer).unwrap();
+        drop(
+            updater
+                .recheck(&request, root.path(), &Signer(signer))
+                .unwrap(),
+        );
+
+        // The mirror's answer does not say which app the release has.
+        release.block_github(503);
+        assert!(matches!(
+            updater.check(&request),
+            Err(Refusal::Unavailable(_))
+        ));
+        assert!(matches!(
+            updater.recheck(&request, root.path(), &Signer(signer)),
+            Err(Refusal::Unavailable(_))
+        ));
+        assert!(root.path().join("stage.json").exists());
+    }
 }
 
 /// The way back. Electron's own feed lists its DMG and block map sizes, and

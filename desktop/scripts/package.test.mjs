@@ -12,6 +12,7 @@ import { parseMacUpdaterFileEntries } from '../../scripts/release/notarize-macos
 import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } from './package-macos.mjs';
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
+import { polkitPolicy } from './deb/polkit-policy.mjs';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
 import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
@@ -73,7 +74,8 @@ test('Next releases keep a separate install, updater and profile on every target
         assert.equal(plan.packageName, 'evb-viewer-next');
         assert.equal(plan.prefix, 'EVB-Viewer-Next');
         assert.equal(plan.expected.distribution, 'direct');
-        assert.equal(plan.expected.rehearsal, platform !== 'linux');
+        assert.equal(plan.expected.rehearsal, true);
+        assert.equal(plan.helper, platform === 'win32' ? 'evb-update-launcher' : 'evb-update-helper');
         assert.equal(plan.files[0][1], plan.executable + plan.extension);
     }
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
@@ -363,6 +365,49 @@ test('Linux checks the newest glibc import of the entire payload numerically', (
     assert.throws(() => linuxFloor('GLIBC_PRIVATE', true));
 });
 
+test('the Linux password dialog allows one program of the package and nothing without a password', () => {
+    for (const [plan, appId, program] of [
+        [rehearsal('linux', 'x64'), 'com.evb.viewer.next', '/opt/EVB Viewer Next/evb-update-helper'],
+        [
+            packagePlan({ identity: 'stable', unsigned: true, platform: 'linux', arch: 'arm64', version: '0.1.638', env: {} }),
+            'com.evb.viewer',
+            '/opt/EVB Viewer/evb-update-helper',
+        ],
+    ]) {
+        const { path: file, helper, text } = polkitPolicy(plan);
+        assert.equal(file, `/usr/share/polkit-1/actions/${appId}.update.policy`);
+        assert.equal(helper, program);
+        assert.deepEqual(
+            [...text.matchAll(/<action id="([^"]+)">/gu)].map(([, id]) => id),
+            [`${appId}.update`],
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<allow_\w+>(\w+)</gu)].map(([, answer]) => answer),
+            Array(3).fill('auth_admin'),
+        );
+        assert.deepEqual(
+            [...text.matchAll(/<annotate key="[^"]*\.(\w+)">([^<]+)</gu)].map(([, key, value]) => [key, value]),
+            [
+                ['path', program],
+                ['argv1', '--install'],
+            ],
+        );
+        const messages = [...text.matchAll(/<message(?: xml:lang="(\w+)")?>([^<]+)</gu)];
+        assert.deepEqual(messages.map(([, language]) => language ?? 'en').sort(), [
+            'de',
+            'en',
+            'es',
+            'fr',
+            'it',
+            'nl',
+            'pt',
+            'pt_BR',
+            'ru',
+        ]);
+        assert.ok(messages.every(([, , message]) => message.includes(plan.productName) && !message.includes('{')));
+    }
+});
+
 test('each Next feed describes the actual bytes and one architecture', (t) => {
     const dir = scratch(t);
     const names = new Set();
@@ -415,6 +460,22 @@ test('the Windows 10 system imports cover GPUI and exclude redistributable libra
         ]),
         ['gdiplus.dll', 'msvcp140.dll', 'vcruntime140.dll'],
     );
+});
+
+test('the updater knows the registry keys the Windows setups derive from their app ids', () => {
+    // electron-builder: a version 5 UUID of the app id in its own namespace.
+    const namespace = Buffer.from('50e065bc313411e69bab38c9862bdaf3', 'hex');
+    const source = readFileSync(new URL('../updater/src/windows.rs', import.meta.url), 'utf8');
+    for (const [name, appId] of [
+        ['STABLE_KEY', shipping.appId],
+        ['NEXT_KEY', packagePlan({ platform: 'win32', arch: 'x64', developmentVersion: '0.1.0', env }).appId],
+    ]) {
+        const digest = createHash('sha1').update(namespace).update(appId).digest().subarray(0, 16);
+        digest[6] = (digest[6] & 0x0f) | 0x50;
+        digest[8] = (digest[8] & 0x3f) | 0x80;
+        const key = digest.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+        assert.ok(source.includes(`const ${name}: &str = "${key}";`), `${name} must be ${key}`);
+    }
 });
 
 test('private signing requires a protected hosted drill, with the exact enrolled identity', () => {
