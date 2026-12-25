@@ -756,13 +756,18 @@ impl Viewer {
             let choice = destination.await;
             let fallback = agent.as_ref().map(|(answer, _)| answer.clone());
             let updated = this.update(cx, |viewer, cx| {
+                // The reader approved the file as it is now, not as the worker finds it.
+                let strings = &cx.global::<Settings>().active.strings;
+                let choice = choice.map(|choice| {
+                    choice.map(|path| path.map(|path| source.choose_copy(path, strings)))
+                });
                 viewer.controls.set_picker(false);
                 if viewer.document.as_ref().map(|doc| doc.id) != id {
                     fail(agent);
                     return;
                 }
-                let destination = match choice {
-                    Ok(Ok(Some(path))) => path,
+                let copy = match choice {
+                    Ok(Ok(Some(copy))) => copy,
                     Ok(Ok(None)) => {
                         viewer.record(json!({"event": "extract-cancelled"}));
                         fail(agent);
@@ -776,8 +781,10 @@ impl Viewer {
                 };
                 #[cfg(test)]
                 crate::store::drill::point("export:chosen").unwrap();
-                let started = shared.update(cx, |shared, cx| {
-                    shared.extract(pages, generation, destination, source, cx)
+                let started = copy.and_then(|copy| {
+                    shared.update(cx, |shared, cx| {
+                        shared.extract(pages, generation, copy, source, cx)
+                    })
                 });
                 let task = match started {
                     Ok(task) => task,

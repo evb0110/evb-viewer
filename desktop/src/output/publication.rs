@@ -17,7 +17,9 @@ const PLAN: &str = "plan.json";
 const COMMIT: &str = "committed";
 const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(super) struct Destination {
+/// A place the reader approved, with the file that was there then. Only `select` makes one, and it is
+/// called when the chooser closes, so a worker cannot approve what it finds later.
+pub struct Destination {
     path: PathBuf,
     before: Option<String>,
 }
@@ -78,13 +80,13 @@ fn check_target(path: &Path, store: &Path) -> io::Result<()> {
 }
 
 impl Destination {
-    pub fn existed(&self) -> bool {
+    pub(super) fn existed(&self) -> bool {
         self.before.is_some()
     }
 
     /// Only the exact path returned by the chooser can replace a file. A name that appears
     /// or changes while the engine renders has never been approved for replacement.
-    pub fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
+    pub(super) fn select(path: &Path, inputs: &[&Path], store: &Path) -> io::Result<Self> {
         let path = fsio::resolve_destination(path)?;
         check_target(&path, store)?;
         if inputs.iter().any(|input| {
@@ -133,7 +135,7 @@ impl Destination {
         unreachable!("unbounded conflict counter")
     }
 
-    pub fn publish(
+    pub(super) fn publish(
         &self,
         store: &Path,
         output: &Path,
@@ -157,7 +159,7 @@ impl Destination {
     }
 
     /// Stream a single document directly into its guarded staging file.
-    pub fn write(
+    pub(super) fn write(
         self,
         store: &Path,
         check: &dyn Fn() -> io::Result<()>,

@@ -121,13 +121,21 @@ fn djvu_conversion_presets_match_stable_strategies_and_subsamples() {
 }
 
 fn export(source: &Source, path: &Path, format: Format, pages: &[u32]) -> Outcome {
-    request(format, pages).run(
-        source,
-        path,
-        &Stop::default(),
-        &Strings::default(),
-        &mut |_, _| {},
-    )
+    export_in(source, path, format, pages, &Strings::default())
+}
+
+fn export_in(
+    source: &Source,
+    path: &Path,
+    format: Format,
+    pages: &[u32],
+    strings: &Strings,
+) -> Outcome {
+    let request = request(format, pages);
+    match request.choose(source, path, strings) {
+        Ok(chosen) => request.run(source, chosen, &Stop::default(), strings, &mut |_, _| {}),
+        Err(notice) => Outcome::Warning(notice),
+    }
 }
 
 fn saved(result: Outcome) -> (Vec<PathBuf>, bool) {
@@ -156,8 +164,7 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
         Outcome::Warning(message) if message.detail.as_ref().is_some_and(|d|d.ends_with(&error.message))
     ));
     let german = Strings::new(crate::shell::catalog::language("de"));
-    let result =
-        request(Format::Png, &[1]).run(&source, &dst, &Stop::default(), &german, &mut |_, _| {});
+    let result = export_in(&source, &dst, Format::Png, &[1], &german);
     assert!(
         matches!(result,Outcome::Warning(message) if message.line==german.text("errors.export.documentChanged") && message.detail.as_ref().is_some_and(|d|d.ends_with(&error.message)) && message.receipt_text()==format!("{} · {}",german.text("errors.export.images"),error.message)),
         "localized primary must not contain diagnostics"
@@ -171,7 +178,8 @@ fn reject_stale_source_even_if_the_new_file_is_the_same_length() {
     };
     let strings = Strings::default();
     let export_word = |name| {
-        word.run(&root.join(name), &Stop::default(), &strings, &|_, _| {})
+        word.choose(&root.join(name), &strings)
+            .and_then(|chosen| word.run(chosen, &Stop::default(), &strings, &|_, _| {}))
             .unwrap_err()
     };
     assert_eq!(
