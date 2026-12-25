@@ -1028,7 +1028,8 @@ fn a_backup_of_next_does_not_bring_work_the_store_has_taken_in() {
         let plan = pair.profile.join("Whiteboards/plan (2).pdf");
         fs::write(plan, b"%PDF-1.7 drawn further").unwrap();
         let session = Store::open(&pair.root).unwrap();
-        DocumentDirectory::remove_leftover(&session, "book").unwrap();
+        let book = DocumentDirectory::open(&session, "book").unwrap();
+        book.remove().unwrap();
         Checkpoints::new(session).remove("w-next").unwrap();
         let store = work_in(&pair.root);
         let boards = files(&pair.profile.join("Whiteboards"));
@@ -1154,6 +1155,28 @@ fn a_document_that_lost_its_manifest_was_not_closed_by_the_user() {
     assert!(book.join("manifest.json").is_file());
 }
 
+/// The file that held everything can come back from a backup without it.
+#[test]
+fn a_document_that_a_start_cleaned_up_was_not_closed_by_the_user() {
+    let pair = Pair::filled();
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    let store = Store::open(&pair.root).unwrap();
+    DocumentDirectory::remove_leftover(&store, "book").unwrap();
+    assert!(!pair.root.join("documents/book").exists());
+    copy_tree(&backup, &pair.next);
+    assert!(pair.run().unwrap());
+    let documents = pair.root.join("documents");
+    let ids = fsio::list(&documents).unwrap();
+    assert_eq!(ids.len(), 3);
+    let again = ids
+        .iter()
+        .find(|id| !["board", "own"].contains(&id.as_str()));
+    let bytes = fs::read(documents.join(again.unwrap()).join("r2.pdf")).unwrap();
+    assert_eq!(bytes, b"first bytes + interrupted append");
+}
+
 /// An import whose copy waits in the staging folder, after Next's profile was set aside.
 fn committed() -> (Pair, BTreeMap<PathBuf, Vec<u8>>, PathBuf) {
     let pair = Pair::filled();
@@ -1180,6 +1203,93 @@ fn a_copy_that_was_lost_before_it_arrived_is_made_again() {
         assert!(pair.run().unwrap(), "{lost}");
         pair.assert_moved(&before);
     }
+}
+
+/// Whiteboards are not staged, so only the record can tell that one is gone.
+#[test]
+fn a_whiteboard_that_was_lost_before_its_draft_arrived_comes_again() {
+    let (pair, before, staged) = committed();
+    fs::remove_file(pair.board()).unwrap();
+    assert!(staged.join("documents/board/manifest.json").is_file());
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
+
+    let (pair, _, _) = committed();
+    fs::write(pair.board(), b"%PDF").unwrap();
+    assert!(pair.run().unwrap());
+    let again = pair.board().with_file_name(BOARD_2);
+    assert_eq!(fs::read(&again).unwrap(), b"%PDF-1.7 drawn by hand");
+    assert_eq!(pair.manifest("board").destination, Some(text(&again)));
+    assert!(pair.refused().is_empty());
+}
+
+#[test]
+fn only_the_whole_record_of_this_import_shows_that_it_arrived() {
+    for damage in ["empty", "torn", "another import", "a folder"] {
+        for staged_too in [true, false] {
+            let (pair, before, staged) = committed();
+            let name = format!(
+                "next-imports/{}.json",
+                pair.records()[0]["id"].as_str().unwrap()
+            );
+            let mut other = json(&staged.join(&name));
+            other["id"] = json!("0123456789abcdef");
+            for list in [
+                "files",
+                "documents",
+                "windows",
+                "facts",
+                "contents",
+                "boards",
+            ] {
+                other[list] = json!({});
+            }
+            let record = pair.root.join(&name);
+            match damage {
+                "empty" => write(&record, b""),
+                "torn" => write(&record, b"{ torn"),
+                "a folder" => fs::create_dir_all(&record).unwrap(),
+                _ => write(&record, other.to_string().as_bytes()),
+            }
+            if !staged_too {
+                fs::remove_dir_all(&staged).unwrap();
+                // Without the old folder nothing says that the work arrived.
+                let aside = pair.asides()[0].clone();
+                let elsewhere = pair.base.join("elsewhere");
+                fs::rename(&aside, &elsewhere).unwrap();
+                let notice = pair.run_with(space::available).unwrap();
+                assert_eq!(notice, Some(Notice::Unfinished(aside.clone())), "{damage}");
+                fs::rename(&elsewhere, &aside).unwrap();
+            }
+            assert!(pair.run().unwrap(), "{damage}");
+            pair.assert_moved(&before);
+        }
+    }
+}
+
+/// The receipt could not be written after everything was in its place, and the user went on.
+#[test]
+fn work_that_arrived_does_not_come_again_after_the_user_went_on() {
+    let (pair, _, _) = committed();
+    assert!(pair.run().unwrap());
+    let mut receipt = pair.records().remove(0);
+    receipt["placed"] = json!(false);
+    let name = format!("next-{}.json", receipt["id"].as_str().unwrap());
+    let path = pair.profile.join("native-migration").join(name);
+    fs::write(path, receipt.to_string()).unwrap();
+    let windows = pair.root.join("workspaces");
+    fs::copy(windows.join("w-next.json"), windows.join("window-a.json")).unwrap();
+    let session = Store::open(&pair.root).unwrap();
+    DocumentDirectory::remove_leftover(&session, "book").unwrap();
+    Checkpoints::new(session)
+        .hand_over("w-next", &["window-a".to_owned()])
+        .unwrap();
+    fs::write(pair.board(), b"%PDF-1.7 drawn further").unwrap();
+    let store = work_in(&pair.root);
+    assert!(!pair.run().unwrap());
+    assert_eq!(pair.records()[0]["placed"], true);
+    assert_eq!(work_in(&pair.root), store);
+    assert_eq!(pair.asides().len(), 1);
 }
 
 #[test]
