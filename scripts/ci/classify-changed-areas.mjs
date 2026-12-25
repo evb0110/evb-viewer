@@ -933,7 +933,7 @@ export function requireWorkflowGates(needs, event) {
         }
     }
 
-    const desktopWindowsExeRequired = completeSet && jobs.has('desktop_native');
+    const desktopCompleteSetRequired = completeSet && jobs.has('desktop_native');
     if (outputs.desktop_matrix !== undefined) {
         const desktopMatrix = JSON.parse(outputs.desktop_matrix);
         const expectedDesktopMatrix = expandDesktopNativeMatrix(jobs.has('desktop_native'), completeSet);
@@ -970,9 +970,11 @@ export function requireWorkflowGates(needs, event) {
             if (!(nativeResult === 'success' || (nativeResult === 'skipped' && !jobs.has('desktop_native')))) {
                 failures.push(`desktop_native: ${nativeResult}`);
             }
-            const winExeResult = needs.desktop_native_windows_exe?.result ?? 'missing';
-            if (!(winExeResult === 'success' || (winExeResult === 'skipped' && !desktopWindowsExeRequired))) {
-                failures.push(`desktop_native_windows_exe: ${winExeResult}`);
+            for (const id of ['desktop_native_windows_exe', 'desktop_native_engine']) {
+                const result = needs[id]?.result ?? 'missing';
+                if (!(result === 'success' || (result === 'skipped' && !desktopCompleteSetRequired))) {
+                    failures.push(`${id}: ${result}`);
+                }
             }
             return failures;
         }

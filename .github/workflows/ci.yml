@@ -872,12 +872,16 @@ jobs:
             !/landing/public/films/
           sparse-checkout-cone-mode: false
 
+      # The engine shard also stages the OCR models, which its recognition tests require.
       - name: Setup PDF oracle tools
         if: ${{ matrix.needs_pdf_tools }}
         uses: ./.github/actions/setup-ci-env
         with:
-          setup-node: 'false'
-          install-dependencies: 'false'
+          node-version: ${{ env.NODE_VERSION }}
+          setup-node: ${{ matrix.shard == 'engine' }}
+          install-dependencies: ${{ matrix.shard == 'engine' }}
+          skip-install-scripts: 'true'
+          stage-tessdata: ${{ matrix.shard == 'engine' }}
           ubuntu-package-group: pdf
 
       - name: Install Rust lint components
@@ -992,6 +996,7 @@ jobs:
           SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
           SHARD_TARGETS: ${{ matrix.targets }}
           SHARD_CACHE_KEY: ${{ matrix.cache_key }}
+          EVB_REQUIRE_OCR_MODELS: ${{ matrix.shard == 'engine' && '1' || '' }}
         run: |
           mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
           mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
@@ -1081,7 +1086,8 @@ jobs:
   # Its own Cargo workspace and toolchain: run Cargo from desktop/ so rustup and
   # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. The merge gate
   # runs full Linux fmt/clippy/tests plus a Windows cargo check (no link/exe);
-  # every main push runs all 3 desktop OSes plus desktop_native_windows_exe. Full
+  # every main push runs all 3 desktop OSes plus desktop_native_windows_exe and
+  # desktop_native_engine. Full
   # thin-LTO release builds for all 5 targets run nightly in ci-nightly.yml and
   # release.yml.
   desktop_native:
@@ -1327,6 +1333,18 @@ jobs:
             EVB_APP_VERSION=0.1.699 cargo test --locked --offline --target "$TARGET" -p evb-updater --features fixture --test windows_handoff -- real_selector_rechecks_the_build_version_and_independent_rest_digest
           fi
 
+      # The patched GPUI crates are outside the workspace, so --workspace never
+      # runs their tests. evb-desktop is named for its features and has no library.
+      - name: Tests of the patched GPUI platform
+        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        run: |
+          case "$TARGET" in
+            *-linux-*) platform=gpui_platform_linux ;;
+            *-darwin) platform=gpui_platform_macos ;;
+            *) platform=gpui_platform_windows ;;
+          esac
+          cargo test --locked --offline --target "$TARGET" -p evb-desktop -p "$platform" --lib
+
       - name: D09 dependency tree report
         if: ${{ matrix.mode == 'clippy' || (matrix.mode == 'full' && matrix.target != 'x86_64-pc-windows-msvc') }}
         run: node scripts/build-report.mjs --target "$TARGET" --tree-only
@@ -1380,6 +1398,102 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 3
+
+  # `cargo test` ignores the desktop tests that need the real evb-engine beside
+  # the test program. They run here after every merge, so a protocol change
+  # cannot break Save, OCR, export or scan cleanup without a red main.
+  desktop_native_engine:
+    name: Desktop Native Engine Tests
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
+    needs: changed_areas
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: pdf
+          skip-install-scripts: 'true'
+          stage-tessdata: 'true'
+
+      - name: Install Linux build libraries, lld and DjVu tools
+        run: |
+          sudo apt-get update -q
+          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld djvulibre-bin
+
+      - name: Restore staged native binaries
+        id: native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ needs.changed_areas.outputs.native_cache_key }}
+
+      - name: Restore Linux native Rust dependency cache
+        if: ${{ steps.native_cache.outputs.cache-hit != 'true' }}
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
+        with:
+          workspaces: native -> target
+          shared-key: native-ci-linux-x64
+          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
+          cache-all-crates: 'true'
+          cache-directories: .tmp/cargo-wrapper-flags
+          save-if: 'false'
+
+      # Checks the receipt of a restored engine, and builds a missing one.
+      - name: Verify or build the native tools
+        env:
+          EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
+        run: node scripts/build-native-tool.mjs --all
+
+      - name: Install the desktop toolchain
+        working-directory: desktop
+        run: |
+          rustup toolchain install --profile minimal
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+
+      - name: Restore desktop Cargo dependency cache
+        id: desktop_cache
+        uses: ./.github/actions/setup-desktop-cargo-cache
+        with:
+          cache-name: desktop-test
+          target: x86_64-unknown-linux-gnu
+          profile: debug
+
+      - name: Resolve locked dependencies offline
+        if: ${{ steps.desktop_cache.outputs.cache-hit != 'true' }}
+        working-directory: desktop
+        run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+
+      - name: Run the tests against the engine
+        shell: bash
+        run: |
+          program="$(cd desktop && cargo test --locked --offline --target "$TARGET" -p evb-desktop --bin evb-viewer-next --no-run --message-format=json |
+            jq -r 'select(.reason == "compiler-artifact" and .target.name == "evb-viewer-next" and .profile.test) | .executable // empty')"
+          engine="$(find .tmp/evb-engine -type f -name evb-engine -path '*/bin/*' -print -quit)"
+          node scripts/ci/desktop-engine-tests.mjs --tests "$program" --engine "$engine" --tessdata resources/tesseract/tessdata
 
   # Runs in parallel with desktop_native in the complete set, so Windows D25
   # behaviour checks on bgk-win11 keep the CI-built exe artifact without putting
@@ -2549,6 +2663,7 @@ jobs:
       - rust
       - desktop_native
       - desktop_native_windows_exe
+      - desktop_native_engine
       - scan_cleanup_catastrophe
       - strict_build
       - native_pdf_integration
@@ -2645,7 +2760,7 @@ jobs:
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
             const passed = new Set(
               Object.entries(needs)
-                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && v?.result === "success")
+                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "desktop_native_engine" && v?.result === "success")
                 .map(([k]) => k),
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {

@@ -366,18 +366,28 @@ mod platform {
         let marker = root.path().join("started");
         let stop = crate::jobs::Stop::default();
         let mut command = Command::new("/bin/sh");
+        // The command writes its process number whole, then outlives any wait of
+        // this test, so only the stop can end it.
         command
-            .args(["-c", "printf x > \"$1\"; exec /bin/sleep 2", "sh"])
+            .args([
+                "-c",
+                "printf %s $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; exec /bin/sleep 600",
+                "sh",
+            ])
             .arg(&marker);
         let cancel = stop.clone();
         let running = std::thread::spawn(move || queue_listing(command, &cancel));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !marker.exists() && std::time::Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !marker.exists() && !running.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(marker.exists());
         stop.stop();
         assert_eq!(running.join().unwrap().err().unwrap().code, "cancelled");
+        let pid = std::fs::read_to_string(&marker).expect("the command never started");
+        assert!(
+            !Path::new("/proc").join(&pid).exists(),
+            "command {pid} outlived the stop"
+        );
     }
 
     fn portal_error(error: zbus::Error) -> Error {

@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    env,
     fmt::Write as _,
     fs,
     io::{self, Write},
@@ -156,7 +157,14 @@ fn read_fixture(rel: &str) -> Vec<u8> {
 
 fn read_model(code: &str) -> Option<Vec<u8>> {
     let path = repo_root().join(format!("resources/tesseract/tessdata/{code}.traineddata"));
-    fs::read(path).ok()
+    match fs::read(&path) {
+        Ok(model) => Some(model),
+        // CI stages the models, so there a missing one must not skip the test.
+        Err(error) if env::var_os("EVB_REQUIRE_OCR_MODELS").is_some_and(|v| !v.is_empty()) => {
+            panic!("read OCR model {}: {error}", path.display())
+        }
+        Err(_) => None,
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

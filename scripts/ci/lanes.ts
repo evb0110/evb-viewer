@@ -249,6 +249,15 @@ export const CI_LANES = [
         reason: 'Windows x64 Next executable (-O1 leaf) + DLL allowlist gate; after every merge and at breakpoints',
         afterMerge: true,
     },
+    {
+        id: 'desktop_native_engine',
+        workflows: [{ file: 'ci.yml', jobId: 'desktop_native_engine' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: DESKTOP_NATIVE_INPUTS,
+        platform: 'linux-x64',
+        reason: 'Desktop tests that need the real evb-engine; after every merge',
+        afterMerge: true,
+    },
 
     // --- platform-breakpoint.yml orchestration & unsigned package dry-runs ---
     {
@@ -790,7 +799,7 @@ export function buildCiRunLaneSummary(options: {
         if (lane.matrix) {
             return matrixLabels.has(lane.matrix.label);
         }
-        if (lane.id === 'desktop_native_windows_exe') {
+        if (lane.id === 'desktop_native_windows_exe' || lane.id === 'desktop_native_engine') {
             return options.completeSet && matrixLabels.size > 0;
         }
         return options.selected.includes(lane.id === 'browser_integration_esbuild' ? 'browser_integration' : lane.id);

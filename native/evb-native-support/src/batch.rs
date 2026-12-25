@@ -382,7 +382,7 @@ mod tests {
                         let (entered, _) = ready
                             .wait_timeout_while(
                                 entered.lock().unwrap(),
-                                Duration::from_secs(2),
+                                Duration::from_secs(60),
                                 |entered| !*entered,
                             )
                             .unwrap();
