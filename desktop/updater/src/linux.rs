@@ -31,6 +31,7 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -42,15 +43,14 @@ use crate::{
 #[cfg(target_os = "linux")]
 mod system;
 #[cfg(target_os = "linux")]
-pub use system::{PATIENCE, install, installing, relaunch, tell};
+pub use system::{PATIENCE, Work, complete, install, relaunch, tell, work};
 
 pub const HELPER_EXECUTABLE: &str = "evb-update-helper";
 pub const HANDOFF_SCHEMA: u32 = 1;
 /// Sent after the bytes. Anything else, or nothing, cancels the install, and so
 /// does one more byte before the app exits.
 pub const COMMIT: &[u8] = b"commit\n";
-/// Held while the installer works and the app is closed. Afterwards it names the
-/// boot in which that was.
+/// Held while the installer works and the app is closed.
 pub const HANDOFF_LOCK_FILE: &str = "handoff.lock";
 const RESULT_FILE: &str = "handoff-result.json";
 const MAX_LINE_BYTES: usize = 16 * 1024;
@@ -352,17 +352,19 @@ fn partial(staging: &Path) -> PathBuf {
     staging.join(format!("{RESULT_FILE}.partial"))
 }
 
-/// Whether a waiter has left a result, or the file for one because it was ended,
-/// since the computer was started. No package work outlives its boot, so a
-/// systemd that never answers cannot keep the app closed for good.
-pub fn has_traces(staging: &Path) -> bool {
-    (staging.join(RESULT_FILE).exists() || partial(staging).exists())
-        && fs::read(staging.join(HANDOFF_LOCK_FILE)).unwrap_or_default() == boot()
+/// When a waiter left its result, or began with the file for one. `None` when
+/// there is neither.
+pub fn traces(staging: &Path) -> Option<SystemTime> {
+    [staging.join(RESULT_FILE), partial(staging)]
+        .iter()
+        .filter_map(|path| fs::metadata(path).and_then(|found| found.modified()).ok())
+        .max()
 }
 
-/// The kernel's name for the time since the last start of the computer.
-fn boot() -> Vec<u8> {
-    fs::read("/proc/sys/kernel/random/boot_id").unwrap_or_default()
+/// Removes what a waiter that was ended left instead of a result. Call only
+/// while no waiter works.
+pub fn remove_partial(staging: &Path) {
+    let _ = fs::remove_file(partial(staging));
 }
 
 /// What the last handoff left in the app's staging directory, and the release it

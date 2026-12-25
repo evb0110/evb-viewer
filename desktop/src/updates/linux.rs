@@ -3,7 +3,7 @@
 use super::*;
 use evb_updater::Identity;
 use evb_updater::linux::{
-    self, COMMIT, HANDOFF_LOCK_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, NoPublisher, Request,
+    self, COMMIT, HANDOFF_LOCK_FILE, HANDOFF_SCHEMA, HELPER_EXECUTABLE, NoPublisher, Request, Work,
     read_line,
 };
 use std::ffi::OsString;
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 const PKEXEC: &str = "/usr/bin/pkexec";
 const POLL: Duration = Duration::from_millis(100);
 /// Much longer than the waiter waits, and than dpkg needs for any one step.
+/// Only for work of which nothing is known.
 const STALLED: Duration = Duration::from_secs(60 * 60);
 /// Both processes only have to pass a word on.
 const CONFIRMATION: Duration = Duration::from_secs(5);
@@ -28,8 +29,10 @@ pub(super) struct Linux {
     /// `None` when this copy did not come from our package, or the system has
     /// no polkit or no systemd. New versions are then installed by hand.
     pub(super) handoff: Option<Handoff>,
-    /// Whether the system still replaces the package.
-    pub(super) installing: fn() -> bool,
+    /// Whether the system replaces the package now.
+    pub(super) work: fn() -> Work,
+    /// Whether dpkg has finished with the package, if that can be told.
+    pub(super) complete: fn() -> Option<bool>,
     /// The directory where dpkg records every step of its work.
     pub(super) steps: PathBuf,
 }
@@ -63,7 +66,8 @@ pub(super) fn for_this_process(notices: Notices) -> Result<Arc<dyn Installer>, S
     Ok(Arc::new(Linux {
         dir,
         handoff,
-        installing: || linux::installing(Identity::THIS_BUILD.package_name()),
+        work: || linux::work(Identity::THIS_BUILD.package_name()),
+        complete: || linux::complete(Identity::THIS_BUILD.package_name()),
         steps: "/var/lib/dpkg/updates".into(),
     }))
 }
@@ -305,16 +309,13 @@ fn confirm(
 }
 
 impl Linux {
-    fn working(&self) -> bool {
-        self.running() || (linux::has_traces(&self.dir) && (self.installing)())
-    }
-
     /// Whether neither the waiter nor dpkg has done anything for a long time.
     /// Also after a change of the clock, which can make a time lie ahead.
     fn stalled(&self) -> bool {
-        [&self.dir.join(HANDOFF_LOCK_FILE), &self.steps]
+        let step = fs::metadata(&self.steps).and_then(|found| found.modified());
+        [linux::traces(&self.dir), step.ok()]
             .into_iter()
-            .filter_map(|path| fs::metadata(path).and_then(|found| found.modified()).ok())
+            .flatten()
             .all(|at| at.elapsed().unwrap_or_else(|ahead| ahead.duration()) > STALLED)
     }
 }
@@ -341,33 +342,64 @@ impl Installer for Linux {
         super::lock_held(&self.dir.join(HANDOFF_LOCK_FILE))
     }
 
-    /// The waiter ends before an installation that hangs, and a person can open
-    /// the app before either ends. Work that stands still does not keep the app
-    /// closed, and [`Self::recover`] says that it has not ended.
+    /// Nobody may start into a package that is being replaced, whoever asked for
+    /// that and however long it takes. A restart of the computer ends it. Where
+    /// that is not known, only the user whose update it was waits, and not for
+    /// ever: [`Self::recover`] then says that it has not ended.
     fn still_installing(&self) -> bool {
-        !self.stalled() && self.working()
+        let handed_over = match (self.work)() {
+            Work::Running => return true,
+            Work::Ended => self.running(),
+            Work::Unknown => self.running() || linux::traces(&self.dir).is_some(),
+        };
+        handed_over && !self.stalled()
     }
 
     fn recover(&self, running: &ReleaseTag) -> Result<Option<Receipt>, String> {
-        // Before the result, one of its traces, is taken.
-        let unended = self.working().then(|| Reply::Refused {
-            problem: Problem::RestartComputer,
-            detail: "the last installation has not ended".into(),
-        });
+        let waits = self.running();
+        let traces = linux::traces(&self.dir).is_some();
+        if !waits && !traces {
+            return Ok(None);
+        }
+        let unended = waits || (self.work)() != Work::Ended;
+        if !waits {
+            linux::remove_partial(&self.dir);
+        }
         let result = linux::take_result(&self.dir).map_err(|e| e.to_string())?;
-        let result = match (unended, result) {
-            (Some(unended), result) => Some((unended, result.and_then(|(_, tag)| tag))),
-            (None, result) => result,
+        let (reply, tag) = result.map_or((None, None), |(reply, tag)| (Some(reply), tag));
+        let refused = |problem, detail: &str| Reply::Refused {
+            problem,
+            detail: detail.into(),
         };
-        Ok(result.map(|(reply, tag)| {
-            // It runs, whatever answer got lost.
-            let reply = if tag.as_ref() == Some(running) {
-                Reply::Installed
-            } else {
-                reply
-            };
-            (PreviousHandoff::Linux(reply), tag)
-        }))
+        // That this version runs is not enough: dpkg puts the app in place long
+        // before it has finished with the package.
+        let reply = if unended {
+            refused(
+                Problem::RestartComputer,
+                "the last installation has not ended",
+            )
+        } else {
+            match ((self.complete)(), reply) {
+                (Some(false), _) => refused(
+                    Problem::Incomplete,
+                    "dpkg has not finished with the package",
+                ),
+                // It runs, whatever answer got lost.
+                (Some(true), Some(_)) if tag.as_ref() == Some(running) => Reply::Installed,
+                (_, Some(reply)) => reply,
+                (_, None) => return Ok(None),
+            }
+        };
+        // Without a word on it, nothing may still count this version as installed.
+        let doubted = matches!(
+            reply,
+            Reply::Refused {
+                problem: Problem::RestartComputer | Problem::Incomplete,
+                ..
+            }
+        );
+        let tag = tag.or_else(|| doubted.then(|| running.clone()));
+        Ok(Some((PreviousHandoff::Linux(reply), tag)))
     }
 
     fn prepare(

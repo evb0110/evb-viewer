@@ -487,6 +487,7 @@ fn blocked_install(problem: Problem) -> (&'static str, Command) {
         Problem::DidNotStart => ("updates.installDidNotStart", Command::Check),
         Problem::Interrupted => ("updates.installInterrupted", Command::Check),
         Problem::RestartComputer => ("updates.installRestartComputer", Command::Check),
+        Problem::Incomplete => ("updates.installIncomplete", Command::DownloadPage),
         Problem::NotAuthorized => ("updates.installNotAuthorized", Command::Install),
         Problem::NoPasswordDialog => ("updates.noPasswordDialog", Command::DownloadPage),
         Problem::Busy => ("updates.packagesBusy", Command::Install),
@@ -569,7 +570,11 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             step: UpdateStep::Install,
             occurred_at: local_time_now(),
             // The offer is gone with the last session, so look for it first.
-            retry: (problem != Some(Problem::RestartComputer)).then_some(Command::Check),
+            retry: (!matches!(
+                problem,
+                Some(Problem::RestartComputer | Problem::Incomplete)
+            ))
+            .then_some(Command::Check),
         });
     }
     match report.candidate {
@@ -2687,6 +2692,7 @@ mod tests {
             Problem::DidNotStart,
             Problem::Interrupted,
             Problem::RestartComputer,
+            Problem::Incomplete,
         ] {
             let left = if problem.keeps_download() {
                 StateSummary::Ready {
@@ -2732,7 +2738,7 @@ mod tests {
                     key: after, retry, ..
                 }) => {
                     assert_eq!(after, key);
-                    let check = problem != Problem::RestartComputer;
+                    let check = !matches!(problem, Problem::RestartComputer | Problem::Incomplete);
                     assert_eq!(retry, check.then_some(Command::Check), "{problem:?}");
                 }
                 Some(other) => panic!("{problem:?}: {other:?}"),
