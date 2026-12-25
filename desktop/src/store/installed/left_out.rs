@@ -566,9 +566,9 @@ pub(super) fn keep(
             refused.extend(every_document(root));
         }
         let originals = originals.into_iter().map(|(id, ..)| id);
-        let documents = checked.publishes.into_keys().chain(originals);
+        let documents: Vec<_> = checked.publishes.into_keys().chain(originals).collect();
         unrecorded.documents = due_documents(root, left.documents);
-        unrecorded.documents.extend(documents.clone());
+        unrecorded.documents.extend(documents.iter().cloned());
         refused.extend(documents);
         unrecorded.publishes = due(left.publishes, |_| root.to_owned());
         unrecorded.folders = due(left.folders, |name| above(root).join(name));
