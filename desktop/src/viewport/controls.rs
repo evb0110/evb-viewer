@@ -2483,10 +2483,9 @@ impl Viewer {
                 } else if self.focus.is_focused(window)
                     && !self.select_all_annotations(cx)
                     && let Some(document) = &mut self.document
+                    && document.text.select_all_document(document.pages.len())
                 {
-                    if document.text.select_all_document(document.pages.len()) {
-                        self.input("select-all", json!({}));
-                    }
+                    self.input("select-all", json!({}));
                 }
             }
             Find => self.focus_search(window, cx),

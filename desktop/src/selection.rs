@@ -134,7 +134,7 @@ pub struct Inventory {
     /// The page's searchable text and its map onto this inventory (M16).
     search: Option<crate::search::text::Mapped>,
     /// Set for a DjVu page, whose runs are its text zones.
-    zones: Option<Zones>,
+    zones: Option<Box<Zones>>,
 }
 
 /// How search reads a DjVu page's text zones.
@@ -277,11 +277,11 @@ impl Inventory {
             marked: HashMap::new(),
             content: None,
             search: None,
-            zones: Some(Zones {
+            zones: Some(Box::new(Zones {
                 text: read.text.encode_utf16().collect(),
                 found,
                 unplaced: Some(read.size),
-            }),
+            })),
         }
     }
 
