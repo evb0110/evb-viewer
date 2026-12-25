@@ -413,6 +413,29 @@ fn only_one_short_job_at_a_time_runs_beyond_the_limit() {
     assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
 }
 
+/// The long job keeps what it was promised, so the two together stay within the free memory.
+#[test]
+fn a_short_job_beyond_the_limit_takes_no_memory_promised_to_the_long_one() {
+    let fixture = Fixture::new("short-memory");
+    let (supervisor, _updates, long) = one_place_taken(&fixture);
+    let promised = supervisor.shared.lock().jobs[&long[0]].granted_mb;
+    let short = spec(2, json!({}), false);
+    let (_, report) = supervisor.run_short(short, &Stop::default()).unwrap();
+    let granted = report["memoryMb"].as_u64().unwrap();
+    // The free memory moves a little between the two starts; an equal share would be a half.
+    assert!(
+        granted >= 1 && granted <= (promised / 4).max(512),
+        "{granted} beside {promised}"
+    );
+    // With the long jobs gone, nothing is promised to anybody.
+    assert!(supervisor.stop_all(false, Instant::now() + Duration::from_secs(20)));
+    let state = supervisor.shared.lock();
+    assert_eq!(
+        state.jobs.values().map(|job| job.granted_mb).sum::<u64>(),
+        0
+    );
+}
+
 /// A damaged file can end the read at any point, and the user can close it meanwhile.
 #[test]
 fn a_short_job_that_fails_or_is_stopped_gives_its_place_back_at_once() {
