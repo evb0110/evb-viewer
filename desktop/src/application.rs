@@ -800,10 +800,16 @@ pub fn run(
         if !diagnostic {
             let profile = session::profile(cx);
             cx.background_executor()
-                .spawn(async move {
-                    drop(crate::jobs::app());
-                    if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
-                        crate::preview_cache::remove_other_versions(&root);
+                .spawn({
+                    let executor = cx.background_executor().clone();
+                    async move {
+                        let jobs = crate::jobs::app();
+                        if let Ok(root) = crate::preview_cache::cache_root(profile.as_deref()) {
+                            crate::preview_cache::remove_other_versions(&root);
+                        }
+                        if let Ok(jobs) = jobs {
+                            crate::jobs::keep_swept(jobs, executor).await;
+                        }
                     }
                 })
                 .detach();
