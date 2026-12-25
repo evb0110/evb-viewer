@@ -404,8 +404,9 @@ fn settle_displaced(
         }
         // On a FAT volume or a share Windows keeps the name of a removed file while a program has it open, as
         // this one has what it opened, and the next Save needs this name. The record names the other one.
-        let removed =
-            staging.filter(|staging| cfg!(windows) && fs::rename(&displaced, staging).is_ok());
+        let removed = staging.filter(|staging| {
+            cfg!(windows) && fsio::rename_to_missing(&displaced, staging).is_ok()
+        });
         drill::point("s5-set-aside")?;
         fsio::remove(removed.unwrap_or(&displaced))?;
         return Ok(None);
