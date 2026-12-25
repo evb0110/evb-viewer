@@ -5468,7 +5468,7 @@ impl Render for Viewer {
                     if viewer.is_combine_page() {
                         viewer.combine_add_paths(paths.paths().to_vec(), cx);
                     } else {
-                        application::submit(paths.paths().to_vec(), cx);
+                        cx.emit(TabEvent::Dropped(paths.paths().to_vec()));
                     }
                 }
             }))

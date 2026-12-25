@@ -86,6 +86,17 @@ test('Next releases keep a separate install, updater and profile on every target
     assert.equal(info.LSUIElement, undefined);
 });
 
+test('the Mac bundle names every language of the app', () => {
+    const require = createRequire(import.meta.url);
+    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+    const plist = builder('plist');
+    const info = plist.parse(plist.build(macBundleInfo(rehearsal('darwin', 'arm64'), shipping)));
+    assert.equal(info.CFBundleDevelopmentRegion, 'en');
+    // The Store package names the same languages with their regions.
+    const store = shipping.appx.languages.map((language) => (language.startsWith('pt-') ? language : language.split('-')[0]));
+    assert.deepEqual(info.CFBundleLocalizations.toSorted(), store.toSorted());
+});
+
 test('Next can open every Stable file type and never claims to be its default', () => {
     const extensions = shipping.fileAssociations.map(({ ext }) => ext);
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);

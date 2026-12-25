@@ -317,6 +317,8 @@ pub enum TabEvent {
     Unlock(PathBuf),
     /// This view's password question waits for the reader, or a typed password is being tried.
     PasswordQuestion,
+    /// Files dropped on this view's page open in its pane, whichever window was in front.
+    Dropped(Vec<PathBuf>),
     /// A page change needs the window for the question whether to stop OCR.
     StopOcr,
     /// An explicit command such as Combine opens its result in front.
