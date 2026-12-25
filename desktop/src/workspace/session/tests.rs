@@ -7380,10 +7380,7 @@ fn a_start_that_took_over_next_says_so_once(cx: &mut gpui::TestAppContext) {
     let options = cx.update(|cx| {
         let options = test_session(cx);
         let kept = std::path::PathBuf::from("/kept/EVB Viewer Next moved 1");
-        set_next_import(
-            crate::store::installed::next::Notice::Moved(Some(kept)),
-            cx,
-        );
+        set_next_import(crate::store::installed::next::Notice::Moved(Some(kept)), cx);
         options
     });
     cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
