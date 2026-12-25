@@ -20,11 +20,6 @@ export const nativeMatrix = {
     'linux-arm64': { platform: 'linux', arch: 'arm64' },
 } as const satisfies Readonly<Record<string, INativeTarget>>;
 
-// Windows 10 version 1803, the first the app runs on. The Electron updater
-// compares it with os.release(), so an older Windows is never offered an app
-// it cannot start. desktop/scripts/windows/stable.nsh checks it again.
-export const windowsFloor = '10.0.17134';
-
 export function nativeInstallerNames({ platform, arch }: INativeTarget, version: string) {
     // Next only has dated versions. A plain one is EVB Viewer itself, whose
     // names installed Electron versions look for.

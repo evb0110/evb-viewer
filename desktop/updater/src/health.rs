@@ -429,12 +429,25 @@ impl HealthStore {
         Ok(true)
     }
 
-    /// The installer reported that it installed nothing because the release was
-    /// replaced. Removes its request so that this start is not counted as a
-    /// failed update. Call before [`Self::record_startup`].
-    pub fn withdraw_install(&self) -> Result<(), HealthError> {
+    /// The install that was asked for last and that no start has settled yet.
+    pub fn requested_install(&self) -> Option<LegacyMarker> {
         let _guard = self.guard();
-        self.remove(&self.legacy_marker_path())
+        self.read_legacy()
+    }
+
+    /// The installer reported that it did not install `version`, for a reason
+    /// that says nothing about it. Removes the request so that this start is not
+    /// counted as a failed update. A request for another version stays. Call
+    /// before [`Self::record_startup`].
+    pub fn withdraw_install(&self, version: &str) -> Result<(), HealthError> {
+        let _guard = self.guard();
+        if self
+            .read_legacy()
+            .is_some_and(|marker| same_version(&marker.pending_version, version))
+        {
+            self.remove(&self.legacy_marker_path())?;
+        }
+        Ok(())
     }
 
     /// Removes a marker for a version older than the running one, which was

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const DEFAULT_SIZE: (f32, f32) = (1000., 800.);
-/// Keeps the collapsed toolbar, status bar and Linux CSD inset usable.
+/// Keeps the collapsed toolbar, status bar and Linux CSD inset usable. The platform goes below it
+/// where the monitor has less room.
 pub const MIN_WINDOW_SIZE: (f32, f32) = (480., 320.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

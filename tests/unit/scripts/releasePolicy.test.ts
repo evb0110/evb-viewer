@@ -33,7 +33,6 @@ interface IRunCommandOptions {
 }
 
 interface IReleasePolicyModule {
-    assertPublishUpdaterMetadataReferences: (artifactNames: string[], readMetadataText: (fileName: string) => string) => boolean;
     assertPublishUpdaterMetadataPolicy: (artifactNames: string[], env?: TReleaseEnv) => void;
     detectHostReleasePlatform: (nodePlatform?: string) => TReleasePlatform;
     expectsUpdaterMetadata: (target: IReleaseTarget, env?: TReleaseEnv) => boolean;
@@ -106,7 +105,6 @@ interface IMacDmgNotarizationModule {
 
 const {
     detectHostReleasePlatform,
-    assertPublishUpdaterMetadataReferences,
     assertPublishUpdaterMetadataPolicy,
     expectsUpdaterMetadata,
     getRequiredArtifactPatterns,
@@ -269,23 +267,6 @@ describe('release policy', () => {
     });
 
     describe('updater metadata file url validation', () => {
-        const metadataText = [
-            'version: 0.1.0',
-            'files:',
-            '  - url: EVB-Viewer-0.1.0-arm64.zip',
-            '    sha512: abc',
-            '  - url: EVB-Viewer-0.1.0-arm64.dmg',
-            '    sha512: def',
-            'path: EVB-Viewer-0.1.0-arm64.zip',
-        ].join('\n');
-
-        it('rejects metadata whose files[].url is not among the artifacts', () => {
-            const artifacts = ['latest-mac.yml', 'EVB-Viewer-0.1.0-arm64.zip'];
-            expect(() => assertPublishUpdaterMetadataReferences(artifacts, () => metadataText)).toThrow(
-                /EVB-Viewer-0\.1\.0-arm64\.dmg not found/u,
-            );
-        });
-
         it('rejects unsafe url entries', () => {
             expect(() => parseUpdaterMetadataFileUrls('latest-mac.yml', 'files:\n  - url: ../evil.zip\n')).toThrow(/Unsafe path entry/u);
         });

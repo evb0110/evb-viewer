@@ -85,7 +85,11 @@ fn main() -> ExitCode {
         (Some(flag), None) if flag == "--install" => evb_updater::linux::install(),
         #[cfg(target_os = "linux")]
         (Some(flag), Some(staging)) if flag == "--relaunch" => {
-            evb_updater::linux::relaunch(staging.as_ref())
+            let tag = args.next();
+            evb_updater::linux::relaunch(
+                staging.as_ref(),
+                tag.as_ref().and_then(|tag| tag.to_str()),
+            )
         }
         (Some(flag), None) if flag == "--handoff" => run(Mode::Handoff),
         (Some(flag), None) if flag == "--move" => run(Mode::Move),
