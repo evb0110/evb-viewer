@@ -1,0 +1,63 @@
+drill/fixtures.ts
+  s_5324c16b6c698e::t_8aab2b005b9d80 1-42,44-51,58-63,67-70
+  s_5324c16b6c698e::t_8cecb76e3199f7 64-66
+  ai_agent 43,52-57
+drill/fill.py
+  s_5324c16b6c698e::t_43c3d71e8d8582 11
+  s_5324c16b6c698e::t_e4f218c47b7f8c 1-10,12-14
+drill/mac.sh
+  s_5324c16b6c698e::t_e4f218c47b7f8c 1-60
+drill/old.ts
+  s_5324c16b6c698e::t_48c2ed06ef833e 196,200-206,236-240
+  s_5324c16b6c698e::t_fd6e7c5f07ed53 89
+  s_5324c16b6c698e::t_c395f2279ec5cc 62,68,93-98,105-106,111-112,128-129,137-138,145-146,150-151,186,210,331-334
+  s_5324c16b6c698e::t_d9a69f9a22f989 3,250-252,256-265,270-309,313-323,335-336
+  ai_agent 13,99-104,107-110,113-127,130-136,139-144,147-149,152-176,223-225,253-255,266-269,310-312
+  s_5324c16b6c698e::t_ec88f6b7d95335 63
+  s_5324c16b6c698e::t_601d3ab7c1d272 80,84,88,90
+  s_5324c16b6c698e::t_b88f336d49e799 211-222,228,230-233,235,241-247
+  s_5324c16b6c698e::t_f04346f3a71f10 234
+  s_5324c16b6c698e::t_8cecb76e3199f7 79,85-87,177-185,187-195,197-199,207-209
+  s_5324c16b6c698e::t_8aab2b005b9d80 1-2,4-12,14-61,64-67,69-78,81-83,91-92,226-227,229,248-249,324-330,337-347
+drill/run.env
+  s_5324c16b6c698e::t_e4f218c47b7f8c 1-2
+drill/desk.sh
+  s_5324c16b6c698e::t_b5e7040ce6f121 13
+  s_5324c16b6c698e::t_2b9e831bb1468b 1-12,14-17
+drill/feed.mjs
+  ai_agent 9-15,21-25,27-30,32-33,35-40,46-54,58-66,68-81,83-84
+  s_5324c16b6c698e::t_e4f218c47b7f8c 56
+  s_5324c16b6c698e::t_d9a69f9a22f989 1-8,16-20,26,31,34,41-45,55,57,67,82,85-87
+drill/ui.swift
+  s_5324c16b6c698e::t_d9a69f9a22f989 1-72
+drill/evidence.sh
+  s_5324c16b6c698e::t_f04346f3a71f10 1-17
+drill/atspi-dump.py
+  s_5324c16b6c698e::t_b5e7040ce6f121 1-25
+drill/tls.sh
+  s_5324c16b6c698e::t_d9a69f9a22f989 1-9
+.github/workflows/drill-mac-linux.yml
+  s_5324c16b6c698e::t_e4f218c47b7f8c 1-69
+drill/assoc.swift
+  s_5324c16b6c698e::t_e4f218c47b7f8c 1-7
+drill/native.py
+  s_5324c16b6c698e::t_96f5ff06d3a764 1-18,20-22,24-28,33,35-55,57-68
+  s_5324c16b6c698e::t_b8b8866f770685 19,23
+  s_5324c16b6c698e::t_e3410d1341a8fd 29-32,34,56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3a3c0a38e3816bfa2d0ed0b83b0a092cf76166e6",
+  "prompts": {},
+  "sessions": {
+    "s_5324c16b6c698e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8de0e67c-b964-40b5-8a2e-417914360269",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
