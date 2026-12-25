@@ -2789,7 +2789,7 @@ fn split_arrows_name_what_opens_and_where(cx: &mut gpui::TestAppContext) {
         view.run_until_parked();
         handle
             .update(view, |w, window, cx| {
-                let pane = w.model.active_pane.clone();
+                let pane = w.agent_tabs().1[0].1.clone();
                 w.open_split_menu(&pane, window, cx);
             })
             .unwrap();
