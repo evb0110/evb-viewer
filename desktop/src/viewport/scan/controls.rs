@@ -2674,7 +2674,7 @@ impl Viewer {
             .bg(theme.chrome)
             .border_color(theme.border)
             .map(|el| {
-                if self.scan_narrow() {
+                if self.scan_narrow(cx) {
                     el.flex_1()
                         .w_full()
                         .min_h(px(NARROW_SETTINGS_HEIGHT))
@@ -2724,7 +2724,7 @@ impl Viewer {
             self.scan_preview_output_mode(options, &options.page(self.scan.page), cx);
 
         let (_, settings_width) = self.scan_effective_panel_widths();
-        let stacked_rows = self.scan_narrow() || settings_width < 304.0 * scale;
+        let stacked_rows = self.scan_narrow(cx) || settings_width < 304.0 * scale;
         let has_doc_overrides = *options != Options::default();
 
         let matched_size_summary = options
@@ -3821,7 +3821,7 @@ impl Viewer {
         }
 
         let (_, settings_width) = self.scan_effective_panel_widths();
-        let stacked_rows = is_multi || self.scan_narrow() || settings_width < 304.0 * scale;
+        let stacked_rows = is_multi || self.scan_narrow(cx) || settings_width < 304.0 * scale;
 
         // --- 3. Output override (matches Stable order: Output -> Layout -> Crop and size) ---
         if !lossless {

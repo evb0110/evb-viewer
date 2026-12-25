@@ -2479,14 +2479,22 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         } else {
             illumination_source.as_ref().unwrap_or(&rotated)
         };
-        Arc::new(normalize_illumination_prepared_with_masks(
+        let light_print = grayscale_light_print_levels(
             norm_input,
+            resolved_output_mode == ResolvedOutputMode::Grayscale,
             model_exclusion,
-            semantic_alpha,
-            photo_alpha,
-            text_vicinity_mask.as_deref(),
-            illumination_preparation.expect("illumination preparation when normalizing"),
-        ))
+        );
+        Arc::new(match light_print {
+            Some(levels) => apply_luminance_levels(norm_input, &levels),
+            None => normalize_illumination_prepared_with_masks(
+                norm_input,
+                model_exclusion,
+                semantic_alpha,
+                photo_alpha,
+                text_vicinity_mask.as_deref(),
+                illumination_preparation.expect("illumination preparation when normalizing"),
+            ),
+        })
     } else if options.normalize_illumination {
         Arc::clone(&layout_normalized)
     } else {

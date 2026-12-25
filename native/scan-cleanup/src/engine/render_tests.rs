@@ -794,6 +794,77 @@ mod tests {
         assert!(ratio <= 0.001, "binary mismatch ratio={ratio:.6}");
     }
 
+    /// Six lines of marks on an even ground, and the mean tones of both after
+    /// a Grayscale cleanup at `dpi`.
+    fn grayscale_ground_and_print(ground: u8, print: u8, dpi: f64) -> (u64, u64) {
+        let scale = (dpi / 150.0).round() as usize;
+        let (width, height) = (600 * scale, 800 * scale);
+        let print_at = |x: usize, y: usize| {
+            let (x, y) = (x / scale, y / scale);
+            (200..560).contains(&y)
+                && (y - 200) % 60 < 24
+                && (120..480).contains(&x)
+                && (x - 120) % 18 < 6
+        };
+        let mut source = GrayImage::new(width, height, ground);
+        for y in 0..height {
+            for x in 0..width {
+                if print_at(x, y) {
+                    source.set(x, y, print);
+                }
+            }
+        }
+        let output = clean_page(
+            &source,
+            &CleanupOptions {
+                dpi,
+                output_mode: OutputMode::Grayscale,
+                layout: crate::LayoutMode::Single,
+                crop_content: false,
+                match_page_size: false,
+                ..CleanupOptions::default()
+            },
+            0,
+        )
+        .unwrap()
+        .outputs
+        .remove(0)
+        .image
+        .into_gray();
+        assert_eq!((output.width(), output.height()), (width, height));
+        let mean = |wanted: bool| {
+            let tones: Vec<u64> = (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .filter(|&(x, y)| print_at(x, y) == wanted)
+                .map(|(x, y)| u64::from(output.get(x, y)))
+                .collect();
+            tones.iter().sum::<u64>() / tones.len() as u64
+        };
+        (mean(false), mean(true))
+    }
+
+    #[test]
+    fn a_dark_cover_in_grayscale_keeps_its_light_title() {
+        for dpi in [150.0, 300.0] {
+            let (ground, title) = grayscale_ground_and_print(40, 200, dpi);
+            assert!(
+                ground < 100 && title > ground + 60,
+                "{dpi} dpi: ground {ground}, title {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dimly_photographed_page_in_grayscale_still_turns_white() {
+        for dpi in [150.0, 300.0] {
+            let (ground, print) = grayscale_ground_and_print(110, 30, dpi);
+            assert!(
+                ground > 240 && print < 128,
+                "{dpi} dpi: ground {ground}, print {print}"
+            );
+        }
+    }
+
     #[test]
     fn a_crop_past_the_scan_edge_keeps_a_shaded_corner_paper() {
         // The crop runs past the scan, and the scan's shaded corner meets the

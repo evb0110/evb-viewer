@@ -817,7 +817,7 @@ impl Viewer {
         }
         header_actions = header_actions.child(div().flex_none().child(redetect_btn));
 
-        let narrow_rail = self.scan_narrow() || self.scan.page_list_width <= 160.0;
+        let narrow_rail = self.scan_narrow(cx) || self.scan.page_list_width <= 160.0;
         let mut header = div()
             .id("scan-pages-header")
             .debug_selector(|| "scan-pages-header".into())
@@ -1465,7 +1465,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(if self.scan_narrow() {
+            .w(px(if self.scan_narrow(cx) {
                 NARROW_PAGE_LIST
             } else {
                 self.scan.page_list_width
@@ -1473,7 +1473,7 @@ impl Viewer {
             .h_full()
             .min_h_0()
             .bg(theme.chrome)
-            .when(self.scan_narrow(), |el| {
+            .when(self.scan_narrow(cx), |el| {
                 el.border_r_1().border_color(theme.border)
             })
             .child(header)
