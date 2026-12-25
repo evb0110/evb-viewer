@@ -3068,6 +3068,126 @@ fn embedded_shape_pdf_with_indirect_appearances(
     (document, page_id)
 }
 
+/// The content of a line's own appearance, which lies exactly on its rectangle.
+fn line_appearance(document: &Document, dict: &Dictionary) -> String {
+    let normal = dict.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap();
+    let stream = document
+        .get_object(normal.as_reference().unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let rect = |object: &Object| parse_rect(object).unwrap();
+    let bbox = rect(stream.dict.get(b"BBox").unwrap());
+    let outer = rect(dict.get(b"Rect").unwrap());
+    for (inner, outer) in [
+        (bbox.x1, outer.x1),
+        (bbox.y1, outer.y1),
+        (bbox.x2, outer.x2),
+        (bbox.y2, outer.y2),
+    ] {
+        assert_approximately(inner, outer);
+    }
+    String::from_utf8(stream.content.clone()).unwrap()
+}
+
+/// Chrome and Edge show a line, polyline or polygon only when the file holds its picture.
+#[test]
+fn every_new_line_brings_its_own_appearance() {
+    let line = |key: &str| {
+        let mut shape = ordinary_shape("line", key);
+        shape.fill_color = None;
+        shape.opacity = 0.5;
+        shape
+    };
+    let mut open = line("evb-shape:open");
+    open.line_end_style = Some("openArrow".to_string());
+    let mut closed = line("evb-shape:closed");
+    closed.line_end_style = Some("closedArrow".to_string());
+    let mut polyline = ordinary_shape("polyline", "evb-shape:polyline");
+    polyline.fill_color = None;
+    let mut polygon = ordinary_shape("polygon", "evb-shape:polygon");
+    polygon.fill_color = Some("#00ff00".to_string());
+    let mut hollow = ordinary_shape("polygon", "evb-shape:hollow");
+    hollow.fill_color = None;
+    let mut unframed = ordinary_shape("polygon", "evb-shape:unframed");
+    unframed.fill_color = Some("#00ff00".to_string());
+    unframed.color = "transparent".to_string();
+    let mut invisible = line("evb-shape:invisible");
+    invisible.color = "transparent".to_string();
+
+    let (mut document, _) = create_test_document();
+    let shapes = vec![
+        line("evb-shape:line"),
+        open,
+        closed,
+        polyline,
+        polygon,
+        hollow,
+        unframed,
+        invisible,
+    ];
+    apply_native_mutations(&mut document, &shapes_mutation(shapes), "D:20260609123456Z").unwrap();
+    for (key, paints) in [
+        ("line", vec!["S"]),
+        ("open", vec!["S", "S"]),
+        ("closed", vec!["S", "f"]),
+        ("polyline", vec!["S"]),
+        ("polygon", vec!["b"]),
+        ("hollow", vec!["s"]),
+        ("unframed", vec!["f"]),
+    ] {
+        let content = line_appearance(&document, shape_dict(&document, &format!("evb-shape:{key}")));
+        let painted = content
+            .lines()
+            .filter(|line| matches!(*line, "S" | "s" | "f" | "b" | "n"))
+            .collect::<Vec<_>>();
+        assert_eq!(painted, paints, "{key}: {content}");
+        assert!(content.starts_with("q\n/GS0 gs\n"), "{key}: {content}");
+    }
+    assert!(shape_dict(&document, "evb-shape:invisible").get(b"AP").is_err());
+}
+
+#[test]
+fn a_saved_line_without_an_appearance_gets_one_and_an_untouched_foreign_one_does_not() {
+    let shape = |key: &str| {
+        let mut shape = ordinary_shape("line", key);
+        shape.fill_color = None;
+        shape
+    };
+    let (mut document, _) = create_test_document();
+    let mutation = shapes_mutation(vec![shape("evb-shape:older")]);
+    apply_native_mutations(&mut document, &mutation, "D:20260609123456Z").unwrap();
+    let id = document
+        .objects
+        .iter()
+        .find(|(_, object)| {
+            object.as_dict().is_ok_and(|dict| {
+                read_managed_shape_stable_key(dict).as_deref() == Some("evb-shape:older")
+            })
+        })
+        .map(|(id, _)| *id)
+        .unwrap();
+    document.get_dictionary_mut(id).unwrap().remove(b"AP");
+    apply_native_mutations(&mut document, &mutation, "D:20260609123457Z").unwrap();
+    line_appearance(&document, document.get_dictionary(id).unwrap());
+
+    // The same line as another program would write it, with nothing changed.
+    let mut dict = document.get_dictionary(id).unwrap().clone();
+    let keys = ["Type", "Subtype", "Rect", "L", "C", "CA", "Border", "F", "P"];
+    dict = keys
+        .iter()
+        .filter_map(|key| Some((*key, dict.get(key.as_bytes()).ok()?.clone())))
+        .collect();
+    assert!(read_managed_shape_stable_key(&dict).is_none());
+    document.set_object(id, dict);
+    let mut foreign = shape("");
+    foreign.stable_key = None;
+    foreign.annotation_id = Some(format!("{} {} R", id.0, id.1));
+    let mutation = shapes_mutation(vec![foreign]);
+    apply_native_mutations(&mut document, &mutation, "D:20260609123458Z").unwrap();
+    assert!(document.get_dictionary(id).unwrap().get(b"AP").is_err());
+}
+
 #[test]
 fn removes_stale_appearances_when_updating_imported_shapes() {
     let shape_specs = [
@@ -3136,11 +3256,18 @@ fn removes_stale_appearances_when_updating_imported_shapes() {
     .unwrap();
 
     let loaded = Document::load(&pdf_path).unwrap();
-    for (stable_key, _, _) in shape_specs {
-        assert!(
-            shape_dict(&loaded, stable_key).get(b"AP").is_err(),
-            "updated shape {stable_key} still has a stale appearance"
-        );
+    for (stable_key, subtype, _) in shape_specs {
+        let dict = shape_dict(&loaded, stable_key);
+        if matches!(subtype, "Square" | "Circle") {
+            assert!(
+                dict.get(b"AP").is_err(),
+                "updated shape {stable_key} still has a stale appearance"
+            );
+        } else {
+            let content = line_appearance(&loaded, dict);
+            assert!(!content.contains("OLD_AP"), "{stable_key}: {content}");
+            assert!(content.contains("0.0667 0.1333 0.2 RG"), "{stable_key}: {content}");
+        }
     }
 
     let _ = remove_file(pdf_path);
