@@ -246,6 +246,7 @@ fn save_as_answer_survives_the_same_document_reopening(cx: &mut gpui::TestAppCon
 fn save_causes_have_messages_in_every_language(cx: &mut gpui::TestAppContext) {
     use crate::shell::catalog::{LANGUAGES, Strings};
     let (dir, view, cx) = editable_tab("save-languages", cx);
+    cx.update(|_, cx| view.update(cx, leave_open_edit));
     for (code, suffix) in [
         ("conflict", "originalChanged"),
         ("file-busy", "fileBusy"),

@@ -224,6 +224,8 @@ fn a_change_the_disk_no_longer_shows_is_uncertain_and_a_refused_one_is_not() {
     let fixture = Fixture::new("manifest-lost");
     let book = fixture.file("Book.pdf", ORIGINAL);
     let mut doc = fixture.open_from(&book);
+    // The first edit also takes in the original, a commit of its own.
+    append(&mut doc, EDIT_B);
     let expected = doc.state().current.map(|current| current.id);
     let change = || Mutation::new(Change::Append(EDIT_A));
 
