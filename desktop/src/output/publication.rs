@@ -447,9 +447,22 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     Ok(files.iter().map(|entry| entry.target.clone()).collect())
 }
 
+/// Settles the records under every root. A problem under one does not hold up the others.
+pub(crate) fn recover_all<'a>(roots: impl Iterator<Item = &'a Path>) -> io::Result<Vec<Kept>> {
+    let mut kept = Vec::new();
+    let mut problem = None;
+    for root in roots {
+        match recover(root) {
+            Ok(found) => kept.extend(found),
+            Err(error) => problem = Some(error),
+        }
+    }
+    problem.map_or(Ok(kept), Err)
+}
+
 /// Only a dead owner's plan can be settled. Do not let the ordinary job sweep remove the only
 /// record of a displaced file. An unavailable volume or a sharing violation can wait for restart.
-pub(crate) fn recover(store: &Path) -> io::Result<Vec<Kept>> {
+fn recover(store: &Path) -> io::Result<Vec<Kept>> {
     let root = store.join("export-recovery");
     fsio::assert_no_symlink(&root)?;
     let entries = match fs::read_dir(root) {

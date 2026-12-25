@@ -1769,10 +1769,10 @@ pub async fn start(
     let recovery = cx
         .background_executor()
         .spawn(async move {
-            store.map_or_else(
-                || Ok(Vec::new()),
-                |store| crate::output::recover(store.root()),
-            )
+            // A log saved without the store leaves its record in the profile.
+            let profile = crate::application::profile_root().ok();
+            let roots = [store.as_ref().map(Store::root), profile.as_deref()];
+            crate::output::recover_all(roots.into_iter().flatten())
         })
         .await;
     let checkpoints = cx.update(|cx| {

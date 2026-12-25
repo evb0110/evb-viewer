@@ -19,7 +19,7 @@ pub(super) fn named(path: &Path) -> bool {
 pub struct LogFile {
     destination: Destination,
     path: PathBuf,
-    /// Where an interrupted write leaves its record.
+    /// Where an interrupted write leaves its record. Start-up settles both places.
     records: PathBuf,
 }
 

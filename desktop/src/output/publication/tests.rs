@@ -373,6 +373,33 @@ fn a_failed_restore_keeps_the_old_bytes_until_the_next_owner_can_recover() {
     assert!(!files[0].backup.exists() && !abandoned.exists());
 }
 
+/// A log saved without the store records its write in the profile. The original comes back at the
+/// next start, whether the store opens then or not, and although the store's own records fail.
+#[test]
+fn a_record_outside_the_store_is_settled_whatever_the_store_does() {
+    for state in ["missing", "sound", "broken"] {
+        let profile = Batch::new();
+        let (journal, files) = profile.prepare();
+        files[0].install().unwrap();
+        assert_eq!(fs::read(profile.path("one.png")).unwrap(), b"first");
+        let abandoned = journal.path().with_file_name("evb-job-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        File::create_new(abandoned.join(scratch::OWNER_FILE)).unwrap();
+        fs::copy(journal.path().join(PLAN), abandoned.join(PLAN)).unwrap();
+        drop(journal);
+        let other = Batch::new();
+        if state == "broken" {
+            fs::create_dir_all(&other.store).unwrap();
+            fs::write(other.store.join("export-recovery"), b"not a folder").unwrap();
+        }
+        let store = (state != "missing").then_some(other.store.as_path());
+        let result = recover_all(store.into_iter().chain([profile.store.as_path()]));
+        assert_eq!(result.is_err(), state == "broken");
+        assert_eq!(fs::read(profile.path("one.png")).unwrap(), b"old one.png");
+        assert!(!files[0].backup.exists() && !abandoned.exists(), "{state}");
+    }
+}
+
 #[test]
 fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
     for committed in [false, true] {
