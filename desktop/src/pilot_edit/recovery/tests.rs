@@ -969,6 +969,92 @@ fn electron_m17_capture_replays_every_kind_onto_the_read_of_its_bytes() {
     assert_eq!(replay.entities, expected);
 }
 
+/// Shapes other programs write: without an outline, or with an end past the page.
+#[test]
+fn changed_shapes_of_other_programs_come_back_after_a_crash() {
+    let parsed: Vec<Value> = serde_json::from_str(include_str!("../kinds.parse.json")).unwrap();
+    let square = parsed
+        .iter()
+        .find(|entry| entry["pdfSubtype"] == "Square")
+        .unwrap();
+    let shape = |number: u32, patch: Value| {
+        let mut entry = square.clone();
+        entry["objectNumber"] = number.into();
+        entry["name"] = format!("shape-{number}").into();
+        for (key, value) in patch.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        kinds::from_parse(&entry).unwrap()
+    };
+    let read = [
+        shape(101, json!({"color": "transparent", "fillColor": "#ffffff"})),
+        shape(102, json!({"strokeWidth": 0.0})),
+        shape(
+            103,
+            json!({"type": "line", "pdfSubtype": "Line", "x": 0.4, "y": 0.4, "x2": 1.02, "y2": -0.03,
+                "width": 0.62, "height": 0.43}),
+        ),
+        shape(
+            104,
+            json!({"type": "polyline", "pdfSubtype": "Ink", "x": 0.9, "y": 0.4, "width": 0.2,
+                "height": 0.1, "points": [{"x": 0.9, "y": 0.4}, {"x": 1.1, "y": 0.5}],
+                "strokes": [[{"x": 0.9, "y": 0.4}, {"x": 1.1, "y": 0.5}]]}),
+        ),
+    ];
+    // Each alone, since a record of which nothing is read is refused as a whole.
+    for entity in &read {
+        let id = entity.identity.id.as_str();
+        for change in ["recolour", "move", "delete"] {
+            let mut edits = PilotEdit::new("unused.pdf".into(), None);
+            edits.import(vec![entity.clone()], "2").unwrap();
+            match change {
+                "recolour" => {
+                    let patch = kinds::style_patch(entity, "opacity", &json!(0.5)).unwrap();
+                    edits.update(id, patch).unwrap();
+                }
+                "move" => {
+                    let patch = kinds::moved(entity, -0.01, 0.01).unwrap();
+                    edits.update(id, patch).unwrap();
+                }
+                _ => edits.remove(id).unwrap(),
+            }
+            let output = encode(&edits, &NoteDrafts::new(), "book", 2)
+                .unwrap()
+                .unwrap();
+            let back = decode(&output, &directory(), &manifest(), "tab", |_| {
+                Some(square_page())
+            })
+            .unwrap_or_else(|error| panic!("{id} {change}: {error}"));
+            assert!(!back.unread, "{id} {change}");
+            assert_eq!(back.entities.len(), 1, "{id} {change}");
+            assert_eq!(back.entities[0].deleted, change == "delete", "{id}");
+        }
+    }
+    // Undo of a saved deletion brings the line back as a new one.
+    let mut brought_back = read[2].clone();
+    brought_back.identity.pdf_ref = None;
+    assert!(validate(&brought_back, square_page()).is_ok());
+    // A box stays on the page, up to the rounding the writer takes.
+    let mut square = read[0].clone();
+    square.fields["rect"]["left"] = json!(0.8);
+    for (width, fits) in [(0.2 + 5e-7, true), (0.3, false)] {
+        square.fields["rect"]["width"] = json!(width);
+        assert_eq!(validate(&square, square_page()).is_ok(), fits, "{width}");
+    }
+    // Finite, but no number for a PDF.
+    let mut far = read[3].clone();
+    far.fields["strokes"][0][1]["x"] = json!(1e30);
+    assert!(validate(&far, square_page()).is_err());
+    let mut wide = read[1].clone();
+    wide.fields["strokeWidth"] = json!(1e30);
+    assert!(validate(&wide, square_page()).is_err());
+    let mut broken = read[2].clone();
+    broken
+        .fields
+        .insert("points".into(), json!([{"x": null, "y": 0.1}]));
+    assert!(validate(&broken, square_page()).is_err());
+}
+
 #[test]
 fn a_draft_with_a_later_stage_type_opens_without_it_and_a_copy_is_kept() {
     let root = scratch("unsupported-drafts");
