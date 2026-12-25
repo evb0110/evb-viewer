@@ -1,0 +1,11 @@
+desktop/src/store/installed/next.rs
+  ai_agent 773
+desktop/src/app_log.rs
+  ai_agent 888
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "415b2cc8df1424242bae3d49ae817acebe6c67a9",
+  "prompts": {}
+}
