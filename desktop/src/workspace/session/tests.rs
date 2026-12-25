@@ -253,6 +253,43 @@ fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn cancelling_a_blocked_image_open_drops_its_late_output(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("book.tiff");
+    // Synthetic little-endian TIFF header. The controlled converter below
+    // owns the reply so cancellation does not depend on engine speed.
+    std::fs::write(&input, b"II*\0\x08\0\0\0").unwrap();
+    let pdf = dir.path().join("reply.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+    let root = dir.path().join("profile");
+    let (reply, gate) = oneshot::channel();
+    cx.update(|cx| {
+        test_session(cx);
+        cx.global_mut::<Session>().store = Some(Store::open(&root).unwrap());
+        cx.set_global(ImageReply { gate: Some(gate), running: None });
+        crate::application::submit(vec![input.clone()], cx);
+        crate::application::probe_for_test(cx);
+    });
+    cx.run_until_parked();
+    let (pending, stopped) = cx.update(|cx| {
+        let stop = cx.global::<ImageReply>().running.clone().expect("converter entered");
+        let pending = crate::application::pending_file(cx).map(std::ffi::OsStr::to_owned);
+        crate::application::cancel(cx);
+        (pending, stop.stopped())
+    });
+    // Even an already-produced good receipt must not open or survive as a recovery candidate.
+    reply.send(pdf).unwrap();
+    cx.run_until_parked();
+    assert_eq!(pending.as_deref(), input.file_name());
+    assert!(stopped);
+    cx.read(|cx| {
+        assert!(workspaces(cx).is_empty());
+        assert!(recent_files(cx).is_empty());
+        assert_eq!(crate::application::pending(cx), 0);
+    });
+}
+
+#[gpui::test]
 fn a_failed_image_conversion_at_launch_shows_one_window_with_no_document_to_restore(
     cx: &mut gpui::TestAppContext,
 ) {

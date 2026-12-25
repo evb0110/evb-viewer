@@ -289,6 +289,18 @@ pub(crate) fn install_test_workspace(cx: &mut App) {
     });
 }
 
+/// Complete the normally off-thread file probe on the deterministic test scheduler.
+#[cfg(test)]
+pub(crate) fn probe_for_test(cx: &mut App) {
+    let workspace = cx.global_mut::<Workspace>();
+    workspace.presenting = false;
+    workspace.queue.probing = 0;
+    for (id, path) in workspace.queue.start_probes() {
+        workspace.queue.probed(id, probe(path));
+    }
+    pump(cx);
+}
+
 pub fn pending(cx: &App) -> usize {
     cx.global::<Workspace>().queue.items.len()
 }

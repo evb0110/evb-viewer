@@ -1043,13 +1043,7 @@ pub(crate) fn open_image_in(
         show_error_in("errors.file.open", Some(path), target, cx);
         return;
     };
-    let image = path.clone();
-    let task = cx.background_executor().spawn(async move {
-        let (_scratch, pdf, _) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
-        let name = crate::pilot_edit::combine::combined_name(std::slice::from_ref(&image));
-        crate::pilot_edit::PilotEdit::generated_in(&store, name.clone(), &pdf)
-            .map(|edits| (edits, name))
-    });
+    let task = import_image(path.clone(), store, crate::jobs::Stop::default(), cx);
     cx.spawn(async move |cx| {
         let made = task.await;
         cx.update(|cx| match made {
@@ -1078,6 +1072,43 @@ pub(crate) fn open_image_in(
         });
     })
     .detach();
+}
+
+// A test can hold the engine reply without sleeping or blocking the GPUI scheduler.
+#[cfg(test)]
+struct ImageReply {
+    gate: Option<oneshot::Receiver<PathBuf>>,
+    running: Option<crate::jobs::Stop>,
+}
+#[cfg(test)]
+impl Global for ImageReply {}
+
+fn import_image(
+    image: PathBuf,
+    store: Store,
+    stop: crate::jobs::Stop,
+    cx: &mut App,
+) -> gpui::Task<Result<(PilotEdit, PathBuf), Error>> {
+    #[cfg(test)]
+    let reply = if cx.try_global::<ImageReply>().is_some() {
+        let reply = cx.global_mut::<ImageReply>();
+        reply.running = Some(stop.clone());
+        reply.gate.take()
+    } else {
+        None
+    };
+    cx.background_executor().spawn(async move {
+        let name = crate::pilot_edit::combine::combined_name(std::slice::from_ref(&image));
+        #[cfg(test)]
+        if let Some(reply) = reply {
+            let pdf = reply.await.map_err(|e| Error::new("cancelled", e))?;
+            let edits = PilotEdit::generated_in(&store, name.clone(), &pdf)?;
+            return Ok((edits, name));
+        }
+        let _ = stop;
+        let (_scratch, pdf, _) = crate::pilot_edit::combine::one_pdf(std::slice::from_ref(&image))?;
+        PilotEdit::generated_in(&store, name.clone(), &pdf).map(|edits| (edits, name))
+    })
 }
 
 /// A document the application made opens in a new tab of the target pane (or front window), else in a new window.
