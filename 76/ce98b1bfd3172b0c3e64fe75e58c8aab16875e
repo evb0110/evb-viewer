@@ -1,0 +1,9 @@
+.github/workflows/check-rights.yml
+  ai_agent 50,93-99,106-119,121-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "76ce98b1bfd3172b0c3e64fe75e58c8aab16875e",
+  "prompts": {}
+}
