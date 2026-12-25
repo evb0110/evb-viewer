@@ -367,6 +367,9 @@ fn shadows(list: &[tokens::Shadow]) -> Vec<BoxShadow> {
 /// Below this height a fixed header and footer would leave the body no room.
 const WHOLE_SCROLL_HEIGHT: f32 = 400.;
 
+/// The place of the footer in the scroll handle of a short dialog that has a body.
+pub const FOOTER: usize = 2;
+
 /// The one part of a dialog that scrolls: its body, or everything in a short window.
 fn scrolling_section(
     section: gpui::Div,
@@ -757,6 +760,7 @@ impl RenderOnce for Dialog {
 
         let mut surface = div()
             .id(ElementId::from(SharedString::from("reader-dialog")))
+            .debug_selector(|| "dialog-surface".into())
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(self.title.clone())
