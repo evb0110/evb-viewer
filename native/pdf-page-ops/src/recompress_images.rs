@@ -27,7 +27,9 @@ const MAX_IMAGE_STREAM_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FORM_DEPTH: usize = 32;
 /// Maximum number of resource-graph nodes pinning traversals inspect across a
 /// document before failing safe by leaving every candidate image untouched.
-pub(crate) const MAX_PIN_TRAVERSAL_NODES: usize = 8192;
+/// Each mark with its own appearance costs a few nodes, so this must stay far
+/// above what a long, heavily annotated document holds.
+pub(crate) const MAX_PIN_TRAVERSAL_NODES: usize = 1_000_000;
 /// An image is shrunk only when it holds this much more resolution than the
 /// target, so a near miss is not resampled for little gain.
 const DOWNSAMPLE_ABOVE_TARGET: f64 = 1.2;
@@ -1813,6 +1815,55 @@ mod tests {
         assert!(!report.changed);
         assert_eq!(report.json["images"], serde_json::json!([]));
         assert_eq!(report.json["pages"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn thousands_of_marks_do_not_stop_the_images_from_shrinking() {
+        let mut document = Document::with_version("1.7");
+        let pages = document.new_object_id();
+        let jpeg = encode_rgb_jpeg(&photo_rgb(300, 300), 300, 300, 95);
+        let image = document.add_object(jpeg_stream(jpeg, 300, 300));
+        let mut annotations = Vec::new();
+        for _ in 0..3_000 {
+            let state = document.add_object(dictionary! { "Type" => "ExtGState", "CA" => 1 });
+            let appearance = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                    "Resources" => dictionary! { "ExtGState" => dictionary! { "G" => state } },
+                },
+                b"/G gs 0 0 10 10 re f\n".to_vec(),
+            ));
+            let annotation = document.add_object(dictionary! {
+                "Type" => "Annot",
+                "Subtype" => "Highlight",
+                "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                "AP" => dictionary! { "N" => appearance },
+            });
+            annotations.push(Object::Reference(annotation));
+        }
+        let contents = document.add_object(Stream::new(
+            dictionary! {},
+            b"q 72 0 0 72 0 0 cm /Photo Do Q\n".to_vec(),
+        ));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 400.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Photo" => image } },
+            "Contents" => contents,
+            "Annots" => annotations,
+        });
+        finalize_single_page(&mut document, page, pages);
+
+        let (report, incremental) = run_pass(
+            &save_document(document),
+            r#"{"targetDpi": 150, "quality": 50, "maxByteRatio": 0.95}"#,
+        );
+        assert!(report.changed, "{}", report.json);
+        let stream = rewritten(&incremental, image);
+        assert_eq!(stream.dict.get(b"Width").unwrap().as_i64().unwrap(), 150);
     }
 
     #[test]
