@@ -1262,7 +1262,7 @@ impl AnnotationStore {
             .collect();
         let mut forgotten = BTreeSet::new();
         for id in scoped.iter() {
-            let current = &self.entities[id];
+            let current: &Entity = &self.entities[id];
             let parsed = parsed_of(id);
             let saved = self.saved.get(id).cloned();
             let rounding = parsed
