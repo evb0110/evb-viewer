@@ -4227,6 +4227,69 @@ fn untouched_bookmarks_labels_and_opening_page_survive_a_crash_and_the_save() {
     }
 }
 
+/// A page change writes an unsaved bookmark, label or opening page into the working bytes. Set back to the
+/// saved value after it, nothing differs from the saved file, and only the drafts can carry that over a crash.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_value_set_back_after_a_page_move_survives_a_crash() {
+    use crate::{history::metadata::Opening, store::directory::DocumentDirectory};
+    let read = |path: &Path| super::metadata::read(path, 3).unwrap();
+    for case in ["bookmarks", "labels", "opening"] {
+        let mut check = check_pdf(&format!("set-back-{case}"), linked_book);
+        reread(&mut check);
+        let book = check.edits.metadata().clone();
+        let mut changed = book.clone();
+        match case {
+            "bookmarks" => {
+                changed.bookmarks.as_mut().unwrap()[0]["title"] = serde_json::json!("Renamed");
+            }
+            "labels" => changed.labels.as_mut().unwrap()[1].prefix = "A-".into(),
+            _ => changed.opening = Some(Opening(Some(0))),
+        }
+        assert!(check.edits.set_metadata(changed).unwrap());
+        run(
+            &mut check,
+            PageOp::Move {
+                pages: vec![1],
+                insert_at: 0,
+            },
+        )
+        .unwrap();
+        reread(&mut check);
+        assert!(check.edits.set_metadata(book.clone()).unwrap());
+        assert!(!check.edits.history.dirty(), "{case}: as the saved file");
+        store_drafts(&check);
+
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let (source, pages) = (check.source.clone(), boxes(&check));
+        drop(check);
+        let directory = DocumentDirectory::open(&store, &id).unwrap();
+        let (mut edits, _) = PilotEdit::recover(source.clone(), &store, directory, "tab", |page| {
+            pages.get(page as usize).copied()
+        })
+        .unwrap();
+        let revision = engine::file_revision(&source).unwrap();
+        let bytes = edits.working().unwrap().path.clone();
+        edits
+            .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+            .unwrap();
+        edits.import_metadata(read(&bytes));
+        let is_book = |found: &crate::history::metadata::Metadata, when: &str| {
+            assert_eq!(found.labels, book.labels, "{case} {when}");
+            assert_eq!(found.opening, book.opening, "{case} {when}");
+            let titles = |of: &crate::history::metadata::Metadata| {
+                cr2_outline_titles(of.bookmarks.as_deref().unwrap())
+            };
+            assert_eq!(titles(found), titles(&book), "{case} {when}");
+        };
+        is_book(edits.metadata(), "recovered");
+        edits.save(None, &revision, &pages).unwrap();
+        is_book(&read(&source), "saved");
+        assert_eq!(numbers(&source), ["2", "1", "3"], "{case}");
+    }
+}
+
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
 /// removed there is changed or gone, and every other part is as the file had it.
 #[test]
