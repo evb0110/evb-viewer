@@ -1661,6 +1661,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn active_run_remains_the_only_queue_mutation_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("a.pdf");
+        let second = root.path().join("b.pdf");
+        std::fs::write(&first, b"synthetic PDF").unwrap();
+        std::fs::write(&second, b"synthetic PDF").unwrap();
+        let strings = Strings::default();
+        let mut page = CombinePage::new();
+        page.add_paths(vec![first.clone(), second], &strings);
+        let stop = Stop::default();
+        page.running = Some((stop.clone(), 0, 2));
+        assert!(page.is_busy());
+        page.add_paths(vec![first], &strings);
+        assert!(!page.move_file(0, 1, &strings));
+        assert!(!page.clear_files());
+        assert!(!page.remove_file(0));
+        page.stop();
+        assert!(stop.stopped());
+        assert_eq!(page.file_names(), ["a.pdf", "b.pdf"]);
+        page.running = None;
+        assert!(!page.is_busy());
+        assert!(page.move_file(0, 1, &strings));
+        assert_eq!(page.file_names(), ["b.pdf", "a.pdf"]);
+        assert!(page.clear_files());
+    }
+
+    #[test]
     fn combine_queue_adds_filters_reorders_removes_and_clears() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.pdf");
