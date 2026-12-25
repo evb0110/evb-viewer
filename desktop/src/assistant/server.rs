@@ -249,18 +249,19 @@ mod tests {
         assert_eq!(rpc(port, "wrong", "ping", json!({})).0, 401);
         let (status, _) = http::post(port, "/", &[], b"{}", T).unwrap();
         assert_eq!(status, 401);
-        let (status, _) = http::post(
-            port,
-            "/",
-            &[
-                ("Authorization", &format!("Bearer {token}")),
-                ("Origin", "https://example.com"),
-            ],
-            b"{}",
-            T,
-        )
-        .unwrap();
-        assert_eq!(status, 403);
+        // Browsers leave Origin out of a plain GET, so each sign alone is refused.
+        let bearer = format!("Bearer {token}");
+        for sign in [
+            ("Origin", "https://example.com"),
+            ("Referer", "https://example.com/page"),
+            ("Sec-Fetch-Site", "cross-site"),
+        ] {
+            let headers = [("Authorization", bearer.as_str()), sign];
+            let (status, _) = http::post(port, "/", &headers, b"{}", T).unwrap();
+            assert_eq!(status, 403, "{sign:?}");
+            let (status, _) = http::get(port, "/health", &headers, T).unwrap();
+            assert_eq!(status, 403, "{sign:?}");
+        }
         let (status, health) = http::get(
             port,
             "/health",
