@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -241,6 +241,19 @@ describe('verify CLI and plan selection', () => {
         expect(mixedPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(testRust?.args);
         expect(mixedPlan.ciGated).not.toContain('rust');
 
+        const hasRustLane = (file: string) => buildDependencyPlan([file]).checks.some((step) => step.group === 'rust');
+        expect(hasRustLane('packages/contracts/readerCommands.ts')).toBe(false);
+        // Every contract that Rust names must keep the local Rust lane.
+        const rustContracts = new Set(
+            globSync('native/**/*.rs', { exclude: ['**/target/**', '**/node_modules/**'] }).flatMap((file) =>
+                [...readFileSync(file, 'utf8').matchAll(/\.\.\/(packages\/contracts\/[\w./-]+)/gu)].map(([, contract]) => contract ?? ''),
+            ),
+        );
+        expect(rustContracts.size).toBeGreaterThanOrEqual(4);
+        for (const contract of [...rustContracts, 'packages/contracts/pdfPageOpsWire.generated.ts']) {
+            expect(hasRustLane(contract), contract).toBe(true);
+        }
+
         const workspaceRustPlan = verifyModule.buildVerifyPlan({
             env: {},
             fileExists: () => true,
@@ -265,7 +278,11 @@ describe('verify CLI and plan selection', () => {
             mergeBase: 'abc1234',
         });
         expect(fullRustPlan.checks.find((step) => step.name === 'lint:rust')?.args).toEqual(['run', 'lint:rust']);
-        expect(fullRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual(['scripts/test-rust.mjs']);
+        expect(fullRustPlan.checks.find((step) => step.name === 'test:rust')?.args).toEqual([
+            'scripts/test-rust.mjs',
+            '--cargo-profile',
+            'test-fast',
+        ]);
 
         const docsOnlyPlan = verifyModule.buildVerifyPlan({
             env: {},
@@ -329,6 +346,37 @@ describe('verify CLI and plan selection', () => {
             mergeBase: 'abc1234',
         });
         expect(appPlanWithoutStagedWasm.prerequisites.some((step) => step.name === 'wasm')).toBe(true);
+
+        // Lint and typecheck read only the committed declaration of the WASM map.
+        const noTestsPlanWithoutStagedWasm = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: (relativePath) => !relativePath.startsWith('public/wasm/'),
+            files: ['app/components/Foo.vue'],
+            memoryBudgetMb: 16_384,
+            mergeBase: 'abc1234',
+            noTests: true,
+        });
+        expect(noTestsPlanWithoutStagedWasm.prerequisites.some((step) => step.name === 'wasm')).toBe(false);
+
+        // A partial cache restore leaves WASM files but no generated map.
+        const appPlanWithPartialWasm = verifyModule.buildVerifyPlan({
+            env: {},
+            fileExists: (relativePath) => !relativePath.endsWith('browserWasmAssets.generated.json'),
+            files: ['app/components/Foo.vue'],
+            memoryBudgetMb: 16_384,
+            mergeBase: 'abc1234',
+        });
+        expect(appPlanWithPartialWasm.prerequisites.some((step) => step.name === 'wasm')).toBe(true);
+    });
+
+    it('stages the native supervisor before unit-electron tests only', () => {
+        const prerequisitesFor = (file: string, noTests = false) =>
+            verifyModule
+                .buildVerifyPlan({ env: {}, fileExists: () => true, files: [file], memoryBudgetMb: 16_384, mergeBase: 'abc1234', noTests })
+                .prerequisites.map((step) => step.name);
+        expect(prerequisitesFor('electron/engine.ts')).toContain('native-supervisor');
+        expect(prerequisitesFor('electron/engine.ts', true)).not.toContain('native-supervisor');
+        expect(prerequisitesFor('app/components/Foo.vue')).not.toContain('native-supervisor');
     });
 
     it('serializes heavy checks and caps Cargo jobs under 6 GiB memory budgets', () => {

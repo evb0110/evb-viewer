@@ -118,13 +118,16 @@ function mountSnip(options?: { prepare?: () => void | Promise<void> }) {
     );
     app.mount(host);
     async function selectOnly() {
-        const ready = new Promise<void>((resolve) => {
+        const ready = new Promise<void>((resolve, reject) => {
             const stop = watch(
                 snip.state,
                 (value) => {
                     if (value === 'confirming') {
                         stop();
                         resolve();
+                    } else if (value === 'idle') {
+                        stop();
+                        reject(new Error('Region capture ended before confirmation'));
                     }
                 },
                 { flush: 'sync' },
@@ -152,6 +155,8 @@ function mountSnip(options?: { prepare?: () => void | Promise<void> }) {
 describe('usePdfRegionSnip', () => {
     afterEach(() => {
         vi.clearAllMocks();
+        vi.mocked(freezePdfRegionCapture).mockReset();
+        vi.mocked(capturePdfRegionAsPngBlob).mockReset();
         output.clipboard = null;
         output.failures.length = 0;
         document.body.replaceChildren();

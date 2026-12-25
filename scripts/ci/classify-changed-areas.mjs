@@ -1318,8 +1318,8 @@ export function classifyChangedFiles(files, options = {}) {
         }
 
         // Android-native changes enter their own lanes before generic product mapping.
-        // Shared runtime and WASM changes are verified daily in ci-nightly.yml
-        // (nightly_android_build + nightly_android_e2e) and release.yml instead of
+        // Shared runtime and WASM changes are verified by the daily full ci.yml run
+        // (android_build + android_e2e) and release.yml instead of
         // gating every non-Android PR on an 18-minute Android build/emulator tail.
         if (matchesAny(file, ANDROID_PATTERNS)) {
             addJobs(selected, ['android_build', 'android_e2e']);

@@ -27,7 +27,10 @@ describe('Electron E2E - page number editor caret', () => {
         // Page 4 shows "IV" in the uppercase segment; page 14 shows "iv" in the lowercase one.
         await goToPageLabelViaToolbar(page, 'iv');
         await waitForToolbarCurrentPage(page, 14);
-        expect(await page.$eval('.page_container[data-page="14"]', (node) => node.textContent ?? '')).toContain('Page 14 sample text');
+        // The toolbar shows the page before its text layer is drawn.
+        await expect
+            .poll(() => page.$eval('.page_container[data-page="14"]', (node) => node.textContent ?? ''), { timeout: 15_000 })
+            .toContain('Page 14 sample text');
     });
 
     it('displays Roman, offset, and prefixed page labels without clipping or width jitter', async () => {

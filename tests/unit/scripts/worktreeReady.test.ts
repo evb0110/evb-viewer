@@ -1,8 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { buildCowCloneCommand, parsePrimaryWorktreePath, seedCachesFromPrimaryCheckout } from '@scripts/worktree-ready.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ARTIFACT_CACHE_MISS_EXIT_CODE } from '@scripts/lib/local-artifact-cache.mjs';
+import {
+    buildCowCloneCommand,
+    parsePrimaryWorktreePath,
+    restoreArtifacts,
+    seedCachesFromPrimaryCheckout,
+} from '@scripts/worktree-ready.mjs';
 
 const tempDirs: string[] = [];
 
@@ -13,6 +19,7 @@ function createTempDir(prefix: string) {
 }
 
 afterEach(() => {
+    vi.unstubAllEnvs();
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop();
         if (dir) {
@@ -75,6 +82,25 @@ describe('worktree-ready helpers', () => {
         expect(clonedPairs).toEqual([
             [path.join(primaryRoot, '.devkit/cache/typecheck'), path.join(worktreeRoot, '.devkit/cache/typecheck')],
         ]);
+    });
+
+    it('restores without compiling unless --build is requested', () => {
+        const root = createTempDir('evb-wt-restore-');
+        const script = path.join(root, 'tool.mjs');
+        writeFileSync(
+            script,
+            "import { writeFileSync } from 'node:fs'; writeFileSync('args', process.argv.slice(2).join(' ')); process.exit(Number(process.env.EVB_TEST_EXIT));",
+        );
+        const run = (exitCode: number, build: boolean) => {
+            vi.stubEnv('EVB_TEST_EXIT', String(exitCode));
+            const detail = restoreArtifacts(script, ['--all'], { build, root });
+            return { args: readFileSync(path.join(root, 'args'), 'utf8'), detail };
+        };
+
+        expect(run(0, false)).toEqual({ args: '--all --restore-only', detail: 'ready' });
+        expect(run(ARTIFACT_CACHE_MISS_EXIT_CODE, false).detail).toContain('worktree:ready --build');
+        expect(() => run(1, false)).toThrow('tool.mjs --restore-only failed with status 1');
+        expect(run(0, true)).toEqual({ args: '--all', detail: 'ready' });
     });
 
     it('cleans up staging without leaving a partial directory when a real CoW clone fails', () => {

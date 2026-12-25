@@ -1,3 +1,6 @@
+export const ARTIFACT_CACHE_MISS_EXIT_CODE: 3;
+export class ArtifactCacheMissError extends Error {}
+export function getArtifactCliExitCode(error: unknown): number;
 export function resolveLocalArtifactCacheDir(env?: NodeJS.ProcessEnv): string | null;
 
 export function normalizeProjectRootForCache<T>(value: T, projectRoot: string): T;

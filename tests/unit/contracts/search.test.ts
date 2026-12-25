@@ -242,7 +242,12 @@ describe('findPdfSearchMatches', () => {
             // The ASCII starter and folded ligature use four UTF-8 bytes.
             const text = `a${largeGroup}`;
 
-            expect(findPdfSearchMatches(text, 'ffi', options)).toEqual([{ startOffset: 1, endOffset: text.length }]);
+            const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+            try {
+                expect(findPdfSearchMatches(text, 'ffi', options)).toEqual([{ startOffset: 1, endOffset: text.length }]);
+            } finally {
+                now.mockRestore();
+            }
         });
 
         it('rejects 8 MiB plus one byte across two NFC groups', () => {

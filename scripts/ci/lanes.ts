@@ -509,6 +509,14 @@ export const CI_LANES = [
         reason: 'Native parser fuzz canaries',
     },
     {
+        id: 'nightly_browser_wasm',
+        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_browser_wasm' }],
+        tier: { full: 'daily', 'desktop-focus': 'daily' },
+        inputs: [],
+        platform: 'linux-x64',
+        reason: 'Browser WASM producer for the nightly macOS build',
+    },
+    {
         id: 'electron_e2e_macos_build',
         workflows: [{ file: 'ci-nightly.yml', jobId: 'electron_e2e_macos_build' }],
         tier: { full: 'daily', 'desktop-focus': 'daily' },
@@ -563,22 +571,6 @@ export const CI_LANES = [
         inputs: [],
         platform: 'linux-x64',
         reason: 'Refreshes Ubuntu apt package archive caches for CI runners',
-    },
-    {
-        id: 'nightly_android_build',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_android_build' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Daily Android APK assembly on main',
-    },
-    {
-        id: 'nightly_android_e2e',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_android_e2e' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Daily Android AOSP emulator smoke on main',
     },
     {
         id: 'nightly_desktop_native_release',

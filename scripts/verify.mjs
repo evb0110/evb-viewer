@@ -35,11 +35,18 @@ const NATIVE_RUST_FILE_PATTERN = /^(?:native\/.*|rust-toolchain\.toml)$/u;
 const DESKTOP_RUST_FILE_PATTERN = /^desktop\/.*/u;
 // The classifier answers these with every CI lane. Cargo reads none of them.
 const JS_DEPENDENCY_FILE_PATTERN = /^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|patches\/.*)$/u;
+// Rust under native/ embeds only the data, Rust and generated files of packages/contracts.
+const TS_CONTRACT_FILE_PATTERN = /^packages\/contracts\/(?!.*\.generated\.ts$).*\.(?:ts|mjs)$/u;
 const TYPECHECK_TRIGGER_PATTERN =
     /^(?:(?:app|electron|packages|scripts|server|tests|landing|types)\/.*|.*tsconfig.*\.json|nuxt\.config\.ts|package\.json|pnpm-lock\.yaml|vitest.*\.ts)$/u;
 const WASM_INPUT_FILE_PATTERN =
     /^(?:native\/.*|packages\/contracts\/annotationFontCoverage\.json|public\/fonts\/annotation\/.*|scripts\/.*wasm.*|scripts\/desktop-wasm-manifest\.json|rust-toolchain\.toml)$/u;
-const WASM_STAGED_SENTINELS = ['public/wasm/evb-engine.wasm', 'public/wasm/evb-engine-threads.wasm'];
+// The generated map is written only once every WASM file is staged, so a partial cache restore still builds the rest.
+const WASM_STAGED_SENTINELS = [
+    'public/wasm/evb-engine.wasm',
+    'public/wasm/evb-engine-threads.wasm',
+    'app/platform/browser/browserWasmAssets.generated.json',
+];
 
 const DEPCRUISE_EXT_PATTERN = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|vue)$/u;
 const STYLELINT_FILE_PATTERN = /^(?:app|landing\/app)\/.*\.(?:vue|css)$/u;
@@ -221,7 +228,7 @@ export function buildVerifyPlan({
     const plan = selectLocalPrelandChecks(full ? null : normalizedFiles);
     const changedFiles = normalizedFiles ?? [];
     const isIncremental = !full && normalizedFiles !== null;
-    const rustRelevantFiles = changedFiles.filter((file) => !JS_DEPENDENCY_FILE_PATTERN.test(file));
+    const rustRelevantFiles = changedFiles.filter((file) => !JS_DEPENDENCY_FILE_PATTERN.test(file) && !TS_CONTRACT_FILE_PATTERN.test(file));
     const rustPlan = !isIncremental ? plan : rustRelevantFiles.length > 0 ? selectLocalPrelandChecks(rustRelevantFiles) : null;
     const hasNonRustNonDocsFiles =
         !isIncremental ||
@@ -272,7 +279,7 @@ export function buildVerifyPlan({
         if (
             !hasNonRustNonDocsFiles ||
             (deferWasmRebuild && !needsLocalWasmForUnitTests) ||
-            (isIncremental && !touchesWasmInputs && hasStagedWasm)
+            (isIncremental && !touchesWasmInputs && (hasStagedWasm || noTests))
         ) {
             deferredCiGated.push('wasm');
         } else {
@@ -298,6 +305,12 @@ export function buildVerifyPlan({
         });
     }
     if (!noTests && effectiveUnitProjects.includes('unit-electron')) {
+        // Without the native process supervisor, its unit tests are skipped or fail.
+        prerequisites.push({
+            name: 'native-supervisor',
+            command: 'node',
+            args: ['scripts/build-native-tool.mjs', 'windows-job-launcher'],
+        });
         const needsElectronBuild = electronBuildStale ?? isElectronBuildStale(cwd);
         if (needsElectronBuild) {
             prerequisites.push({
@@ -518,7 +531,7 @@ export function buildVerifyPlan({
                 checks.push({
                     name: 'test:rust',
                     command: 'node',
-                    args: ['scripts/test-rust.mjs', ...crateFilters],
+                    args: ['scripts/test-rust.mjs', '--cargo-profile', 'test-fast', ...crateFilters],
                     group: rustGroup,
                 });
             }
