@@ -266,6 +266,14 @@ fn record_owner(
     entry.pages.insert(source_page_id);
 }
 
+/// What a walk has already seen. A dictionary may be written directly in its
+/// owner, so it is known by its place in the document and not by an object id.
+#[derive(Default)]
+struct VisitedResources {
+    objects: HashSet<ObjectId>,
+    dictionaries: HashSet<*const Dictionary>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_resources_for_owners(
     document: &Document,
@@ -276,7 +284,7 @@ fn walk_resources_for_owners(
     form_pages: &mut HashMap<ObjectId, BTreeSet<ObjectId>>,
     retained_with_struct_parents: &mut BTreeSet<ObjectId>,
     retained_with_struct_parent: &mut BTreeSet<ObjectId>,
-    visited_in_page: &mut HashSet<ObjectId>,
+    visited: &mut VisitedResources,
     budget: &mut usize,
     depth: usize,
 ) {
@@ -287,6 +295,9 @@ fn walk_resources_for_owners(
     let Some((_, Object::Dictionary(resources))) = resolve_chain(document, resources_obj) else {
         return;
     };
+    if !visited.dictionaries.insert(resources) {
+        return;
+    }
     for resource_key in [b"XObject".as_slice(), b"Pattern".as_slice()] {
         let Ok(sub_obj) = resources.get(resource_key) else {
             continue;
@@ -294,6 +305,9 @@ fn walk_resources_for_owners(
         let Some((_, Object::Dictionary(sub_dict))) = resolve_chain(document, sub_obj) else {
             continue;
         };
+        if !visited.dictionaries.insert(sub_dict) {
+            continue;
+        }
         for (_, item_ref) in sub_dict.iter() {
             if *budget >= CATALOG_WALK_NODE_LIMIT {
                 return;
@@ -301,7 +315,7 @@ fn walk_resources_for_owners(
             let Some((Some(item_id), item_obj)) = resolve_chain(document, item_ref) else {
                 continue;
             };
-            if !visited_in_page.insert(item_id) {
+            if !visited.objects.insert(item_id) {
                 continue;
             }
             let Some(dict) = dict_of(item_obj) else {
@@ -337,7 +351,7 @@ fn walk_resources_for_owners(
                     form_pages,
                     retained_with_struct_parents,
                     retained_with_struct_parent,
-                    visited_in_page,
+                    visited,
                     budget,
                     depth + 1,
                 );
@@ -356,7 +370,7 @@ fn walk_ap_streams_for_owners(
     form_pages: &mut HashMap<ObjectId, BTreeSet<ObjectId>>,
     retained_with_struct_parents: &mut BTreeSet<ObjectId>,
     retained_with_struct_parent: &mut BTreeSet<ObjectId>,
-    visited_in_page: &mut HashSet<ObjectId>,
+    visited: &mut VisitedResources,
     budget: &mut usize,
     depth: usize,
 ) {
@@ -370,7 +384,7 @@ fn walk_ap_streams_for_owners(
     match obj {
         Object::Stream(stream) => {
             if let Some(stream_id) = id {
-                if !visited_in_page.insert(stream_id) {
+                if !visited.objects.insert(stream_id) {
                     return;
                 }
                 form_pages
@@ -403,7 +417,7 @@ fn walk_ap_streams_for_owners(
                         form_pages,
                         retained_with_struct_parents,
                         retained_with_struct_parent,
-                        visited_in_page,
+                        visited,
                         budget,
                         depth + 1,
                     );
@@ -421,7 +435,7 @@ fn walk_ap_streams_for_owners(
                     form_pages,
                     retained_with_struct_parents,
                     retained_with_struct_parent,
-                    visited_in_page,
+                    visited,
                     budget,
                     depth + 1,
                 );
@@ -431,7 +445,11 @@ fn walk_ap_streams_for_owners(
     }
 }
 
-fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>) -> Ownership {
+fn build_ownership(
+    src: &StructureSource<'_>,
+    parent: BTreeMap<i64, ParentEntry>,
+    tagged: bool,
+) -> Ownership {
     let mut owners = BTreeMap::new();
     let mut form_pages: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
     let mut page_content_streams: HashMap<ObjectId, BTreeSet<ObjectId>> = HashMap::new();
@@ -439,6 +457,7 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
     let mut retained_with_struct_parents = BTreeSet::new();
     let mut retained_with_struct_parent = BTreeSet::new();
     let mut budget = 0usize;
+    let mut visited = VisitedResources::default();
 
     for &page_id in src.all_source_pages {
         for content_id in src.document.get_page_contents(page_id) {
@@ -457,7 +476,10 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
                 }
             }
         }
-        let mut visited_in_page = HashSet::new();
+        // Only the tags need to know every page that shows a shared object.
+        if tagged {
+            visited = VisitedResources::default();
+        }
         if let Ok(Some(resources)) =
             crate::page_geometry::resolve_inherited_object(src.document, page_id, b"Resources")
         {
@@ -470,7 +492,7 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
                 &mut form_pages,
                 &mut retained_with_struct_parents,
                 &mut retained_with_struct_parent,
-                &mut visited_in_page,
+                &mut visited,
                 &mut budget,
                 0,
             );
@@ -504,7 +526,7 @@ fn build_ownership(src: &StructureSource<'_>, parent: BTreeMap<i64, ParentEntry>
                                 &mut form_pages,
                                 &mut retained_with_struct_parents,
                                 &mut retained_with_struct_parent,
-                                &mut visited_in_page,
+                                &mut visited,
                                 &mut budget,
                                 0,
                             );
@@ -1382,7 +1404,7 @@ fn plan_source_structure<'a>(
         _ => (BTreeMap::new(), false, None, false),
     };
 
-    let ownership = build_ownership(src, parent_map);
+    let ownership = build_ownership(src, parent_map, root_dict.is_some());
     let all_retained_sp = ownership.retained_with_struct_parents.clone();
     let all_retained_s = ownership.retained_with_struct_parent.clone();
 
@@ -2367,6 +2389,78 @@ mod tests {
         let (rebuilt, target) = rebuild_identity(&document, page);
         assert!(rebuilt.struct_tree_root.is_none());
         assert!(!target.get_dictionary(page).unwrap().has(b"StructParents"));
+    }
+
+    #[test]
+    fn an_untagged_document_walks_resources_its_pages_share_once() {
+        for (inherited, tagged) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut document = Document::with_version("1.7");
+            let pages_id = document.new_object_id();
+            let forms = (0..3)
+                .map(|_| {
+                    document.add_object(Stream::new(
+                        dictionary! {
+                            "Type" => "XObject", "Subtype" => "Form",
+                            "StructParents" => 7, "StructParent" => 8,
+                        },
+                        Vec::new(),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            let mut xobjects = Dictionary::new();
+            for (index, form) in forms.iter().enumerate() {
+                xobjects.set(format!("Fm{index}"), *form);
+            }
+            let resources = dictionary! {"XObject" => xobjects};
+            let shared = document.add_object(resources.clone());
+            let pages = (0..4)
+                .map(|_| {
+                    let mut page = dictionary! {
+                        "Type" => "Page", "Parent" => pages_id,
+                        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                    };
+                    if !inherited {
+                        page.set("Resources", shared);
+                    }
+                    document.add_object(page)
+                })
+                .collect::<Vec<_>>();
+            let kids = pages
+                .iter()
+                .copied()
+                .map(Object::Reference)
+                .collect::<Vec<_>>();
+            let mut tree = dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => 4};
+            if inherited {
+                tree.set("Resources", resources);
+            }
+            document.set_object(pages_id, tree);
+            let catalog = document.add_object(dictionary! {
+                "Type" => "Catalog", "Pages" => pages_id,
+            });
+            document.trailer.set("Root", catalog);
+
+            let source = StructureSource {
+                source_index: 0,
+                document: &document,
+                all_source_pages: &pages,
+                retained_pages: pages.iter().map(|id| (*id, *id)).collect(),
+                retained_objects: forms.iter().map(|id| (*id, *id)).collect(),
+            };
+            let ownership = build_ownership(&source, BTreeMap::new(), tagged);
+            let seen_on = if tagged { 4 } else { 1 };
+            for form in &forms {
+                assert_eq!(
+                    ownership.form_pages[form].len(),
+                    seen_on,
+                    "inherited {inherited}, tagged {tagged}"
+                );
+            }
+            // Every shared form still loses the keys of the missing tags.
+            let all = forms.iter().copied().collect::<BTreeSet<_>>();
+            assert_eq!(ownership.retained_with_struct_parents, all);
+            assert_eq!(ownership.retained_with_struct_parent, all);
+        }
     }
 
     #[test]
