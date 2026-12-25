@@ -1717,7 +1717,13 @@ fn a_store_with_an_unknown_document_folder_or_file_is_not_replaced() {
         }
         fs::write(folder.join("work.later"), b"unsaved").unwrap();
         copy.start().unwrap();
-        assert!(folder.join("work.later").exists(), "{id}");
+        // Electron would delete the one with a name of its own and no record, so that one is moved.
+        let kept = if id == "later" {
+            copy.root.join("left-out/documents/later")
+        } else {
+            folder
+        };
+        assert!(kept.join("work.later").exists(), "{id}");
         assert!(replaced(&copy).is_empty(), "{id}");
         assert_eq!(stores_beside(&copy).len(), 1, "{id}");
     }
