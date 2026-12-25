@@ -2814,7 +2814,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
-                '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
+                'La visionneuse s’est arrêtée pendant l’ouverture de {fileName}, ce fichier n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             unsavedWorkKeptDescription:
                 'Les modifications non enregistrées de {fileName} n’ont pas pu être ouvertes. Elles n’ont pas été supprimées. Elles sont conservées dans {path}, et l’application réessaiera au prochain démarrage.',
             openedAsLastSaved: 'Le document a été ouvert dans sa dernière version enregistrée.',

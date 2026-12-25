@@ -2744,7 +2744,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
-                '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
+                'The viewer stopped while {fileName} was opening, so it was not reopened. You can open it again from Recent Files.',
             unsavedWorkKeptDescription:
                 'The unsaved changes to {fileName} could not be opened. They were not deleted. They are kept in {path}, and the app tries again at the next start.',
             openedAsLastSaved: 'The document opened as last saved.',

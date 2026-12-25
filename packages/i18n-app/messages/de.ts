@@ -2838,7 +2838,7 @@ export default {
             pagesMissingDescription:
                 '{fileName} ist beschädigt oder unvollständig. Geöffnet ist eine reparierte Kopie, in der Seiten fehlen können. Speichern Sie sie unter einem neuen Namen. Die Originaldatei bleibt unverändert.',
             documentNotReopenedDescription:
-                '{fileName} hat die Anzeige beim Öffnen beendet und wurde deshalb nicht wieder geöffnet. Sie können es über „Zuletzt verwendete Dateien“ erneut öffnen.',
+                'Die Anzeige wurde beendet, während {fileName} geöffnet wurde. Deshalb wurde die Datei nicht wieder geöffnet. Sie können sie über „Zuletzt verwendete Dateien“ erneut öffnen.',
             unsavedWorkKeptDescription:
                 'Die ungespeicherten Änderungen an {fileName} konnten nicht geöffnet werden. Sie wurden nicht gelöscht. Sie liegen in {path}, und die App versucht es beim nächsten Start erneut.',
             openedAsLastSaved: 'Das Dokument wurde im zuletzt gespeicherten Stand geöffnet.',
