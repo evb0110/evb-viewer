@@ -135,6 +135,7 @@ jobs:
       browser_esbuild_shards: ${{ steps.classify.outputs.browser_esbuild_shards }}
       browser_nuxt_shards: ${{ steps.classify.outputs.browser_nuxt_shards }}
       packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
+      packaging_scripts: ${{ steps.classify.outputs.packaging_scripts }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
@@ -734,6 +735,35 @@ jobs:
         with:
           path: node_modules/.vitest-cache
           key: vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
+
+  packaging_scripts:
+    name: Packaging Scripts
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    needs: changed_areas
+    if: ${{ needs.changed_areas.outputs.packaging_scripts == 'true' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+            !/tests/fixtures/
+          sparse-checkout-cone-mode: false
+
+      # The tests read the installer templates as patched by the lockfile.
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+
+      - name: Desktop packaging script tests
+        run: node --test desktop/scripts/package.test.mjs
 
   # The tests listed in scripts/ci/staged-wasm-tests.mjs. unit_app, unit and
   # native_pdf_integration run every other test and do not wait for build_wasm.
@@ -2771,6 +2801,7 @@ jobs:
       - desktop_native
       - desktop_native_windows_exe
       - desktop_engine_tests
+      - packaging_scripts
       - scan_cleanup_catastrophe
       - strict_build
       - native_pdf_integration
@@ -2867,7 +2898,7 @@ jobs:
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
             const passed = new Set(
               Object.entries(needs)
-                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "desktop_engine_tests" && v?.result === "success")
+                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && k !== "desktop_native_windows_exe" && k !== "packaging_scripts" && k !== "desktop_engine_tests" && v?.result === "success")
                 .map(([k]) => k),
             );
             if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {
