@@ -1010,11 +1010,22 @@ export function beginScanCleanupAttempt() {
 
 export function startScanCleanup(request: IScanCleanupStartRequest): Promise<TScanCleanupRendererStartResult> {
     if (scanCleanupRun.inFlight) {
-        if (startRequestPromise) {
-            return startRequestPromise;
-        }
-        if (activeStartResult) {
-            return Promise.resolve(activeStartResult);
+        const current = pendingStart ?? {
+            ownerId: scanCleanupRun.ownerId,
+            documentRevision: scanCleanupRun.ownerDocumentRevision,
+            sourcePdfPath: scanCleanupRun.ownerDocumentRef,
+        };
+        if (
+            current.ownerId === request.ownerId &&
+            current.documentRevision === request.documentRevision &&
+            current.sourcePdfPath === request.sourcePdfPath
+        ) {
+            if (startRequestPromise) {
+                return startRequestPromise;
+            }
+            if (activeStartResult) {
+                return Promise.resolve(activeStartResult);
+            }
         }
         return Promise.resolve({
             started: false,
