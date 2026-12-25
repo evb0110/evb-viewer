@@ -98,6 +98,8 @@ pub struct TabSeed {
     /// How many windows took this tab from another one (`TabState::holders`).
     pub holders: u64,
     pub lost_work: Option<LostWork>,
+    /// The file a moved tab still names although it could not be opened.
+    pub restoring: Option<TabState>,
     /// The Settings, Combine or Task Manager page of a moved tab.
     pub tool: Option<super::controls::ToolPage>,
 }
@@ -543,12 +545,14 @@ impl Viewer {
             export_outcome,
             holders,
             lost_work,
+            restoring,
             tool,
         } = seed;
         let mut viewer = Self::new(options, tab_id.unwrap_or_default(), window, cx);
         viewer.export.outcome = export_outcome;
         viewer.tab.holders = holders;
         viewer.tab.lost_work = lost_work;
+        viewer.tab.restoring = restoring;
         let path = match &shared {
             Some(shared) => Some(shared.read(cx).view_path()),
             None => path,
@@ -696,6 +700,16 @@ impl Viewer {
     /// Whether this tab is currently released under the W22 tab memory policy.
     pub fn is_cold(&self) -> bool {
         self.tab.cold.is_some()
+    }
+
+    /// Whether this tab shows no document but still names the file it came back for.
+    pub(crate) fn remembers_file(&self) -> bool {
+        self.document.is_none()
+            && self
+                .tab
+                .restoring
+                .as_ref()
+                .is_some_and(|tab| tab.source_ref.is_some())
     }
 
     /// Whether this tab holds a live document or a cold resumable document (W22).
@@ -1001,6 +1015,7 @@ impl Viewer {
             export_outcome: self.export.outcome.clone(),
             holders: self.tab.holders,
             lost_work: self.tab.lost_work.clone(),
+            restoring: self.tab.restoring.clone(),
             tool: self.tool_page(),
             ..TabSeed::default()
         })

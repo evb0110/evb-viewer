@@ -970,6 +970,43 @@ fn a_second_close_request_keeps_the_answers(cx: &mut gpui::TestAppContext) {
     discarded_note_stays_private(false, false, false, cx);
 }
 
+/// Whoever opens a file from outside looks at another program. The window that will open it, or say
+/// why it cannot, is the one they used last.
+#[gpui::test]
+fn files_from_outside_bring_the_window_last_in_front_forward(cx: &mut gpui::TestAppContext) {
+    use crate::application::{Activation, activated};
+    cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let mut left_behind = Vec::new();
+    for (index, last) in cx.read(workspaces).into_iter().enumerate() {
+        for (name, event) in [
+            (
+                "a file",
+                Activation::Urls(vec!["file:///tmp/evb-not-a-document.xyz".into()]),
+            ),
+            ("too many", Activation::OverLimit { attempted: 300 }),
+            ("no file", Activation::Reopen),
+        ] {
+            let mut view = gpui::VisualTestContext::from_window(last.window(), cx);
+            view.update(|window, _| window.activate_window());
+            view.run_until_parked();
+            view.deactivate_window();
+            view.run_until_parked();
+            assert!(cx.read(|cx| cx.active_window()).is_none());
+            cx.update(|cx| activated(event, cx));
+            cx.run_until_parked();
+            if cx.read(|cx| cx.active_window()) != Some(last.window()) {
+                left_behind.push((index, name));
+            }
+        }
+    }
+    assert_eq!(left_behind, []);
+}
+
 /// A quit asks window after window. A press on a page in another window goes back to work there.
 #[gpui::test]
 fn a_press_in_another_window_calls_a_quit_off(cx: &mut gpui::TestAppContext) {
@@ -2070,6 +2107,42 @@ fn a_tab_moves_to_a_new_window_without_a_checkpoint_store(cx: &mut gpui::TestApp
     // Move Tab to New Window is the last row.
     cx.simulate_keystrokes(handle.window(), "up enter");
     cx.run_until_parked();
+    let windows = cx.read(workspaces);
+    assert_eq!(windows.len(), 2, "the tab opened in a second window");
+    let destination = windows.into_iter().find(|w| *w != handle).unwrap();
+    assert_eq!(shown(destination, cx), (Some(tabs[1].clone()), 1));
+    assert_eq!(shown(handle, cx).1, 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A sleeping tab moves from its menu at the first try. The menu used to bring it to the front
+/// first, which began to open its file here, and the move was refused.
+#[gpui::test]
+fn a_sleeping_tab_moves_to_a_new_window_from_its_menu(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("tab-menu-sleeping");
+    let (handle, tabs) = three_tabs(&root, cx);
+    let hidden = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[1].3.clone());
+    assert!(hidden.update(cx, |viewer, cx| viewer.release_cold(cx)));
+    // The new window opens the file through this reader.
+    let page = crate::layout::PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let _reader = cx.update(|cx| {
+        let readers = &cx.global::<Session>().readers;
+        readers.inert_pdf(root.join("Two.pdf"), page)
+    });
+    handle
+        .update(cx, |w, window, cx| w.tab_menu(&tabs[1], None, window, cx))
+        .unwrap();
+    // Move Tab to New Window is the last row.
+    cx.simulate_keystrokes(handle.window(), "up enter");
+    cx.run_until_parked();
+    let notices = handle
+        .update(cx, |w, _, _| w.notice_texts_for_test())
+        .unwrap();
+    assert_eq!(notices, Vec::<String>::new());
     let windows = cx.read(workspaces);
     assert_eq!(windows.len(), 2, "the tab opened in a second window");
     let destination = windows.into_iter().find(|w| *w != handle).unwrap();
@@ -12230,6 +12303,89 @@ fn closing_a_waiting_tab_does_not_end_a_merge(cx: &mut gpui::TestAppContext) {
             .collect();
         assert_eq!(names, ["One.pdf", "Three.pdf"]);
     });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The files the tabs of `handle` name in a checkpoint, with their pages.
+fn named_files(
+    handle: WorkspaceHandle,
+    cx: &mut gpui::TestAppContext,
+) -> Vec<(Option<String>, Option<u64>)> {
+    cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter()
+            .map(|(id, _, _, viewer)| {
+                let state = viewer.read(cx).checkpoint_tab(id, "pane", cx);
+                (state.source_ref, state.current_page)
+            })
+            .collect()
+    })
+}
+
+/// A drive was absent when the session came back. Its tab keeps naming the file through Merge Windows,
+/// through a tab that joins it and through Move Tab, so a later start can open it.
+#[gpui::test]
+fn a_moved_tab_keeps_the_file_it_could_not_open(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("move-missing");
+    let path = root.join("absent.pdf");
+    let (handle, _) = three_tabs(&root, cx);
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        let mut seed = Seed::blank();
+        seed.tab.path = Some(path.clone());
+        seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
+            &checkpoint::TabState {
+                current_page: Some(7),
+                ..Default::default()
+            },
+        ));
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let named = (Some(path.to_string_lossy().into_owned()), Some(7));
+    let away = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
+    assert_eq!(named_files(away, cx), [named.clone()]);
+    let merge = |from: WorkspaceHandle, into: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        let window = into.window_id().as_u64();
+        from.update(cx, |_, view, cx| {
+            view.dispatch_action(
+                Box::new(crate::workspace::actions::MergeWindowInto { window }),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    // The books join the window that holds only the missing one.
+    merge(handle, away, cx);
+    cx.read(|cx| assert_eq!(workspaces(cx), [away]));
+    let files = named_files(away, cx);
+    assert_eq!(files.len(), 4, "{files:?}");
+    assert!(files.contains(&named), "{files:?}");
+
+    // All four go on to a Start window.
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let last = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != away).unwrap());
+    merge(away, last, cx);
+    cx.read(|cx| assert_eq!(workspaces(cx), [last]));
+    let files = named_files(last, cx);
+    assert_eq!(files.len(), 4, "{files:?}");
+    assert!(files.contains(&named), "{files:?}");
+
+    let tab = files.iter().position(|file| *file == named).unwrap();
+    last.update(cx, |workspace, window, cx| {
+        let tab = workspace.agent_tabs().1[tab].0.clone();
+        workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let alone = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != last).unwrap());
+    assert_eq!(named_files(alone, cx), [named]);
     std::fs::remove_dir_all(root).unwrap();
 }
 

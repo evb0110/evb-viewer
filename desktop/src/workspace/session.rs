@@ -887,14 +887,27 @@ pub fn front(cx: &App) -> Option<WorkspaceHandle> {
         .or_else(|| windows.last().copied())
 }
 
+/// Activates the window last in front. False when there is no window.
+pub(crate) fn come_forward(cx: &mut App) -> bool {
+    let window = cx
+        .active_window()
+        .or_else(|| {
+            cx.has_global::<Session>()
+                .then(|| front(cx).map(|window| window.window()))
+                .flatten()
+        })
+        .or_else(|| cx.windows().first().copied());
+    let Some(window) = window else {
+        return false;
+    };
+    let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
+    true
+}
+
 /// Activates the front window, or opens a fresh empty workspace window when none
 /// remain (macOS W21 Dock reopen and windowless File > New Tab).
 pub fn reopen(cx: &mut App) {
-    if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
-        let _ = window.update(cx, |_, window, _| activate_if_inactive(window));
-        return;
-    }
-    if !cx.has_global::<Session>() {
+    if come_forward(cx) || !cx.has_global::<Session>() {
         return;
     }
     let options = cx.global::<Session>().options.clone();
