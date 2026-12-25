@@ -216,13 +216,97 @@ fn raster_graph_hash(stream: &Stream, mask: Option<&Stream>) -> Result<String> {
         .collect())
 }
 
-/// Encoded source identity survives PNG sample decoding. Bind that identity to
-/// the actual color/alpha graph so a changed soft mask cannot pass recovery.
-pub(crate) fn placed_raster_source_identity(
-    document: &impl PdfObjectSource,
-    stream: &Stream,
-) -> Result<(u64, String)> {
-    let is_jpeg = stream
+/// The bytes a placed image is placed from again: a JPEG as it is, any other as a PNG of its stored
+/// samples and soft mask. Nothing need refer to the image any more. One in another encoding, or
+/// whose samples changed, is refused.
+pub(crate) fn placed_image_source<S: ByteSource>(
+    source: S,
+    len: u64,
+    image: ObjectId,
+) -> Result<Vec<u8>> {
+    let parts = {
+        let (reader, index) = open_append_base_index(&source, len)?;
+        let mut target = TargetedLoader::new(&reader, &index);
+        target.ensure_object(image)?;
+        let stream = target.document.get_object(image)?.as_stream()?;
+        let mask = stream.dict.get(b"SMask").and_then(Object::as_reference);
+        if let Ok(mask) = mask {
+            target.ensure_object(mask)?;
+        }
+        target.into_parts()
+    };
+    let mut document = parts.document.clone();
+    let source = SourcePdf::from_targeted_parts_pub(parts, source, len);
+    source.read_streams_into(
+        &mut document,
+        &Object::Reference(image),
+        |_| false,
+        MAX_DECODED_BYTES,
+    )?;
+    let stream = document.get_object(image)?.as_stream()?;
+    placed_raster_source_identity(&document, stream)?;
+    if is_jpeg(stream) {
+        return Ok(stream.content.clone());
+    }
+    let mask = match stream.dict.get(b"SMask").and_then(Object::as_reference) {
+        Ok(mask) => Some(document.get_object(mask)?.as_stream()?),
+        Err(_) => None,
+    };
+    encode_samples(stream, mask)
+}
+
+fn encode_samples(stream: &Stream, mask: Option<&Stream>) -> Result<Vec<u8>> {
+    use std::io::Write as _;
+    let width = u32::try_from(stream.dict.get(b"Width")?.as_i64()?)?;
+    let height = u32::try_from(stream.dict.get(b"Height")?.as_i64()?)?;
+    let gray = stream.dict.get(b"ColorSpace")?.as_name()? == b"DeviceGray";
+    let pixels = usize::try_from(u64::from(width) * u64::from(height))?;
+    let channels = if gray { 1 } else { 3 };
+    let color = stream.decompressed_content_with_limit(MAX_DECODED_BYTES)?;
+    let alpha = mask
+        .map(|mask| mask.decompressed_content_with_limit(MAX_DECODED_BYTES))
+        .transpose()?;
+    if color.len() != pixels * channels || alpha.as_ref().is_some_and(|alpha| alpha.len() != pixels)
+    {
+        return Err("Placed image samples do not fill its dimensions".into());
+    }
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_color(match (gray, alpha.is_some()) {
+        (true, false) => png::ColorType::Grayscale,
+        (true, true) => png::ColorType::GrayscaleAlpha,
+        (false, false) => png::ColorType::Rgb,
+        (false, true) => png::ColorType::Rgba,
+    });
+    let mut writer = encoder.write_header()?;
+    let mut rows = writer.stream_writer()?;
+    match alpha {
+        None => rows.write_all(&color)?,
+        Some(alpha) => {
+            let columns = width as usize;
+            let mut row = Vec::with_capacity(columns * (channels + 1));
+            for (color, alpha) in color
+                .chunks_exact(columns * channels)
+                .zip(alpha.chunks_exact(columns))
+            {
+                row.clear();
+                for (color, alpha) in color.chunks_exact(channels).zip(alpha) {
+                    row.extend_from_slice(color);
+                    row.push(*alpha);
+                }
+                rows.write_all(&row)?;
+            }
+        }
+    }
+    rows.finish()?;
+    writer.finish()?;
+    Ok(png)
+}
+
+fn is_jpeg(stream: &Stream) -> bool {
+    stream
         .dict
         .get(b"Filter")
         .ok()
@@ -232,8 +316,16 @@ pub(crate) fn placed_raster_source_identity(
                 names.len() == 1 && names[0].as_name().ok() == Some(b"DCTDecode".as_slice())
             }
             _ => false,
-        });
-    if is_jpeg {
+        })
+}
+
+/// Encoded source identity survives PNG sample decoding. Bind that identity to
+/// the actual color/alpha graph so a changed soft mask cannot pass recovery.
+pub(crate) fn placed_raster_source_identity(
+    document: &impl PdfObjectSource,
+    stream: &Stream,
+) -> Result<(u64, String)> {
+    if is_jpeg(stream) {
         if [b"SMask".as_slice(), b"Mask", b"Decode", b"DecodeParms"]
             .iter()
             .any(|key| stream.dict.has(key))

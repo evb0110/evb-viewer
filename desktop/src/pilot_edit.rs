@@ -9,7 +9,7 @@ use self::kinds::Target;
 use crate::{
     engine::{self, Error, Scratch},
     history::{
-        annotations::{Binding, Entity, Identity as EntityIdentity, Kind},
+        annotations::{Binding, Entity, Identity as EntityIdentity, Kind, MAX_KEPT_PICTURES},
         document::{DocumentHistory, PendingSave, Settled},
     },
     layout::PageBox,
@@ -717,7 +717,6 @@ struct Removal {
 /// A picture only the file holds.
 struct SavedPicture {
     id: String,
-    page: u32,
     object: (u64, u64),
 }
 
@@ -2540,7 +2539,6 @@ impl PilotEdit {
             .filter_map(|entity| {
                 Some(SavedPicture {
                     id: entity.identity.id.clone(),
-                    page: entity.page_index + 1,
                     object: kinds::saved_object(entity)?,
                 })
             })
@@ -2837,14 +2835,12 @@ impl SaveTicket {
     }
 }
 
-/// The largest copy Undo keeps of a deleted picture. The file can still hold the picture itself.
-const MAX_KEPT_PIXELS: f64 = 8_000_000.;
-/// What one Save keeps of the pictures it deletes, in base64, and how long it reads them.
-const MAX_KEPT_PICTURES: usize = 256 * 1024 * 1024;
+/// How long one Save reads the pictures it deletes.
 const MAX_KEEPING: Duration = Duration::from_secs(10);
 
-/// Reads the pictures a Save is about to delete from `input`. One that cannot be read does not stop the
-/// Save: Undo restores it from its image object, and shows it after the next Save.
+/// Reads the pictures a Save is about to delete from `input`, each whole or not at all: Undo may have to
+/// write the copy in its place. One that cannot be read does not stop the Save: Undo restores it from
+/// its image object, and a Save into a file without that object names it (`lost_picture`).
 fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<str>)> {
     if pictures.is_empty() {
         return Vec::new();
@@ -2852,28 +2848,23 @@ fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<st
     let started = Instant::now();
     let mut kept: Vec<(String, Arc<str>)> = Vec::new();
     let read = |picture: &SavedPicture| -> Result<Arc<str>, Error> {
-        let pixels = crate::viewport::read_saved_picture(
-            input.to_owned(),
-            engine::file_revision(input)?,
-            picture.page,
-            picture.object,
-            MAX_KEPT_PIXELS,
-        )?;
-        let size = pixels.size(0);
-        let mut bytes = pixels.as_bytes(0).unwrap_or_default().to_vec();
-        for pixel in bytes.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        let mut png = Vec::new();
-        image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, bytes)
-            .ok_or_else(|| Error::new("image", "The picture has no pixels"))?
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .map_err(|error| Error::new("image", error))?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(png).into())
+        let (object, generation) = picture.object;
+        let job = json!({"kind": "pdf-operation", "options": {"operation": "placedImageSource",
+            "payload": {"objectNumber": object, "generationNumber": generation}}});
+        let scratch = Scratch::create()?;
+        let source = engine::run(&[input], &scratch, job)?
+            .output
+            .ok_or_else(|| Error::new("protocol", "No picture was produced"))?;
+        let bytes = std::fs::read(source)?;
+        // Read back now: a copy a later Save would refuse is not kept.
+        stored_raster(&bytes)?;
+        Ok(base64::engine::general_purpose::STANDARD
+            .encode(bytes)
+            .into())
     };
     for picture in pictures {
         if started.elapsed() > MAX_KEEPING
-            || kept.iter().map(|(_, pixels)| pixels.len()).sum::<usize>() > MAX_KEPT_PICTURES
+            || kept.iter().map(|(_, copy)| copy.len()).sum::<usize>() > MAX_KEPT_PICTURES
         {
             log::warn!(
                 "Undo keeps {} of {} deleted pictures",
@@ -2883,7 +2874,7 @@ fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<st
             break;
         }
         match read(picture) {
-            Ok(pixels) => kept.push((picture.id.clone(), pixels)),
+            Ok(copy) => kept.push((picture.id.clone(), copy)),
             Err(error) => log::warn!(
                 "deleted picture not kept: [{}] {}",
                 error.code,
@@ -2892,6 +2883,23 @@ fn keep_pictures(input: &Path, pictures: &[SavedPicture]) -> Vec<(String, Arc<st
         }
     }
     kept
+}
+
+/// The record of a picture that was in the file, from its bytes. A PDF does not heed the EXIF
+/// orientation of a JPEG, so this does not either.
+fn stored_raster(bytes: &[u8]) -> Result<Value, Error> {
+    let refuse = |error: image::ImageError| Error::new("image", error);
+    let format = image::guess_format(bytes).map_err(refuse)?;
+    let (width, height) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .map_err(refuse)?;
+    if bytes.len() > MAX_RASTER {
+        return Err(Error::new(
+            "image",
+            "The picture is too large to place again",
+        ));
+    }
+    Ok(raster_record(bytes, format.to_mime_type(), width, height))
 }
 
 /// Default minimum PDF byte size for automatic Save As lossless optimization
@@ -3283,28 +3291,28 @@ fn lost_picture(
     )
 }
 
-/// `written` with every restored picture as a new one of its kept pixels; `None` without such a picture.
+/// A restored picture as a new one of its kept copy; `None` for any other annotation.
+fn own_picture(entity: &Entity) -> Option<Entity> {
+    if !is_restored_picture(entity) {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(entity.image_data_base64()?)
+        .ok()?;
+    let mut copy = entity.clone();
+    copy.fields
+        .insert("image".into(), stored_raster(&bytes).ok()?);
+    copy.detach_image_data();
+    Some(copy)
+}
+
+/// `written` with every restored picture as a new one of its kept copy; `None` without such a picture.
 fn with_own_pictures(written: &[Entity]) -> Option<Vec<Entity>> {
-    let restored = |entity: &Entity| is_restored_picture(entity) && entity.image_data.is_some();
-    written.iter().any(restored).then(|| {
-        let copy = |entity: &Entity| {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(entity.image_data_base64()?)
-                .ok()?;
-            let mut copy = entity.clone();
-            copy.fields
-                .insert("image".into(), prepare_image(&bytes).ok()?.raster);
-            copy.detach_image_data();
-            Some(copy)
-        };
-        written
-            .iter()
-            .map(|entity| {
-                restored(entity)
-                    .then(|| copy(entity))
-                    .flatten()
-                    .unwrap_or_else(|| entity.clone())
-            })
+    let own: Vec<Option<Entity>> = written.iter().map(own_picture).collect();
+    own.iter().any(Option::is_some).then(|| {
+        own.into_iter()
+            .zip(written)
+            .map(|(own, entity)| own.unwrap_or_else(|| entity.clone()))
             .collect()
     })
 }

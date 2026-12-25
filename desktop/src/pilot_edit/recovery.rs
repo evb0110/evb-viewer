@@ -455,7 +455,10 @@ fn known(kind: Kind, key: &str) -> bool {
 }
 
 /// The record a draft holds of an entity: its canonical fields, without what only this app derives.
-fn portable(mut entity: Entity) -> Entity {
+/// A restored picture with its own copy becomes a new picture: the predecessor saves only the
+/// reference of one that has both, which fails when the file has lost the image.
+fn portable(entity: Entity) -> Entity {
+    let mut entity = super::own_picture(&entity).unwrap_or(entity);
     entity.fields.remove("source");
     entity.materialize_image_data();
     entity
