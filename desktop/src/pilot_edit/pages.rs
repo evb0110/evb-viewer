@@ -703,24 +703,15 @@ impl PageTicket {
         let output = current;
         // The result must reopen with the pages the operation predicts.
         let predicted = map.next_count();
-        // Three separate reads of a finished file, each its own engine process.
-        let (next_pages, parsed, read_metadata) = std::thread::scope(|scope| {
-            let parsed = scope.spawn(|| kinds::read(&output));
-            let metadata = scope.spawn(|| super::metadata::read(&output, predicted));
-            (
-                page_boxes(&output),
-                parsed.join().expect("the annotation read does not panic"),
-                metadata.join().expect("the catalog read does not panic"),
-            )
-        });
-        let next_pages = next_pages?;
+        // One read after the other: each is its own engine process with the whole worker budget.
+        let next_pages = page_boxes(&output)?;
         if last_report["pageCount"].as_u64() != Some(u64::from(predicted))
             || next_pages.len() as u32 != predicted
         {
             return Err(failed(&op, "The edited PDF did not reopen as expected"));
         }
-        let parsed = parsed?;
-        let read_metadata = read_metadata?;
+        let parsed = kinds::read(&output)?;
+        let read_metadata = super::metadata::read(&output, predicted)?;
         input.check()?;
         drop(input);
         let mutation = Mutation {
