@@ -21,7 +21,7 @@ use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, NEXT_KEY, Platform, STABLE_KEY,
     Timeouts,
 };
-use crate::successor::{NEXT_CACHES, Native, NextApp, Place};
+use crate::successor::{NEXT_CACHES, Native, NextApp, Open, Place};
 use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 /// `None` only if there is no such value.
@@ -63,6 +63,17 @@ fn installed(root: HKEY, key: &str, identity: Identity) -> Option<PathBuf> {
     let dir = registry_text(root, &format!(r"Software\{key}"), "InstallLocation")?;
     let app = PathBuf::from(dir).join(identity.windows_executable());
     (app.is_absolute() && app.is_file()).then_some(app)
+}
+
+/// The scope of the EVB Viewer that the setup is to replace. This user's own
+/// comes first, and a first installation is for this user too.
+fn setup_scope() -> &'static str {
+    let there = |root| installed(root, STABLE_KEY, Identity::Stable).is_some();
+    if !there(HKEY_CURRENT_USER) && there(HKEY_LOCAL_MACHINE) {
+        "/allusers"
+    } else {
+        "/currentuser"
+    }
 }
 
 /// The setup records the version after it has replaced the files.
@@ -124,10 +135,26 @@ impl Place for Successor {
         is_running(Identity::Stable.windows_executable()).map_err(|error| error.to_string())
     }
 
-    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, String> {
+    /// The setup deletes the previous version itself, so nothing is kept here,
+    /// the same as in an update of EVB Viewer.
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        _: Option<&str>,
+        policy: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, String> {
+        if !proceed() {
+            return Err("the move was cancelled".into());
+        }
         // Without a folder the setup takes the one EVB Viewer already has, or
         // its default.
-        let arguments = ["--updated".to_owned(), "/S".to_owned(), String::new()];
+        let arguments = [
+            "--updated".to_owned(),
+            "/S".to_owned(),
+            setup_scope().to_owned(),
+            String::new(),
+        ];
         let exit = WindowsPlatform
             .run_installer(
                 stage.artifact_path(),
@@ -144,19 +171,29 @@ impl Place for Successor {
         }
         let app = self
             .native()
-            .ok_or("the setup finished but EVB Viewer is not there")?
+            .filter(|native| native.version.as_ref().is_some_and(|v| v >= stage.tag()))
+            .ok_or_else(|| {
+                format!(
+                    "the setup finished but EVB Viewer {} is not there",
+                    stage.tag().version()
+                )
+            })?
             .app;
         if let PublisherPolicy::WindowsAuthenticode { publisher } = policy {
             WindowsPlatform.verify_publisher(&app, publisher)?;
         }
-        Ok(app)
+        Ok(Box::new(move || start(&app)))
     }
 
     fn launch(&self, app: &Path) -> Result<(), String> {
-        WindowsPlatform
-            .launch_app(app)
-            .map_err(|error| error.to_string())
+        start(app)
     }
+}
+
+fn start(app: &Path) -> Result<(), String> {
+    WindowsPlatform
+        .launch_app(app)
+        .map_err(|error| error.to_string())
 }
 
 /// The uninstaller of every Next release deletes the program folder with all
