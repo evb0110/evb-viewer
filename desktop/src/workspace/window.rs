@@ -653,6 +653,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::app_log::log_graphics_adapter(window);
+        Settings::follow_display(window, cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
@@ -5137,8 +5138,34 @@ impl WorkspaceWindow {
     }
 }
 
+/// Another window may have been drawn since this one was. What handles the mouse here reads the size
+/// too, so the first listener takes this window's.
+fn display_follower() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |_, (), window, _| {
+            window.on_mouse_event(|_: &gpui::MouseMoveEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+            window.on_mouse_event(|_: &gpui::MouseDownEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+            window.on_mouse_event(|_: &gpui::MouseUpEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+            window.on_mouse_event(|_: &gpui::ScrollEvent, _, window, cx| {
+                Settings::follow_display(window, cx);
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 impl Render for WorkspaceWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Before anything of this window reads its size.
+        Settings::follow_display(window, cx);
         #[cfg(test)]
         first_frame::record(&cx.entity(), window, cx);
         // Before the chrome is built, so it names a document on the frame it appears.
@@ -5504,6 +5531,8 @@ impl Render for WorkspaceWindow {
                 workspace.middle_press = None;
             }),
         )
+        .capture_key_down(|_, window, cx| Settings::follow_display(window, cx))
+        .child(display_follower())
         .children(top_strip)
         .children(shared_toolbar)
         .child(
