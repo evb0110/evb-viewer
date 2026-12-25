@@ -1638,7 +1638,7 @@ mod tests {
         assert!(visual.debug_bounds("toast-bar-fail").is_some());
         visual.update(|window, cx| {
             let theme = gpui_component::Theme::global(cx);
-            let painted = |color| {
+            let painted = |color: gpui::Hsla| {
                 window
                     .painted_quads()
                     .iter()
