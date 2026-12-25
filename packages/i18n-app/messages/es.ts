@@ -2420,8 +2420,12 @@ export default {
         installNeedsAdministrator:
             'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando: pide a un administrador que instale la actualización, o descarga la nueva versión y ponla en la carpeta Aplicaciones dentro de tu carpeta de usuario, donde puede actualizarse sola.',
         installForMeDescription:
-            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando. Puedes instalar la actualización solo para ti, sin contraseña: va a la carpeta Aplicaciones dentro de tu carpeta de usuario y allí se actualiza sola. El icono del Dock y la aplicación predeterminada para archivos PDF pueden seguir abriendo la copia anterior.',
+            'Solo un administrador puede cambiar la aplicación en esta carpeta, pero tu versión actual sigue funcionando. Puedes instalar la actualización solo para ti, sin contraseña: va a la carpeta Aplicaciones dentro de tu carpeta de usuario y allí se actualiza sola. El icono del Dock y la aplicación predeterminada para archivos PDF pueden seguir abriendo la copia anterior. Con el nombre y la contraseña de un administrador puedes, en cambio, reemplazar la aplicación para todos.',
         installForMeAction: 'Instalar solo para mí',
+        installWithAdministratorAction: 'Instalar con un administrador',
+        administratorReadyDescription:
+            'La aplicación se cierra, tu trabajo se conserva y se abre una ventana con la versión {version}. Arrastra la aplicación a la carpeta Aplicaciones y elige «Reemplazar». El Mac pide entonces el nombre y la contraseña de un administrador. Al terminar, vuelve a abrir la aplicación.',
+        quitAndOpenAction: 'Salir y abrir',
         newerCopyTitle: 'Hay una versión más reciente instalada para ti',
         newerCopyDescription:
             'La versión {version} está en la carpeta Aplicaciones dentro de tu carpeta de usuario. Tus documentos abiertos y los cambios sin guardar pasan a ella.',

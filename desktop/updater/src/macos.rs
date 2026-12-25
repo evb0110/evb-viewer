@@ -32,6 +32,7 @@
 
 mod bundle;
 mod handoff;
+mod image;
 mod install;
 mod journal;
 mod own_copy;
@@ -49,6 +50,7 @@ pub use handoff::{
     HandoffChannel, HandoffManifest, HelperConfig, HelperHandle, prepare_helper, run_handoff,
     spawn_helper, staging_dir,
 };
+pub use image::{discard_image, image_place, is_administrator};
 pub use install::{
     LaunchServices, Launcher, Outcome, Recheck, Rechecked, Recovery, Timeouts, acknowledge_launch,
     obstacle, recover,

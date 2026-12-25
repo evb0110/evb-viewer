@@ -1230,6 +1230,7 @@ impl Viewer {
                     update::Command::Defer
                         | update::Command::Download
                         | update::Command::DownloadForMe
+                        | update::Command::DownloadForAdministrator
                         | update::Command::DownloadPage
                         | update::Command::Install
                 ) {

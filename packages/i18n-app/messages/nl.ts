@@ -2431,8 +2431,12 @@ export default {
         installNeedsAdministrator:
             'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken: vraag een beheerder de update te installeren, of download de nieuwe versie en zet deze in de map Apps in uw thuismap, waar de app zichzelf kan bijwerken.',
         installForMeDescription:
-            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie.',
+            'Alleen een beheerder kan de app in deze map wijzigen, maar uw huidige versie blijft werken. U kunt de update zonder wachtwoord alleen voor uzelf installeren: deze komt in de map Apps in uw thuismap en werkt zichzelf daar bij. Het symbool in het Dock en de standaardapp voor pdf-bestanden openen mogelijk nog de oude kopie. Met de naam en het wachtwoord van een beheerder kunt u in plaats daarvan de app voor iedereen vervangen.',
         installForMeAction: 'Alleen voor mij installeren',
+        installWithAdministratorAction: 'Installeren met een beheerder',
+        administratorReadyDescription:
+            'De app wordt gesloten, uw werk blijft bewaard en er wordt een venster met versie {version} geopend. Sleep de app naar de map Apps en kies ‘Vervang’. Uw Mac vraagt dan om de naam en het wachtwoord van een beheerder. Open de app daarna opnieuw.',
+        quitAndOpenAction: 'Stoppen en openen',
         newerCopyTitle: 'Er is een nieuwere versie voor u geïnstalleerd',
         newerCopyDescription:
             'Versie {version} staat in de map Apps in uw thuismap. Uw geopende documenten en niet-opgeslagen wijzigingen gaan mee.',

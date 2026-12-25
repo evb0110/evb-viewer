@@ -50,6 +50,48 @@ impl Successor {
     }
 }
 
+/// Opens the verified release after the quit, for a person to install. Its end
+/// is seen only when the new version starts.
+pub(super) struct ByHand(pub(super) Arc<dyn Place>);
+
+impl Installer for ByHand {
+    fn dir(&self) -> &Path {
+        self.0.staging()
+    }
+
+    fn verifier(&self) -> &dyn PublisherVerifier {
+        &*self.0
+    }
+
+    fn running(&self) -> bool {
+        false
+    }
+
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        Ok(None)
+    }
+
+    fn occupied(&self) -> Result<bool, String> {
+        self.0.occupied()
+    }
+
+    fn prepare(
+        &self,
+        stage: VerifiedStage,
+        _: CheckRequest<'_>,
+        policy: &PublisherPolicy,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Release, Blocked> {
+        let place = self.0.clone();
+        let release = place.install(&stage, policy)?;
+        Ok(Box::new(move || {
+            place
+                .launch(&release)
+                .map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
+        }))
+    }
+}
+
 impl Installer for Successor {
     fn dir(&self) -> &Path {
         self.place.staging()
@@ -73,6 +115,10 @@ impl Installer for Successor {
             target: self.target.clone(),
             patience: self.patience,
         }))
+    }
+
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        Some(Arc::new(ByHand(self.place.with_administrator()?)))
     }
 
     fn running(&self) -> bool {

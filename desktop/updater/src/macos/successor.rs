@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::staging_beside;
+use super::image::Image;
 use super::install::{LaunchServices, Launcher, bundle_idle, check_target, lasting};
 use super::own_copy::own_copy;
 use super::process::shipit_install_running;
@@ -111,17 +112,12 @@ impl Place for Successor {
     }
 
     fn occupied(&self) -> Result<bool, String> {
-        let there: Vec<_> = [Some(&self.target), self.shared.as_ref()]
+        let apps: Vec<&Path> = [Some(&self.target), self.shared.as_ref()]
             .into_iter()
             .flatten()
-            .filter(|app| exists(app))
+            .map(PathBuf::as_path)
             .collect();
-        if there.is_empty() {
-            return Ok(false);
-        }
-        let installing = shipit_install_running(Identity::Stable.bundle_id())
-            .map_err(|error| error.to_string())?;
-        Ok(installing || !there.into_iter().all(|app| bundle_idle(app)))
+        occupied(&apps)
     }
 
     fn obstacle(&self) -> Option<Blocked> {
@@ -137,6 +133,11 @@ impl Place for Successor {
     fn for_this_user(&self) -> Option<Arc<dyn Place>> {
         let own = own_copy(&self.target)?;
         let place = Self::at(own, Some(self.target.clone())).ok()?;
+        Some(Arc::new(place))
+    }
+
+    fn with_administrator(&self) -> Option<Arc<dyn Place>> {
+        let place = Image::new(self.target.clone(), self.verifier.clone(), true)?;
         Some(Arc::new(place))
     }
 
@@ -158,6 +159,17 @@ impl Place for Successor {
             .launch(app)
             .map_err(|error| error.to_string())
     }
+}
+
+/// Whether an EVB Viewer that runs is in the way of replacing one of `apps`.
+pub(super) fn occupied(apps: &[&Path]) -> Result<bool, String> {
+    let there: Vec<_> = apps.iter().filter(|app| exists(app)).collect();
+    if there.is_empty() {
+        return Ok(false);
+    }
+    let installing =
+        shipit_install_running(Identity::Stable.bundle_id()).map_err(|error| error.to_string())?;
+    Ok(installing || !there.into_iter().all(|app| bundle_idle(app)))
 }
 
 /// Moves `staged` to `target`, or exchanges it with the `bundle_id` app there.

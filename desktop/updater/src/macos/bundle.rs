@@ -218,6 +218,10 @@ pub(crate) fn single_app(dir: &Path) -> Result<PathBuf, Error> {
         }
         apps.push(entry.path());
     }
+    one_app(apps)
+}
+
+fn one_app(apps: Vec<PathBuf>) -> Result<PathBuf, Error> {
     match <[PathBuf; 1]>::try_from(apps) {
         Ok([app]) => Ok(app),
         Err(apps) => Err(Error::new(
@@ -225,6 +229,20 @@ pub(crate) fn single_app(dir: &Path) -> Result<PathBuf, Error> {
             format!("expected one app bundle, found {}", apps.len()),
         )),
     }
+}
+
+/// The one app in an open disk image. The link to Applications and the picture
+/// of its window are there too.
+pub(crate) fn app_in_image(mount: &Path) -> Result<PathBuf, Error> {
+    let failed = |error| Error::io("reading the disk image", error);
+    let mut apps = Vec::new();
+    for entry in fs::read_dir(mount).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        if Path::new(&entry.file_name()).extension() == Some(OsStr::new("app")) {
+            apps.push(entry.path());
+        }
+    }
+    one_app(apps)
 }
 
 #[cfg(test)]

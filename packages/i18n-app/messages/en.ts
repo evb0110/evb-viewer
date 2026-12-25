@@ -2395,8 +2395,12 @@ export default {
         installNeedsAdministrator:
             'Only an administrator can change the app in this folder, but your current version keeps working: ask an administrator to install the update, or download the new version and put it in the Applications folder inside your home folder, where it can update itself.',
         installForMeDescription:
-            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy.',
+            'The app in this folder can only be changed by an administrator, but your current version keeps working. You can install the update only for yourself, without a password: it goes to the Applications folder inside your home folder and updates itself there. The Dock icon and the default app for PDF files may still open the old copy. With the name and password of an administrator you can replace the app for everyone instead.',
         installForMeAction: 'Install only for me',
+        installWithAdministratorAction: 'Install with an administrator',
+        administratorReadyDescription:
+            'The app closes, your work is kept, and a window with version {version} opens. Drag the app onto the Applications folder and choose “Replace”. Your Mac then asks for the name and password of an administrator. Open the app again when it is done.',
+        quitAndOpenAction: 'Quit and open',
         newerCopyTitle: 'A newer version is installed for you',
         newerCopyDescription:
             'Version {version} is in the Applications folder inside your home folder. Your open documents and unsaved changes come along.',

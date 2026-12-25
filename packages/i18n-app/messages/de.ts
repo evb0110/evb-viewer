@@ -2450,8 +2450,12 @@ export default {
         installNeedsAdministrator:
             'Nur ein Administrator kann die App in diesem Ordner ändern, Ihre aktuelle Version funktioniert aber weiter: Bitten Sie einen Administrator, das Update zu installieren, oder laden Sie die neue Version herunter und legen Sie sie in den Ordner „Programme“ in Ihrem Benutzerordner. Dort kann sie sich selbst aktualisieren.',
         installForMeDescription:
-            'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie.',
+            'Die App in diesem Ordner kann nur ein Administrator ändern, Ihre aktuelle Version funktioniert aber weiter. Sie können das Update ohne Passwort nur für sich installieren: Es kommt in den Ordner „Programme“ in Ihrem Benutzerordner und aktualisiert sich dort selbst. Das Symbol im Dock und die Standard-App für PDF-Dateien öffnen eventuell noch die alte Kopie. Mit Name und Passwort eines Administrators können Sie stattdessen die App für alle ersetzen.',
         installForMeAction: 'Nur für mich installieren',
+        installWithAdministratorAction: 'Mit Administrator installieren',
+        administratorReadyDescription:
+            'Die App wird beendet, Ihre Arbeit bleibt erhalten und ein Fenster mit Version {version} öffnet sich. Ziehen Sie die App auf den Ordner „Programme“ und wählen Sie „Ersetzen“. Ihr Mac fragt dann nach Name und Passwort eines Administrators. Öffnen Sie die App danach wieder.',
+        quitAndOpenAction: 'Beenden und öffnen',
         newerCopyTitle: 'Eine neuere Version ist für Sie installiert',
         newerCopyDescription:
             'Version {version} liegt im Ordner „Programme“ in Ihrem Benutzerordner. Ihre offenen Dokumente und ungespeicherten Änderungen kommen mit.',

@@ -100,6 +100,11 @@ impl Installer for Mac {
         }))
     }
 
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        let place = macos::image_place(self.verifier.installed())?;
+        Some(Arc::new(successor::ByHand(place)))
+    }
+
     fn has_own_copy(&self) -> bool {
         macos::own_copy(self.verifier.installed()).is_some_and(|copy| copy.exists())
     }
@@ -129,7 +134,8 @@ impl Installer for Mac {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
 
-    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        macos::discard_image(self.verifier.installed(), running);
         let mut settled = self.settled();
         // A bundle or a file that cannot be read now may be readable later.
         let previous = macos::recover(&self.dir).map_or_else(

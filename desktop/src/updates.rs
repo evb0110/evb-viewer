@@ -181,7 +181,12 @@ trait Installer: Send + Sync {
     fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
         None
     }
-    /// Whether that copy is there, whatever its version is.
+    /// The same installation through an administrator, who does it by hand.
+    /// `None` where that is not offered.
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        None
+    }
+    /// Whether the own copy is there, whatever its version is.
     fn has_own_copy(&self) -> bool {
         false
     }
@@ -243,11 +248,15 @@ impl Engine {
             Selection::Available(candidate) => self.installer.obstacle(&candidate.tag),
             _ => None,
         };
-        let own_copy = obstacle
+        let other_way = obstacle
             .as_ref()
             .is_some_and(|blocked| blocked.problem == Problem::NeedsAdministrator)
-            && self.installer.for_this_user().is_some();
-        Done::Checked(Box::new(selection), obstacle, own_copy)
+            && self.installer.for_this_user().is_some()
+            && self.installer.with_administrator().is_some();
+        let offered = other_way.then(|| Way::Offered {
+            administrator: is_administrator(),
+        });
+        Done::Checked(Box::new(selection), obstacle, offered)
     }
 }
 
@@ -260,17 +269,34 @@ fn settled(previous: Result<Option<PreviousHandoff>, String>) -> Result<(), Refu
     }
 }
 
-/// What the copy that this user has alone means for the offer.
+/// How the offered version gets to this user.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OwnCopy {
+pub enum Way {
+    /// The app replaces itself.
     #[default]
-    No,
-    /// The update can go there instead of to the app of all users.
-    Possible,
-    /// The user has chosen that.
-    Chosen,
-    /// It is the newer version, so it only has to be opened.
-    Newer,
+    Itself,
+    /// It may not. The user can choose one of the next two ways.
+    Offered {
+        /// The user is an administrator, so that way comes first.
+        administrator: bool,
+    },
+    /// Into the copy that this user has alone.
+    ForMe,
+    /// An administrator installs the disk image that this app opens.
+    Administrator,
+    /// The own copy is the newer version, so it only has to be opened.
+    NewerCopy,
+}
+
+fn is_administrator() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        evb_updater::macos::is_administrator()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 /// How often one download may move on to a newer release. After that the
@@ -313,8 +339,8 @@ pub struct Progress {
 }
 
 enum Done {
-    /// With what is in the way, and whether a copy for this user alone is not.
-    Checked(Box<Selection>, Option<Blocked>, bool),
+    /// With what is in the way, and the ways around it.
+    Checked(Box<Selection>, Option<Blocked>, Option<Way>),
     /// This user has a newer copy already.
     NewerCopy(ReleaseTag),
     Retry(Box<Candidate>, Refusal),
@@ -363,7 +389,7 @@ pub struct Updates {
     /// A page was drawn, so a check may confirm this start as well.
     usable: bool,
     state: State,
-    own_copy: OwnCopy,
+    way: Way,
     attempt: Arc<()>,
     /// Tracks a download or recheck until it can no longer hold the staging
     /// lock. Cancelling closes its connections, but the worker ends later.
@@ -440,12 +466,17 @@ impl Updates {
             self.successor()
                 .filter(|other| tag.channel() == other.channel)?
         };
-        if self.own_copy != OwnCopy::Chosen {
-            return Some(engine);
-        }
-        Some(Engine {
-            installer: engine.installer.for_this_user()?,
-            ..engine
+        Some(match self.way {
+            Way::ForMe => Engine {
+                installer: engine.installer.for_this_user()?,
+                ..engine
+            },
+            Way::Administrator => Engine {
+                installer: engine.installer.with_administrator()?,
+                updater: Arc::new(engine.updater.for_disk_image()),
+                ..engine
+            },
+            Way::Itself | Way::Offered { .. } | Way::NewerCopy => engine,
         })
     }
 
@@ -470,7 +501,7 @@ impl Updates {
                 unconfirmed,
                 usable: false,
                 state: State::Disabled(reason),
-                own_copy: OwnCopy::No,
+                way: Way::Itself,
                 attempt: Arc::new(()),
                 staging: Weak::new(),
             }))
@@ -576,7 +607,7 @@ impl Updates {
             unconfirmed,
             usable: false,
             state,
-            own_copy: OwnCopy::No,
+            way: Way::Itself,
             attempt: Arc::new(()),
             staging: Weak::new(),
         }))
@@ -605,8 +636,8 @@ impl Updates {
             .is_some_and(|engine| engine.installer.has_own_copy())
     }
 
-    pub fn own_copy(&self) -> OwnCopy {
-        self.own_copy
+    pub fn way(&self) -> Way {
+        self.way
     }
 
     /// Where the offered release can be downloaded by hand.
@@ -681,7 +712,7 @@ impl Updates {
             .store
             .suppressed_version(engine.running.version());
         self.state = State::Checking;
-        self.own_copy = OwnCopy::No;
+        self.way = Way::Itself;
         Some(Job {
             attempt,
             staging: None,
@@ -731,19 +762,20 @@ impl Updates {
         true
     }
 
-    /// Downloads the offer for the copy that this user has alone.
-    pub fn download_for_me(
+    /// Downloads the offer for one of the two ways around the missing rights.
+    pub fn download_by(
         &mut self,
+        way: Way,
         report: impl FnMut(Progress) + Send + 'static,
     ) -> Option<Job> {
         let State::Available(_, obstacle) = &mut self.state else {
             return None;
         };
-        if self.own_copy != OwnCopy::Possible {
+        if !matches!(self.way, Way::Offered { .. }) {
             return None;
         }
         *obstacle = None;
-        self.own_copy = OwnCopy::Chosen;
+        self.way = way;
         self.download(report)
     }
 
@@ -760,7 +792,7 @@ impl Updates {
             .suppressed_version(self.engine.as_ref()?.running.version());
         let attempt = self.new_attempt();
         let engine = self.engine_for(&candidate.tag)?;
-        let for_me = self.own_copy == OwnCopy::Chosen;
+        let way = self.way;
         let staging = self.enter_staging();
         self.state = State::Downloading {
             tag: candidate.tag.clone(),
@@ -772,11 +804,25 @@ impl Updates {
             work: Box::new(move || {
                 // An earlier update of the own copy can have been interrupted,
                 // and the running app has not looked there.
-                if for_me {
+                if way == Way::ForMe {
                     settled(engine.installer.recover(&engine.running))?;
                 }
                 if engine.installer.ready_made(&candidate.tag).is_some() {
                     return Ok(Done::Staged(candidate));
+                }
+                // The offer names the update file, and this way takes another
+                // file of the same release.
+                if way == Way::Administrator {
+                    match engine.updater.check(&engine.request()) {
+                        Ok(Selection::Available(image)) if image.tag == candidate.tag => {
+                            *candidate = image;
+                        }
+                        Ok(selection) => return Ok(engine.checked(selection)),
+                        Err(error) if error.disposition() == Disposition::Retry => {
+                            return Ok(Done::Retry(candidate, error));
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 let mut switches = 0;
                 loop {
@@ -874,14 +920,14 @@ impl Updates {
         match result? {
             Done::Cancelled => Ok(Event::Stale),
             Done::NewerCopy(tag) => {
-                self.own_copy = OwnCopy::Newer;
+                self.way = Way::NewerCopy;
                 self.state = State::Ready(tag);
                 Ok(Event::Ready)
             }
-            Done::Checked(selection, obstacle, own_copy) => {
+            Done::Checked(selection, obstacle, offered) => {
                 self.state = State::Idle;
-                if own_copy {
-                    self.own_copy = OwnCopy::Possible;
+                if let Some(way) = offered {
+                    self.way = way;
                 }
                 let candidate = match *selection {
                     Selection::UpToDate { latest, cohort } => {
@@ -947,8 +993,9 @@ impl Updates {
                     }
                 };
                 // The health record is about versions of this app. Its successor
-                // has a profile and a record of its own.
-                if tag.channel() != engine.channel {
+                // has a profile and a record of its own, and nothing says
+                // whether a person really installs what is opened for them.
+                if tag.channel() != engine.channel || self.way == Way::Administrator {
                     if let Err(blocked) = release() {
                         return Ok(not_installed(blocked));
                     }

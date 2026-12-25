@@ -26,6 +26,7 @@ mod linux_handoff;
 const COHORT: &str = "0f3c-11aa-22bb-33cc";
 const LATEST: &str = "/landing/api/releases/next";
 const ARTIFACT: &str = "EVB-Viewer-Next-0.1.631-nightly.20261220.2-x64-setup.exe";
+const TEAM: &str = "TEST000001";
 const BYTES: &[u8] = b"non-executable fixture";
 
 const VERSION: &str = "0.1.631-nightly.20261220.2";
@@ -79,7 +80,10 @@ fn publish_as(
         })
     };
     let mut assets = vec![asset(feed, metadata.as_bytes()), asset(artifact, BYTES)];
-    assets.extend(more.iter().map(|name| asset(name, b"{}")));
+    assets.extend(more.iter().map(|name| {
+        let image = name.ends_with(".dmg");
+        asset(name, if image { BYTES } else { b"{}" })
+    }));
     let record = serde_json::json!({
         "tag_name": tag, "draft": false, "prerelease": landing == LATEST, "assets": assets,
     });
@@ -120,17 +124,73 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
 }
 
 fn updater_of(server: &Server, channel: Channel) -> Result<Updater, Refusal> {
+    let target = Target {
+        os: Os::Windows,
+        arch: Arch::X64,
+    };
+    updater_for(server, channel, target, PublisherPolicy::WindowsUnenrolled)
+}
+
+/// Only a Mac has the way through an administrator.
+fn mac_updater(server: &Server, channel: Channel) -> Result<Updater, Refusal> {
+    let target = Target {
+        os: Os::MacOs,
+        arch: Arch::Arm64,
+    };
+    let policy = PublisherPolicy::MacDeveloperId {
+        team_id: TEAM,
+        bundle_id: "com.evb.viewer.next",
+    };
+    updater_for(server, channel, target, policy)
+}
+
+fn updater_for(
+    server: &Server,
+    channel: Channel,
+    target: Target,
+    policy: PublisherPolicy,
+) -> Result<Updater, Refusal> {
     Updater::fixture(FixtureConfig {
         origin: server.origin.clone(),
         ca_der: server.ca.clone(),
-        target: Target {
-            os: Os::Windows,
-            arch: Arch::X64,
-        },
-        policy: PublisherPolicy::WindowsUnenrolled,
+        target,
+        policy,
         channel,
         native_only: channel == Channel::Stable,
     })
+}
+
+/// Publishes a release with an update file and a disk image for the Mac.
+fn publish_mac(server: &Server, version: &str, native: bool) {
+    let next = version.contains("nightly");
+    let (tag, landing, feed, product) = if next {
+        (
+            format!("next-v{version}"),
+            LATEST,
+            "next-mac.yml",
+            "EVB-Viewer-Next",
+        )
+    } else {
+        (
+            format!("v{version}"),
+            "/landing/api/releases/latest",
+            "latest-mac.yml",
+            "EVB-Viewer",
+        )
+    };
+    let archive = format!("{product}-{version}-arm64.zip");
+    let image = format!("{product}-{version}-arm64.dmg");
+    let mut more = vec![image.as_str()];
+    if native {
+        more.push("evb-viewer-native.json");
+    }
+    publish_as(server, version, &tag, landing, [feed, &archive], &more);
+}
+
+fn requests_of(server: &Server, end: &str) -> usize {
+    let requests = server.requests();
+    let files = requests.iter().filter(|(url, _)| url.ends_with(end));
+    files.filter(|(url, _)| url.starts_with("/assets/")).count()
 }
 
 struct Probe {
@@ -150,6 +210,8 @@ struct Probe {
     /// The installer of the copy that this user has alone.
     for_me: Mutex<Option<Arc<Probe>>>,
     newer_copy: Mutex<Option<&'static str>>,
+    /// Where an administrator installs the image by hand.
+    by_hand: Mutex<Option<Arc<Computer>>>,
 }
 
 impl Probe {
@@ -169,6 +231,7 @@ impl Probe {
             obstacle: Mutex::default(),
             for_me: Mutex::default(),
             newer_copy: Mutex::default(),
+            by_hand: Mutex::default(),
         })
     }
 
@@ -185,10 +248,18 @@ impl Probe {
     }
 
     fn start(self: &Arc<Self>, server: &Server, version: &str) -> Box<Updates> {
+        self.start_with(updater(server), version)
+    }
+
+    fn start_with(
+        self: &Arc<Self>,
+        updater: Result<Updater, Refusal>,
+        version: &str,
+    ) -> Box<Updates> {
         let launch = Updates::assemble(
             admit(Some("direct"), ReleaseTag::parse_version(version)),
             self.settings(),
-            || updater(server),
+            || updater,
             || Ok(self.clone()),
         );
         let Launch::Run(app) = launch else {
@@ -221,6 +292,10 @@ impl Installer for Probe {
     }
     fn for_this_user(&self) -> Option<Arc<dyn Installer>> {
         Some(self.for_me.lock().unwrap().clone()?)
+    }
+    fn with_administrator(&self) -> Option<Arc<dyn Installer>> {
+        let computer = self.by_hand.lock().unwrap().clone()?;
+        Some(Arc::new(successor::ByHand(computer)))
     }
     fn newer_copy(&self) -> Option<Native> {
         let version = (*self.newer_copy.lock().unwrap())?;
@@ -593,10 +668,11 @@ fn an_installation_that_cannot_take_the_update_offers_but_never_downloads() {
 fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
     let (probe, own, server) = (Probe::new(), Probe::new(), feed());
     *probe.for_me.lock().unwrap() = Some(own.clone());
+    *probe.by_hand.lock().unwrap() = Some(Arc::new(Computer::at(&probe)));
     *probe.obstacle.lock().unwrap() = Some(Blocked::new(Problem::Misplaced, "translocated"));
     let mut app = offered(&probe, &server);
-    assert_eq!(app.own_copy(), OwnCopy::No, "the rights are not the cause");
-    assert!(app.download_for_me(|_| {}).is_none());
+    assert_eq!(app.way(), Way::Itself, "the rights are not the cause");
+    assert!(app.download_by(Way::ForMe, |_| {}).is_none());
     app.dismiss_offer();
 
     *probe.obstacle.lock().unwrap() = Some(Blocked::new(
@@ -605,12 +681,12 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
     ));
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Available);
-    assert_eq!(app.own_copy(), OwnCopy::Possible);
+    assert!(matches!(app.way(), Way::Offered { .. }));
     assert!(app.download(|_| {}).is_none());
 
     // An interrupted update of that copy is settled first.
     *own.previous.lock().unwrap() = Some(PreviousHandoff::Finalizing);
-    let download = app.download_for_me(|_| {}).unwrap();
+    let download = app.download_by(Way::ForMe, |_| {}).unwrap();
     assert!(matches!(
         app.finish(download.run()),
         Event::Refused(Refusal::Busy)
@@ -618,10 +694,10 @@ fn without_the_rights_the_update_can_go_into_a_copy_for_this_user() {
     assert!(!own.dir.exists());
 
     let check = app.check().unwrap();
-    assert_eq!(app.own_copy(), OwnCopy::No);
+    assert_eq!(app.way(), Way::Itself);
     assert_eq!(app.finish(check.run()), Event::Available);
-    let download = app.download_for_me(|_| {}).unwrap();
-    assert_eq!(app.own_copy(), OwnCopy::Chosen);
+    let download = app.download_by(Way::ForMe, |_| {}).unwrap();
+    assert_eq!(app.way(), Way::ForMe);
     assert_eq!(app.finish(download.run()), Event::Ready);
     assert!(own.dir.exists() && !probe.dir.exists());
 }
@@ -633,7 +709,7 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     let mut app = probe.start(&server, "0.1.630");
     let check = app.check().unwrap();
     assert_eq!(app.finish(check.run()), Event::Ready);
-    assert_eq!(app.own_copy(), OwnCopy::Newer);
+    assert_eq!(app.way(), Way::NewerCopy);
     assert_eq!(app.state(), &State::Ready(release(VERSION)));
     assert!(server.requests().is_empty());
 
@@ -641,7 +717,95 @@ fn a_newer_copy_of_this_user_is_opened_without_a_download() {
     app.dismiss_offer();
     *probe.newer_copy.lock().unwrap() = None;
     ready(&mut app);
-    assert_eq!(app.own_copy(), OwnCopy::No);
+    assert_eq!(app.way(), Way::Itself);
+}
+
+/// The user has no rights, and an administrator is at hand.
+fn through_an_administrator(probe: &Arc<Probe>) -> Arc<Computer> {
+    let computer = Arc::new(Computer::at(probe));
+    *probe.for_me.lock().unwrap() = Some(Probe::new());
+    *probe.by_hand.lock().unwrap() = Some(computer.clone());
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
+    *probe.obstacle.lock().unwrap() = Some(obstacle);
+    computer
+}
+
+#[test]
+fn an_administrator_gets_the_image_of_the_release_after_the_quit() {
+    let (probe, server) = (Probe::new(), Server::new());
+    publish_mac(&server, VERSION, false);
+    let computer = through_an_administrator(&probe);
+    let start = |version| probe.start_with(mac_updater(&server, Channel::Nightly), version);
+    let mut app = start("0.1.630");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    assert!(matches!(app.way(), Way::Offered { .. }));
+    let download = app.download_by(Way::Administrator, |_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
+    assert_eq!(app.way(), Way::Administrator);
+    assert_eq!(requests_of(&server, ".dmg"), 1);
+    assert_eq!(requests_of(&server, ".zip"), 0);
+    assert!(!probe.dir.exists());
+
+    // Nothing opens before the last work is kept.
+    let ticket = app.begin_install().unwrap();
+    let recheck = preserved(&mut app, ticket);
+    assert_eq!(computer.starts.load(Ordering::SeqCst), 0);
+    assert_eq!(app.finish(recheck.run()), Event::Exit);
+    assert_eq!(computer.starts.load(Ordering::SeqCst), 1);
+    probe.uncharged();
+
+    // Nobody has installed it, so the old version offers it again without a
+    // word about a failure.
+    let mut app = start("0.1.630");
+    let report = app.startup_report().unwrap();
+    assert_eq!((report.legacy, report.previous_handoff), (None, None));
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    drop(app);
+
+    // Somebody has.
+    *probe.obstacle.lock().unwrap() = None;
+    let mut app = start(VERSION);
+    let report = app.startup_report().unwrap();
+    assert_eq!((report.legacy, report.previous_handoff), (None, None));
+    let check = app.check().unwrap();
+    assert!(matches!(app.finish(check.run()), Event::UpToDate(_)));
+}
+
+#[test]
+fn a_release_without_an_image_or_a_connection_leaves_the_app_as_it_is() {
+    let (probe, server) = (Probe::new(), Server::new());
+    publish_mac(&server, VERSION, false);
+    through_an_administrator(&probe);
+    let mut app = probe.start_with(mac_updater(&server, Channel::Nightly), "0.1.630");
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    // The connection is lost, and the offer stays.
+    server.set(LATEST, Response::status(502));
+    let download = app.download_by(Way::Administrator, |_| {}).unwrap();
+    app.finish(download.run());
+    assert!(matches!(app.state(), State::Available(..)));
+
+    publish_mac(&server, VERSION, false);
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let archive = format!("EVB-Viewer-Next-{VERSION}-arm64.zip");
+    let tag = format!("next-v{VERSION}");
+    publish_as(
+        &server,
+        VERSION,
+        &tag,
+        LATEST,
+        ["next-mac.yml", &archive],
+        &[],
+    );
+    let download = app.download_by(Way::Administrator, |_| {}).unwrap();
+    let event = app.finish(download.run());
+    assert_ne!(event, Event::Ready);
+    assert!(app.accepts_mutations());
+    assert_eq!(requests_of(&server, ".dmg"), 0);
+    probe.uncharged();
 }
 
 #[test]
@@ -1631,6 +1795,8 @@ enum Start {
 /// A computer on which EVB Viewer can be installed, run and started.
 #[derive(Default)]
 struct Computer {
+    /// The same computer for an administrator, and for this user alone.
+    others: Mutex<Option<[Arc<Computer>; 2]>>,
     root: PathBuf,
     /// EVB Viewer's profile.
     profile: PathBuf,
@@ -1645,6 +1811,14 @@ struct Computer {
 }
 
 impl Computer {
+    fn at(probe: &Probe) -> Self {
+        Self {
+            root: probe.root.path().join("successor"),
+            profile: probe.root.path().join("EVB Viewer"),
+            ..Self::default()
+        }
+    }
+
     fn put(&self, version: &str, start: Start) {
         let version = ReleaseTag::parse_version(version).unwrap();
         *self.installed.lock().unwrap() = Some((version, start));
@@ -1662,7 +1836,7 @@ impl Computer {
 
 impl PublisherVerifier for Computer {
     fn verify(&self, _: &Path, _: &Path, _: &PublisherPolicy) -> Result<String, String> {
-        panic!("the unenrolled test policy uses independent digests")
+        Ok(TEAM.into())
     }
 }
 
@@ -1682,6 +1856,12 @@ impl Place for Computer {
     }
     fn obstacle(&self) -> Option<Blocked> {
         self.obstacle.lock().unwrap().clone()
+    }
+    fn with_administrator(&self) -> Option<Arc<dyn Place>> {
+        Some(self.others.lock().unwrap().as_ref()?[0].clone())
+    }
+    fn for_this_user(&self) -> Option<Arc<dyn Place>> {
+        Some(self.others.lock().unwrap().as_ref()?[1].clone())
     }
     fn install(&self, stage: &VerifiedStage, _: &PublisherPolicy) -> Result<PathBuf, Blocked> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
@@ -1721,11 +1901,7 @@ impl Moving {
     fn new(native: bool) -> Self {
         let (probe, server) = (Probe::new(), feed());
         publish_evb_viewer(&server, native);
-        let computer = Arc::new(Computer {
-            root: probe.root.path().join("successor"),
-            profile: probe.root.path().join("EVB Viewer"),
-            ..Computer::default()
-        });
+        let computer = Arc::new(Computer::at(&probe));
         let mut app = probe.start(&server, VERSION);
         app.follow(
             updater_of(&server, Channel::Stable),
@@ -1925,6 +2101,49 @@ fn next_says_that_evb_viewer_cannot_be_installed_before_it_downloads_it() {
     moving.computer.put(SUCCESSOR, Start::Works);
     moving.ready();
     assert_eq!(moving.install(), Event::Exit);
+}
+
+#[test]
+fn next_opens_the_image_of_evb_viewer_for_an_administrator() {
+    let (probe, server) = (Probe::new(), Server::new());
+    publish_mac(&server, VERSION, false);
+    publish_mac(&server, SUCCESSOR, true);
+    let place = Arc::new(Computer::at(&probe));
+    let [image, own] = [0; 2].map(|_| Arc::new(Computer::at(&probe)));
+    *place.others.lock().unwrap() = Some([image.clone(), own]);
+    let obstacle = Blocked::new(Problem::NeedsAdministrator, "Permission denied");
+    *place.obstacle.lock().unwrap() = Some(obstacle);
+    let mut app = probe.start_with(mac_updater(&server, Channel::Nightly), VERSION);
+    app.follow(
+        mac_updater(&server, Channel::Stable),
+        Ok(Arc::new(successor::Successor {
+            place: place.clone(),
+            profile: probe.root.path().to_owned(),
+            target: place.profile.clone(),
+            patience: std::time::Duration::from_millis(600),
+        })),
+    );
+    let check = app.check().unwrap();
+    assert_eq!(app.finish(check.run()), Event::Available);
+    let download = app.download_by(Way::Administrator, |_| {}).unwrap();
+    assert_eq!(app.finish(download.run()), Event::Ready);
+    assert_eq!(app.state(), &State::Ready(release(SUCCESSOR)));
+
+    // Finder cannot replace an EVB Viewer that runs.
+    image.running.store(true, Ordering::SeqCst);
+    let ticket = app.begin_install().unwrap();
+    let recheck = preserved(&mut app, ticket);
+    assert_eq!(app.finish(recheck.run()), Event::Occupied);
+    image.running.store(false, Ordering::SeqCst);
+
+    let ticket = app.begin_install().unwrap();
+    let recheck = preserved(&mut app, ticket);
+    assert_eq!(app.finish(recheck.run()), Event::Exit);
+    assert_eq!(image.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(place.starts.load(Ordering::SeqCst), 0);
+    // Nobody knows yet whether EVB Viewer will be there, so Next stays whole.
+    assert!(!probe.root.path().join(HANDOVER_FILE).exists());
+    probe.uncharged();
 }
 
 #[test]

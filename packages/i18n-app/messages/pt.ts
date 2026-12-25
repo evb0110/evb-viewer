@@ -2439,8 +2439,12 @@ export default {
         installNeedsAdministrator:
             'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar: peça a um administrador para instalar a atualização, ou transfira a nova versão e coloque-a na pasta Aplicações dentro da sua pasta pessoal, onde se pode atualizar sozinha.',
         installForMeDescription:
-            'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar. Pode instalar a atualização apenas para si, sem palavra-passe: fica na pasta Aplicações dentro da sua pasta pessoal e atualiza-se aí sozinha. O ícone na Dock e a aplicação predefinida para ficheiros PDF podem continuar a abrir a cópia antiga.',
+            'Só um administrador pode alterar a aplicação nesta pasta, mas a sua versão atual continua a funcionar. Pode instalar a atualização apenas para si, sem palavra-passe: fica na pasta Aplicações dentro da sua pasta pessoal e atualiza-se aí sozinha. O ícone na Dock e a aplicação predefinida para ficheiros PDF podem continuar a abrir a cópia antiga. Com o nome e a palavra-passe de um administrador, pode antes substituir a aplicação para todos.',
         installForMeAction: 'Instalar só para mim',
+        installWithAdministratorAction: 'Instalar com um administrador',
+        administratorReadyDescription:
+            'A aplicação fecha, o seu trabalho é mantido e abre-se uma janela com a versão {version}. Arraste a aplicação para a pasta Aplicações e escolha “Substituir”. O Mac pede então o nome e a palavra-passe de um administrador. No fim, volte a abrir a aplicação.',
+        quitAndOpenAction: 'Sair e abrir',
         newerCopyTitle: 'Há uma versão mais recente instalada para si',
         newerCopyDescription:
             'A versão {version} está na pasta Aplicações dentro da sua pasta pessoal. Os documentos abertos e as alterações por guardar passam para ela.',

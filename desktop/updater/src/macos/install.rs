@@ -1161,6 +1161,17 @@ pub mod fixture {
         crate::macos::own_copy::place(bundle, target, staging, BUNDLE_ID)
     }
 
+    /// What the way through an administrator checks before it opens the image.
+    pub fn verify_image(image: &Path, installed: &Path) -> Result<String, super::Error> {
+        let verifier = crate::macos::MacVerifier::fixture(installed.to_owned());
+        let requirement = verifier.installed_requirement()?;
+        crate::macos::image::verify(&verifier, image, &POLICY, Some(&requirement))
+    }
+
+    pub fn quarantine(image: &Path) -> Result<(), super::Error> {
+        crate::macos::image::quarantine(image)
+    }
+
     pub(crate) fn checkpoint(step: &str) {
         if std::env::var_os(STOP_ENV).is_some_and(|value| value == step) {
             std::process::exit(STOP_EXIT_CODE);

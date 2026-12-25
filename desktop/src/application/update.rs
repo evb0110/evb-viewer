@@ -10,7 +10,7 @@ use crate::shell::{
 };
 use crate::workspace::session;
 use evb_desktop::updates::{
-    self, Disabled, Event, InstallStep, Job, Launch, OwnCopy, PreviousHandoff, State, Updates,
+    self, Disabled, Event, InstallStep, Job, Launch, PreviousHandoff, State, Updates, Way,
 };
 use evb_updater::linux::Reply;
 use evb_updater::{
@@ -303,7 +303,7 @@ impl UpdateToastKind {
 struct MockUpdates {
     state: StateSummary,
     obstacle: Option<Blocked>,
-    own_copy: OwnCopy,
+    way: Way,
     performed: Vec<Command>,
 }
 
@@ -367,11 +367,11 @@ impl Owner {
         }
     }
 
-    fn own_copy(&self) -> OwnCopy {
+    fn way(&self) -> Way {
         match &self.source {
-            Source::Live(updates) => updates.own_copy(),
+            Source::Live(updates) => updates.way(),
             #[cfg(test)]
-            Source::Mock(mock) => mock.own_copy,
+            Source::Mock(mock) => mock.way,
         }
     }
 
@@ -849,41 +849,62 @@ pub(crate) fn status_presentation(cx: &App) -> Option<StatusPresentation> {
         status.tooltip.clone_from(&text);
         status.announcement = Some(text);
     }
-    if newer_copy(owner, &summary) {
-        let title = strings.text("updates.newerCopyTitle");
-        status.label = strings.text("updates.openNewerCopyAction").to_owned();
+    if let Some((ready, _)) = other_ready(owner, &summary) {
+        let title = strings.text(ready.title);
+        status.label = strings.text(ready.action).to_owned();
         status.tooltip = title.to_owned();
         status.announcement = Some(title.to_owned());
     }
     Some(status)
 }
 
-/// The version to restart into is a copy that this user has already.
-fn newer_copy(owner: &Owner, state: &StateSummary) -> bool {
-    owner.own_copy() == OwnCopy::Newer && matches!(state, StateSummary::Ready { .. })
+/// The text keys of a version that is ready.
+struct Ready {
+    title: &'static str,
+    description: &'static str,
+    action: &'static str,
+}
+
+fn ready_texts(way: Way) -> Ready {
+    match way {
+        Way::NewerCopy => Ready {
+            title: "updates.newerCopyTitle",
+            description: "updates.newerCopyDescription",
+            action: "updates.openNewerCopyAction",
+        },
+        Way::Administrator => Ready {
+            title: "updates.readyTitle",
+            description: "updates.administratorReadyDescription",
+            action: "updates.quitAndOpenAction",
+        },
+        Way::Itself | Way::Offered { .. } | Way::ForMe => Ready {
+            title: "updates.readyTitle",
+            description: "updates.readyDescription",
+            action: "updates.installAction",
+        },
+    }
+}
+
+/// The texts and the version, where the app does not simply replace itself.
+fn other_ready<'a>(owner: &Owner, state: &'a StateSummary) -> Option<(Ready, &'a str)> {
+    let StateSummary::Ready { version } = state else {
+        return None;
+    };
+    let way = owner.way();
+    matches!(way, Way::NewerCopy | Way::Administrator).then(|| (ready_texts(way), &**version))
+}
+
+fn ready(cx: &App) -> Ready {
+    ready_texts(cx.try_global::<Owner>().map_or(Way::Itself, Owner::way))
 }
 
 pub(crate) fn ready_title(cx: &App) -> &'static str {
-    match cx.try_global::<Owner>() {
-        Some(owner) if owner.own_copy() == OwnCopy::Newer => "updates.newerCopyTitle",
-        _ => "updates.readyTitle",
-    }
+    ready(cx).title
 }
 
 pub(crate) fn ready_description(version: &str, cx: &App) -> String {
     let strings = &cx.global::<Settings>().active.strings;
-    match cx.try_global::<Owner>() {
-        Some(owner) if owner.own_copy() == OwnCopy::Newer => {
-            newer_copy_description(version, strings)
-        }
-        _ => offer_text("updates.readyDescription", version, strings),
-    }
-}
-
-fn newer_copy_description(version: &str, strings: &Strings) -> String {
-    strings
-        .text("updates.newerCopyDescription")
-        .replace("{version}", version)
+    offer_text(ready(cx).description, version, strings)
 }
 
 /// What an offer says that this installation cannot take by itself.
@@ -892,7 +913,7 @@ fn blocked_offer(owner: &Owner, state: &StateSummary, strings: &Strings) -> Opti
         return None;
     };
     let problem = owner.obstacle()?.problem;
-    let key = if owner.own_copy() == OwnCopy::Possible {
+    let key = if matches!(owner.way(), Way::Offered { .. }) {
         "updates.installForMeDescription"
     } else {
         blocked_install(problem).0
@@ -913,11 +934,20 @@ pub(crate) fn offer(cx: &App) -> Command {
 }
 
 fn taking(owner: &Owner) -> Command {
-    match owner.obstacle() {
-        Some(_) if owner.own_copy() == OwnCopy::Possible => Command::DownloadForMe,
-        Some(_) => Command::DownloadPage,
-        None => Command::Download,
+    match (owner.obstacle(), owner.way()) {
+        (Some(_), Way::Offered { administrator }) => both_ways(administrator)[0],
+        (Some(_), _) => Command::DownloadPage,
+        (None, _) => Command::Download,
     }
+}
+
+/// The ways to install without the rights, the likelier one first.
+fn both_ways(administrator: bool) -> [Command; 2] {
+    let mut ways = [Command::DownloadForMe, Command::DownloadForAdministrator];
+    if administrator {
+        ways.reverse();
+    }
+    ways
 }
 
 pub(crate) fn offer_description(version: &str, cx: &App) -> String {
@@ -946,10 +976,8 @@ pub(crate) fn panel_status(cx: &App) -> Option<PanelStatus> {
     if let Some(text) = blocked_offer(owner, &summary, strings) {
         status.text = text;
     }
-    if newer_copy(owner, &summary)
-        && let StateSummary::Ready { version } = &summary
-    {
-        status.text = newer_copy_description(version, strings);
+    if let Some((ready, version)) = other_ready(owner, &summary) {
+        status.text = offer_text(ready.description, version, strings);
     }
     Some(status)
 }
@@ -988,17 +1016,15 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
                 item.label = strings.text(command.default_label()).to_owned();
             }
         }
-        // An administrator may be at hand after all.
-        if command == Command::DownloadForMe {
+        if let Way::Offered { administrator } = owner.way() {
+            let other = both_ways(administrator)[1];
             let last = dialog.actions.len().saturating_sub(1);
             dialog.actions.insert(
                 last,
                 DialogActionItem {
-                    action: DialogAction::Command(Command::DownloadPage),
+                    action: DialogAction::Command(other),
                     role: DialogButtonRole::Secondary,
-                    label: strings
-                        .text(Command::DownloadPage.default_label())
-                        .to_owned(),
+                    label: strings.text(other.default_label()).to_owned(),
                     disabled: owner.changing,
                 },
             );
@@ -1008,14 +1034,12 @@ pub(crate) fn dialog_presentation(cx: &App) -> DialogPresentation {
             dialog.actions.push(details_item(strings));
         }
     }
-    if newer_copy(owner, &summary)
-        && let StateSummary::Ready { version } = &summary
-    {
-        dialog.title = strings.text("updates.newerCopyTitle").to_owned();
-        dialog.description = newer_copy_description(version, strings);
+    if let Some((ready, version)) = other_ready(owner, &summary) {
+        dialog.title = strings.text(ready.title).to_owned();
+        dialog.description = offer_text(ready.description, version, strings);
         for item in &mut dialog.actions {
             if item.action == DialogAction::Command(Command::Install) {
-                item.label = strings.text("updates.openNewerCopyAction").to_owned();
+                item.label = strings.text(ready.action).to_owned();
             }
         }
     }
@@ -1943,6 +1967,8 @@ pub(crate) enum Command {
     Download,
     /// The same into the copy that this user has alone.
     DownloadForMe,
+    /// The disk image instead, which an administrator installs by hand.
+    DownloadForAdministrator,
     /// Opens the release in the browser, for an install by hand.
     DownloadPage,
     Defer,
@@ -1955,10 +1981,11 @@ impl Command {
     // Stable positions prevent a delayed click or Enter from consenting to
     // installation just as a download completes.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Check,
         Self::Download,
         Self::DownloadForMe,
+        Self::DownloadForAdministrator,
         Self::DownloadPage,
         Self::Defer,
         Self::Skip,
@@ -1974,8 +2001,8 @@ impl Command {
         {
             return "updates.retryStatus";
         }
-        if self == Self::Install && owner.own_copy() == OwnCopy::Newer {
-            return "updates.openNewerCopyAction";
+        if self == Self::Install {
+            return ready_texts(owner.way()).action;
         }
         self.default_label()
     }
@@ -1985,6 +2012,7 @@ impl Command {
             Self::Check => "settings.checkForUpdates",
             Self::Download => "updates.downloadAction",
             Self::DownloadForMe => "updates.installForMeAction",
+            Self::DownloadForAdministrator => "updates.installWithAdministratorAction",
             Self::DownloadPage => "updates.downloadPageAction",
             Self::Defer => "updates.deferAction",
             Self::Skip => "updates.skipAction",
@@ -1993,11 +2021,20 @@ impl Command {
         }
     }
 
+    /// The way around missing rights that this command takes.
+    fn way(self) -> Option<Way> {
+        match self {
+            Self::DownloadForMe => Some(Way::ForMe),
+            Self::DownloadForAdministrator => Some(Way::Administrator),
+            _ => None,
+        }
+    }
+
     pub(crate) fn enabled(self, cx: &App) -> bool {
         cx.try_global::<Owner>().is_some_and(|owner| {
             !owner.changing
                 && !(self == Self::Download && owner.obstacle().is_some())
-                && !(self == Self::DownloadForMe && owner.own_copy() != OwnCopy::Possible)
+                && (self.way().is_none() || matches!(owner.way(), Way::Offered { .. }))
                 && (self.admitted_summary(&owner.summary())
                     || self == Self::Check && owner.checking_quietly())
         })
@@ -2012,7 +2049,9 @@ impl Command {
         use StateSummary::*;
         match self {
             Self::Check => matches!(state, Idle | Available { .. } | Suppressed),
-            Self::Download | Self::DownloadForMe => matches!(state, Available { .. }),
+            Self::Download | Self::DownloadForMe | Self::DownloadForAdministrator => {
+                matches!(state, Available { .. })
+            }
             // C9 (§7 Second review): Defer and Skip work both before and after Download.
             Self::DownloadPage | Self::Defer | Self::Skip => {
                 matches!(state, Available { .. } | Ready { .. })
@@ -2045,7 +2084,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                     mock.state = StateSummary::Checking;
                 }
             }
-            Command::Download | Command::DownloadForMe => {
+            Command::Download | Command::DownloadForMe | Command::DownloadForAdministrator => {
                 owner.download_failed = false;
                 owner.download_progress_seen = false;
                 owner.last_up_to_date = None;
@@ -2141,7 +2180,7 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
             };
             skip(tag, cx);
         }
-        Command::Download | Command::DownloadForMe => {
+        Command::Download | Command::DownloadForMe | Command::DownloadForAdministrator => {
             // At most one message per whole percentage. The owner rejects
             // late reports from a cancelled download, including same-tag retries.
             let (tx, mut rx) = mpsc::unbounded();
@@ -2153,10 +2192,9 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 let report = move |progress| {
                     let _ = tx.unbounded_send(progress);
                 };
-                if command == Command::DownloadForMe {
-                    updates.download_for_me(report)
-                } else {
-                    updates.download(report)
+                match command.way() {
+                    Some(way) => updates.download_by(way, report),
+                    None => updates.download(report),
                 }
             };
             if let Some(job) = job {
@@ -2464,7 +2502,7 @@ fn run(job: Job, cx: &mut App) {
                 let step = match &event {
                     Event::Available if !(origin == Origin::Auto && skipped) => "offered",
                     Event::Ready
-                        if cx.global::<Owner>().own_copy() == OwnCopy::Newer =>
+                        if cx.global::<Owner>().way() == Way::NewerCopy =>
                     {
                         "found in the user's own copy"
                     }
@@ -2537,7 +2575,7 @@ pub(crate) mod test_support {
             source: Source::Mock(MockUpdates {
                 state,
                 obstacle: None,
-                own_copy: OwnCopy::No,
+                way: Way::Itself,
                 performed: Vec::new(),
             }),
             check_origin: Origin::Auto,
@@ -2573,9 +2611,9 @@ pub(crate) mod test_support {
         cx.refresh_windows();
     }
 
-    pub(crate) fn set_own_copy(own_copy: OwnCopy, cx: &mut App) {
+    pub(crate) fn set_way(way: Way, cx: &mut App) {
         if let Source::Mock(mock) = &mut cx.global_mut::<Owner>().source {
-            mock.own_copy = own_copy;
+            mock.way = way;
         }
         cx.refresh_windows();
     }
@@ -2839,7 +2877,12 @@ mod tests {
             );
             test_support::set_obstacle(Blocked::new(Problem::NeedsAdministrator, "no"), cx);
             assert!(!Command::DownloadForMe.enabled(cx));
-            test_support::set_own_copy(OwnCopy::Possible, cx);
+            test_support::set_way(
+                Way::Offered {
+                    administrator: false,
+                },
+                cx,
+            );
             assert_eq!(offer(cx), Command::DownloadForMe);
             let text = |key| {
                 let strings = &cx.global::<Settings>().active.strings;
@@ -2852,22 +2895,69 @@ mod tests {
                     .ends_with(&text("updates.installForMeDescription"))
             );
             assert_eq!(offer_description("0.1.631", cx), dialog.description);
-            assert_eq!(
-                dialog
-                    .actions
-                    .iter()
-                    .map(|item| &item.action)
-                    .collect::<Vec<_>>(),
+            let actions = |cx: &App| {
+                let actions = dialog_presentation(cx).actions.into_iter();
+                actions.map(|item| item.action).collect::<Vec<_>>()
+            };
+            let ways = |second, first| {
                 [
-                    &DialogAction::Command(Command::Defer),
-                    &DialogAction::Command(Command::Skip),
-                    &DialogAction::Command(Command::DownloadPage),
-                    &DialogAction::Command(Command::DownloadForMe),
-                    &DialogAction::Details,
+                    DialogAction::Command(Command::Defer),
+                    DialogAction::Command(Command::Skip),
+                    DialogAction::Command(second),
+                    DialogAction::Command(first),
+                    DialogAction::Details,
                 ]
+            };
+            assert_eq!(
+                actions(cx),
+                ways(Command::DownloadForAdministrator, Command::DownloadForMe)
+            );
+            test_support::set_way(
+                Way::Offered {
+                    administrator: true,
+                },
+                cx,
+            );
+            assert_eq!(offer(cx), Command::DownloadForAdministrator);
+            assert_eq!(
+                actions(cx),
+                ways(Command::DownloadForMe, Command::DownloadForAdministrator)
             );
             perform(Command::DownloadForMe, cx);
             assert_eq!(test_support::performed(cx), [Command::DownloadForMe]);
+        });
+    }
+
+    /// The app only opens the image, so the texts say what the person has to do.
+    #[gpui::test]
+    fn an_image_for_an_administrator_says_what_comes_after_the_quit(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Settings::load(None));
+            test_support::install_mock(
+                StateSummary::Ready {
+                    version: "0.1.631".into(),
+                },
+                cx,
+            );
+            test_support::set_way(Way::Administrator, cx);
+            let (steps, open) = {
+                let strings = &cx.global::<Settings>().active.strings;
+                (
+                    strings
+                        .text("updates.administratorReadyDescription")
+                        .replace("{version}", "0.1.631"),
+                    strings.text("updates.quitAndOpenAction").to_owned(),
+                )
+            };
+            let dialog = dialog_presentation(cx);
+            assert_eq!(dialog.description, steps);
+            assert_eq!(ready_description("0.1.631", cx), steps);
+            assert_eq!(panel_status(cx).unwrap().text, steps);
+            assert_eq!(status_presentation(cx).unwrap().label, open);
+            assert_eq!(Command::Install.label(cx), "updates.quitAndOpenAction");
+            assert!(dialog.actions.iter().any(|item| {
+                item.action == DialogAction::Command(Command::Install) && item.label == open
+            }));
         });
     }
 
@@ -2883,7 +2973,7 @@ mod tests {
                 cx,
             );
             assert_eq!(ready_title(cx), "updates.readyTitle");
-            test_support::set_own_copy(OwnCopy::Newer, cx);
+            test_support::set_way(Way::NewerCopy, cx);
             let (title, open) = {
                 let strings = &cx.global::<Settings>().active.strings;
                 (
@@ -3161,6 +3251,9 @@ mod tests {
                 "updates.installNeedsAdministratorWindows",
                 "updates.installForMeDescription",
                 "updates.installForMeAction",
+                "updates.installWithAdministratorAction",
+                "updates.administratorReadyDescription",
+                "updates.quitAndOpenAction",
                 "updates.newerCopyTitle",
                 "updates.newerCopyDescription",
                 "updates.openNewerCopyAction",

@@ -948,3 +948,68 @@ fn the_way_back_moves_forward_and_refuses_changed_code() {
     assert!(String::from_utf8_lossy(&result.stdout).contains("untrusted"));
     case.version(&case.target, OLD);
 }
+
+/// A disk image as the release builds it: the app, a link to Applications and
+/// the window's picture.
+fn make_image(dir: &Path, name: &str, version: &str, id: &str) -> PathBuf {
+    let content = dir.join(format!("content of {name}"));
+    fs::create_dir_all(content.join(".background")).unwrap();
+    make_app(&content.join("EVB Viewer.app"), version, NATIVE, id);
+    std::os::unix::fs::symlink("/Applications", content.join("Applications")).unwrap();
+    let image = dir.join(name);
+    run(Command::new("/usr/bin/hdiutil")
+        .args(["create", "-quiet", "-format", "UDZO", "-volname", "Fixture"])
+        .arg("-srcfolder")
+        .arg(&content)
+        .arg(&image));
+    run(Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&image));
+    image
+}
+
+fn open_images() -> String {
+    let output = Command::new("/usr/bin/hdiutil").arg("info").output();
+    String::from_utf8_lossy(&output.unwrap().stdout).into_owned()
+}
+
+#[test]
+fn an_image_is_opened_for_an_administrator_only_with_the_right_app_in_it() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let installed = path.join("Old.app");
+    make_bundle(&installed, OLD, NATIVE);
+    let good = fixture::artifact_name(HIGHER).replace(".zip", ".dmg");
+    let image = make_image(&path, &good, HIGHER, fixture::BUNDLE_ID);
+    fixture::verify_image(&image, &installed).unwrap();
+    assert!(!open_images().contains(&good), "it stays open");
+
+    // The mark of a download, and the image is still the same.
+    fixture::quarantine(&image).unwrap();
+    let mark = Command::new("/usr/bin/xattr")
+        .args(["-p", "com.apple.quarantine"])
+        .arg(&image)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&mark.stdout).contains("EVB Viewer"));
+    fixture::verify_image(&image, &installed).unwrap();
+
+    // Another version than its name says, another app, and changed bytes.
+    let wrong = path.join("wrong");
+    fs::create_dir(&wrong).unwrap();
+    let image = make_image(&wrong, &good, NEW, fixture::BUNDLE_ID);
+    let error = fixture::verify_image(&image, &installed).unwrap_err();
+    assert!(error.to_string().contains("disk image name"), "{error}");
+    let other = path.join("other");
+    fs::create_dir(&other).unwrap();
+    let image = make_image(&other, &good, HIGHER, "com.evb.viewer.another");
+    fixture::verify_image(&image, &installed).unwrap_err();
+    let mut bytes = fs::read(path.join(&good)).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    let changed = path.join("changed");
+    fs::create_dir(&changed).unwrap();
+    fs::write(changed.join(&good), bytes).unwrap();
+    fixture::verify_image(&changed.join(&good), &installed).unwrap_err();
+    assert!(!open_images().contains(&good), "it stays open");
+}

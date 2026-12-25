@@ -44,6 +44,12 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn for_this_user(&self) -> Option<Arc<dyn Place>> {
         None
     }
+    /// The way to change this place through an administrator, who does it by
+    /// hand. No code of the app runs with their rights. `None` where that is
+    /// not offered.
+    fn with_administrator(&self) -> Option<Arc<dyn Place>> {
+        None
+    }
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
     /// there before still works. Returns what [`Self::launch`] starts.
     fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, Blocked>;
@@ -87,12 +93,13 @@ pub fn remove_next(record: &Path) -> Result<NextApp, String> {
 }
 
 /// Staging directories Next leaves in the user's caches.
-pub const NEXT_CACHES: [&str; 2] = if cfg!(windows) {
-    ["evb-viewer-next-updater", "evb-viewer-next-successor"]
+pub const NEXT_CACHES: &[&str] = if cfg!(windows) {
+    &["evb-viewer-next-updater", "evb-viewer-next-successor"]
 } else {
-    [
+    &[
         "com.evb.viewer.next.update",
         "com.evb.viewer.next.successor",
+        "com.evb.viewer.next.image",
     ]
 };
 
