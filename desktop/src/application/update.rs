@@ -2130,10 +2130,14 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
 }
 
 fn check(origin: Origin, cx: &mut App) {
+    let skipped = cx.global::<Settings>().skipped_version().map(str::to_owned);
     let owner = cx.global_mut::<Owner>();
     // The running check answers the user, a second one would tell no more.
     let taken_over = origin == Origin::Manual && owner.checking_quietly();
-    let job = owner.source.live_mut().and_then(Updates::check);
+    let job = owner.source.live_mut().and_then(|updates| {
+        updates.set_skipped(skipped);
+        updates.check()
+    });
     if taken_over || job.is_some() {
         let owner = cx.global_mut::<Owner>();
         owner.check_origin = origin;

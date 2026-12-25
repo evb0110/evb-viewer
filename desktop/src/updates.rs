@@ -312,6 +312,19 @@ impl Engine {
     }
 }
 
+/// Whether the move to EVB Viewer comes next, given the `newest` release of this
+/// app, and then the cohort to ask with.
+fn move_from(newest: &Selection, passed_over: &[String]) -> Option<Option<String>> {
+    match newest {
+        Selection::UpToDate { cohort, .. } => Some(cohort.clone()),
+        Selection::Available(candidate) => passed_over
+            .iter()
+            .any(|version| version == candidate.tag.version())
+            .then(|| candidate.cohort.clone()),
+        Selection::NoFeed { .. } => None,
+    }
+}
+
 /// How often one download may move on to a newer release. After that the
 /// newest one is offered again, so a feed that keeps moving cannot loop.
 const MAX_SWITCHES: usize = 3;
@@ -404,6 +417,8 @@ pub struct Updates {
     engine: Option<Engine>,
     /// Only in EVB Viewer Next: the releases of EVB Viewer that end it.
     successor: Option<Engine>,
+    /// The version that the reader does not want to be asked about again.
+    skipped: Option<String>,
     /// Holds the previous version until this one is usable. It does not depend
     /// on `engine`: a start without updates has to be confirmed too.
     unconfirmed: Option<(Arc<dyn Installer>, ReleaseTag)>,
@@ -488,6 +503,24 @@ impl Updates {
             .filter(|other| tag.channel() == other.channel)
     }
 
+    /// Call before [`Self::check`].
+    pub fn set_skipped(&mut self, version: Option<String>) {
+        self.skipped = version;
+    }
+
+    /// The versions of this app that must not keep the reader from the move to
+    /// EVB Viewer: the skipped one, and one that is held back because it did
+    /// not start.
+    fn passed_over(&self) -> Vec<String> {
+        let held_back = self.engine.as_ref().zip(self.health.as_ref());
+        // If this cannot be read, the offer of that version says so.
+        let held_back = held_back.and_then(|(engine, health)| {
+            let running = engine.running.version();
+            health.store.suppressed_version(running).ok().flatten()
+        });
+        self.skipped.iter().cloned().chain(held_back).collect()
+    }
+
     fn successor(&self) -> Option<Engine> {
         Some(Engine {
             cohort: self.engine.as_ref()?.cohort.clone(),
@@ -506,6 +539,7 @@ impl Updates {
                 health: None,
                 engine: None,
                 successor: None,
+                skipped: None,
                 unconfirmed,
                 usable: false,
                 state: State::Disabled(reason),
@@ -619,6 +653,7 @@ impl Updates {
             }),
             engine,
             successor: None,
+            skipped: None,
             unconfirmed,
             usable: false,
             state,
@@ -710,6 +745,7 @@ impl Updates {
         let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
         let successor = self.successor();
+        let passed_over = self.passed_over();
         self.state = State::Checking;
         Some(Job {
             attempt,
@@ -747,17 +783,19 @@ impl Updates {
                     }
                 }
                 let selection = engine.updater.check(&engine.request());
+                let newest = selection.as_ref().ok();
+                let moves = newest.and_then(|newest| move_from(newest, &passed_over));
                 // Only a newer Next goes first. It can bring the repair.
-                if !matches!(selection, Ok(Selection::Available(_)))
+                if (moves.is_some() || !matches!(selection, Ok(Selection::Available(_))))
                     && let Some(unsettled) = unsettled
                 {
                     return unsettled;
                 }
                 let selection = selection?;
-                if let Selection::UpToDate { cohort, .. } = &selection
+                if let Some(cohort) = moves
                     && let Some(mut successor) = successor
                 {
-                    successor.cohort = cohort.clone();
+                    successor.cohort = cohort;
                     match successor.updater.check(&successor.request()) {
                         Ok(offer @ Selection::Available(_)) => return Ok(successor.checked(offer)),
                         Ok(_) => {}
@@ -1062,6 +1100,9 @@ impl Updates {
             return InstallStep::Stale;
         }
         let tag = tag.clone();
+        let own = self.engine.clone();
+        let own = own.filter(|own| tag.channel() != own.channel);
+        let passed_over = self.passed_over();
         if let Err(reason) = result {
             self.state = State::Held { tag, reason };
             return InstallStep::Held;
@@ -1083,6 +1124,15 @@ impl Updates {
                     Ok(false) => {}
                     Ok(true) => return Ok(Done::Occupied),
                     Err(reason) => return Ok(Done::Prepared(Err(reason.into()))),
+                }
+                // A newer Next can have come out since the offer, and it may
+                // be there to repair this very move.
+                if let Some(own) = own {
+                    match own.updater.check(&own.request()) {
+                        Ok(newest) if move_from(&newest, &passed_over).is_some() => {}
+                        Ok(newest) => return Ok(own.checked(newest)),
+                        Err(refusal) => return Ok(Done::Kept(refusal)),
+                    }
                 }
                 let request = engine.request();
                 if let Some(native) = engine.installer.ready_made(&tag) {

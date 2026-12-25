@@ -480,17 +480,16 @@ impl HealthStore {
         installer_running: impl FnOnce() -> bool,
     ) -> Option<PendingHandoff> {
         let _guard = self.guard();
-        let marker = self.read_legacy()?;
+        let mut marker = self.read_legacy()?;
         let pending = normalize_version(&marker.pending_version);
         if pending.is_empty() || pending == normalize_version(current_version) {
             return None;
         }
-        let elapsed_ms = (self.clock)() as f64 - marker.install_requested_at;
-        if !elapsed_ms.is_finite()
-            || elapsed_ms < 0.0
-            || elapsed_ms >= grace_ms as f64
-            || !installer_running()
-        {
+        let now = (self.clock)() as f64;
+        // Not written, it is tried again at the next use.
+        let _ = self.settle_request_time(&mut marker, now);
+        let elapsed_ms = now - marker.install_requested_at;
+        if !elapsed_ms.is_finite() || elapsed_ms >= grace_ms as f64 || !installer_running() {
             return None;
         }
         Some(PendingHandoff {
@@ -659,7 +658,7 @@ impl HealthStore {
     /// the offered version exactly.
     pub fn suppressed_version(&self, current_version: &str) -> Result<Option<String>, HealthError> {
         let _guard = self.guard();
-        let Some(marker) = self.read_legacy() else {
+        let Some(mut marker) = self.read_legacy() else {
             return Ok(None);
         };
         if same_version(&marker.pending_version, current_version)
@@ -667,7 +666,9 @@ impl HealthStore {
         {
             return Ok(None);
         }
-        if (self.clock)() as f64 - marker.install_requested_at >= SUPPRESSION_TTL_MS as f64 {
+        let now = (self.clock)() as f64;
+        self.settle_request_time(&mut marker, now)?;
+        if now - marker.install_requested_at >= SUPPRESSION_TTL_MS as f64 {
             self.remove(&self.legacy_marker_path())?;
             return Ok(None);
         }
@@ -731,6 +732,16 @@ impl HealthStore {
         fs::read(self.legacy_marker_path())
             .ok()
             .and_then(|bytes| LegacyMarker::parse(&bytes))
+    }
+
+    /// A request from the future was written while the clock was ahead. It
+    /// counts as made now, and its limits run from here on.
+    fn settle_request_time(&self, marker: &mut LegacyMarker, now: f64) -> Result<(), HealthError> {
+        if marker.install_requested_at <= now {
+            return Ok(());
+        }
+        marker.install_requested_at = now;
+        self.write_legacy(marker)
     }
 
     fn write_legacy(&self, marker: &LegacyMarker) -> Result<(), HealthError> {

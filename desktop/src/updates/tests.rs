@@ -1822,6 +1822,71 @@ fn next_updates_itself_before_it_moves() {
     );
 }
 
+/// It comes out while EVB Viewer is already downloaded.
+#[test]
+fn next_asks_its_own_feed_once_more_before_it_moves() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    moving.server.set(LATEST, Response::status(503));
+    assert!(matches!(moving.install(), Event::Refused(_)));
+    // Nothing is lost, it only has to be tried again.
+    assert_eq!(moving.app.state(), &State::Ready(release(SUCCESSOR)));
+    moving.stays();
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.install(), Event::Available);
+    assert!(
+        matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+    );
+    assert!(moving.computer.native().is_none());
+    assert_eq!(moving.starts(), 0);
+    moving.stays();
+}
+
+#[test]
+fn a_newer_next_that_is_skipped_or_held_back_does_not_end_the_move() {
+    for held_back in [false, true] {
+        let mut moving = Moving::new(true);
+        publish(&moving.server, NEWER);
+        assert_eq!(moving.check(), Event::Available);
+        if held_back {
+            let store = moving.probe.store();
+            let _ = store.commit_install(NEWER).unwrap();
+            for _ in 0..3 {
+                store.record_startup(VERSION).unwrap();
+            }
+        } else {
+            moving.app.set_skipped(Some(NEWER.to_owned()));
+        }
+        // Until there is an EVB Viewer to move to, all stays as it was.
+        publish_evb_viewer(&moving.server, false);
+        let event = moving.check();
+        if held_back {
+            assert_eq!(event, Event::Suppressed);
+        } else {
+            assert_eq!(event, Event::Available);
+            assert!(
+                matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+            );
+        }
+        publish_evb_viewer(&moving.server, true);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "held back: {held_back}");
+    }
+}
+
+/// Only the newest Next counts, not one that came after the skipped one.
+#[test]
+fn a_next_after_the_skipped_one_still_goes_before_the_move() {
+    let mut moving = Moving::of("0.1.630", true);
+    moving.app.set_skipped(Some(VERSION.to_owned()));
+    moving.ready();
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.install(), Event::Available);
+    assert!(
+        matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+    );
+}
+
 #[test]
 fn an_installed_native_evb_viewer_is_only_started() {
     for version in [SUCCESSOR, "0.2.1"] {
