@@ -1,5 +1,5 @@
 use crate::{
-    protocol::{ImageOptions, ImageReport},
+    protocol::{ImageOptions, ImageReport, LostText},
     Result,
 };
 use evb_native_support::job::Host;
@@ -114,14 +114,14 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
         let result = write_images_planned(host, output, names, 0, &plan, width);
         return result.map(|page_count| ImageReport {
             page_count,
-            source_text_not_preserved: None,
+            source_text_lost: None,
         });
     }
     // Keep a run of images together, so a mixed book is assembled once. A made part waits in
     // the job's scratch, which goes with the job, rather than in memory.
     let mut parts = Vec::new();
     let mut at = 0;
-    let mut source_text_not_preserved = false;
+    let mut source_text_lost = Vec::new();
     while at < names.len() {
         let name = format!("part-{}", parts.len());
         if is_document(&names[at]) && !is_djvu(&names[at]) {
@@ -135,10 +135,17 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
         }
         if is_djvu(&names[at]) {
             let before = if at == 0 { 0 } else { plan.done_after(at - 1) };
-            source_text_not_preserved |= evb_djvu::convert_part(host, at, &name, |_, _| {
-                host.progress(before, plan.total()).is_ok()
-            })
-            .map_err(|error| input_error(at, &names[at], None, error.into()))?;
+            let pages =
+                evb_djvu::convert_part(host, at, &name, crate::djvu_text::draw, |_, _| {
+                    host.progress(before, plan.total()).is_ok()
+                })
+                .map_err(|error| input_error(at, &names[at], None, error.into()))?;
+            if !pages.is_empty() {
+                source_text_lost.push(LostText {
+                    input: at as u32,
+                    pages,
+                });
+            }
             host.progress(plan.done_after(at), plan.total())?;
             at += 1;
         } else {
@@ -173,8 +180,8 @@ fn combine_inner(host: &impl Host, options: &ImageOptions) -> Result<ImageReport
     }
     Ok(ImageReport {
         page_count: page_count as usize,
-        source_text_not_preserved: (options.report_source_text == Some(true)
-            && source_text_not_preserved)
-            .then_some(true),
+        source_text_lost: (options.report_source_text == Some(true)
+            && !source_text_lost.is_empty())
+        .then_some(source_text_lost),
     })
 }

@@ -1189,6 +1189,7 @@ export default {
             inkPlacementTooLarge:
                 'Ink placement is unavailable for documents over 20,000 pages. Select a bounded page range or choose another alignment.',
             corruptXref: 'The PDF index is corrupt and could not be read.',
+            damagedImage: 'A picture in this PDF is damaged and could not be read.',
             unsupportedFilter: 'This PDF uses an unsupported image filter.',
             invalidRequest: 'The scan cleanup request is invalid. Review the document and settings, then try again.',
             io: 'The PDF could not be read or the cleaned result could not be written.',
@@ -1323,8 +1324,11 @@ export default {
             'The original compact text layers were rebuilt from the page images, so the file may be larger than the desktop app makes it.',
     },
     djvu: {
-        sourceTextOmitted:
-            'Source text was not included. The converted PDF contains only page images. Run OCR to add searchable text for search and copy.',
+        sourceTextOmitted: 'Some of the source text could not be kept. Run OCR to add searchable text for search and copy.',
+        textLostPages: plural({
+            one: 'Text was not kept on {count} page: {pages}.',
+            other: 'Text was not kept on {count} pages: {pages}.',
+        }),
         bannerHint: 'This DjVu file is view-only — convert it to PDF to edit',
         convertToPdf: 'Convert to PDF...',
         overlayConverting: 'Converting DjVu to PDF...',
@@ -1378,6 +1382,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Unable to render this page',
+        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {

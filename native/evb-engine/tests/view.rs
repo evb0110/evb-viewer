@@ -934,7 +934,7 @@ fn dense_viewer_data_preserves_all_fonts_and_resumes_after_invisible_annotations
 }
 
 #[test]
-fn desktop_direct_scan_checks_the_last_row_and_matches_both_tile_paths() {
+fn desktop_direct_scan_keeps_its_good_rows_and_matches_both_tile_paths() {
     use std::io::Write as _;
     let scratch = Scratch::new("direct-scan");
     let path = scratch.0.join("scan.pdf");
@@ -995,14 +995,26 @@ fn desktop_direct_scan_checks_the_last_row_and_matches_both_tile_paths() {
         }}),
     );
     assert_eq!(pixels.unwrap(), replies[1].payload);
-    plane.pop();
-    save(&plane);
-    let rejected = view(&[
-        open(&path, "v2"),
-        render(1, 1, (32, 32), 1., r#"{"intent":"display"}"#),
-    ]);
-    assert_eq!(rejected[1].header["code"], "too-large");
-    assert!(rejected[1].payload.is_empty());
+    // A damaged end leaves the rows before it. Without any row there is nothing to show.
+    let damaged = |bytes: &[u8], revision| {
+        save(bytes);
+        view(&[
+            open(&path, revision),
+            render(1, 1, (32, 32), 1., r#"{"intent":"display"}"#),
+        ])
+        .remove(1)
+    };
+    let whole = damaged(&plane[..plane.len() - 1], "v2");
+    assert_eq!(whole.payload, replies[1].payload);
+    // Only the checksum is cut, so every row is there.
+    assert_eq!(whole.header["partial"], false);
+    let cut = damaged(&plane[..plane.len() / 2], "v3");
+    assert_eq!(cut.header["partial"], true, "{}", cut.header);
+    // The window shows the last rows, which are lost.
+    assert_eq!(cut.payload, [255; 32 * 32 * 4]);
+    let rejected = damaged(&[0; 64], "v4");
+    assert_eq!(rejected.header["code"], "damaged-image");
+    assert!(rejected.payload.is_empty());
 }
 
 fn check_combine_limit(

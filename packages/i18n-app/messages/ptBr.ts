@@ -429,6 +429,7 @@ export default {
             inkPlacementTooLarge:
                 'O posicionamento por tinta não está disponível para documentos com mais de 20.000 páginas. Selecione um intervalo limitado ou outro alinhamento.',
             corruptXref: 'O índice do PDF está corrompido e não pôde ser lido.',
+            damagedImage: 'Uma imagem deste PDF está danificada e não pôde ser lida.',
             unsupportedFilter: 'Este PDF usa um filtro de imagem não compatível.',
             invalidRequest:
                 'A solicitação de limpeza da digitalização é inválida. Revise o documento e as configurações e tente novamente.',
@@ -1338,8 +1339,11 @@ export default {
         logsCopyFailed: 'Falha ao copiar os logs',
     },
     djvu: {
-        sourceTextOmitted:
-            'O texto de origem não foi incluído. O PDF convertido contém apenas imagens das páginas. Execute OCR para adicionar texto para pesquisa e cópia.',
+        sourceTextOmitted: 'Não foi possível manter parte do texto de origem. Execute OCR para adicionar texto para pesquisa e cópia.',
+        textLostPages: plural({
+            one: 'O texto não foi mantido em {count} página: {pages}.',
+            other: 'O texto não foi mantido em {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este arquivo DjVu é somente leitura — converta-o para PDF para editar',
         convertToPdf: 'Converter para PDF...',
         overlayConverting: 'Convertendo DjVu para PDF...',
@@ -1394,6 +1398,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Página {page} do PDF',
         pageRenderFailed: 'Não foi possível exibir esta página',
+        pageImageIncomplete: 'Uma imagem desta página está danificada. Só uma parte é exibida.',
         pageInteractionFailed: 'Não foi possível carregar os links e as interações com as anotações da página {page}.',
     },
     print: {
