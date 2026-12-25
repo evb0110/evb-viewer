@@ -2948,5 +2948,9 @@ export default {
         leftDescription: 'Einige Elemente blieben im alten Ordner und werden dort aufbewahrt: {path}',
         laterTitle: 'EVB Viewer Next wurde noch nicht übernommen',
         laterDescription: 'Es ist nichts verloren. EVB Viewer versucht es beim nächsten Start erneut.',
+        sharedDescription:
+            '{path} führt zu einem Ordner, den beide Apps verwenden. Es wurde nichts übernommen, Ihre Arbeit ist weiterhin in EVB Viewer Next. Geben Sie jeder App einen eigenen Ordner und starten Sie EVB Viewer erneut.',
+        linkedDescription:
+            'Der Datenordner von EVB Viewer Next, {path}, ist eine Verknüpfung. Es wurde nichts übernommen. Legen Sie den echten Ordner an die Stelle der Verknüpfung und starten Sie EVB Viewer erneut.',
     },
 };

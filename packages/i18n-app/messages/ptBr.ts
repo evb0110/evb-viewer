@@ -2909,5 +2909,9 @@ export default {
         leftDescription: 'Alguns itens ficaram na pasta antiga e são mantidos lá: {path}',
         laterTitle: 'O EVB Viewer Next ainda não foi transferido',
         laterDescription: 'Nada foi perdido. O EVB Viewer tentará de novo na próxima inicialização.',
+        sharedDescription:
+            '{path} leva a uma pasta usada pelos dois aplicativos. Nada foi transferido e seu trabalho continua no EVB Viewer Next. Dê a cada aplicativo sua própria pasta e inicie o EVB Viewer novamente.',
+        linkedDescription:
+            'A pasta de dados do EVB Viewer Next, {path}, é um link. Nada foi transferido. Coloque a pasta real no lugar do link e inicie o EVB Viewer novamente.',
     },
 } as const;

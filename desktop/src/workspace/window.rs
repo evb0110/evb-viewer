@@ -1805,6 +1805,13 @@ impl WorkspaceWindow {
     ) {
         use crate::store::installed::next::Notice;
         let strings = &cx.global::<Settings>().active.strings;
+        let blocked = |key, path: &std::path::Path| {
+            let path = format!("\u{2068}{}\u{2069}", path.display());
+            (
+                strings.text("nextImport.laterTitle"),
+                strings.text(key).replace("{path}", &path),
+            )
+        };
         let (title, description) = match notice {
             Notice::Moved(left) => {
                 let mut description = strings.text("nextImport.movedDescription").to_owned();
@@ -1823,6 +1830,8 @@ impl WorkspaceWindow {
                 strings.text("nextImport.laterTitle"),
                 strings.text("nextImport.laterDescription").to_owned(),
             ),
+            Notice::Shared(path) => blocked("nextImport.sharedDescription", &path),
+            Notice::Linked(path) => blocked("nextImport.linkedDescription", &path),
         };
         let item = ui::ToastItem::new("next-import-notice", ui::ToastTone::Info, title.to_owned())
             .description(description)

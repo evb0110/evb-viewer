@@ -2856,5 +2856,9 @@ export default {
         leftDescription: 'Some items stayed in the old folder and are kept there: {path}',
         laterTitle: 'EVB Viewer Next has not moved yet',
         laterDescription: 'Nothing is lost. EVB Viewer tries again the next time it starts.',
+        sharedDescription:
+            '{path} leads to a folder that both apps use. Nothing was moved, and your work is still in EVB Viewer Next. Give each app its own folder, then start EVB Viewer again.',
+        linkedDescription:
+            'The data folder of EVB Viewer Next, {path}, is a link. Nothing was moved. Put the real folder in place of the link, then start EVB Viewer again.',
     },
 } as const;

@@ -2895,5 +2895,9 @@ export default {
         leftDescription: 'Algunos elementos se quedaron en la carpeta antigua y se conservan allí: {path}',
         laterTitle: 'EVB Viewer Next aún no se ha trasladado',
         laterDescription: 'No se ha perdido nada. EVB Viewer lo intentará de nuevo la próxima vez que se inicie.',
+        sharedDescription:
+            '{path} lleva a una carpeta que usan ambas aplicaciones. No se ha trasladado nada y su trabajo sigue en EVB Viewer Next. Dé a cada aplicación su propia carpeta y vuelva a iniciar EVB Viewer.',
+        linkedDescription:
+            'La carpeta de datos de EVB Viewer Next, {path}, es un enlace. No se ha trasladado nada. Ponga la carpeta real en lugar del enlace y vuelva a iniciar EVB Viewer.',
     },
 };
