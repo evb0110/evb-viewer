@@ -74,6 +74,22 @@ fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
         ..Default::default()
     });
     refusals.push(save.unwrap_err());
+    // The disk fills up while the edit goes into the working copy, on its own and inside a Save.
+    let full_append = || {
+        hooks::on(
+            "s2-appended",
+            || Err(std::io::ErrorKind::StorageFull.into()),
+        )
+    };
+    full_append();
+    refusals.push(document.mutate(expected, edit()).unwrap_err());
+    full_append();
+    let save = document.save(SaveOptions {
+        expected,
+        commit: Some(edit()),
+        ..Default::default()
+    });
+    refusals.push(save.unwrap_err());
     full();
     refusals.push(create().map(drop).unwrap_err());
     hooks::clear();
@@ -90,14 +106,30 @@ fn a_full_disk_under_the_store_names_the_folder_of_the_app() {
 }
 
 #[test]
-fn a_failed_save_names_a_temporary_folder_without_room() {
+fn only_a_real_refusal_of_the_disk_names_a_full_temporary_folder() {
     let folder = std::env::temp_dir();
-    let failed = || Error::new("io", "the engine could not write");
-    assert_eq!(name_full_disk(failed(), &folder, 0), failed());
-    assert_eq!(
-        name_full_disk(failed(), &folder, u64::MAX).user_reason,
-        Some(crate::engine::UserReason::AppDiskFull(folder))
-    );
+    #[cfg(unix)]
+    let full = [libc::ENOSPC, libc::EDQUOT];
+    #[cfg(windows)]
+    let full = [112, 1295];
+    for number in full {
+        let refused = Error::new("io", std::io::Error::from_raw_os_error(number));
+        assert_eq!(
+            name_full_disk(refused, &folder, 0).user_reason,
+            Some(crate::engine::UserReason::AppDiskFull(folder.clone()))
+        );
+    }
+    // A broken annotation on a nearly full disk keeps its own error.
+    for failed in [
+        Error::new("invalid-request", "a broken annotation"),
+        Error::new("io", std::io::Error::from_raw_os_error(2)),
+    ] {
+        assert_eq!(name_full_disk(failed.clone(), &folder, 0), failed);
+        let short = name_full_disk(failed.clone(), &folder, u64::MAX);
+        assert_eq!((&short.code, &short.user_reason), (&failed.code, &None));
+        assert!(short.message.starts_with(&failed.message));
+        assert!(short.message.contains("short of space"));
+    }
 }
 
 #[test]

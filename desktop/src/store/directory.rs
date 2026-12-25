@@ -621,13 +621,22 @@ impl DocumentDirectory {
     ) -> Result<MutationResult, StoreError> {
         self.admit()?;
         self.apply_mutation(expected, mutation)
+    }
+
+    /// The change of an edit and of a Save. All of its files are in the store.
+    fn apply_mutation(
+        &mut self,
+        expected: Option<u64>,
+        mutation: Mutation<'_>,
+    ) -> Result<MutationResult, StoreError> {
+        self.write_mutation(expected, mutation)
             .map_err(|error| match error {
                 StoreError::Io(error) => fsio::name_full_disk(&self.root, error).into(),
                 error => error,
             })
     }
 
-    fn apply_mutation(
+    fn write_mutation(
         &mut self,
         expected: Option<u64>,
         mutation: Mutation<'_>,

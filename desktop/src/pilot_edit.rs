@@ -3634,12 +3634,35 @@ fn write(
         })
 }
 
-/// The engine does not say that `folder` had no room for its `needed` bytes.
-fn name_full_disk(error: Error, folder: &Path, needed: u64) -> Error {
-    match store::installed::available_space(folder) {
-        Ok(free) if free < needed => app_disk_full(folder, &error.message),
-        _ => error,
+/// Only the system's own refusal proves a full disk. Less room than the `needed` bytes is a hint beside
+/// the real error.
+fn name_full_disk(mut error: Error, folder: &Path, needed: u64) -> Error {
+    if is_full_disk(&error.message) {
+        return app_disk_full(folder, &error.message);
     }
+    if store::installed::available_space(folder).is_ok_and(|free| free < needed) {
+        error.message = format!(
+            "{} The disk with this folder may also be short of space: {}",
+            error.message,
+            folder.display()
+        );
+    }
+    error
+}
+
+/// The engine is another process: of its I/O error only the text comes back, which ends with the number
+/// the system gave.
+fn is_full_disk(message: &str) -> bool {
+    use std::io::{Error, ErrorKind::*};
+    message
+        .rsplit_once("(os error ")
+        .and_then(|(_, number)| number.split_once(')')?.0.parse().ok())
+        .is_some_and(|number| {
+            matches!(
+                Error::from_raw_os_error(number).kind(),
+                StorageFull | QuotaExceeded
+            )
+        })
 }
 
 /// Whether Undo brought this picture back after a Save had deleted it.

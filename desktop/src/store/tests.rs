@@ -1155,6 +1155,35 @@ fn a_save_never_removes_what_another_documents_failed_save_left() {
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
+/// A loss of power can bring back the hidden old version after its record is gone. The reader has moved the
+/// document since and saves to its old, free name.
+#[test]
+fn a_hidden_version_without_a_record_does_not_take_a_free_name() {
+    let fixture = Fixture::new("hidden-without-record");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let target = fixture.files.join("Copy.pdf");
+    fs::write(publication::displaced_path(&target), EXTERNAL).unwrap();
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    let state = doc.state();
+    let saved = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: Some(&target),
+        save_as_expected: Expected::Missing,
+        ..SaveOptions::default()
+    });
+    assert_saved(&saved.unwrap());
+    assert_eq!(fs::read(&target).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    let told = doc.take_kept_originals();
+    assert_eq!(told.len(), 1);
+    assert_eq!(fs::read(&told[0].kept).unwrap(), EXTERNAL);
+    assert_eq!(
+        fixture.beside(),
+        ["Book.pdf", "Copy (original).pdf", "Copy.pdf"]
+    );
+}
+
 fn save_fails(doc: &mut DocumentDirectory) -> bool {
     let state = doc.state();
     doc.save(SaveOptions {
