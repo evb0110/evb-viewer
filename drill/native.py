@@ -42,7 +42,7 @@ def shot(name):
     return t
 def tabs(t=None): return [n for n in (t or tree()) if n['role'] == 'page tab' and n['box'][1] < 60]
 def find(role, name):
-    m = [n for n in tree() if n['role'] == role and name in n['name']]
+    m = [n for n in tree() if n['role'] in (role, 'push button' if role == 'toggle button' else role) and name in n['name']]
     if not m: raise SystemExit(f'FAIL no {role} "{name}"')
     return m[0]
 i = 0

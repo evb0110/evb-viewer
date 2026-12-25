@@ -12,8 +12,13 @@ while free() - leave >= 1 << 20 and step >= 1 << 20:
     size += want; os.ftruncate(fd, size)
 # The system refuses to reserve the last gigabytes: write them.
 more, block = os.open(path + '.more', os.O_CREAT | os.O_WRONLY), os.urandom(1 << 20)
-while free() - leave >= 1 << 20 and time.time() < end:
-    try: os.write(more, block)
-    except OSError as e: print('stopped', e); os.fsync(more); break
-os.fsync(more); left = free() >> 20
-print('free MB', left); sys.exit(left > (leave >> 20) + 20)
+refused = 0
+while free() - leave >= 1 << 20 and time.time() < end and refused < 12:
+    try: os.write(more, block); refused = 0
+    except OSError: # the system still frees some space of its own: smaller pieces, again a little later
+        refused += 1; block = block[:max(len(block) // 2, 1 << 16)]
+        try: os.fsync(more)
+        except OSError: pass
+        time.sleep(1)
+left = free() >> 20
+print('free MB', left, 'refused', refused); sys.exit(left >= 30 and refused < 12)

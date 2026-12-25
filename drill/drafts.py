@@ -16,7 +16,9 @@ def records(store):
         p = json.load(open(f"{d}/{j['drafts']}", encoding='utf8'))['annotationRecovery']['payload']
         work = {'marks': sorted((clean(e) for e in p['entities']), key=lambda e: e['identity']['id']), 'half-written': clean(p['drafts']), 'document': clean(p.get('metadata') or {})}
         if work['document'].get('pageLabels') == PLAIN: del work['document']['pageLabels']; plain.append(os.path.basename(j.get('destination') or '(new document)'))
-        if j.get('current'): work['pages'] = hashlib.sha256(open(f"{d}/{j['current']['file']}", 'rb').read()).hexdigest()
+        # Without an own copy of the pages the record stands on the PDF itself (docs_same proves that one unchanged).
+        pages = f"{d}/{j['current']['file']}" if j.get('current') else j.get('destination')
+        work['pages'] = hashlib.sha256(open(pages, 'rb').read()).hexdigest() if pages and os.path.exists(pages) else f'missing {pages}'
         if work['marks'] or work['half-written'] or work['document'] or not j.get('destination'): out[os.path.basename(j.get('destination') or '(new document)')] = work
     if plain: print(f'note: {store} records plain numbering 1, 2, 3 as unsaved page labels of {sorted(plain)}')
     return out
