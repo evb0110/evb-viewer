@@ -2784,6 +2784,11 @@ fn restore_windows(
                         directory.clone(),
                         "errors.workspace.changedWhileClosedDescription",
                     );
+                } else if recovered.edits.on_earlier_version() {
+                    notices.insert(
+                        directory.clone(),
+                        "errors.workspace.earlierVersionShownDescription",
+                    );
                 }
                 let document =
                     document::recovered(recovered.source, recovered.edits, recovered.notes, cx);
