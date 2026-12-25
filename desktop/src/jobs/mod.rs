@@ -131,7 +131,8 @@ pub struct Update {
 }
 
 /// Where and how many: the engine, the scratch root, the limit on
-/// engines running at once across all windows, and the inactivity timeout.
+/// engines running at once across all windows (one short job may run beyond
+/// it, see `Supervisor::run_short`), and the inactivity timeout.
 pub struct Config {
     pub engine: PathBuf,
     pub root: PathBuf,
@@ -318,6 +319,7 @@ enum Msg {
 struct Job {
     spec: Arc<Spec>,
     display_name: Option<String>,
+    short: bool,
     attempt: AttemptId,
     phase: Phase,
     engine_pid: Option<u32>,
@@ -384,7 +386,7 @@ impl Supervisor {
 
     /// Queues a job. Reports go to `updates`.
     pub fn submit(&self, spec: Spec, updates: mpsc::Sender<Update>) -> Result<JobId, Error> {
-        self.submit_named(spec, updates, None)
+        self.submit_named(spec, updates, None, false)
     }
 
     fn submit_named(
@@ -392,6 +394,7 @@ impl Supervisor {
         spec: Spec,
         updates: mpsc::Sender<Update>,
         display_name: Option<String>,
+        short: bool,
     ) -> Result<JobId, Error> {
         let mut state = self.shared.lock();
         if state.closed {
@@ -415,6 +418,7 @@ impl Supervisor {
         let job = Job {
             spec: Arc::new(spec),
             display_name,
+            short,
             attempt: state.next_attempt,
             phase: Phase::Queued,
             engine_pid: None,
@@ -586,6 +590,17 @@ impl Supervisor {
         self.run_with_progress(spec, stop, &mut |p| progress(p.completed, p.total))
     }
 
+    /// Runs a short read the user waits for, such as the one a Save needs first. It goes before
+    /// the queued jobs and never waits for a long one: when all places are taken, one short job at
+    /// a time runs beside them.
+    pub fn run_short(
+        &self,
+        spec: Spec,
+        stop: &Stop,
+    ) -> Result<(Option<Output>, Value), Option<Error>> {
+        self.run_with_progress_named(spec, None, true, stop, &mut |_| {})
+    }
+
     /// The same run with an optional name for Task Manager, not the engine.
     pub fn run_named(
         &self,
@@ -594,7 +609,7 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(u32, u32),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, display_name, stop, &mut |p| {
+        self.run_with_progress_named(spec, display_name, false, stop, &mut |p| {
             progress(p.completed, p.total)
         })
     }
@@ -605,18 +620,21 @@ impl Supervisor {
         stop: &Stop,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
-        self.run_with_progress_named(spec, None, stop, progress)
+        self.run_with_progress_named(spec, None, false, stop, progress)
     }
 
     fn run_with_progress_named(
         &self,
         spec: Spec,
         display_name: Option<String>,
+        short: bool,
         stop: &Stop,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<(Option<Output>, Value), Option<Error>> {
         let (tx, rx) = mpsc::channel();
-        let id = self.submit_named(spec, tx, display_name).map_err(Some)?;
+        let id = self
+            .submit_named(spec, tx, display_name, short)
+            .map_err(Some)?;
         {
             let mut slot = stop.lock();
             slot.1 = Some((self.clone(), id));
@@ -734,12 +752,31 @@ impl Shared {
         }
     }
 
+    /// Takes the next job that may start: short ones first, and with all places taken only a short
+    /// one while no other runs.
+    fn next(&self, state: &mut State) -> Option<JobId> {
+        let is_full = state.running >= self.config.max_running.max(1);
+        let runs_short = || {
+            state
+                .jobs
+                .values()
+                .any(|job| job.short && matches!(job.phase, Phase::Running | Phase::Stopping))
+        };
+        let short = state
+            .queue
+            .iter()
+            .position(|id| state.jobs.get(id).is_some_and(|job| job.short))
+            .filter(|_| !is_full || !runs_short());
+        match short {
+            Some(at) => state.queue.remove(at),
+            None if is_full => None,
+            None => state.queue.pop_front(),
+        }
+    }
+
     /// Starts queued jobs while the limit allows.
     fn admit(self: &Arc<Self>, state: &mut State) {
-        while state.running < self.config.max_running.max(1) {
-            let Some(id) = state.queue.pop_front() else {
-                break;
-            };
+        while let Some(id) = self.next(state) {
             let Some(job) = state.jobs.get_mut(&id) else {
                 continue;
             };
