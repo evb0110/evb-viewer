@@ -476,10 +476,10 @@ export default {
         completedPartialTitle: 'Ausgewählte Seiten bereinigt',
         choicesNotStored: {
             title: 'Diese Bereinigungseinstellungen werden nicht gespeichert',
-            fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie sie schließen.',
+            fileChanged: 'Die Datei wurde nach dem Öffnen geändert. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
             tooManyPages:
                 'Einstellungen für mehr als {max} Seiten können nicht gespeichert werden. Sie gelten, bis Sie die Datei schließen.',
-            failed: 'Die Einstellungsdatei konnte nicht geschrieben werden. Ihre Einstellungen gelten, bis Sie die Datei schließen.',
+            failed: 'Diese Einstellungen konnten nicht gespeichert werden. Sie gelten, bis Sie das Dokument schließen.',
         },
         notSavedYet: 'Noch nicht gespeichert.',
         openResultFailed: 'Das bereinigte PDF konnte nicht geöffnet werden',
@@ -2820,7 +2820,7 @@ export default {
                 'Einige nicht gespeicherte Änderungen konnten nicht gelesen werden. Die übrigen sind geöffnet, eine vollständige Kopie liegt in {path}.',
             windowLeftOut: 'Die Tabs eines früheren Fensters konnten nicht erneut geöffnet werden. Die Angaben dazu liegen in {path}.',
             storeLeftOut:
-                'Arbeit aus einer früheren Sitzung liegt noch an einem zweiten Ort, den die App nicht geöffnet hat. Sie bleibt erhalten in {path}.',
+                'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
             protectionLeftOut:
