@@ -862,6 +862,56 @@ fn every_file_of_next_is_carried_or_named_or_only_its_own() {
     assert_eq!(files(&aside), before);
 }
 
+/// Older versions of Next stored previews of protected PDFs too, and no name tells which.
+#[test]
+fn only_the_previews_leave_the_profile_that_was_set_aside() {
+    let pair = Pair::filled();
+    let cache = |name: &str| pair.next.join("preview-cache").join(name);
+    // The user's own files among the previews, and beside them.
+    write(&cache("notes.txt"), b"mine");
+    write(&cache("my folder/page.jpg"), b"mine");
+    write(&pair.next.join("later-folder/note.txt"), b"mine");
+    let (book, visited) = ("ab".repeat(32), "cd".repeat(32));
+    for name in [
+        "invoice.pdf",
+        "p000001 copy.jpg",
+        "p1.jpg",
+        "p000001.jpg.tmp",
+        "meta.json.bak",
+        "notes/p000001.jpg",
+    ] {
+        write(&cache(&format!("{visited}/{name}")), b"mine");
+    }
+    let kept = files(&pair.next);
+    let id = "0b9f6c1e-52a4-4d1f-9a57-3f0c2e8d7a61";
+    for name in ["meta.json", "p000001.jpg", "p1234567.jpg"] {
+        for folder in [&book, &visited] {
+            write(&cache(&format!("{folder}/{name}")), b"a protected page");
+            write(&cache(&format!("{folder}/{name}.{id}.tmp")), b"a part");
+        }
+    }
+    pair.run_with(space::available).unwrap();
+    let aside = pair.asides()[0].clone();
+    // A later start, which moves nothing.
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert_eq!(files(&aside), kept);
+    assert!(!aside.join("preview-cache").join(&book).exists(), "empty");
+}
+
+/// The folder of the previews can be a link to another drive with files of the user.
+#[cfg(unix)]
+#[test]
+fn a_link_among_the_set_aside_files_is_not_followed() {
+    let pair = Pair::filled();
+    let elsewhere = pair.base.join("elsewhere");
+    let page = elsewhere.join("ab".repeat(32)).join("p000001.jpg");
+    write(&page, b"not ours");
+    std::os::unix::fs::symlink(&elsewhere, pair.next.join("preview-cache")).unwrap();
+    pair.run_with(space::available).unwrap();
+    remove_previews_beside(&pair.next, &pair.profile).unwrap();
+    assert!(page.is_file());
+}
+
 #[test]
 fn a_key_reference_that_was_deleted_holds_nothing_back() {
     let pair = Pair::filled();
@@ -1419,6 +1469,12 @@ fn a_document_that_lost_its_manifest_was_not_closed_by_the_user() {
     let book = pair.root.join("documents/book");
     fs::remove_file(book.join("manifest.json")).unwrap();
     let store = Store::open(&pair.root).unwrap();
+    // What is left of it can be work, until a folder is all there is.
+    DocumentDirectory::remove_leftover(&store, "book").unwrap();
+    assert!(book.join("r2.pdf").is_file());
+    for name in fsio::list(&book).unwrap() {
+        fs::remove_file(book.join(name)).unwrap();
+    }
     DocumentDirectory::remove_leftover(&store, "book").unwrap();
     assert!(!book.exists());
     copy_tree(&backup, &pair.next);
