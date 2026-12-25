@@ -1153,6 +1153,14 @@ pub mod fixture {
         super::super::signature::archive_name(version).expect("a release version")
     }
 
+    pub fn place_copy(
+        bundle: &Path,
+        target: &Path,
+        staging: &Path,
+    ) -> Result<crate::macos::Placed, super::Error> {
+        crate::macos::own_copy::place(bundle, target, staging, BUNDLE_ID)
+    }
+
     pub(crate) fn checkpoint(step: &str) {
         if std::env::var_os(STOP_ENV).is_some_and(|value| value == step) {
             std::process::exit(STOP_EXIT_CODE);

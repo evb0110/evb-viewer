@@ -99,7 +99,7 @@ pub fn place_copy(bundle: &Path, target: &Path, staging: &Path) -> Result<Placed
     place(bundle, target, staging, Identity::THIS_BUILD.bundle_id())
 }
 
-fn place(bundle: &Path, target: &Path, staging: &Path, id: &str) -> Result<Placed, Error> {
+pub(super) fn place(bundle: &Path, target: &Path, staging: &Path, id: &str) -> Result<Placed, Error> {
     let failed = |error| Error::io("preparing the app folder of the user", error);
     let folder = target
         .parent()

@@ -163,9 +163,6 @@ impl Case {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let target = path.join("Old install.app");
-        let stage = path.join("stage");
-        let candidate = path.join("New copy.app");
-        fs::create_dir(&stage).unwrap();
         make_bundle(
             &target,
             OLD,
@@ -173,6 +170,19 @@ impl Case {
                 helper: env!("CARGO_BIN_EXE_evb-update-helper"),
             },
         );
+        Self::replacing(root, target, new, edition)
+    }
+
+    fn replacing(
+        root: tempfile::TempDir,
+        target: PathBuf,
+        new: &'static str,
+        edition: Edition,
+    ) -> Self {
+        let path = root.path().canonicalize().unwrap();
+        let stage = path.join("stage");
+        let candidate = path.join("New copy.app");
+        fs::create_dir_all(&stage).unwrap();
         make_bundle(&candidate, new, edition);
         let zip = stage.join(fixture::artifact_name(new));
         zip_app(&candidate, &zip);
@@ -310,6 +320,41 @@ fn cancelled_or_lost_parent_leaves_the_original_and_allows_retry() {
         case.version(&case.target, OLD);
         assert!(case.zip.exists());
         assert_eq!(case.phase(), Phase::NotApplied);
+    }
+}
+
+/// The app for all users stays as it is, whatever becomes of the update.
+#[test]
+fn a_user_without_the_rights_updates_a_copy_of_their_own() {
+    for stop in ["", "swapped"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let shared = path.join("Shared/Old install.app");
+        fs::create_dir(path.join("Shared")).unwrap();
+        make_bundle(
+            &shared,
+            OLD,
+            Edition::Native {
+                helper: env!("CARGO_BIN_EXE_evb-update-helper"),
+            },
+        );
+        let target = path.join("home/Applications/Old install.app");
+        let placed = fixture::place_copy(&shared, &target, &path.join("stage")).unwrap();
+        let case = Case::replacing(root, placed.app().to_owned(), NEW, NATIVE);
+        let mut child = case.start(stop);
+        decide(&mut child, "commit");
+        placed.keep();
+        if stop.is_empty() {
+            case.wait_phase(Phase::Launched);
+            acknowledge_launch(&case.stage, &case.target, NEW).unwrap();
+            assert!(child.wait().unwrap().success());
+            case.version(&target, NEW);
+        } else {
+            assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+            fixture::recover(&case.stage).unwrap();
+            case.version(&target, OLD);
+        }
+        case.version(&shared, OLD);
     }
 }
 

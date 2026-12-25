@@ -171,10 +171,10 @@ pub(crate) fn extract(archive: &Path, scratch: &Path) -> Result<PathBuf, Error> 
     single_app(&destination)
 }
 
-/// Copies an installed bundle. The copy is not marked as downloaded, because
-/// the user has opened this app before.
+/// Copies an installed bundle with everything that belongs to it. A quarantine
+/// mark stays too, so macOS judges the copy as it judged the original.
 pub(super) fn copy(bundle: &Path, to: &Path) -> Result<(), Error> {
-    ditto(&[OsStr::new("--noqtn"), bundle.as_os_str(), to.as_os_str()])
+    ditto(&[bundle.as_os_str(), to.as_os_str()])
 }
 
 fn ditto(args: &[&OsStr]) -> Result<(), Error> {
