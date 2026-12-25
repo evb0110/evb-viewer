@@ -126,6 +126,10 @@ inputs. The Store edition stays on Electron.
   Without `minor` the tool takes the next patch. In `cut-release.yml` the choice
   is `desktop=native`. To resume an unpublished native tag, pass
   `desktop=native` again; the default would rebuild it with Electron.
+- When the web apps or the extension fail after the desktop release, never run
+  `pnpm release -- minor` again: it would make a new minor. The failure prints
+  the command for what is left, such as
+  `pnpm release -- --resume-web v0.2.0 --skip-vercel`. `--dry-run` shows its plan.
 - Every native release also carries `evb-viewer-native.json`. The last EVB Viewer
   Next offers the move to EVB Viewer only from a release that has this file.
   Never add it to an Electron release or remove it from a native one.
