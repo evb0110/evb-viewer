@@ -516,6 +516,10 @@ fn a_version_that_runs_counts_as_installed_once_dpkg_has_finished() {
         assert_eq!(applied, problem.is_none(), "{problem:?}");
     }
 
+    // Another user, who has no trace of the update, starts too.
+    let started = Desk::new().start(VERSION, ended, || Some(false));
+    assert!(matches!(started, Launch::Run(_)));
+
     // A session that ended took the waiter and its result with it.
     let desk = Desk::new();
     let cut_off = |complete| {
