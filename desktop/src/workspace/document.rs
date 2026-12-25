@@ -1025,14 +1025,16 @@ impl SharedDocument {
         if self.drafts.stored.as_ref() == Some(&wanted) {
             return;
         }
-        during.update(
+        let needs_writer = during.update(
             with_pictures(edits, &wanted.pictures, cx),
             wanted.notes.clone(),
         );
         self.drafts.stored = Some(wanted);
-        cx.background_executor()
-            .spawn(async move { during.write() })
-            .detach();
+        if needs_writer {
+            cx.background_executor()
+                .spawn(async move { during.write() })
+                .detach();
+        }
     }
 
     /// A worker result belongs to one permit and byte generation. A newer

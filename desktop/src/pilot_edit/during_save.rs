@@ -27,6 +27,8 @@ struct Latest {
     /// Counts the states; `written` is the one the disk has.
     state: u64,
     written: u64,
+    /// A `write` is on its way that will take the latest state.
+    writer_waits: bool,
     place: Option<Place>,
     settling: Option<Arc<Settling>>,
 }
@@ -53,6 +55,7 @@ impl DuringSave {
                 notes: NoteDrafts::new(),
                 state: 1,
                 written: 0,
+                writer_waits: false,
                 place: None,
                 settling: None,
             }),
@@ -60,12 +63,15 @@ impl DuringSave {
         }))
     }
 
-    /// The reader went on. `write` brings it to the disk.
-    pub fn update(&self, edits: PilotEdit, notes: NoteDrafts) {
+    /// The reader went on. Tells whether the caller has to start a `write` for it: one that waits already
+    /// brings it to the disk too, and on a slow disk each would hold a worker thread.
+    #[must_use]
+    pub fn update(&self, edits: PilotEdit, notes: NoteDrafts) -> bool {
         let mut latest = self.0.latest.lock().unwrap();
         latest.edits = edits;
         latest.notes = notes;
         latest.state += 1;
+        !std::mem::replace(&mut latest.writer_waits, true)
     }
 
     /// The drafts on the disk hold the present state already.
@@ -79,6 +85,7 @@ impl DuringSave {
     /// Tells whether the disk has it now.
     pub fn write(&self) -> bool {
         let _writer = self.0.writing.lock().unwrap();
+        self.0.latest.lock().unwrap().writer_waits = false;
         loop {
             let (edits, notes, state, place, settling) = {
                 let latest = self.0.latest.lock().unwrap();
@@ -189,4 +196,22 @@ fn record(
         history.set_revision(revision);
     }
     Ok(recovery::encode(&edits, notes, document, revision)?.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The disk is slow and the reader types on: one writer waits, not one for each key.
+    #[test]
+    fn one_writer_waits_however_much_is_typed() {
+        let edits = PilotEdit::new("book.pdf".into(), None);
+        let during = DuringSave::new(edits.clone());
+        let type_on = || during.update(edits.clone(), NoteDrafts::new());
+        let disk = during.0.writing.lock().unwrap();
+        assert_eq!((0..10).filter(|_| type_on()).count(), 1);
+        drop(disk);
+        during.write();
+        assert!(type_on(), "a writer that has begun may have missed it");
+    }
 }
