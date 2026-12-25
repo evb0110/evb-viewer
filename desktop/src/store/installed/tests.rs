@@ -1,7 +1,7 @@
 use super::*;
 use crate::store::{
     Store,
-    directory::{Change, DocumentDirectory, Init, Mutation, Name, SaveOptions},
+    directory::{Change, DocumentDirectory, Init, Mutation, Name, SaveOptions, SaveResult, Source},
     drill::testing as hooks,
     manifest::{self, Manifest, Revision},
     signed,
@@ -88,17 +88,26 @@ impl Copy {
             owner: None,
         };
         let dir = self.root.join("documents").join(id);
-        let files = || {
-            let mut names = fsio::list(&dir).unwrap();
-            names.sort();
-            names
-                .into_iter()
-                .map(|name| (fs::read(dir.join(&name)).unwrap(), name))
-                .collect::<Vec<_>>()
-        };
-        let before = files();
+        let before = files_in(&dir);
         assert!(DocumentDirectory::open(&store, id).is_err());
-        assert_eq!(files(), before);
+        assert_eq!(files_in(&dir), before);
+    }
+
+    /// What the start refuses. It must not compare a PDF: a large one would hold up the first window.
+    fn refused_without_comparing(&self) -> BTreeSet<String> {
+        hooks::on("content-read", || Err(io::Error::other("compared")));
+        let (refused, _) = self.start().unwrap();
+        hooks::clear();
+        refused
+    }
+
+    /// The start does not refuse the document and changes none of its files.
+    fn accepts_unchanged(&self, id: &str) {
+        let dir = self.root.join("documents").join(id);
+        let before = files_in(&dir);
+        let refused = self.refused_without_comparing();
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(files_in(&dir), before);
     }
 
     fn document(&self, id: &str) -> PathBuf {
@@ -492,83 +501,327 @@ fn an_interrupted_create_or_a_changed_source_does_not_stop_the_start() {
     .unwrap();
     fs::write(changed.join("drafts-abc.json"), b"{}").unwrap();
     fs::write(&source, b"%PDF-1.4\nrewritten elsewhere\n").unwrap();
+    copy.accepts_unchanged("changed");
+    // Without the PDF there is nothing to show the drafts on.
+    fs::remove_file(&source).unwrap();
     copy.refuses_only("changed");
 }
 
-/// A backup, a sync program or a move to another computer keeps the bytes, size and time of a PDF, but not
-/// its device and file id. The predecessor restores the unsaved changes then, and so does this app. As it
-/// wrote nothing down about the bytes, the file counts as changed and Save asks. A file with another size or
-/// time is still left alone.
-#[test]
-fn a_draft_comes_back_on_a_pdf_that_only_got_another_device_or_file_id() {
-    for (case, opens) in [
-        ("device", true),
-        ("id", true),
-        ("both", true),
-        ("time", false),
-        ("size", false),
-    ] {
-        let copy = Copy::new();
-        let source = copy.base.join("source.pdf");
-        fs::write(&source, b"%PDF-1.4\n").unwrap();
-        let fact = witness::path_fact(&source).unwrap().unwrap();
-        let mut parts: Vec<String> = fact.split(':').map(str::to_owned).collect();
-        for (index, cases) in [
-            (1, ["size", ""]),
-            (2, ["time", ""]),
-            (3, ["device", "both"]),
-            (4, ["id", "both"]),
-        ] {
-            if cases.contains(&case) {
-                parts[index].push('1');
-            }
+/// What the store knows of the bytes a PDF had when its draft was made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Known {
+    Nothing,
+    /// In the baseline, beside the numbers.
+    Baseline,
+    /// Described because no copy could be kept.
+    Opened,
+    /// The first revision's own bytes.
+    Copy,
+}
+
+/// A store with a draft without a working copy. Its PDF, `source.pdf`, has other numbers than the store
+/// wrote down: those that `changed` names.
+fn draft_on_a_renumbered_pdf(known: Known, changed: &[&str]) -> (Copy, PathBuf, PathBuf) {
+    let copy = Copy::new();
+    let source = copy.base.join("source.pdf");
+    let bytes = b"%PDF-1.4\n";
+    fs::write(&source, bytes).unwrap();
+    let mut parts: Vec<String> = witness::path_fact(&source)
+        .unwrap()
+        .unwrap()
+        .split(':')
+        .map(str::to_owned)
+        .collect();
+    for (index, name) in [(1, "size"), (2, "time"), (3, "device"), (4, "id")] {
+        if changed.contains(&name) {
+            parts[index].push('1');
         }
-        let dir = copy.root.join("documents/moved");
-        fs::create_dir_all(&dir).unwrap();
-        let mut manifest = Manifest::new("pdf".into(), Some("source.pdf".into()));
-        manifest.destination = Some(source.to_string_lossy().into());
-        manifest.baseline = Some(parts.join(":"));
-        manifest.drafts = Some("drafts-abc.json".into());
-        fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
-        // As the predecessor writes a changed opening page.
-        let drafts = json!({"annotationRecovery": {
-            "artifactId": "document-drafts",
-            "documentInstanceId": "session",
-            "workingCopyRef": dir.join("document.pdf"),
-            "workingByteRevision": "1",
+    }
+    let content = witness::content_of_path(&source, bytes.len() as u64).unwrap();
+    let mut baseline = parts.join(":");
+    if known == Known::Baseline {
+        baseline = format!("{baseline} {content}");
+    }
+    let dir = copy.root.join("documents/moved");
+    fs::create_dir_all(&dir).unwrap();
+    let mut manifest = Manifest::new("pdf".into(), Some("source.pdf".into()));
+    manifest.destination = Some(source.to_string_lossy().into());
+    if known == Known::Opened {
+        manifest.describe_opened(&content, None, None);
+    }
+    if known == Known::Copy {
+        fs::write(dir.join("r1.pdf"), bytes).unwrap();
+        let mut first = Revision::new(1, "r1.pdf".into(), bytes.len() as u64);
+        first.witness = Some(baseline.clone());
+        manifest
+            .history
+            .push(manifest::HistoryRevision::File(first));
+    }
+    manifest.baseline = Some(baseline);
+    manifest.drafts = Some("drafts-abc.json".into());
+    fs::write(dir.join("manifest.json"), manifest::encode_bytes(&manifest)).unwrap();
+    // As the predecessor writes a changed opening page.
+    let drafts = json!({"annotationRecovery": {
+        "artifactId": "document-drafts",
+        "documentInstanceId": "session",
+        "workingCopyRef": dir.join("document.pdf"),
+        "workingByteRevision": "1",
+        "annotationMutationGeneration": 0,
+        "payload": {
+            "version": 3,
+            "annotationReadRevision": null,
             "annotationMutationGeneration": 0,
-            "payload": {
-                "version": 3,
-                "annotationReadRevision": null,
-                "annotationMutationGeneration": 0,
-                "changedFields": {},
-                "entities": [],
-                "drafts": [],
-                "metadata": {"openingPage": {"revision": 1, "dirty": true, "page": 3}},
-            },
-        }});
-        fs::write(dir.join("drafts-abc.json"), drafts.to_string()).unwrap();
-        if !opens {
-            copy.refuses_only("moved");
-            continue;
+            "changedFields": {},
+            "entities": [],
+            "drafts": [],
+            "metadata": {"openingPage": {"revision": 1, "dirty": true, "page": 3}},
+        },
+    }});
+    fs::write(dir.join("drafts-abc.json"), drafts.to_string()).unwrap();
+    (copy, source, dir)
+}
+
+/// Other bytes of the same length and time, as an outside program can write them.
+fn replace_bytes(path: &Path) {
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let mut bytes = fs::read(path).unwrap();
+    *bytes.last_mut().unwrap() = b'!';
+    fs::write(path, bytes).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+fn files_in(dir: &Path) -> Vec<(Vec<u8>, String)> {
+    let mut names = fsio::list(dir).unwrap();
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| (fs::read(dir.join(&name)).unwrap(), name))
+        .collect()
+}
+
+fn baseline_in(dir: &Path) -> Option<String> {
+    let bytes = fs::read(dir.join("manifest.json")).unwrap();
+    manifest::decode_bytes(&bytes).unwrap().baseline
+}
+
+/// The start accepts the store, and the draft comes back. Tells whether its file counts as changed.
+fn recover_draft(copy: &Copy, source: &Path) -> bool {
+    let refused = copy.refused_without_comparing();
+    assert!(refused.is_empty(), "{refused:?}");
+    let store = Store {
+        root: copy.root.clone(),
+        refused: refused.into(),
+        owner: None,
+    };
+    let directory = DocumentDirectory::open(&store, "moved").unwrap();
+    let (edits, _) =
+        crate::pilot_edit::PilotEdit::recover(source.into(), &store, directory, "tab", |_| None)
+            .unwrap();
+    assert!(edits.dirty());
+    edits.changed_since_crash()
+}
+
+/// The start accepts the store, but the draft is not shown on the PDF found there. Neither changes.
+fn draft_stays_stored(copy: &Copy, source: &Path, case: &str) {
+    let dir = copy.root.join("documents/moved");
+    let before = (files_in(&dir), fs::read(source).unwrap());
+    let refused = copy.refused_without_comparing();
+    assert!(refused.is_empty(), "{case}: {refused:?}");
+    let store = Store {
+        root: copy.root.clone(),
+        refused: refused.into(),
+        owner: None,
+    };
+    let page = |index| {
+        (index < 5).then_some(crate::layout::PageBox {
+            view_box: [0., 0., 612., 792.],
+            rotation: 0,
+            user_unit: 1.,
+        })
+    };
+    let directory = DocumentDirectory::open(&store, "moved").unwrap();
+    let recovered =
+        crate::pilot_edit::PilotEdit::recover(source.into(), &store, directory, "tab", page);
+    assert_eq!(
+        recovered.map(|_| ()),
+        Err(crate::pilot_edit::Unrecovered::OtherPages),
+        "{case}"
+    );
+    assert_eq!(
+        (files_in(&dir), fs::read(source).unwrap()),
+        before,
+        "{case}"
+    );
+}
+
+const KNOWN: [Known; 3] = [Known::Baseline, Known::Opened, Known::Copy];
+
+/// A backup, a sync program or a move to another computer keeps the bytes of a PDF, but not always its
+/// time, device and file id. Where the bytes are known, they alone decide.
+#[test]
+fn a_draft_comes_back_on_a_pdf_with_its_known_bytes_whatever_its_numbers() {
+    for known in KNOWN {
+        for changed in [
+            &["device"][..],
+            &["id"],
+            &["time"],
+            &["time", "device", "id"],
+        ] {
+            let case = format!("{known:?}, other {changed:?}");
+            let (copy, source, dir) = draft_on_a_renumbered_pdf(known, changed);
+            assert!(!recover_draft(&copy, &source), "{case}");
+            // The next Save compares the PDF with this.
+            let fact = witness::path_fact(&source).unwrap();
+            let baseline = baseline_in(&dir).unwrap();
+            assert_eq!(baseline.split(' ').next(), fact.as_deref(), "{case}");
+            let content = witness::content_fact(&baseline);
+            assert_eq!(content.is_some(), known == Known::Baseline, "{case}");
         }
-        let (refused, _) = copy.start().unwrap();
-        assert!(refused.is_empty(), "{case}: {refused:?}");
+    }
+}
+
+/// The start does not know whether the PDF still fits, so it neither accepts the draft nor changes it. The
+/// draft comes back with the PDF.
+#[test]
+fn a_draft_waits_in_the_store_while_its_pdf_cannot_be_read() {
+    for known in [Known::Nothing, Known::Baseline, Known::Opened, Known::Copy] {
+        for changed in [&["device"][..], &["time"]] {
+            // Without known bytes another time leaves nothing to come back on.
+            if known == Known::Nothing && changed == ["time"] {
+                continue;
+            }
+            let (copy, source, dir) = draft_on_a_renumbered_pdf(known, changed);
+            let case = format!("{known:?}, other {changed:?}");
+            let before = files_in(&dir);
+            // A drive that is not there.
+            let away = copy.base.join("away.pdf");
+            fs::rename(&source, &away).unwrap();
+            for _ in 0..2 {
+                copy.refuses_only("moved");
+            }
+            fs::rename(&away, &source).unwrap();
+            #[cfg(unix)]
+            {
+                mode(&source, 0o000);
+                // Root reads everything.
+                if fs::File::open(&source).is_err() {
+                    copy.refuses_only("moved");
+                }
+                mode(&source, 0o600);
+            }
+            assert_eq!(files_in(&dir), before, "{case}");
+            let is_unproven = known == Known::Nothing;
+            assert_eq!(recover_draft(&copy, &source), is_unproven, "{case}");
+        }
+    }
+}
+
+/// Another PDF can have the same size and time. The start accepts the draft, and recovery finds nothing
+/// that says its pages are the ones the draft names.
+#[test]
+fn a_draft_stays_in_the_store_when_the_pdf_has_other_bytes_of_the_same_size_and_time() {
+    for known in KNOWN {
+        let (copy, source, _) = draft_on_a_renumbered_pdf(known, &["device", "id"]);
+        replace_bytes(&source);
+        draft_stays_stored(&copy, &source, &format!("{known:?}"));
+    }
+}
+
+/// Without known bytes an equal size and time bring the draft back, but nobody has compared the PDF. The
+/// store does not take it for the opened one, so a plain Save finds a conflict, also after another start.
+#[test]
+fn a_draft_on_a_pdf_nobody_compared_is_shown_and_never_saved_over_it() {
+    for changed in [&["device"][..], &["id"], &["device", "id"]] {
+        let case = format!("other {changed:?}");
+        let (copy, source, dir) = draft_on_a_renumbered_pdf(Known::Nothing, changed);
+        let (before, baseline) = (fs::read(&source).unwrap(), baseline_in(&dir));
+        for _ in 0..2 {
+            assert!(recover_draft(&copy, &source), "{case}");
+            assert_eq!(baseline_in(&dir), baseline, "{case}");
+        }
         let store = Store {
             root: copy.root.clone(),
-            refused: refused.into(),
+            refused: Default::default(),
             owner: None,
         };
-        let directory = DocumentDirectory::open(&store, "moved").unwrap();
-        let (edits, _) =
-            crate::pilot_edit::PilotEdit::recover(source, &store, directory, "tab", |_| None)
-                .unwrap();
-        assert!(edits.dirty() && edits.changed_since_crash(), "{case}");
-        drop(edits);
-        // The next Save compares the PDF with this.
-        let found = manifest::decode_bytes(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(found.baseline, Some(parts.join(":")), "{case}");
+        let mut directory = DocumentDirectory::open(&store, "moved").unwrap();
+        let saved = directory
+            .save(SaveOptions {
+                byte_revision: Some(directory.state().byte_revision),
+                commit: Some(Mutation::new(Change::Rewrite {
+                    source: Source::Bytes(b"%PDF-1.4\nwith the draft\n"),
+                    imported: false,
+                    open_only: false,
+                    destination: None,
+                })),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        assert!(
+            matches!(saved, SaveResult::Conflict { .. }),
+            "{case}: {saved:?}"
+        );
+        assert_eq!(fs::read(&source).unwrap(), before, "{case}");
     }
+    for changed in ["time", "size"] {
+        let (copy, source, _) = draft_on_a_renumbered_pdf(Known::Nothing, &[changed]);
+        draft_stays_stored(&copy, &source, &format!("other {changed}"));
+    }
+}
+
+/// The predecessor keeps no content of a PDF it edited. When the PDF has another time, its draft opens on the
+/// document's own bytes, never on the PDF found, and a plain Save finds a conflict. Without own bytes the
+/// draft stays in the store (`a_draft_on_a_pdf_nobody_compared_is_shown_and_never_saved_over_it`).
+#[test]
+fn a_draft_with_bytes_of_its_own_opens_on_them_when_the_pdf_has_another_time() {
+    let (copy, source, dir) = draft_on_a_renumbered_pdf(Known::Nothing, &["time"]);
+    let (before, baseline) = (fs::read(&source).unwrap(), baseline_in(&dir));
+    let own = b"%PDF-1.4\nedited\n";
+    fs::write(dir.join("r2.pdf"), own).unwrap();
+    let path = dir.join("manifest.json");
+    let mut manifest = manifest::decode_bytes(&fs::read(&path).unwrap()).unwrap();
+    manifest.current = Some(Revision::new(2, "r2.pdf".into(), own.len() as u64));
+    manifest.next = 3;
+    manifest.history = vec![manifest::HistoryRevision::Destination {
+        witness: baseline.clone().unwrap(),
+        text_identity: None,
+        extra: Default::default(),
+    }];
+    fs::write(&path, manifest::encode_bytes(&manifest)).unwrap();
+    let drafts = dir.join("drafts-abc.json");
+    let text = fs::read_to_string(&drafts).unwrap();
+    let token = |id| format!(r#""workingByteRevision":"{id}""#);
+    assert!(text.contains(&token(1)));
+    fs::write(&drafts, text.replace(&token(1), &token(2))).unwrap();
+
+    let (refused, _) = copy.start().unwrap();
+    assert!(refused.is_empty(), "{refused:?}");
+    let store = Store {
+        root: copy.root.clone(),
+        refused: refused.into(),
+        owner: None,
+    };
+    let directory = DocumentDirectory::open(&store, "moved").unwrap();
+    let (edits, _) =
+        crate::pilot_edit::PilotEdit::recover(source.clone(), &store, directory, "tab", |_| None)
+            .unwrap();
+    assert!(edits.dirty() && !edits.changed_since_crash() && edits.on_earlier_version());
+    let shown = edits.working().expect("the views read the own bytes");
+    assert_eq!(fs::read(&shown.path).unwrap(), own);
+    drop((shown, edits));
+    assert_eq!(baseline_in(&dir), baseline);
+
+    let mut directory = DocumentDirectory::open(&store, "moved").unwrap();
+    let saved = directory
+        .save(SaveOptions {
+            expected: Some(2),
+            byte_revision: Some(directory.state().byte_revision),
+            ..SaveOptions::default()
+        })
+        .unwrap();
+    assert!(matches!(saved, SaveResult::Conflict { .. }), "{saved:?}");
+    assert_eq!(fs::read(&source).unwrap(), before);
 }
 
 /// A start copied an unsaved Scan Cleanup result and ended before it recorded the copy. The old app's file is
