@@ -547,11 +547,17 @@ async function runStep(results, label, action) {
     }
 }
 
-async function collectLevel3StreamHashes(pdfPath, outputRoot, env = process.env) {
+export async function collectLevel3StreamHashes(
+    pdfPath,
+    outputRoot,
+    env = process.env,
+    extract = (pdf, prefix, environment) =>
+        runChecked(resolveExternalPdfOracle('pdfimages', { env: environment }), ['-all', pdf, prefix], { env: environment }),
+) {
     const streamRoot = join(outputRoot, 'level-3-streams');
     await mkdir(streamRoot, { recursive: true });
     const prefix = join(streamRoot, 'stream');
-    await runChecked(resolveExternalPdfOracle('pdfimages', { env }), ['-all', pdfPath, prefix], { env });
+    await extract(pdfPath, prefix, env);
     const names = (await readdir(streamRoot)).filter((name) => name.startsWith('stream-')).sort();
     const records = await Promise.all(
         names.map(async (name) => {
