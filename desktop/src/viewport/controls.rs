@@ -1955,6 +1955,13 @@ impl Viewer {
         self.commit_inline_editors_except(false, window, cx);
     }
 
+    /// Applies what every inline editor shows before the system ends the app, even the part of a bookmark title
+    /// an input method still composes: nobody can finish it.
+    pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
+    }
+
     /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
     pub(super) fn has_typed_value(&self, cx: &App) -> bool {
         self.has_typed_style(cx)

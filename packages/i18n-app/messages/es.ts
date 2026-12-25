@@ -746,7 +746,7 @@ export default {
         resetProviderTitle: 'Restablecer proveedor',
         resetProviderConfirm: '¿Restablecer {name} a su configuración predeterminada?',
         deleteProviderTitle: 'Eliminar proveedor',
-        deleteProviderConfirm: '¿Eliminar la instancia de proveedor {name}?',
+        deleteProviderConfirm: '¿Eliminar la instancia de proveedor {name}? También se eliminarán sus conversaciones en esta aplicación.',
         accentColor: 'Color de acento',
         clearAccentColor: 'Quitar color',
         runtime: 'Ejecución',

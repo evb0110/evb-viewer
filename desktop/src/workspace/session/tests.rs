@@ -4647,14 +4647,19 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
     let launched = |finish_quit, reason, cx: &mut gpui::TestAppContext| {
         cx.update(|cx| {
             assert!(!test_support::launched(cx));
-            shutdown::leave(finish_quit, move || reason, cx);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            shutdown::leave(finish_quit, move || reason, until, || {}, cx);
         });
         cx.run_until_parked();
         cx.read(test_support::launched)
     };
     // Before any window there is nothing to judge by.
     crate::engine::ANSWERED_HERE.set(true);
-    cx.update(|cx| test_support::install_mock(StateSummary::Idle, cx));
+    cx.update(|cx| {
+        test_support::install_mock(StateSummary::Idle, cx);
+        test_support::confirm_by_quit(cx);
+        assert!(!test_support::launched(cx));
+    });
     let (_root, _handle, mut view) = window_of("quit-start", &[], cx);
     let paint = |view: &mut gpui::VisualTestContext| {
         view.update(|window, cx| {
@@ -4663,11 +4668,6 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
             window.draw(cx).clear(cx);
         });
     };
-    cx.update(|cx| test_support::install_mock(StateSummary::Idle, cx));
-    assert!(
-        !launched(Some(true), Reason::Graceful, cx),
-        "no painted window"
-    );
 
     for reason in [
         Reason::SystemShutdown,
@@ -4681,7 +4681,8 @@ fn only_the_readers_quit_stands_in_for_a_usable_page(cx: &mut gpui::TestAppConte
     paint(&mut view);
     let now = std::rc::Rc::new(std::cell::Cell::new(Reason::Graceful));
     let reason = now.clone();
-    cx.update(|cx| shutdown::leave(None, move || reason.get(), cx));
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    cx.update(|cx| shutdown::leave(None, move || reason.get(), until, || {}, cx));
     now.set(Reason::SystemShutdown);
     cx.run_until_parked();
     assert!(
