@@ -56,6 +56,10 @@ the filter `wheel_axis_is_used_only_without_step_counts`.
 draws, software included, after five failed tries to get a graphics card back. GPUI asked for a
 card forever and kept a dead window.
 
+**Digits with Ctrl (EVB Viewer).** `src/linux/platform.rs` gives a Ctrl shortcut the digit of a
+number-row key whose layout types digits with Shift, such as French AZERTY, so Ctrl+0, Ctrl+1 and
+Ctrl+2 work there.
+
 Remove each patch, and the local notice entry with the last one, when the
 pinned release contains it.
 
