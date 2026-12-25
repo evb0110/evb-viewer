@@ -1273,6 +1273,7 @@ impl DocumentDirectory {
         });
         let source_path = self.dir.join(&current.file);
         let destination_text = destination.to_string_lossy().into_owned();
+        let mut kept_originals = Vec::new();
         let published = {
             let this = RefCell::new(&mut *self);
             let record = |next: PendingPublish, revision: Revision| -> Result<(), StoreError> {
@@ -1336,8 +1337,14 @@ impl DocumentDirectory {
                         Ok(())
                     },
                 },
+                &mut kept_originals,
             )
         };
+        self.kept_originals.extend(
+            kept_originals
+                .into_iter()
+                .map(|kept| (destination.clone(), kept)),
+        );
         let Progress {
             own,
             attempted,

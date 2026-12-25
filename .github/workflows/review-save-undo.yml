@@ -132,6 +132,17 @@ jobs:
           name: program-${{ runner.os }}
           path: ${{ runner.temp }}/program
           retention-days: 3
+      - name: The new tests fail without the fix
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          fix=4210001d7c8b69d1c8d2e3f65ea3c521ad163208
+          git fetch -q --depth=2 origin "$fix"
+          (cd .. && git diff "$fix^" "$fix" -- desktop/src/store/publication.rs desktop/src/store/directory.rs desktop/src/store/access/tests.rs | git apply -R)
+          cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run
+          for test in a_save_reported_as_failed_keeps_the_version_it_replaced a_save_after_a_failed_save_as_keeps_the_other_files_version a_save_never_removes_what_another_documents_failed_save_left; do
+            if cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins -- "store::tests::$test" --exact 2>&1 | tee "$RUNNER_TEMP/one.txt" | tail -12; then :; fi
+            grep -q "1 failed" "$RUNNER_TEMP/one.txt" && echo "WITHOUT THE FIX $test fails"
+          done
 
   review:
     name: Review tests (${{ matrix.os }})
@@ -205,7 +216,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2025]
+        os: [ubuntu-24.04, windows-2025]
     defaults:
       run:
         shell: bash
@@ -223,9 +234,9 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update -q
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends poppler-utils qpdf libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends poppler-utils qpdf djvulibre-bin libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
           else
-            choco install qpdf poppler -y --no-progress | tail -5 || true
+            choco install qpdf poppler djvu-libre -y --no-progress | tail -5 || true
           fi
           command -v pdftotext qpdf pdftoppm pdfinfo || true
       - name: Page, combine and protected tests with the real engine

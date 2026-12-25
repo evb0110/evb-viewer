@@ -160,6 +160,7 @@ fn review_random_orders() {
         eprintln!("FUZZ {kind}: {count} times, shortest seed {seed}\n    {}", log.join("\n    "));
     }
     eprintln!("FUZZ {done} of {runs} runs, {} kinds of violation", bad.len());
+    assert!(!bad.keys().any(|kind| kind.starts_with("last good version gone")));
 }
 
 type Violations = std::collections::BTreeMap<String, (u64, u64, Vec<String>)>;
@@ -174,7 +175,7 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) 
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let f = Fixture::new("rv-fuzz");
         let book = f.file("Book.pdf", ORIGINAL);
-        let mut doc = f.open_from(&book);
+        let mut doc = open_described(&f, &book);
         let mut log: Vec<String> = vec![];
         // Versions which must stay readable beside the document.
         let mut foreign: Vec<Vec<u8>> = vec![];
@@ -182,7 +183,9 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) 
         let mut revisions: BTreeSet<u64> = BTreeSet::from([1]);
         let mut n = 0u32;
         let mut report = |kind: &str, log: &Vec<String>| {
-            let e = bad.entry(kind.into()).or_insert_with(|| (0, seed, log.clone()));
+            let hidden = log.iter().any(|line| line.ends_with("rename=false hide=true"));
+            let kind = format!("{kind}{}", if hidden { " (after a write no metadata shows)" } else { "" });
+            let e = bad.entry(kind).or_insert_with(|| (0, seed, log.clone()));
             e.0 += 1;
             if log.len() < e.2.len() {
                 *e = (e.0, seed, log.clone());
@@ -276,7 +279,7 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) 
                     if !holds(&f, &good) { report("last good version gone after discard", &log); }
                     if f.beside().iter().any(|x| x.starts_with('.')) { report("hidden file left after discard", &log); }
                     break_doc(&f, &book, &mut foreign, &mut good, &mut revisions);
-                    doc = f.open_from(&book);
+                    doc = open_described(&f, &book);
                     continue;
                 }
             }
@@ -301,6 +304,14 @@ fn random_orders(next: &std::sync::atomic::AtomicU64, runs: u64, stop: Instant) 
         let _ = doc.take_kept_originals();
     }
     (done, bad)
+}
+
+/// As the editor opens a file: the store knows what the opened bytes were.
+fn open_described(f: &Fixture, book: &Path) -> DocumentDirectory {
+    let mut doc = f.open_from(book);
+    let length = fs::metadata(book).unwrap().len();
+    doc.describe_opened(&witness::content_of_path(book, length).unwrap(), None).unwrap();
+    doc
 }
 
 fn break_doc(f: &Fixture, book: &Path, foreign: &mut Vec<Vec<u8>>, good: &mut Vec<u8>, revisions: &mut BTreeSet<u64>) {
@@ -520,6 +531,7 @@ fn review_two_documents_one_file_every_way() {
                     let open_b = || DocumentDirectory::create(&f.store, Name::File("Book.pdf"), Some("other".into()), Init::Destination(&book)).unwrap();
                     let mut early = (b_way != "open late").then(open_b);
                     append(&mut a, EDIT_A);
+                    if let Some(b) = &mut early { append(b, EDIT_B); }
                     fail_at(point);
                     if !exchange { fail_at("s4-exchange"); }
                     let mut named = vec![];
@@ -527,8 +539,7 @@ fn review_two_documents_one_file_every_way() {
                     hooks::clear();
                     if first.is_ok() { continue; }
                     cases += 1;
-                    let mut b = early.take().unwrap_or_else(open_b);
-                    append(&mut b, EDIT_B);
+                    let mut b = early.take().unwrap_or_else(|| { let mut b = open_b(); append(&mut b, EDIT_B); b });
                     let second = save_over(&mut b, (b_way == "save as over it").then_some(book.as_path()));
                     let mut log = vec![told(&first, &mut named), told(&second, &mut named)];
                     let after_b = holds(&f, ORIGINAL);
@@ -551,6 +562,7 @@ fn review_two_documents_one_file_every_way() {
         }
     }
     eprintln!("TWO {cases} cases: {lost} lost, {silent} kept without a word");
+    assert_eq!((lost, silent), (0, 0));
 }
 
 /// The process is really killed at every step of every kind of Save, then again while the next start

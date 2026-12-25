@@ -399,18 +399,21 @@ fn check_staged(source: &Source<'_>, temp: &Path, fact: &str) -> io::Result<()> 
 }
 
 /// Publishes `source` after checking the destination state approved by the caller. `original` is what the
-/// document knows of the bytes there; without it the content in `expected` counts.
+/// document knows of the bytes there; without it the content in `expected` counts. `kept_originals` gets the
+/// versions an interrupted or failed Save replaced, which stay beside the file whatever comes next.
 pub fn publish(
     destination: &Path,
     source: Source<'_>,
     expected: &Expected,
     original: Option<&Original>,
     journal: Journal<'_>,
+    kept_originals: &mut Vec<PathBuf>,
 ) -> Result<Outcome, StoreError> {
     let _lock = lease::lock_destination(destination);
     let approved = Original::of_version(expected.version());
     let original = original.or(approved.as_ref());
-    settle_displaced(destination, expected.version(), true, original, None)?;
+    // Another document may have left it, or a Save reported as failed: it is not this Save's to remove.
+    kept_originals.extend(settle_displaced(destination, None, false, None, None)?);
     fsio::assert_no_symlink(destination)?;
     let existing = witness::path_fact(destination)?;
     if !expected.matches(existing.as_deref()) {
@@ -493,13 +496,17 @@ pub fn publish(
             _ => Outcome::Conflict { kept_original },
         })
     })();
-    // A failure between the two moves left no file under this name: put the old one back now. What cannot be
-    // moved stays recorded for `settle`.
-    if result.is_err()
-        && replace::inspect(destination) == PathState::Missing
-        && let Err(error) = settle_displaced(destination, None, false, None, None)
-    {
-        stderr_line!("evb-viewer-next: cannot put back a file a failed Save moved aside: {error}");
+    // The caller hears that this Save failed, so the version it moved aside gets a name of its own now: a
+    // later start takes the new bytes for saved and would remove it. What cannot be moved stays for `settle`.
+    if result.is_err() {
+        match settle_displaced(destination, None, false, None, None) {
+            Ok(kept) => kept_originals.extend(kept),
+            Err(error) => {
+                stderr_line!(
+                    "evb-viewer-next: cannot put back a file a failed Save moved aside: {error}"
+                );
+            }
+        }
     }
     // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
     // `settle`: the caller keeps its record while there is something.

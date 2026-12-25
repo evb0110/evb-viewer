@@ -8,6 +8,7 @@ use super::directory::{
     MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
 };
 use super::drill::{self, testing as hooks};
+use super::publication::Expected;
 use super::{Store, StoreError, manifest, replace, signed, testing, witness};
 use serde_json::{Value, json};
 use std::fs;
@@ -469,8 +470,6 @@ fn save_as_checks_the_last_partial_block_before_displacing_a_file() {
 
 #[test]
 fn save_as_respects_the_target_approved_at_the_picker() {
-    use super::publication::Expected;
-
     for (existed, race) in [
         (false, Some("before-write")),
         (false, Some("s3-staged")),
@@ -973,7 +972,99 @@ fn an_unreadable_volume_keeps_the_record_until_it_returns() {
     );
     assert!(!doc.state().dirty);
     assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
-    assert_eq!(fixture.beside(), ["Book.pdf"]);
+    assert_eq!(fixture.beside(), ["Book (original).pdf", "Book.pdf"]);
+}
+
+/// A Save fails after its bytes reached the file, so the reader is told it failed. The next start takes the
+/// document for saved: the version replaced must have a name of its own by then, and the reader must know it.
+#[test]
+fn a_save_reported_as_failed_keeps_the_version_it_replaced() {
+    for exchange in [true, false] {
+        let fixture = Fixture::new("failed-save");
+        let book = fixture.file("Book.pdf", ORIGINAL);
+        let mut doc = fixture.open_from(&book);
+        append(&mut doc, EDIT_A);
+        if !exchange {
+            foreign::no_exchange();
+        }
+        hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+        assert!(save_fails(&mut doc));
+        hooks::clear();
+        let told = doc.take_kept_originals();
+        drop(doc);
+        let doc = fixture.reopen();
+        assert!(!doc.state().dirty, "exchange: {exchange}");
+        doc.remove().unwrap();
+        assert_eq!(
+            fixture.beside(),
+            ["Book (original).pdf", "Book.pdf"],
+            "exchange: {exchange}"
+        );
+        assert_eq!(fs::read(&told[0].1).unwrap(), ORIGINAL);
+        assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+    }
+}
+
+/// A Save As replaced another file and then failed. A Save to the document's own file goes on from there and
+/// must not take the other file's old version with it.
+#[test]
+fn a_save_after_a_failed_save_as_keeps_the_other_files_version() {
+    let fixture = Fixture::new("failed-save-as");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let other = fixture.file("Other.pdf", EXTERNAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::on("s4-replaced", || Err(io::Error::other(drill::Forced)));
+    let state = doc.state();
+    let failed = doc.save(SaveOptions {
+        expected: state.current.map(|current| current.id),
+        byte_revision: Some(state.byte_revision),
+        save_as: Some(&other),
+        save_as_expected: Expected::Version(witness::approval(&other).unwrap().unwrap()),
+        ..SaveOptions::default()
+    });
+    hooks::clear();
+    assert!(
+        matches!(failed, Err(StoreError::Publication(_))),
+        "{failed:?}"
+    );
+    let told = doc.take_kept_originals();
+    assert_saved(&save(&mut doc));
+    assert_eq!(fs::read(&told[0].1).unwrap(), EXTERNAL);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// The file system refused to give the replaced version a name of its own, so it still has its hidden one.
+/// Another document opened from that same version saves: it knows those bytes, but they are not its to remove.
+#[test]
+fn a_save_never_removes_what_another_documents_failed_save_left() {
+    let fixture = Fixture::new("two-documents");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut first = fixture.open_from(&book);
+    let mut second = DocumentDirectory::create(
+        &fixture.store,
+        Name::File("Book.pdf"),
+        Some("other".into()),
+        Init::Destination(&book),
+    )
+    .unwrap();
+    append(&mut first, EDIT_A);
+    append(&mut second, EDIT_B);
+    hooks::on("s4-replaced", || {
+        hooks::on("move-hard-link", || Err(io::Error::other(drill::Forced)));
+        hooks::on("move-exclusive-rename", || {
+            Err(io::Error::other(drill::Forced))
+        });
+        hooks::on("move-plain-rename", || Err(io::Error::other(drill::Forced)));
+        Err(io::Error::other(drill::Forced))
+    });
+    assert!(save_fails(&mut first));
+    hooks::clear();
+    assert!(first.take_kept_originals().is_empty());
+    assert!(matches!(save(&mut second), SaveResult::Conflict { .. }));
+    let told = second.take_kept_originals();
+    assert_eq!(fs::read(&told[0].1).unwrap(), ORIGINAL);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
 }
 
 fn save_fails(doc: &mut DocumentDirectory) -> bool {
