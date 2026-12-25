@@ -1135,7 +1135,7 @@ fn in_front_window(
     run: fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>),
     cx: &mut App,
 ) {
-    with_front_window(cx, |cx| {
+    with_front_window(cx, move |cx| {
         if let Some(handle) = front(cx) {
             let _ = handle.update(cx, |workspace, window, cx| {
                 activate_if_inactive(window);
