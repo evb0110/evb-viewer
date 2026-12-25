@@ -12156,6 +12156,89 @@ fn closing_a_waiting_tab_does_not_end_a_merge(cx: &mut gpui::TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// The files the tabs of `handle` name in a checkpoint, with their pages.
+fn named_files(
+    handle: WorkspaceHandle,
+    cx: &mut gpui::TestAppContext,
+) -> Vec<(Option<String>, Option<u64>)> {
+    cx.read(|cx| {
+        let tabs = handle.read(cx).unwrap().agent_tabs().1;
+        tabs.into_iter()
+            .map(|(id, _, _, viewer)| {
+                let state = viewer.read(cx).checkpoint_tab(id, "pane", cx);
+                (state.source_ref, state.current_page)
+            })
+            .collect()
+    })
+}
+
+/// A drive was absent when the session came back. Its tab keeps naming the file through Merge Windows,
+/// through a tab that joins it and through Move Tab, so a later start can open it.
+#[gpui::test]
+fn a_moved_tab_keeps_the_file_it_could_not_open(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("move-missing");
+    let path = root.join("absent.pdf");
+    let (handle, _) = three_tabs(&root, cx);
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        let mut seed = Seed::blank();
+        seed.tab.path = Some(path.clone());
+        seed.tab.view = Some(crate::viewport::ViewState::from_checkpoint(
+            &checkpoint::TabState {
+                current_page: Some(7),
+                ..Default::default()
+            },
+        ));
+        window::open(options, vec![seed], None, cx);
+    });
+    cx.run_until_parked();
+    let named = (Some(path.to_string_lossy().into_owned()), Some(7));
+    let away = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != handle).unwrap());
+    assert_eq!(named_files(away, cx), [named.clone()]);
+    let merge = |from: WorkspaceHandle, into: WorkspaceHandle, cx: &mut gpui::TestAppContext| {
+        let window = into.window_id().as_u64();
+        from.update(cx, |_, view, cx| {
+            view.dispatch_action(
+                Box::new(crate::workspace::actions::MergeWindowInto { window }),
+                cx,
+            )
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    // The books join the window that holds only the missing one.
+    merge(handle, away, cx);
+    cx.read(|cx| assert_eq!(workspaces(cx), [away]));
+    let files = named_files(away, cx);
+    assert_eq!(files.len(), 4, "{files:?}");
+    assert!(files.contains(&named), "{files:?}");
+
+    // All four go on to a Start window.
+    cx.update(|cx| {
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let last = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != away).unwrap());
+    merge(away, last, cx);
+    cx.read(|cx| assert_eq!(workspaces(cx), [last]));
+    let files = named_files(last, cx);
+    assert_eq!(files.len(), 4, "{files:?}");
+    assert!(files.contains(&named), "{files:?}");
+
+    let tab = files.iter().position(|file| *file == named).unwrap();
+    last.update(cx, |workspace, window, cx| {
+        let tab = workspace.agent_tabs().1[tab].0.clone();
+        workspace.transfer(&tab, window::Target::NewWindow, window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let alone = cx.read(|cx| workspaces(cx).into_iter().find(|w| *w != last).unwrap());
+    assert_eq!(named_files(alone, cx), [named]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A volume that gives its files other numbers after a crash. The unsaved whiteboard always comes back.
 /// Where its bytes are known a close saves it as ever, without a word; where nothing is known the close
 /// stays open and says so once, and Save As writes the same file.
