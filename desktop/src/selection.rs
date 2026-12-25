@@ -43,6 +43,11 @@ pub fn text_query(page: u32) -> Value {
     })
 }
 
+/// The same for a page of a DjVu: its text layer, each word with its box.
+pub fn djvu_text_query(page: u32) -> Value {
+    json!({"op": "page-text", "pageNumber": page, "includeZones": true})
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Data {
@@ -128,6 +133,17 @@ pub struct Inventory {
     content: Option<crate::search::text::Content>,
     /// The page's searchable text and its map onto this inventory (M16).
     search: Option<crate::search::text::Mapped>,
+    /// Set for a DjVu page, whose runs are its text zones.
+    zones: Option<Box<Zones>>,
+}
+
+/// How search reads a DjVu page's text zones.
+struct Zones {
+    text: Vec<u16>,
+    /// Each run's span of `text`, in order. Empty for text that search leaves out.
+    found: Vec<(usize, usize)>,
+    /// The raw image's size, until the runs are placed on the page.
+    unplaced: Option<(f64, f64)>,
 }
 
 /// The engine's page-local occurrence, including its independent ordinal.
@@ -173,6 +189,9 @@ impl Inventory {
     /// Decode the data field of an accepted readViewerData reply. A declined
     /// extraction (null content) is distinct from a successful image-only page.
     pub fn from_data(data: Value) -> Result<Self, String> {
+        if data["op"] == "page-text" {
+            return Ok(Self::from_djvu(&data["value"]));
+        }
         let searchable = serde_json::from_value(data["content"].clone()).ok();
         let Data::Text { content } = serde_json::from_value(data).map_err(|e| e.to_string())?;
         let content = content.ok_or("The engine declined text extraction")?;
@@ -215,26 +234,129 @@ impl Inventory {
                 text.push('\n');
             }
         }
-        // Segment across item boundaries: a separately painted vowel can
-        // still belong to the preceding base letter.
-        let mut stops = vec![Stop { utf16: 0, byte: 0 }];
-        let mut utf16 = 0;
-        for (byte, grapheme) in text.grapheme_indices(true) {
-            utf16 += grapheme.encode_utf16().count();
-            stops.push(Stop {
-                byte: byte + grapheme.len(),
-                utf16,
-            });
-        }
         Ok(Self {
+            stops: stops(&text),
             text,
-            stops,
             runs,
             incomplete: content.has_unmapped_text || content.has_unsupported_actual_text,
             marked,
             content: searchable,
             search: None,
+            zones: None,
         })
+    }
+
+    /// A DjVu page's text zones, one run each, in raw image pixels.
+    fn from_djvu(value: &Value) -> Self {
+        let read = crate::search::djvu_zones(value);
+        // The format's own marks for the end of a column, region and paragraph.
+        let text = read.printed.replace(['\x0b', '\x1d', '\x1f'], "\n");
+        let mut found = Vec::with_capacity(read.zones.len());
+        let mut last = 0;
+        let runs = read
+            .zones
+            .into_iter()
+            .enumerate()
+            .map(|(index, zone)| {
+                let (start, end) = zone.found;
+                // Keep the spans in order for the binary search in `zone_quads`.
+                found.push(if start < end {
+                    (start, end)
+                } else {
+                    (last, last)
+                });
+                last = last.max(end);
+                Run::zone(index, zone.printed.clone(), &text[zone.printed], zone.rect)
+            })
+            .collect();
+        Self {
+            stops: stops(&text),
+            text,
+            runs,
+            incomplete: false,
+            marked: HashMap::new(),
+            content: None,
+            search: None,
+            zones: Some(Box::new(Zones {
+                text: read.text.encode_utf16().collect(),
+                found,
+                unplaced: Some(read.size),
+            })),
+        }
+    }
+
+    /// Places a DjVu page's zones on the page with the visible box `view`, which shows its image
+    /// turned by `turn` degrees. Zones measured on an image of another size are not trusted: the
+    /// text stays, without places.
+    pub fn place_zones(&mut self, view: [f64; 4], turn: u16) {
+        let Some(zones) = &mut self.zones else {
+            return;
+        };
+        let Some((width, height)) = zones.unplaced.take() else {
+            return;
+        };
+        let turned = if turn.is_multiple_of(180) {
+            (width, height)
+        } else {
+            (height, width)
+        };
+        if turned != (view[2] - view[0], view[3] - view[1]) {
+            self.runs.clear();
+            zones.found.clear();
+            return;
+        }
+        for run in &mut self.runs {
+            run.turn(turn, (width, height));
+        }
+    }
+
+    /// The boxes of the zones a match in a DjVu page meets, when the page reads as the index read
+    /// it. `None` for a PDF page.
+    fn zone_quads(&self, hit: &crate::search::Hit) -> Option<Vec<[f64; 8]>> {
+        let zones = self.zones.as_ref()?;
+        let (start, end) = (hit.start_offset, hit.end_offset);
+        if !hit
+            .excerpt
+            .matched
+            .encode_utf16()
+            .eq(zones.text.get(start..end)?.iter().copied())
+        {
+            return None;
+        }
+        let first = zones.found.partition_point(|span| span.1 <= start);
+        let mut quads = Vec::new();
+        for (run, span) in self.runs[first..].iter().zip(&zones.found[first..]) {
+            if span.0 >= end {
+                break;
+            }
+            if span.0 < span.1 {
+                run.append_quads(&run.bytes, &mut quads).ok()?;
+            }
+        }
+        (!quads.is_empty()).then_some(quads)
+    }
+
+    /// A DjVu names boxes for whole words or lines, never for a part of one. A selection takes
+    /// every zone it touches whole.
+    fn whole_zones(&self, bytes: Range<usize>) -> Range<usize> {
+        if self.zones.is_none() || bytes.is_empty() {
+            return bytes;
+        }
+        let first = self
+            .runs
+            .partition_point(|run| run.bytes.end <= bytes.start);
+        let after = self.runs.partition_point(|run| run.bytes.start < bytes.end);
+        let start = self
+            .runs
+            .get(first)
+            .map_or(bytes.start, |run| run.bytes.start.min(bytes.start));
+        let end = after
+            .checked_sub(1)
+            .map_or(bytes.end, |last| self.runs[last].bytes.end.max(bytes.end));
+        // A zone may start with a mark that belongs to the letter before it.
+        let floor = self.stops.partition_point(|stop| stop.byte <= start) - 1;
+        let ceil = self.stops.partition_point(|stop| stop.byte < end);
+        self.stops[floor].byte..self.stops.get(ceil).map_or(end, |stop| stop.byte)
     }
 
     /// Builds the search map once the page's view box is known.
@@ -380,6 +502,19 @@ impl Inventory {
     /// Resolve a PDF-space pointer to the nearer logical UTF-16 boundary. Beside a line, in its band,
     /// the nearest run's edge answers; outside all text bands the pointer selects nothing.
     pub fn hit(&self, point: [f64; 2]) -> Option<usize> {
+        self.boundary(point)
+            .map(|(index, _)| self.stops[index].utf16)
+    }
+
+    /// The start of the letter under the pointer, or of the nearest one beside a line. A double
+    /// click on the right half of a word's last letter means that word, not what follows it.
+    pub fn letter_at(&self, point: [f64; 2]) -> Option<usize> {
+        self.boundary(point)
+            .map(|(index, end)| self.stops[index.saturating_sub(usize::from(end))].utf16)
+    }
+
+    /// The nearer boundary, and whether it ends the letter under the pointer.
+    fn boundary(&self, point: [f64; 2]) -> Option<(usize, bool)> {
         let (byte, end) = self
             .runs
             .iter()
@@ -396,7 +531,7 @@ impl Inventory {
             Err(i) if end => i,
             Err(i) => i - 1,
         };
-        Some(self.stops[index].utf16)
+        Some((index, end))
     }
 
     /// Page-local input in the same units and transform used by project().
@@ -415,7 +550,14 @@ impl Inventory {
                 .map(|i| self.stops[i].byte)
                 .map_err(|_| format!("UTF-16 offset {offset} is not a page grapheme boundary"))
         };
-        let bytes = byte(utf16.start)?..byte(utf16.end)?;
+        let asked = byte(utf16.start)?..byte(utf16.end)?;
+        let bytes = self.whole_zones(asked.clone());
+        let utf16 = if bytes == asked {
+            utf16
+        } else {
+            let at = |byte| self.utf16_at_byte(byte).ok_or("A zone without a boundary");
+            at(bytes.start)?..at(bytes.end)?
+        };
         let mut quads = Vec::new();
         if !bytes.is_empty() {
             let first = self
@@ -481,6 +623,21 @@ impl Inventory {
         }
         Vec::new()
     }
+}
+
+/// Every boundary between letters. Segment across item boundaries: a separately painted vowel can
+/// still belong to the preceding base letter.
+fn stops(text: &str) -> Vec<Stop> {
+    let mut stops = vec![Stop { utf16: 0, byte: 0 }];
+    let mut utf16 = 0;
+    for (byte, grapheme) in text.grapheme_indices(true) {
+        utf16 += grapheme.encode_utf16().count();
+        stops.push(Stop {
+            byte: byte + grapheme.len(),
+            utf16,
+        });
+    }
+    stops
 }
 
 fn is_review_highlight_ignored(c: char) -> bool {

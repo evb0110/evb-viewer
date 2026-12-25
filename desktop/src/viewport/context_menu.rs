@@ -386,12 +386,14 @@ impl Viewer {
         // 3. Text selection & markup section (`PdfAnnotationContextMenu.vue`).
         if has_selection {
             push_separator(&mut entries);
-            entries.push(ui::MenuEntry::Label(
-                strings
-                    .text("contextMenu.markupSelection")
-                    .to_uppercase()
-                    .into(),
-            ));
+            if is_pdf {
+                entries.push(ui::MenuEntry::Label(
+                    strings
+                        .text("contextMenu.markupSelection")
+                        .to_uppercase()
+                        .into(),
+                ));
+            }
             entries.push(
                 ui::MenuItem::new(
                     Choice::Canvas(CanvasChoice::CopySelection),
