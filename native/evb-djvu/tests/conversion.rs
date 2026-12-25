@@ -341,6 +341,28 @@ fn nested_indirect_outline_keeps_a_heading_without_a_selected_destination() {
 }
 
 #[test]
+fn a_damaged_table_of_contents_leaves_the_pages_of_an_indirect_book() {
+    let entry = b"\0\0\0\x05Title\0\0\x0d#low-dpi.djvu";
+    let sound = [&[0, 1], entry.as_slice()].concat();
+    let cut_off = &sound[..8];
+    let one_too_many = [&[0, 2], entry.as_slice()].concat();
+    for (tree, entries) in [(&sound[..], 1), (cut_off, 0), (&one_too_many[..], 0)] {
+        let payload = djvu_rs::bzz_encode::bzz_encode(tree);
+        let mut index = INDIRECT.to_vec();
+        if !index.len().is_multiple_of(2) {
+            index.push(0);
+        }
+        index.extend_from_slice(b"NAVM");
+        index.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        index.extend(payload);
+        let length = (index.len() - 12) as u32;
+        index[8..12].copy_from_slice(&length.to_be_bytes());
+        let book = evb_djvu::Document::open(&index).unwrap();
+        assert_eq!((book.page_count, book.outline.len()), (2, entries));
+    }
+}
+
+#[test]
 fn rotated_compact_photo_keeps_upright_dimensions_and_ink() {
     let mut input = PHOTO.to_vec();
     let info = input.windows(4).position(|id| id == b"INFO").unwrap();
