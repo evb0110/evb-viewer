@@ -422,7 +422,9 @@ fn a_tab_chosen_in_the_last_moment_of_a_shutdown_is_in_front_again(cx: &mut Test
     cx.update(|cx| preserve(cx).detach());
     assert_eq!(written(&first, cx), Some(first));
     let second = choose(1, cx);
-    cx.update(|cx| crate::application::shutdown::leave(None, cx));
+    cx.update(|cx| {
+        crate::application::shutdown::leave(None, crate::jobs::shutdown::Reason::SystemShutdown, cx)
+    });
     assert_eq!(written(&second, cx), Some(second));
     end(cx);
     std::fs::remove_dir_all(root).unwrap();
