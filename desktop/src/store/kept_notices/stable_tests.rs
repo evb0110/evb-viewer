@@ -23,7 +23,8 @@ fn stable(profile: &Path, action: &str, paths: &[&Path]) -> Option<String> {
 
 /// Writes the PDF `name` and a copy an earlier save kept beside it.
 fn kept_in(folder: &Path, name: &str) -> KeptOriginal {
-    let copy = name.replace(".pdf", " (original).pdf");
+    let (stem, ending) = name.rsplit_once('.').unwrap();
+    let copy = format!("{stem} (original).{ending}");
     for name in [name, &copy] {
         fs::write(folder.join(name), name).unwrap();
     }
@@ -221,21 +222,38 @@ fn two_pdfs_that_differ_only_in_case_keep_their_own_notices() {
     });
 }
 
-/// Earlier builds gave both one key. The copy lies beside its PDF and begins with its name.
+/// Earlier builds gave both one key. The copy has the name of its PDF, the ending included.
 #[test]
 fn a_notice_of_an_earlier_build_goes_to_the_pdf_its_copy_is_named_after() {
     in_a_folder_that_minds_case("kept-case-earlier", |folder| {
-        let (upper, lower) = (kept_in(folder, "Book.pdf"), kept_in(folder, "book.pdf"));
-        for (one, other) in [(&upper, &lower), (&lower, &upper)] {
-            write_list(folder, &[(earlier(&one.original), one)]);
-            assert_eq!(find(folder, &other.original), []);
-            assert_eq!(find(folder, &one.original), std::slice::from_ref(one));
+        for (one, other) in [("Book.pdf", "book.pdf"), ("Atlas.PDF", "Atlas.pdf")] {
+            let (one, other) = (kept_in(folder, one), kept_in(folder, other));
+            for (one, other) in [(&one, &other), (&other, &one)] {
+                write_list(folder, &[(earlier(&one.original), one)]);
+                assert_eq!(find(folder, &other.original), []);
+                assert_eq!(find(folder, &one.original), std::slice::from_ref(one));
+                forget(
+                    folder,
+                    &KeptOriginal::new(&other.original, one.kept.clone(), one.cause),
+                )
+                .unwrap();
+                assert_eq!(find(folder, &one.original), std::slice::from_ref(one));
+            }
+            // A copy without the name of either tells nothing, so neither shows it.
+            let unnamed = folder.join("kept.pdf");
+            fs::write(&unnamed, b"kept").unwrap();
+            let unnamed = KeptOriginal::new(&one.original, unnamed, one.cause);
+            write_list(folder, &[(earlier(&one.original), &unnamed)]);
+            if cfg!(any(windows, target_os = "macos")) {
+                assert_eq!(find(folder, &one.original), []);
+                assert_eq!(find(folder, &other.original), []);
+            }
         }
     });
 }
 
-/// 0.1.637 tells one copy of a PDF. Here each shows once and with its cause, also after 0.1.637 told,
-/// dismissed or replaced one.
+/// 0.1.637 tells one copy of a PDF. Here each shows once and with its cause, also after 0.1.637 told it
+/// or wrote over it.
 #[test]
 fn a_copy_of_a_failed_save_is_told_on_both_sides() {
     let dir = crate::store::testing::scratch("kept-failed-both-ways");
@@ -279,13 +297,87 @@ fn a_copy_of_a_failed_save_is_told_on_both_sides() {
     assert_eq!(ours(), [second.clone(), third.clone()]);
     forget(&dir, &third).unwrap();
     assert_eq!(theirs("find").unwrap(), text(&second));
+    fs::remove_dir_all(&dir).unwrap();
+}
 
-    // What the old app dismissed stays dismissed, also beside a new notice.
-    theirs("forget").unwrap();
-    assert_eq!(ours(), []);
-    remember(&dir, &first).unwrap();
-    assert_eq!(theirs("find").unwrap(), text(&first));
-    assert_eq!(ours(), std::slice::from_ref(&first));
+/// The list of 0.1.637 does not say whether it dismissed a copy or wrote over it. This app tells its own
+/// once more then, in other words, and here a dismissal is final.
+#[test]
+fn a_copy_is_told_once_more_when_the_old_app_no_longer_lists_it() {
+    let dir = crate::store::testing::scratch("kept-in-doubt");
+    let text = |notice: &KeptOriginal| notice.kept.to_str().unwrap().to_owned();
+    let strings = Strings::new(crate::shell::catalog::language("en"));
+    for (pdf, cause) in [
+        ("Book.pdf", KeptCause::FailedSave),
+        ("Other.pdf", KeptCause::OtherProgram),
+    ] {
+        let mut first = kept_in(&dir, pdf);
+        first.cause = cause;
+        let copy = dir.join(pdf.replace(".pdf", " (original 2).pdf"));
+        fs::write(&copy, b"second").unwrap();
+        let second = KeptOriginal::new(&first.original, copy, KeptCause::OtherProgram);
+        let theirs = |action| stable(&dir, action, &[&first.original]);
+        // What is told here: the copies, and whether in the calm words.
+        let ours = || {
+            let mut found: Vec<_> = find(&dir, &first.original)
+                .iter()
+                .map(|notice| {
+                    let words = format_notice(notice, &strings);
+                    (
+                        text(notice),
+                        words.contains("An earlier version of this PDF"),
+                    )
+                })
+                .collect();
+            found.sort_by_key(|(kept, _)| (kept.len(), kept.clone()));
+            found
+        };
+        remember(&dir, &first).unwrap();
+        if theirs("find").is_none() {
+            return;
+        }
+        assert_eq!(ours(), [(text(&first), false)]);
+
+        // Dismissed there, and another copy under the same key.
+        theirs("forget").unwrap();
+        assert_eq!(ours(), [(text(&first), true)]);
+        remember_in_stable(&dir, &second).unwrap();
+        assert_eq!(ours(), [(text(&first), true), (text(&second), false)]);
+
+        // That one dismissed there too: the first was never dismissed there after it.
+        theirs("forget").unwrap();
+        assert_eq!(ours(), [(text(&first), true)]);
+
+        // A new copy of this app goes under the plain key, and the first one stays as it is.
+        remember(&dir, &second).unwrap();
+        assert_eq!(theirs("find").unwrap(), text(&second));
+        assert_eq!(ours(), [(text(&first), true), (text(&second), false)]);
+
+        forget(&dir, &first).unwrap();
+        assert_eq!(ours(), [(text(&second), false)]);
+        forget(&dir, &second).unwrap();
+        assert_eq!(ours(), []);
+        assert_eq!(theirs("find").unwrap(), "");
+    }
+    assert!(read_map(&path(&dir)).unwrap().is_empty());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What only 0.1.637 wrote is gone once it dismissed it.
+#[test]
+fn a_copy_of_the_old_app_stays_dismissed_there() {
+    let dir = crate::store::testing::scratch("kept-stable-dismissed");
+    let theirs = kept_in(&dir, "Book.pdf");
+    if remember_in_stable(&dir, &theirs).is_none() {
+        return;
+    }
+    let copy = dir.join("Book (original 2).pdf");
+    fs::write(&copy, b"second").unwrap();
+    let own = KeptOriginal::new(&theirs.original, copy, KeptCause::FailedSave);
+    remember(&dir, &own).unwrap();
+    assert_eq!(find(&dir, &own.original).len(), 2);
+    stable(&dir, "forget", &[&own.original]).unwrap();
+    assert_eq!(find(&dir, &own.original), std::slice::from_ref(&own));
     fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -644,7 +644,8 @@ mod tests {
         let new = KeptOriginal::new(&whole, copy, KeptCause::FailedSave);
         remember(&dir, &new).unwrap();
         assert_eq!(find(&dir, &whole), [new]);
-        assert_eq!(read_map(&path(&dir)).unwrap().len(), 3);
+        let listed = copies(&read_map(&path(&dir)).unwrap());
+        assert_eq!(listed.len(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
