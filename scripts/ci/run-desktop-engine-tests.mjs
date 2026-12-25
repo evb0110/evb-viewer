@@ -23,15 +23,19 @@ const execFileAsync = promisify(execFile);
 
 /** Ignored tests that are not tests of the app against the engine, by the start of their names. */
 export const NOT_ENGINE_TESTS = Object.freeze({
-    'application::instance::predecessor::': 'the child half of the live owner test',
     'roundtrip::adapter': 'the child half of scripts/release/roundtrip',
     'store::tests::foreign::measure_a_large_save': 'a measurement by hand',
     'ocr::models::tests::pinned_models_download_from_evb_ocr_models': 'downloads every model',
-    'ocr::models::tests::ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf': 'needs a chosen engine, model and file',
-    'assistant::chat::tests::as5_spike_real_claude_cli': 'talks to a real assistant',
     'assistant::secrets::tests::system_credential_service_round_trip': 'writes to the credential service of the system',
     'search::tests::worker_answers_windows_from_the_real_engine': 'a probe that prints answers for a named file',
     'search::tests::probe_view_session_replies': 'a probe that prints answers for a named file',
+});
+
+/** The same, for tests that the Windows program does not have. */
+export const NOT_ENGINE_TESTS_OFF_WINDOWS = Object.freeze({
+    'application::instance::predecessor::': 'the child half of the live owner test',
+    'ocr::models::tests::ocr_p10_repair_real_pinned_model_and_recognize_generated_pdf': 'needs a chosen engine, model and file',
+    'assistant::chat::tests::as5_spike_real_claude_cli': 'talks to a real assistant',
 });
 
 /** The same, for tests that only the Windows program has. */
@@ -71,10 +75,9 @@ export function selectEngineTests(names, excluded) {
     return selected;
 }
 
-/** The predecessor's tests are compiled only off Windows. @param {boolean} windows */
+/** @param {boolean} windows */
 export function exclusionsFor(windows) {
-    const { 'application::instance::predecessor::': predecessor, ...shared } = NOT_ENGINE_TESTS;
-    return windows ? { ...shared, ...NOT_ENGINE_TESTS_ON_WINDOWS } : { 'application::instance::predecessor::': predecessor, ...shared };
+    return { ...NOT_ENGINE_TESTS, ...(windows ? NOT_ENGINE_TESTS_ON_WINDOWS : NOT_ENGINE_TESTS_OFF_WINDOWS) };
 }
 
 /** @param {{status: number | null, stdout: string}} result */

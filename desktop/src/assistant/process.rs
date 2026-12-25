@@ -12,7 +12,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -54,18 +54,70 @@ pub struct Spec<'a> {
     /// The complete environment; nothing else is inherited.
     pub env: Vec<(OsString, OsString)>,
     pub cwd: &'a Path,
+    /// The run this child belongs to, if its owner may end it from outside.
+    pub within: Option<&'a Children>,
+}
+
+/// The children of one run. Whoever drives a child still waits for it; `end` only kills.
+#[derive(Clone, Default)]
+pub struct Children(Arc<Mutex<Roster>>);
+
+#[derive(Default)]
+struct Roster {
+    ended: bool,
+    trees: Vec<Weak<Tree>>,
+}
+
+impl Children {
+    /// Kills every running tree without waiting and refuses later children.
+    pub fn end(&self) {
+        let mut roster = self.0.lock().unwrap();
+        roster.ended = true;
+        for tree in roster.trees.drain(..).filter_map(|tree| tree.upgrade()) {
+            tree.kill();
+        }
+    }
+}
+
+/// What ends a child and everything it started, from any thread: its process
+/// group on Unix, the launcher's control pipe on Windows. `None` once reaped.
+struct Tree(Mutex<Option<Root>>);
+#[cfg(unix)]
+type Root = libc::pid_t;
+#[cfg(windows)]
+type Root = std::fs::File;
+
+impl Tree {
+    /// Asks for the end of the tree; never waits for it.
+    fn kill(&self) {
+        let root = self.0.lock().unwrap();
+        #[cfg(unix)]
+        if let Some(group) = *root {
+            // SAFETY: the child leads its own group; this reaches what it started.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        if let Some(mut job) = root.as_ref() {
+            let _ = job.write_all(b"q");
+        }
+    }
 }
 
 pub struct Provider {
     child: Child,
     stdin: Option<ChildStdin>,
-    #[cfg(windows)]
-    job: Option<std::fs::File>,
+    tree: Arc<Tree>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
+    stderr_reader: thread::JoinHandle<()>,
 }
 
 impl Provider {
     pub fn spawn(spec: Spec, lines: mpsc::Sender<Line>) -> io::Result<Self> {
+        // Held until the child is listed, so `end` never misses one that starts.
+        let mut roster = spec.within.map(|children| children.0.lock().unwrap());
+        if roster.as_ref().is_some_and(|roster| roster.ended) {
+            return Err(io::Error::other("the assistant is closing"));
+        }
         let (mut command, _job) = command(spec.program, &spec.args)?;
         command
             .env_clear()
@@ -75,6 +127,16 @@ impl Provider {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn()?;
+        #[cfg(unix)]
+        let root = Some(child.id() as libc::pid_t);
+        #[cfg(windows)]
+        let root = _job;
+        let tree = Arc::new(Tree(Mutex::new(root)));
+        if let Some(roster) = &mut roster {
+            roster.trees.retain(|tree| tree.strong_count() > 0);
+            roster.trees.push(Arc::downgrade(&tree));
+        }
+        drop(roster);
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         thread::Builder::new()
@@ -82,7 +144,7 @@ impl Provider {
             .spawn(move || read_lines(stdout, lines))?;
         let tail = Arc::new(Mutex::new(VecDeque::new()));
         let sink = tail.clone();
-        thread::Builder::new()
+        let stderr_reader = thread::Builder::new()
             .name("evb-provider-err".into())
             .spawn(move || {
                 let mut stderr = stderr;
@@ -101,9 +163,9 @@ impl Provider {
         Ok(Self {
             stdin: child.stdin.take(),
             child,
-            #[cfg(windows)]
-            job: _job,
+            tree,
             stderr: tail,
+            stderr_reader,
         })
     }
 
@@ -146,23 +208,34 @@ impl Provider {
     }
 
     fn kill_tree(&mut self) {
-        #[cfg(unix)]
-        unsafe {
-            // The child leads its own group; this reaches what it started.
-            libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL);
-        }
+        self.tree.kill();
         #[cfg(windows)]
         {
-            if let Some(mut job) = self.job.take() {
-                let _ = job.write_all(b"q");
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while Instant::now() < deadline && self.exited().is_none() {
-                    thread::sleep(Duration::from_millis(5));
-                }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && self.exited().is_none() {
+                thread::sleep(Duration::from_millis(5));
             }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        *self.tree.0.lock().unwrap() = None;
+    }
+}
+
+/// `Provider::diagnostic` once stdout has closed. The other pipe can still hold the reason then, so
+/// this waits for its end, but not long: something the CLI started can keep it open.
+pub fn last_words(provider: &Weak<Mutex<Provider>>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let Some(provider) = provider.upgrade() else {
+            return String::new();
+        };
+        let provider = provider.lock().unwrap();
+        if provider.stderr_reader.is_finished() || Instant::now() >= deadline {
+            return provider.diagnostic();
+        }
+        drop(provider);
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -248,12 +321,119 @@ fn provider_job_launcher_retains_its_path_and_arguments() {
     assert_eq!(argv[5], args[1].as_os_str());
 }
 
+/// Needs the job launcher beside the test program on Windows, so
+/// `scripts/ci/run-desktop-engine-tests.mjs` runs it there.
+#[cfg(test)]
+mod tree_process_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        // SAFETY: signal 0 only asks whether the process is there.
+        unsafe { libc::kill(pid.parse().unwrap(), 0) == 0 }
+    }
+
+    #[cfg(windows)]
+    fn alive(pid: &str) -> bool {
+        let listed = std::process::Command::new("tasklist")
+            .args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")])
+            .output()
+            .unwrap();
+        assert!(listed.status.success());
+        String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// What a provider starts for its own tools ends with it, and the pipes close.
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "requires evb-windows-job-launcher beside the test executable"
+    )]
+    fn ending_a_run_ends_what_its_child_started_too() {
+        #[cfg(unix)]
+        let (program, args) = ("/bin/sh", ["-c", "sleep 300 & echo $!; wait"].as_slice());
+        #[cfg(windows)]
+        let (program, args) = (
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$p = Start-Process ping.exe -ArgumentList '-n','300','127.0.0.1' -PassThru -WindowStyle Hidden; [Console]::Out.WriteLine($p.Id); $p.WaitForExit()",
+            ]
+            .as_slice(),
+        );
+        let (send, lines) = mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let children = Children::default();
+        let mut provider = Provider::spawn(
+            Spec {
+                program: Path::new(program),
+                args: args.iter().map(Into::into).collect(),
+                env: std::env::vars_os().collect(),
+                cwd: dir.path(),
+                within: Some(&children),
+            },
+            send,
+        )
+        .unwrap();
+        let Line::Text(grandchild) = lines.recv_timeout(Duration::from_secs(60)).unwrap() else {
+            panic!("no process id: {}", provider.diagnostic());
+        };
+        let grandchild = grandchild.trim();
+        assert!(alive(grandchild));
+        children.end();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while (provider.exited().is_none() || alive(grandchild)) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(provider.exited().is_some(), "the child outlived its run");
+        assert!(
+            !alive(grandchild),
+            "what the child started outlived the run"
+        );
+        assert!(matches!(
+            lines.recv_timeout(Duration::from_secs(20)),
+            Ok(Line::Closed)
+        ));
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     fn alive(pid: i32) -> bool {
         unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn sleeper(dir: &Path, within: Option<&Children>) -> io::Result<Provider> {
+        Provider::spawn(
+            Spec {
+                program: Path::new("/bin/sleep"),
+                args: vec!["300".into()],
+                env: Vec::new(),
+                cwd: dir,
+                within,
+            },
+            mpsc::channel().0,
+        )
+    }
+
+    #[test]
+    fn ending_a_run_kills_only_its_children_and_refuses_later_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let children = Children::default();
+        let mut inside = sleeper(dir.path(), Some(&children)).unwrap();
+        let mut outside = sleeper(dir.path(), None).unwrap();
+        children.end();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while inside.exited().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(inside.exited().is_some());
+        assert!(outside.exited().is_none());
+        assert!(sleeper(dir.path(), Some(&children)).is_err());
     }
 
     #[test]
@@ -266,6 +446,7 @@ mod tests {
                 args: vec!["-c".into(), "sleep 300 & echo $!; wait".into()],
                 env: vec![("PATH".into(), "/bin:/usr/bin".into())],
                 cwd: dir.path(),
+                within: None,
             },
             send,
         )

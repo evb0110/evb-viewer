@@ -2148,6 +2148,44 @@ fn long_names_are_saved_and_an_interrupted_save_finds_its_backup() {
     }
 }
 
+/// A volume that takes names of 143 bytes, as an encrypted home folder: what a Save has to keep gets a
+/// name that fits, and the next Save works.
+#[test]
+fn a_kept_original_gets_a_name_a_volume_with_short_names_takes() {
+    for name in [
+        format!("{}.pdf", "a".repeat(139)),
+        format!("{}.pdf", "я".repeat(69)),
+    ] {
+        let fixture = Fixture::new("short-names");
+        let pdf = fixture.file(&name, ORIGINAL);
+        let mut doc = fixture.open_from(&pdf);
+        append(&mut doc, EDIT_A);
+        hooks::names_up_to(143);
+        for (copy, end) in [" (original).pdf", " (original 2).pdf"]
+            .into_iter()
+            .enumerate()
+        {
+            // An interrupted Save left another program's version aside.
+            let displaced = super::publication::displaced_path(&pdf);
+            fs::write(&displaced, EXTERNAL).unwrap();
+            let saved = save(&mut doc);
+            assert!(matches!(saved, SaveResult::Saved { .. }), "{saved:?}");
+            assert!(!displaced.exists());
+            let kept: Vec<String> = fixture
+                .beside()
+                .into_iter()
+                .filter(|beside| beside.ends_with(end))
+                .collect();
+            assert_eq!(kept.len(), 1, "{:?}", fixture.beside());
+            assert!(kept[0].len() <= 143);
+            assert_eq!(fs::read(fixture.files.join(&kept[0])).unwrap(), EXTERNAL);
+            assert_eq!(fixture.beside().len(), copy + 2);
+            append(&mut doc, EDIT_B);
+        }
+        hooks::clear();
+    }
+}
+
 /// A private copy is revision 1 with the baseline's witness: nothing to publish, no new byte revision,
 /// and stored edits stay valid. A touched destination moves the witness with the baseline.
 #[test]
