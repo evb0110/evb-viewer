@@ -2279,8 +2279,9 @@ mod tests {
         });
         cx.run_until_parked();
         let fill = |cx: &mut gpui::VisualTestContext| {
-            cx.debug_bounds("combine-progress-bar-fill")
-                .map(|bounds| f32::from(bounds.size.width))
+            let fill = cx.debug_bounds("combine-progress-bar-fill")?;
+            let bar = cx.debug_bounds("combine-progress-bar")?;
+            Some(fill.size.width / bar.size.width)
         };
         assert_eq!(fill(cx), None, "a sweep until the pages are known");
 
@@ -2294,7 +2295,6 @@ mod tests {
             pages: Some(2280),
         };
         at.engine(&event, Instant::now());
-        let mut widths = Vec::new();
         for (page, line) in [(412, "Page 412 of 2,280"), (1800, "Page 1,800 of 2,280")] {
             event.phase = Some("pages".into());
             event.pages = None;
@@ -2309,12 +2309,18 @@ mod tests {
                     cx.notify();
                 });
             });
-            cx.executor()
-                .advance_clock(std::time::Duration::from_secs(1));
             cx.run_until_parked();
-            widths.push(fill(cx).expect("a counted bar"));
+            // The bar glides, one drawn frame after the other.
+            for _ in 0..60 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(16));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            }
+            let filled = fill(cx).expect("a counted bar");
+            let share = page as f32 / 2280.;
+            assert!((filled - share).abs() < 0.01, "{filled} for {share}");
         }
-        assert!(widths[1] > widths[0], "{widths:?}");
 
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
