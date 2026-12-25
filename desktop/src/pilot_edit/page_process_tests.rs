@@ -4758,7 +4758,6 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
     assert_eq!(opened.len(), 4, "a start with and without each");
 }
 
-<<<<<<< HEAD
 /// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
 fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
     during.update(edits.clone(), notes.clone());
@@ -4963,13 +4962,9 @@ fn new_annotations_are_saved_into_a_file_whose_own_cannot_be_read() {
     assert!(edits.needs_import_for_save());
 }
 
-/// One session edits and saves three times, saves as a copy and saves again. Each Save must reach the file, on
-/// every kind of volume the documents' folder can be on, and leave nothing beside it.
-=======
 /// One session edits, saves, undoes, saves as a copy and saves again. Each Save must reach the file, on every
 /// kind of volume the documents' folder can be on, and leave nothing beside it. Someone else holds each
 /// version of the file open, as a second window or another program does.
->>>>>>> fix/second-save-on-shares
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn saves_of_one_session_follow_each_other_on_this_volume() {
