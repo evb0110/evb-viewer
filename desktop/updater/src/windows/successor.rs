@@ -21,7 +21,7 @@ use super::{
     AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, NEXT_KEY, Platform, STABLE_KEY,
     Scope, Timeouts, rights, setup_problem,
 };
-use crate::successor::{NEXT_CACHES, Native, NextApp, Place};
+use crate::successor::{NEXT_CACHES, Native, NextApp, Open, Place};
 use crate::{
     Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage,
 };
@@ -157,12 +157,24 @@ impl Place for Successor {
         }
     }
 
-    fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, Blocked> {
+    /// The setup deletes the previous version itself, so nothing is kept here,
+    /// the same as in an update of EVB Viewer.
+    fn install(
+        &self,
+        stage: VerifiedStage,
+        _: Option<&str>,
+        policy: &PublisherPolicy,
+        proceed: &dyn Fn() -> bool,
+    ) -> Result<Open, Blocked> {
+        let scope = scope()?;
+        if !proceed() {
+            return Err("the move was cancelled".into());
+        }
         // Without a folder the setup takes the one EVB Viewer already has, or
         // its default.
         let arguments = [
             "--updated".to_owned(),
-            scope()?.argument().to_owned(),
+            scope.argument().to_owned(),
             "/S".to_owned(),
             String::new(),
         ];
@@ -189,19 +201,31 @@ impl Place for Successor {
         }
         let app = self
             .native()
-            .ok_or("the setup finished but EVB Viewer is not there")?
+            .filter(|native| native.version.as_ref().is_some_and(|v| v >= stage.tag()))
+            .ok_or_else(|| {
+                format!(
+                    "the setup finished but EVB Viewer {} is not there",
+                    stage.tag().version()
+                )
+            })?
             .app;
         if let PublisherPolicy::WindowsAuthenticode { publisher } = policy {
             WindowsPlatform.verify_publisher(&app, publisher)?;
         }
-        Ok(app)
+        Ok(Box::new(move || {
+            start(&app).map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
+        }))
     }
 
     fn launch(&self, app: &Path) -> Result<(), String> {
-        WindowsPlatform
-            .launch_app(app)
-            .map_err(|error| error.to_string())
+        start(app)
     }
+}
+
+fn start(app: &Path) -> Result<(), String> {
+    WindowsPlatform
+        .launch_app(app)
+        .map_err(|error| error.to_string())
 }
 
 /// The uninstaller of every Next release deletes the program folder with all

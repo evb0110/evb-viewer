@@ -124,7 +124,7 @@ impl Installer for Windows {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &dyn Fn() -> bool,
+        _: &Attempt,
     ) -> Result<Release, Blocked> {
         if self.running() {
             return Err(Blocked::new(Problem::Busy, "another launcher is active"));
