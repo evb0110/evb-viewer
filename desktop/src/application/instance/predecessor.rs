@@ -188,8 +188,8 @@ mod posix {
 
     fn exists(pid: libc::pid_t) -> bool {
         // SAFETY: signal zero checks existence without signalling the process.
-        unsafe { libc::kill(pid, 0) == 0 }
-        || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        let answered = unsafe { libc::kill(pid, 0) } == 0;
+        answered || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 
     /// After a restart the number in an old lock usually belongs to another
