@@ -216,6 +216,51 @@ fn set_annotation_geometry_dict(
     set_annotation_modified_at(dict, modified_at);
 }
 
+/// Whether a popup is a comment window of its own size, not one written over the icon.
+pub(crate) fn popup_has_window_size(popup: PdfRect) -> bool {
+    popup.width() > TEXT_NOTE_ICON_SIZE_PT + 1.0 && popup.height() > TEXT_NOTE_ICON_SIZE_PT + 1.0
+}
+
+/// Where a note stood before an update, and whether it stays on that page.
+#[derive(Clone, Copy)]
+struct NoteOrigin {
+    rect: Option<PdfRect>,
+    same_page: bool,
+}
+
+/// Moves a popup with its note. A comment window larger than the note keeps its size.
+fn set_popup_geometry_dict(
+    popup: &mut Dictionary,
+    origin: NoteOrigin,
+    (page_id, note, modified_at): (ObjectId, PdfRect, &str),
+) {
+    let window = popup
+        .get(b"Rect")
+        .ok()
+        .and_then(|rect| parse_rect(rect).ok())
+        .filter(|rect| popup_has_window_size(*rect))
+        .zip(origin.rect)
+        .filter(|(rect, before)| rect.width() > before.width() && rect.height() > before.height());
+    let rect = window.map_or(note, |(window, before)| {
+        // An icon is resized about its centre, so only a move shifts the centre.
+        let (dx, dy) = if origin.same_page {
+            (
+                (note.x1 + note.x2 - before.x1 - before.x2) / 2.0,
+                (note.y1 + note.y2 - before.y1 - before.y2) / 2.0,
+            )
+        } else {
+            (note.x1 - window.x1, note.y2 - window.y2)
+        };
+        PdfRect {
+            x1: window.x1 + dx,
+            y1: window.y1 + dy,
+            x2: window.x2 + dx,
+            y2: window.y2 + dy,
+        }
+    });
+    set_annotation_geometry_dict(popup, page_id, rect, modified_at);
+}
+
 fn remove_annotation_refs_from_page(
     document: &mut impl PdfObjectStore,
     page_id: ObjectId,
@@ -278,8 +323,12 @@ pub(crate) fn update_note_geometry(
 
         let color = read_annotation_color(document, document.dictionary(target.annotation_id)?);
         let target_dict = document.dictionary_mut(target.annotation_id)?;
+        let origin = NoteOrigin {
+            rect: written_rect(target_dict),
+            same_page: source_page_id == destination_page_id,
+        };
         let placement = (destination_page_id, pdf_rect, modified_at);
-        let pdf_rect = place_note_target(target_dict, marker_form, placement, update);
+        let pdf_rect = place_note_target(target_dict, origin, marker_form, placement, update);
         if marker_form {
             attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
         } else if target.annotation_subtype == "text" {
@@ -287,7 +336,8 @@ pub(crate) fn update_note_geometry(
         }
         if let Some(popup_id) = target.popup_ref {
             let popup_dict = document.dictionary_mut(popup_id)?;
-            set_annotation_geometry_dict(popup_dict, destination_page_id, pdf_rect, modified_at);
+            let placement = (destination_page_id, pdf_rect, modified_at);
+            set_popup_geometry_dict(popup_dict, origin, placement);
         }
 
         let refs: Vec<_> = std::iter::once(target.annotation_id)
@@ -1004,6 +1054,7 @@ pub(crate) fn set_text_note_annotation_fields(
 /// inline to `pdf_rect` on its page, with the update's colour and state.
 fn place_note_target(
     dict: &mut Dictionary,
+    origin: NoteOrigin,
     marker_form: bool,
     (page_id, pdf_rect, modified_at): (ObjectId, PdfRect, &str),
     update: &NoteGeometryUpdate,
@@ -1016,7 +1067,7 @@ fn place_note_target(
     set_annotation_geometry_dict(dict, page_id, pdf_rect, modified_at);
     apply_note_style_update(dict, update);
     if let Ok(Object::Dictionary(popup)) = dict.get_mut(b"Popup") {
-        set_annotation_geometry_dict(popup, page_id, pdf_rect, modified_at);
+        set_popup_geometry_dict(popup, origin, (page_id, pdf_rect, modified_at));
     }
     pdf_rect
 }
