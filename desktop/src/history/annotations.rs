@@ -220,6 +220,26 @@ impl AnnotationCommand {
     }
 }
 
+impl AnnotationCommand {
+    /// Names the image object the file has of a picture instead of holding the bytes it was placed with.
+    pub fn refer_to(&mut self, images: &HashMap<String, Value>) {
+        for change in &mut self.changes {
+            let Some(image) = images.get(&change.id) else {
+                continue;
+            };
+            for entity in [&mut change.before, &mut change.after]
+                .into_iter()
+                .flatten()
+            {
+                if entity.saved_object().is_none() {
+                    entity.fields.insert("image".into(), image.clone());
+                    entity.image_data = None;
+                }
+            }
+        }
+    }
+}
+
 /// The revisions one Save writes. Only the store that issued it can acknowledge it, once.
 #[derive(Debug)]
 pub struct Frontier {
@@ -555,7 +575,7 @@ impl AnnotationStore {
         self.changed.take();
         let id = entity.identity.id.clone();
         if entity.deleted
-            && entity.saved_object().is_some()
+            && (entity.saved_object().is_some() || !entity.is_dirty())
             && let Some(picture) = entity.image_data.take()
         {
             self.keep_picture(id.clone(), picture);
@@ -877,6 +897,18 @@ impl AnnotationStore {
                     ..live.clone()
                 });
         };
+        let image_data = snapshot.image_data.clone().or_else(|| {
+            if snapshot.deleted {
+                return None;
+            }
+            let mut kept = self.kept_pictures.iter();
+            kept.find(|(id, _)| id == snapshot.id())
+                .map(|(_, picture)| picture.clone())
+        });
+        let snapshot = Entity {
+            image_data,
+            ..snapshot
+        };
         let Some(persisted) = self.identity_of(snapshot.id(), live) else {
             return Some(snapshot);
         };
@@ -887,21 +919,12 @@ impl AnnotationStore {
                 && live.persisted_revision >= 0
                 && live.identity.pdf_ref.is_none()
         });
-        let image_data = snapshot.image_data.clone().or_else(|| {
-            if snapshot.deleted || snapshot.saved_object().is_none() {
-                return None;
-            }
-            let mut kept = self.kept_pictures.iter();
-            kept.find(|(id, _)| id == snapshot.id())
-                .map(|(_, picture)| picture.clone())
-        });
         Some(Entity {
             persisted_revision: if restored_after_saved_delete {
                 -1
             } else {
                 persisted.persisted_revision
             },
-            image_data,
             identity: rebase_identity(snapshot.identity.clone(), persisted.pdf_ref),
             ..snapshot
         })
@@ -942,6 +965,24 @@ impl AnnotationStore {
             }
             !over
         });
+    }
+
+    /// The pictures whose deletion is saved: those nothing can bring back, as they were never read from the
+    /// file and their copy went, and the image objects of those the file had.
+    pub fn deleted_pictures(&self) -> (BTreeSet<String>, HashMap<String, Value>) {
+        let mut gone = BTreeSet::new();
+        let mut images = HashMap::new();
+        for (id, entity) in &self.entities {
+            if entity.kind != Kind::PlacedImage || !entity.deleted || entity.is_dirty() {
+                continue;
+            }
+            if entity.saved_object().is_some() {
+                images.insert(id.clone(), entity.fields["image"].clone());
+            } else if !self.kept_pictures.iter().any(|(kept, _)| kept == id) {
+                gone.insert(id.clone());
+            }
+        }
+        (gone, images)
     }
 
     fn retain(&mut self, ids: &BTreeSet<String>) {

@@ -236,6 +236,24 @@ impl DocumentHistory {
         };
         let discarded = self.ledger.register(registration);
         self.release(discarded);
+        self.free_deleted_pictures();
+    }
+
+    /// Leaves the bytes of a picture whose deletion is saved to the one list that limits them. The steps
+    /// of a picture that list dropped, and no file names, go with it.
+    fn free_deleted_pictures(&mut self) {
+        let (gone, images) = self.annotations.deleted_pictures();
+        if !images.is_empty() {
+            for command in self.ledger.commands_mut() {
+                if let Command::Annotation(command) = command {
+                    command.refer_to(&images);
+                }
+            }
+        }
+        if !gone.is_empty() {
+            let discarded = self.ledger.forget(Source::Annotation, &gone);
+            self.release(discarded);
+        }
     }
 
     pub fn create(&mut self, entity: Entity) -> Result<(), Error> {
@@ -445,7 +463,9 @@ impl DocumentHistory {
                 self.metadata.replay(command, direction == Direction::Undo);
             }
         }
-        self.ledger.finish(ticket, Outcome::Done).0
+        let changed = self.ledger.finish(ticket, Outcome::Done).0;
+        self.free_deleted_pictures();
+        changed
     }
 
     pub fn undo(&mut self) -> bool {
@@ -537,6 +557,7 @@ impl DocumentHistory {
     /// The pixels of the pictures whose deletion a settled Save wrote, for Undo.
     pub fn keep_pictures(&mut self, pictures: Vec<(String, Arc<str>)>) {
         self.annotations.keep_pictures(pictures);
+        self.free_deleted_pictures();
     }
 
     /// S5: records what the store did with this Save. A frontier settles once.
@@ -549,17 +570,24 @@ impl DocumentHistory {
         }
         match settled {
             Settled::Published(bindings) => {
-                self.annotations
-                    .mark_persisted(&save.frontier, bindings, token.as_deref(), false)
+                self.annotations.mark_persisted(
+                    &save.frontier,
+                    bindings,
+                    token.as_deref(),
+                    false,
+                )?;
             }
             Settled::Working(bindings) => {
-                self.annotations
-                    .mark_persisted(&save.frontier, bindings, token.as_deref(), true)
+                self.annotations.mark_persisted(
+                    &save.frontier,
+                    bindings,
+                    token.as_deref(),
+                    true,
+                )?;
             }
-            Settled::Unwritten => {
-                self.annotations.abandon(save.frontier);
-                Ok(())
-            }
+            Settled::Unwritten => self.annotations.abandon(save.frontier),
         }
+        self.free_deleted_pictures();
+        Ok(())
     }
 }
