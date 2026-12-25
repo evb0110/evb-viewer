@@ -1,0 +1,9 @@
+desktop/mutant.sh
+  ai_agent 1-4
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a179138024f238bd8217508b3b46ce85e562dc14",
+  "prompts": {}
+}
