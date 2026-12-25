@@ -144,7 +144,7 @@ describe('scanned text OCR assembly', () => {
         const result = await runOcrEnginePdf(input, [1], 'hidden', { supersessionPolicy: 'missing-only' });
         expect(result.report.outcome).toBe('written');
         expect(result.report.recognizedPages).toBe(1);
-        expect(result.report.errors).toContain('Scheduled page 1: existing-text probe was unavailable under missing-only policy');
+        expect(result.report.errors).toEqual([]);
         expect(result.output).not.toBeNull();
 
         expect(await assertOcrPdfSemanticOutput(result.output!, SCANNED_TEXT)).toBe(SCANNED_TEXT);
