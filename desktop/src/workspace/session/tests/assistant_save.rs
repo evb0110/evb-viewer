@@ -121,7 +121,8 @@ impl Case<'_> {
     fn drive(&mut self, call: &mut Call, stop_at_question: bool) -> Option<Answer> {
         for _ in 0..1000 {
             while let Ok(job) = call.jobs.try_recv() {
-                self.cx.update(|_, cx| job(cx));
+                // Not inside an update of the window: the step updates it itself.
+                TestAppContext::update(self.cx, |cx| job(cx));
             }
             self.cx.run_until_parked();
             if let Ok(answer) = call.answer.try_recv() {

@@ -1070,7 +1070,10 @@ mod tests {
     fn an_ocr_request_is_answered_and_stopped_by_its_own_run(cx: &mut gpui::TestAppContext) {
         use crate::ocr::{chooser::Pages, run::Handle, session::Run as OcrRun};
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("agent-ocr-run", cx);
-        let input = json!({"open": false}).as_object().cloned().unwrap();
+        // The real run ends on its own thread.
+        cx.executor().allow_parking();
+        let input = json!({"open": false, "replaceAllAcknowledged": true});
+        let input = input.as_object().cloned().unwrap();
         // One step: no event of the real run arrives, so each run ends as written here.
         cx.update(|window, cx| {
             let start = view.update(cx, |viewer, cx| {

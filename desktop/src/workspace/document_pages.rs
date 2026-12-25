@@ -1074,6 +1074,9 @@ mod tests {
 
     #[gpui::test]
     fn only_the_assistants_removals_that_still_stand_are_counted(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::workspace::session::tests::test_session(cx);
+        });
         let document = cx.new(|cx| SharedDocument::new("book.pdf".into(), String::new(), None, cx));
         document.update(cx, |document, _| {
             let removal = PageMap::delete(5, &[1, 2]).unwrap();
