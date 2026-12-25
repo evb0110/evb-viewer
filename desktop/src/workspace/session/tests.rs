@@ -10619,7 +10619,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: true,
-        refusal_unsaved: false,
+        work_written: false,
         windowless: false,
         ended: false,
     };
@@ -12414,4 +12414,35 @@ fn a_theme_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext) {
 fn a_permission_that_cannot_be_saved_holds_nothing(cx: &mut gpui::TestAppContext) {
     use crate::{crash_report::Consent, shell::settings::PreferenceEdit};
     holds_nothing(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+}
+
+/// On a full disk the work and the refusal can be lost together. The question names both.
+#[gpui::test]
+fn a_quit_that_loses_work_and_a_refusal_names_both(cx: &mut gpui::TestAppContext) {
+    use crate::{application::shutdown::QuitPreserve, shell::settings::PreferenceEdit};
+    let (_profile, handle) = allowed_and_unwritable(PreferenceEdit::UsageCount(false), cx);
+    cx.update(|cx| {
+        cx.global_mut::<Session>().quitting = Some(Quitting {
+            attempt: 7,
+            answers: Confirmations::default(),
+            allow_unpreserved: false,
+            preserving: true,
+            work_written: false,
+            windowless: false,
+            ended: false,
+        });
+        let outcome = end_quit(7, false, false, cx);
+        assert!(matches!(outcome, QuitPreserve::WriteFailed));
+        quit_held(7, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let strings = &cx.global::<Settings>().active.strings;
+        let toasts = handle.read(cx).unwrap().toasts().read(cx);
+        let item = toasts.item_for_test("quit-preservation-held").unwrap();
+        let shown = item.description.as_ref().unwrap();
+        for lost in ["errors.save.writeFailed", "errors.settings.refusalNotKept"] {
+            assert!(shown.contains(strings.text(lost)), "{lost}");
+        }
+    });
 }

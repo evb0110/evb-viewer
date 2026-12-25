@@ -303,8 +303,9 @@ struct Quitting {
     answers: Confirmations,
     allow_unpreserved: bool,
     preserving: bool,
-    /// All that is left unsaved is a refusal (`Settings::refusal_unsaved`).
-    refusal_unsaved: bool,
+    /// The documents and windows are on disk; what holds the quit is a refusal
+    /// (`Settings::refusal_unsaved`).
+    work_written: bool,
     /// No window is left to ask in, and it waits for the pages still being extracted. A window that
     /// opens calls it off.
     windowless: bool,
@@ -1648,7 +1649,7 @@ fn start_quit(allow_unpreserved: bool, cx: &mut App) {
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: false,
-        refusal_unsaved: false,
+        work_written: false,
         windowless: false,
         ended: false,
     });
@@ -1857,7 +1858,7 @@ fn settle_quit_preservation(
         .global::<crate::shell::settings::Settings>()
         .refusal_unsaved();
     if (!written || refusal_unsaved) && !force {
-        quitting.refusal_unsaved = written;
+        quitting.work_written = written;
         cx.global_mut::<Session>().quitting = Some(quitting);
         return QuitPreserve::WriteFailed;
     }
@@ -1900,31 +1901,26 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         _ => return,
     }
     let quitting = cx.global_mut::<Session>().quitting.take();
-    let refusal_unsaved = quitting.is_some_and(|quitting| quitting.refusal_unsaved);
+    let work_written = quitting.is_some_and(|quitting| quitting.work_written);
     crate::application::shutdown::quit_cancelled();
     log(json!({"event": "quit-held"}), cx);
-    let (title, description, quit_label) = if refusal_unsaved {
-        (
-            "errors.settings.refusalNotKeptTitle",
-            "errors.settings.refusalNotKept",
-            "errors.settings.quitAnyway",
-        )
-    } else {
-        (
-            "errors.workspace.recoveryProtectionTitle",
-            "errors.save.writeFailed",
-            "menu.quit",
-        )
-    };
     let (title, description, quit_label) = {
-        let strings = &cx
-            .global::<crate::shell::settings::Settings>()
-            .active
-            .strings;
+        let settings = cx.global::<crate::shell::settings::Settings>();
+        let strings = &settings.active.strings;
+        let refusal = strings.text("errors.settings.refusalNotKept");
+        let work = strings.text("errors.save.writeFailed");
+        let (title, description) = match (work_written, settings.refusal_unsaved()) {
+            (true, true) => ("errors.settings.refusalNotKeptTitle", refusal.to_owned()),
+            (false, true) => (
+                "errors.workspace.recoveryProtectionTitle",
+                format!("{work}\n{refusal}"),
+            ),
+            (_, false) => ("errors.workspace.recoveryProtectionTitle", work.to_owned()),
+        };
         (
             strings.text(title).to_owned(),
-            strings.text(description).to_owned(),
-            strings.text(quit_label).to_owned(),
+            description,
+            strings.text("errors.settings.quitAnyway").to_owned(),
         )
     };
     if let Some(handle) = front(cx) {
