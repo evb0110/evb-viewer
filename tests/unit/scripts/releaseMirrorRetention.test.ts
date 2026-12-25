@@ -34,17 +34,22 @@ async function bytesOf(body: unknown) {
     return Buffer.concat(chunks);
 }
 
-/** A bucket that already holds the given releases, with the channel on one of them. */
-function mirror(live: string, tags: string[]) {
+/** A bucket that already holds the given releases, with the channel on one of them. `staged` were never live. */
+function mirror(live: string, tags: string[], staged: Record<string, 'no record' | 'not activated'> = {}) {
     const objects = new Map<string, { bytes: Buffer; etag: string; metadata: Record<string, string> | undefined }>();
     const put = (key: string, bytes: Buffer, metadata?: Record<string, string>) => {
         const etag = `"${createHash('md5').update(bytes).digest('hex')}"`;
         objects.set(key, { bytes, etag, metadata });
         return { ETag: etag };
     };
-    for (const tag of tags) {
+    for (const tag of [...tags, ...Object.keys(staged)]) {
         put(`${releases}${tag}/setup.exe`, Buffer.from(tag));
         put(`${releases}${tag}/manifest.json`, Buffer.from('{}'));
+        if (staged[tag] !== 'no record') {
+            const activatedChannel = staged[tag] ? null : { tag, body: '{}', sha256: 'x', size: 2 };
+            const record = { schemaVersion: 1, releaseTag: tag, previousChannel: null, activatedChannel, promotion: 'pending' };
+            put(`evb-viewer/transactions/${tag}.json`, Buffer.from(JSON.stringify(record)));
+        }
     }
     put(channelKey, Buffer.from(JSON.stringify({ schemaVersion: 1, release: { tag: live }, assets: [] })));
     const state = {
@@ -130,5 +135,26 @@ describe('mirror retention', () => {
         await publish('v0.2.5', bucket);
 
         expect(bucket.tags()).toEqual(['v0.1.637', 'v0.2.2', 'v0.2.3', 'v0.2.4', 'v0.2.5']);
+    });
+
+    it.each(['no record', 'not activated'] as const)(
+        'is not misled by an abandoned higher release that was only staged (%s)',
+        async (state) => {
+            const live = ['v0.1.636', 'v0.1.637', 'v0.2.0', 'v0.2.1', 'v0.2.2', 'v0.2.3', 'v0.2.4'];
+            const bucket = mirror('v0.2.4', live, { 'v0.1.638': state });
+
+            await expect(publish('v0.2.5', bucket)).resolves.toMatchObject({ prunedTags: ['v0.2.1', 'v0.2.0', 'v0.1.636'] });
+
+            expect(bucket.tags()).toContain('v0.1.637');
+        },
+    );
+
+    it('removes nothing of the line before when no record shows which release was live', async () => {
+        const bucket = mirror('v0.2.4', ['v0.2.0', 'v0.2.1', 'v0.2.2', 'v0.2.3', 'v0.2.4'], {
+            'v0.1.636': 'no record',
+            'v0.1.637': 'no record',
+        });
+
+        await expect(publish('v0.2.5', bucket)).resolves.toMatchObject({ prunedTags: ['v0.2.1', 'v0.2.0'] });
     });
 });

@@ -1840,8 +1840,10 @@ async function restoreMirrorChannel(
 
 /**
  * Keeps the newest releases, and always the live one, those before it that a
- * failed publication goes back to, and the last one of the version line below,
- * which the website may still offer while it moves users over step by step.
+ * failed publication goes back to, and the last one of the version line below
+ * that was live, which the website may still offer while it moves users over
+ * step by step. A release above that one may only have been staged: without the
+ * record that the channel was on it, it proves nothing, so both stay.
  * @param {TMirrorClient} client @param {string} bucket @param {string} liveTag @param {string[]} wayBack
  * @param {string} releasePrefix @param {(tag: string) => boolean} acceptsTag @returns {Promise<string[]>}
  */
@@ -1863,8 +1865,14 @@ async function pruneOldReleases(client, bucket, liveTag, wayBack, releasePrefix,
         .reverse();
     /** @param {string} tag */
     const line = (tag) => tag.split('.').slice(0, 2).join('.');
-    const lineBefore = tags.find((tag) => line(tag) !== line(liveTag));
-    const retainedTags = new Set([...tags.slice(0, RETAINED_RELEASE_COUNT), liveTag, ...wayBack, ...(lineBefore ? [lineBefore] : [])]);
+    const retainedTags = new Set([...tags.slice(0, RETAINED_RELEASE_COUNT), liveTag, ...wayBack]);
+    for (const tag of tags.filter((older) => line(older) !== line(liveTag))) {
+        retainedTags.add(tag);
+        const record = await readReleaseTransaction(client, bucket, releasePrefix, tag);
+        if (record?.transaction.activatedChannel?.tag === tag) {
+            break;
+        }
+    }
     const staleTags = tags.filter((tag) => !retainedTags.has(tag));
     const staleKeys = objects.flatMap((object) => {
         const key = object.Key;

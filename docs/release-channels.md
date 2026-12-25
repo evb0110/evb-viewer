@@ -148,7 +148,8 @@ promotion it does the same over GitHub and reads the website's answer. A failure
 there names the next step.
 
 The mirror keeps the four newest releases, the live one, the one before it, and
-the last release of the previous version line, so 0.1.637 stays during 0.2.x.
+the last release of the previous version line that was live, so 0.1.637 stays
+during 0.2.x. A release that was only staged does not count as live.
 Old releases are removed only after the new one is live.
 
 ### Withdraw a release
