@@ -7773,6 +7773,60 @@ fn default_app_offer_toast_respects_starts_rested_document_blockers_and_answers(
     });
 }
 
+#[gpui::test]
+fn a_crash_is_asked_about_once_and_the_answer_is_kept(cx: &mut gpui::TestAppContext) {
+    use crate::crash_report::{self, Consent};
+    let dir = tempfile::tempdir().unwrap();
+    let reports = dir.path().join("crash-reports");
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        cx.set_global(Settings::load(Some(dir.path())));
+        cx.global_mut::<Session>().profile = Some(dir.path().to_path_buf());
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let toasts = cx.read(|cx| handle.read(cx).unwrap().toasts());
+
+    // Nothing crashed: no question.
+    let (wake, woken) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| crash_report::watch((reports.clone(), woken), cx));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| toasts.read(cx).contains(crash_report::QUESTION)));
+
+    crash_report::tests::crash_in(&reports);
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    let refuse = cx.read(|cx| {
+        let host = toasts.read(cx);
+        let item = host
+            .item_for_test(crash_report::QUESTION)
+            .expect("the question");
+        assert_eq!(item.actions.len(), 2);
+        assert!(item.actions[0].is_primary());
+        assert!(!item.dismissible);
+        item.actions[1].on_click.clone()
+    });
+    assert!(reports.exists(), "a report waits for the answer");
+
+    handle
+        .window()
+        .update(cx, |_, window, cx| refuse(window, cx))
+        .unwrap();
+    wake.unbounded_send(()).unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            cx.global::<Settings>().active.error_reports,
+            Consent::Denied
+        );
+        assert!(!toasts.read(cx).contains(crash_report::QUESTION));
+    });
+    assert!(!reports.exists(), "a refusal deletes the report");
+}
+
 type SplitPane = (String, String, Entity<crate::viewport::Viewer>);
 
 /// Helper: opens a window with two multi-page PDFs split side-by-side
