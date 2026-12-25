@@ -682,6 +682,65 @@ fn auto_layout_distinguishes_real_margin_spread_and_empty_offcut() {
     assert_eq!(offcut.confidence, offcut.diagnostics.evidence_product);
 }
 
+/// A shaded leaf lying on lighter paper, with print beyond its lower edge.
+fn shaded_leaf_on_lighter_paper() -> GrayImage {
+    let falloff = |x: usize, y: usize, centre: (f64, f64), radius: f64| {
+        let distance = (x as f64 - centre.0).hypot(y as f64 - centre.1);
+        (1.0 - distance / radius).clamp(0.0, 1.0)
+    };
+    let mut gray = GrayImage::new(720, 960, 253);
+    for y in 96..840 {
+        for x in 68..648 {
+            let shade = falloff(x, y, (640.0, 830.0), 220.0) * 54.0
+                + falloff(x, y, (640.0, 110.0), 180.0) * 38.0;
+            let grain = ((x / 19 + y / 23) % 7) as f64;
+            gray.set(x, y, (226.0 - shade + grain).round() as u8);
+        }
+    }
+    for y in (128..768).step_by(40) {
+        for word in 0..12 {
+            let left = 96 + word * 42;
+            for (x, y, width, height) in [
+                (left, y, 28, 6),
+                (left, y, 6, 18),
+                (left + 12, y + 10, 16, 5),
+            ] {
+                for y in y..y + height {
+                    for x in x..x + width {
+                        gray.set(x, y, 78);
+                    }
+                }
+            }
+        }
+    }
+    gray
+}
+
+#[test]
+fn a_leaf_lying_on_lighter_paper_is_one_page_either_way_up() {
+    let upright = shaded_leaf_on_lighter_paper();
+    let (width, height) = (upright.width(), upright.height());
+    let mut turned = GrayImage::new(width, height, 0);
+    for y in 0..height {
+        for x in 0..width {
+            turned.set(width - 1 - x, height - 1 - y, upright.get(x, y));
+        }
+    }
+    let options = crate::CleanupOptions {
+        dpi: 300.0,
+        ..crate::CleanupOptions::default()
+    };
+    for (name, sheet) in [("upright", upright), ("turned", turned)] {
+        let found = crate::engine::analyze::analyze_page(&sheet, &options).unwrap();
+        assert_eq!(
+            found.classification,
+            LayoutClassification::SingleUncutPage,
+            "{name}: cut at {:?}",
+            found.cutter_x
+        );
+    }
+}
+
 #[test]
 fn populated_offcut_uses_its_dark_boundary_and_sparse_secondary_strip() {
     fn add_glyph(
