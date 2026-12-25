@@ -1,0 +1,29 @@
+desktop/updater/src/windows.rs
+  s_fb7e263c258a8e::t_806593c49a4c4b 197-201,731,974-975
+desktop/updater/Cargo.toml
+  ai_agent 32,43
+desktop/updater/tests/windows_handoff.rs
+  ai_agent 124-125,148,187-190,199-209,999-1022
+desktop/updater/src/windows/sys.rs
+  s_fb7e263c258a8e::t_806593c49a4c4b 4,15-17,20,30-32,41-44,46,127,129-254,490-515
+desktop/updater/src/mcp_proxy.rs
+  s_fb7e263c258a8e::t_806593c49a4c4b 22
+desktop/updater/tests/windows_sys.rs
+  ai_agent 189-254
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d41f55f898fe78cbc7f79d751d88801ca674583f",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
