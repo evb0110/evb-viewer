@@ -48,8 +48,9 @@ Save As or Optimize PDF.
 
 DjVu-to-PDF conversion maps DjVu bookmarks to output pages and falls back from
 compact layered encoding to direct JPEG when a page's compact output exceeds the
-size limit. Conversion does not copy a DjVu source text layer into the PDF; run
-OCR on the resulting PDF when searchable text is needed.
+size limit. Conversion keeps the DjVu's text as an invisible layer in the same places,
+so the PDF can be searched and its text copied. When the text of some pages could
+not be kept, a message says so; run OCR on those pages.
 
 ### OCR Languages
 

@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use evb_updater::macos::{
     self, HandoffChannel, HandoffManifest, HelperHandle, MacVerifier, Recovery,
 };
@@ -6,6 +8,24 @@ use evb_updater::macos::{
 pub(super) struct Mac {
     pub(super) dir: PathBuf,
     pub(super) verifier: MacVerifier,
+    /// Whether the earlier handoff is settled. A late `confirm` must not
+    /// discard what was downloaded since.
+    pub(super) settled: Mutex<bool>,
+}
+
+impl Mac {
+    fn settled(&self) -> MutexGuard<'_, bool> {
+        self.settled.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn previous(recovery: Recovery) -> Option<PreviousHandoff> {
+    match recovery {
+        Recovery::Idle => None,
+        Recovery::Resolved(outcome) => Some(PreviousHandoff::Mac(outcome)),
+        // Never discard the backup or restage over an unresolved transaction.
+        Recovery::HelperRunning | Recovery::Pending { .. } => Some(PreviousHandoff::Finalizing),
+    }
 }
 
 pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
@@ -21,6 +41,7 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
     Ok(Arc::new(Mac {
         dir: macos::staging_dir(bundle).map_err(|e| e.to_string())?,
         verifier: MacVerifier::new(bundle.to_owned()),
+        settled: Mutex::default(),
     }))
 }
 
@@ -49,19 +70,31 @@ impl Installer for Mac {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        let recovery =
-            macos::acknowledge_launch(&self.dir, self.verifier.installed(), running.version())
-                .map_err(|e| e.to_string())?;
-        match recovery {
-            Recovery::Idle => Ok(None),
-            Recovery::Resolved(outcome) => Ok(Some(PreviousHandoff::Mac(outcome))),
-            // The helper can still be finalizing the acknowledged swap. Never
-            // discard the backup or restage over an unresolved transaction.
-            Recovery::HelperRunning | Recovery::Pending { .. } => {
-                Ok(Some(PreviousHandoff::Finalizing))
-            }
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        let mut settled = self.settled();
+        // A bundle or a file that cannot be read now may be readable later.
+        let previous = macos::recover(&self.dir).map_or_else(
+            |e| Some(PreviousHandoff::Unsettled(e.to_string())),
+            previous,
+        );
+        *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
+        Ok(previous)
+    }
+
+    fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        let mut settled = self.settled();
+        if *settled {
+            return Ok(None);
         }
+        let previous =
+            macos::acknowledge_launch(&self.dir, self.verifier.installed(), running.version())
+                .map(previous)
+                .map_err(|e| e.to_string())?;
+        if matches!(previous, Some(PreviousHandoff::Mac(_))) {
+            let _ = Updater::discard(&self.dir);
+        }
+        *settled = !previous.as_ref().is_some_and(PreviousHandoff::is_open);
+        Ok(previous)
     }
 
     fn prepare(
@@ -69,7 +102,8 @@ impl Installer for Mac {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-    ) -> Result<Release, String> {
+        _: &dyn Fn() -> bool,
+    ) -> Result<Release, Unprepared> {
         let manifest = HandoffManifest {
             schema: macos::HANDOFF_SCHEMA,
             target: self.verifier.installed().to_owned(),

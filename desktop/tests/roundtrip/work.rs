@@ -31,8 +31,13 @@ const PAGE: PageBox = PageBox {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Work {
     added: Vec<Added>,
+    /// So many of the last added ones are only typed; the first of them had `accepted` before.
     #[serde(default)]
-    editing: bool,
+    editing: usize,
+    accepted: Option<String>,
+    /// Only the released app records a Save that raced with the change in a way of its own.
+    #[serde(rename = "raced")]
+    _raced: Option<bool>,
     #[serde(default)]
     saved: Vec<Option<String>>,
     label: Option<Label>,
@@ -341,9 +346,28 @@ pub(super) fn record(
         notes.insert(TAB.into(), draft);
     }
     for (index, added) in work.added.iter().enumerate() {
-        let typing = work.editing && index + 1 == work.added.len();
-        if let Some(draft) = add(&mut edits, added, typing) {
-            notes.insert(TAB.into(), draft);
+        let first = work.added.len() - work.editing;
+        let accepted = work.accepted.as_deref().filter(|_| index == first);
+        let draft = match accepted {
+            Some(accepted) => {
+                let mut fields = added.fields.clone();
+                fields.insert("text".into(), json!(accepted));
+                let id = edits
+                    .create(added.kind, added.page_index, json!(fields))
+                    .unwrap();
+                let mut draft = NoteDraft::editing(edits.get(&id).unwrap()).unwrap();
+                draft.text = text(&added.fields, "text");
+                Some(draft)
+            }
+            None => add(&mut edits, added, index >= first),
+        };
+        if let Some(draft) = draft {
+            // This app has one open editor in each tab.
+            let tab = match index - first {
+                0 => TAB.to_owned(),
+                more => format!("tab-{}", more + 1),
+            };
+            notes.insert(tab, draft);
         }
     }
     if let Some(parts) = &work.metadata {

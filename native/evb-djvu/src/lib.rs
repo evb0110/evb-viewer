@@ -4,7 +4,8 @@ mod conversion;
 #[cfg(any(not(target_arch = "wasm32"), feature = "conversion"))]
 pub use conversion::{
     convert, convert_job, convert_part, convert_to_file, convert_with_resolver, ConversionOptions,
-    ConversionResult, PdfStrategy,
+    ConversionResult, DrawText, DrawnFont, DrawnText, PdfStrategy, SourceLine, SourceText,
+    SourceWord,
 };
 mod index;
 mod render;

@@ -103,7 +103,7 @@ impl FileTypeKind {
         match extension.as_str() {
             "pdf" => Self::Pdf,
             "djvu" | "djv" => Self::Djvu,
-            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
+            "png" | "jpg" | "jpeg" | "jp2" | "tif" | "tiff" | "bmp" | "webp" | "gif" => Self::Image,
             _ => Self::Document,
         }
     }
@@ -2664,25 +2664,24 @@ impl Viewer {
         };
         let strings = &cx.global::<Settings>().active.strings;
         let mut item = match toast.kind {
-            update::UpdateToastKind::OfferAvailable { version } => ToastItem::new(
-                id,
-                ToastTone::Info,
-                strings.text("updates.availableTitle").to_owned(),
-            )
-            .description(
-                strings
-                    .text("updates.offerDescription")
-                    .replace("{version}", &version),
-            )
-            .lifetime(ToastLifetime::Persistent)
-            .action(
-                ToastAction::new(
-                    "download-update",
-                    strings.text("updates.downloadAction").to_owned(),
-                    |_, cx| update::perform(update::Command::Download, cx),
+            update::UpdateToastKind::OfferAvailable { version } => {
+                let (command, description) = update::offer(cx);
+                ToastItem::new(
+                    id,
+                    ToastTone::Info,
+                    strings.text("updates.availableTitle").to_owned(),
                 )
-                .primary(),
-            ),
+                .description(strings.text(description).replace("{version}", &version))
+                .lifetime(ToastLifetime::Persistent)
+                .action(
+                    ToastAction::new(
+                        "download-update",
+                        strings.text(command.label(cx)).to_owned(),
+                        move |_, cx| update::perform(command, cx),
+                    )
+                    .primary(),
+                )
+            }
             update::UpdateToastKind::ReadyToInstall { version } => ToastItem::new(
                 id,
                 ToastTone::Info,
@@ -2746,9 +2745,13 @@ impl Viewer {
                     Some(details),
                 );
                 if let Some(command) = retry {
+                    let label = match command {
+                        update::Command::DownloadPage => command.label(cx),
+                        _ => "common.retry",
+                    };
                     err = err.action(ToastAction::new(
                         "retry-update",
-                        strings.text("common.retry").to_owned(),
+                        strings.text(label).to_owned(),
                         move |_, cx| update::perform(command, cx),
                     ));
                 }
@@ -4386,6 +4389,7 @@ mod tests {
         assert_eq!(FileTypeKind::from_name("Scan.DJVU"), FileTypeKind::Djvu);
         assert_eq!(FileTypeKind::from_name("a.pdf"), FileTypeKind::Pdf);
         assert_eq!(FileTypeKind::from_name("photo.png"), FileTypeKind::Image);
+        assert_eq!(FileTypeKind::from_name("scan.JP2"), FileTypeKind::Image);
         assert_eq!(FileTypeKind::from_name("notes.txt"), FileTypeKind::Document);
         // Compact breakpoint matches Stable's `@container (max-width: 40rem)`:
         // a ~500 px split pane at Large interface size (1.125x) collapses to the
@@ -5883,7 +5887,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page one",
                                 "dir": "ltr",
@@ -5899,7 +5902,6 @@ mod tests {
                     assert!(doc.text.request(2, 1).is_some());
                     assert_eq!(
                         doc.text.receive(
-                            2,
                             2,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Page two",
@@ -5948,7 +5950,6 @@ mod tests {
                     assert_eq!(
                         doc.text.receive(
                             1,
-                            1,
                             Some(PageData::Text(make_text(serde_json::json!([{
                                 "str": "Outside",
                                 "dir": "ltr",
@@ -5990,7 +5991,6 @@ mod tests {
                     let (cos, sin) = (rad.cos(), rad.sin());
                     assert_eq!(
                         doc.text.receive(
-                            1,
                             1,
                             Some(PageData::Text(make_text(serde_json::json!([
                                 {

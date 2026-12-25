@@ -203,6 +203,14 @@ fn text_blocks(message: &Value) -> String {
         .join("")
 }
 
+fn retry(message: &Value) -> super::Retry {
+    super::Retry {
+        attempt: message["attempt"].as_u64().unwrap_or(1).max(1),
+        max: message["max_retries"].as_u64().unwrap_or(1).max(1),
+        status: message["error_status"].as_u64(),
+    }
+}
+
 fn pump(
     received: mpsc::Receiver<Line>,
     provider: std::sync::Weak<Mutex<Provider>>,
@@ -219,6 +227,7 @@ fn pump(
     };
     let mut checked = false;
     let mut current_message_id: Option<String> = None;
+    let mut retrying = false;
     let reason = loop {
         let line = match received.recv() {
             Ok(Line::Text(line)) => line,
@@ -277,11 +286,18 @@ fn pump(
                     "Claude replied before reporting its tools; the session was refused.".into(),
                 );
             }
+            "system" if message["subtype"] == "api_retry" => {
+                retrying = true;
+                Event::Retrying(Some(retry(&message)))
+            }
             "stream_event" => {
                 let event = &message["event"];
                 if event["type"] == "message_start" {
                     current_message_id = event["message"]["id"].as_str().map(str::to_owned);
-                    continue;
+                    if !std::mem::take(&mut retrying) {
+                        continue;
+                    }
+                    Event::Retrying(None)
                 } else if event["type"] == "message_stop" {
                     current_message_id = None;
                     continue;
@@ -525,5 +541,22 @@ mod tests {
         ] {
             assert!(refuse_reserved(&[bad.into()]).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_retry_carries_its_count_and_the_http_status() {
+        let read = |status: Value| {
+            retry(
+                &json!({"type": "system", "subtype": "api_retry", "attempt": 2,
+                "max_retries": 10, "retry_delay_ms": 1200, "error_status": status}),
+            )
+        };
+        let expected = |status| super::super::Retry {
+            attempt: 2,
+            max: 10,
+            status,
+        };
+        assert_eq!(read(json!(529)), expected(Some(529)));
+        assert_eq!(read(Value::Null), expected(None));
     }
 }

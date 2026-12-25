@@ -121,6 +121,9 @@ describe('private legacy recovery', () => {
             workDir: join(root, 'work'),
             scenarios: [
                 'draft-comment-crash',
+                'draft-comments-crash',
+                'draft-text-box-reopened-crash',
+                'draft-raced-save-crash',
                 'draft-saved-crash',
                 'draft-saved-label-crash',
                 'draft-saved-label-style-crash',

@@ -39,7 +39,7 @@ function crash(): Promise<never> {
 
 /** Work as the released app records it while the user is still in the document. */
 function recordWork(name: TWorkScenario, revision: string) {
-    const { added, editing, saved, label, metadata } = workOf(name);
+    const { added, editing = 0, accepted, saved, raced, label, metadata } = workOf(name);
     const annotations = new AnnotationStore();
     annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
     saved?.forEach((contents, index) => {
@@ -50,10 +50,14 @@ function recordWork(name: TWorkScenario, revision: string) {
             annotations.setNoteText(id, contents);
         }
     });
+    if (raced) {
+        // `feedStoreFromWriterParse` in `createPdfDocumentAnnotations.ts`, once a Save has ended.
+        annotations.replaceFromDocument(SAVED, [], undefined, [], [], true, revision);
+    }
     const drafts: Parameters<typeof captureCanonicalAnnotationRecovery>[1][number][] = [];
     added.forEach((annotation, index) => {
         const id = `added-${index}`;
-        const typed = editing && index === added.length - 1;
+        const typed = index >= added.length - editing;
         const field = annotation.kind === 'text-box' ? 'text' : 'contents';
         const entity = {
             ...annotation,
@@ -85,11 +89,18 @@ function recordWork(name: TWorkScenario, revision: string) {
                 assertNever(annotation.kind);
         }
         if (typed) {
+            if (accepted !== undefined && index === added.length - editing) {
+                if (annotation.kind === 'text-box') {
+                    annotations.updateTextBox(id, { text: accepted });
+                } else {
+                    annotations.setNoteText(id, accepted);
+                }
+            }
             drafts.push({
                 annotationId: id,
                 // The released app has no other name for a comment, also for one on a highlight.
                 kind: annotation.kind === 'text-box' ? 'text-box' : 'note',
-                canonicalRevision: 0,
+                canonicalRevision: annotations.get(id)!.revision,
                 text: v.parse(v.string(), annotation[field]),
                 generation: 1,
             });

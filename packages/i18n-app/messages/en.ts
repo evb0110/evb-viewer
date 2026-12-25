@@ -326,8 +326,8 @@ export default {
         saveOptions: 'Save options',
         print: 'Print',
         printCurrentPage: 'Print Current Page',
-        exportDocx: 'Export DOCX',
-        cancelDocxExport: 'Cancel DOCX export',
+        exportDocx: 'Export Word document',
+        cancelDocxExport: 'Cancel Word export',
         undo: 'Undo',
         redo: 'Redo',
         navigateBack: 'Back',
@@ -747,8 +747,9 @@ export default {
         partialComplete: 'OCR complete with warnings',
         existingTextKept: 'Pages that kept their existing text: {count}',
         noPagesToProcess: 'No pages needed OCR',
-        exportDocx: 'Export DOCX',
+        exportDocx: 'Export Word document',
         start: 'Start OCR',
+        keepReading: 'You can close this and keep reading or adding notes.',
         cancel: 'Cancel OCR',
         stillRunning: {
             title: 'OCR is still running',
@@ -1189,6 +1190,7 @@ export default {
             inkPlacementTooLarge:
                 'Ink placement is unavailable for documents over 20,000 pages. Select a bounded page range or choose another alignment.',
             corruptXref: 'The PDF index is corrupt and could not be read.',
+            damagedImage: 'A picture in this PDF is damaged and could not be read.',
             unsupportedFilter: 'This PDF uses an unsupported image filter.',
             invalidRequest: 'The scan cleanup request is invalid. Review the document and settings, then try again.',
             io: 'The PDF could not be read or the cleaned result could not be written.',
@@ -1223,6 +1225,7 @@ export default {
         },
         completedTitle: 'Scan cleanup complete',
         completedPartialTitle: 'Selected pages cleaned',
+        notSavedYet: 'Not saved yet.',
         openResultFailed: 'The cleaned PDF could not be opened',
         outputClosedBeforeSaveAs:
             'Save As is no longer available from this notification. Use Save As in the cleaned PDF tab, or reopen the PDF.',
@@ -1323,8 +1326,11 @@ export default {
             'The original compact text layers were rebuilt from the page images, so the file may be larger than the desktop app makes it.',
     },
     djvu: {
-        sourceTextOmitted:
-            'Source text was not included. The converted PDF contains only page images. Run OCR to add searchable text for search and copy.',
+        sourceTextOmitted: 'Some of the source text could not be kept. Run OCR to add searchable text for search and copy.',
+        textLostPages: plural({
+            one: 'Text was not kept on {count} page: {pages}.',
+            other: 'Text was not kept on {count} pages: {pages}.',
+        }),
         bannerHint: 'This DjVu file is view-only — convert it to PDF to edit',
         convertToPdf: 'Convert to PDF...',
         overlayConverting: 'Converting DjVu to PDF...',
@@ -1378,6 +1384,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Unable to render this page',
+        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {
@@ -2324,6 +2331,8 @@ export default {
         availableTitle: 'Update available',
         availableDescription: 'Version {version} is available. Download it in the background?',
         offerDescription: 'Version {version} is available.',
+        byHandDescription:
+            'Version {version} is available. This copy of EVB Viewer cannot update itself: download the new version and install it.',
         toolbarAvailableTooltip: 'Update {version} is available. Click to download.',
         toolbarDownloadFailedTooltip: 'Download failed for {version}. Click to retry.',
         toolbarReadyTooltip: 'Version {version} is ready. Click to install and restart.',
@@ -2351,6 +2360,15 @@ export default {
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
             'You do not have permission to update this app. Ask your administrator to install the update, or use a copy in your Applications folder.',
+        installPasswordReason: 'The administrator password is needed to update {name}.',
+        installNotAuthorized:
+            'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
+        noPasswordDialog:
+            'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        packagesBusy:
+            'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
+        dependenciesMissing:
+            'The system could not provide the packages this update needs, but your current version keeps working: update your system and try again, or download the version and install it yourself.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',
@@ -2367,6 +2385,7 @@ export default {
         systemInstalling: 'Installing update…',
         installAction: 'Install and Restart',
         downloadAction: 'Download',
+        downloadPageAction: 'Open Download Page',
         deferAction: 'Later',
         skipAction: 'Skip This Version',
         checkingAction: 'Checking...',
@@ -2482,12 +2501,15 @@ export default {
             readingAnnotations: 'Finish reading the annotations before saving.',
             applyingOperation: 'An operation is still applying changes. Save again in a moment.',
             signedOriginal: 'That file is a signed original. Choose another name. Your edits are still open.',
+            incompleteOriginal:
+                'That file is damaged and may still hold pages that are missing here. Choose another name. Your edits are still open.',
             reservedTarget: 'The file cannot be saved there. Choose another folder. Your edits are still open.',
             chooseName: 'Choose a new file name to save a copy.',
             noPendingEdits: 'There are no pending edits to save.',
             reopenFailed: 'The file was saved but could not reopen. Your edits are still open.',
             savedWithoutRecovered:
                 'Saved, except for recovered changes to bookmarks, page labels or the opening page. This PDF could not be read fully. These changes are kept and tried again on the next start.',
+            savedWithoutLeftOut: 'Saved, except for recovered changes that could not be read. A full copy of them is kept in {path}.',
             savedLostRights: 'Saved. The access rights of this file could not be kept. It now has the access rights of its folder.',
             savedOtherKept: 'Saved. Another program changed the file meanwhile; its version was kept as {fileName}.',
             savedUnacknowledged: 'Saved. Recording the save failed; it is checked again on the next start.',
@@ -2609,8 +2631,9 @@ export default {
             inkTooShort: 'Draw a longer stroke.',
             inkTooComplex: 'This drawing is too complex. Split it into separate strokes.',
             markupFragments: 'This highlight covers too many text fragments (maximum {limit}). Split it into smaller highlights.',
-            imageFormat: 'Choose a PNG, JPEG, WebP, TIFF, GIF or BMP image.',
+            imageFormat: 'Choose a PNG, JPEG, WebP, TIFF, GIF, BMP or SVG image.',
             imageTooLarge: 'This image is too large to place.',
+            imageHtml: 'This SVG contains HTML text that cannot be placed. Export it as a PNG image.',
             imageBytesMissing: 'The image data is no longer available. The image remains unsaved.',
             finishNote: 'Finish or cancel the note being written first.',
             finishPicture: 'Finish or cancel the picture being placed first.',
@@ -2655,6 +2678,7 @@ export default {
             }),
             sessionRestoreDescription: 'The tabs from your last session could not be reopened. Their recovery data was kept.',
             documentLeftOut: 'One document from an earlier session could not be brought over. Its files are kept in {path}.',
+            changesLeftOut: 'Some unsaved changes could not be read. The others are open, and a full copy is kept in {path}.',
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
             protectionLeftOut:
@@ -2664,6 +2688,8 @@ export default {
             graphicsDriverFailed:
                 'The graphics driver failed, so the app now draws without it. Your documents are not affected, but scrolling can be slower. Updating the graphics driver often helps.',
             documentNotReopenedTitle: 'Document not reopened',
+            pagesMissingDescription:
+                '{fileName} is damaged or incomplete. A repaired copy is open, and pages may be missing from it. Save it under a new name; the original file stays as it is.',
             documentNotReopenedDescription:
                 '{fileName} stopped the viewer while it was opening, so it was not reopened. You can open it again from Recent Files.',
             workingCopyLostTitle: 'Unsaved changes not found',

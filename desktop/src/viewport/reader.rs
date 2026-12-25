@@ -94,7 +94,19 @@ impl Readers {
         path: std::path::PathBuf,
         pages: Vec<PageBox>,
     ) -> super::Opened {
-        self.inert(path, pages, None)
+        self.inert(path, pages, None, None)
+    }
+
+    /// `inert_pdf_pages` whose requests go to `wake` and stay unanswered. Without it each one fails
+    /// and its tile leaves the plan until the next frame.
+    #[cfg(test)]
+    pub(crate) fn unanswered_pdf_pages(
+        &self,
+        path: std::path::PathBuf,
+        pages: Vec<PageBox>,
+        wake: mpsc::SyncSender<()>,
+    ) -> super::Opened {
+        self.inert(path, pages, None, Some(wake))
     }
 
     /// `inert_pdf` whose catalog read reported `catalog`.
@@ -106,7 +118,7 @@ impl Readers {
         catalog: serde_json::Value,
     ) -> super::Opened {
         let catalog = serde_json::from_value(catalog).unwrap();
-        self.inert(path, vec![page], Some(catalog))
+        self.inert(path, vec![page], Some(catalog), None)
     }
 
     /// How many hold the reader of `path`, whichever revision it reads.
@@ -143,6 +155,7 @@ impl Readers {
         path: std::path::PathBuf,
         pages: Vec<PageBox>,
         catalog: Option<crate::engine::PdfCatalog>,
+        wake: Option<mpsc::SyncSender<()>>,
     ) -> super::Opened {
         let grant = Grant::acquire(path.clone()).unwrap();
         let revision = crate::engine::file_revision(&path).unwrap();
@@ -150,6 +163,9 @@ impl Readers {
         let inner = Arc::get_mut(&mut reader).unwrap();
         inner.revision = revision;
         inner.catalog = catalog;
+        if let Some(wake) = wake {
+            inner.wake = wake;
+        }
         // The registry skips retired readers (pid zero).
         reader.pid.store(INERT_PID, Ordering::Release);
         self.entries.lock().unwrap().push(Arc::downgrade(&reader));
@@ -715,7 +731,7 @@ fn deliver(views: Vec<Interest>, reply: Result<Reply, Error>, rejected: Option<S
             original.take().unwrap()
         };
         match &mut reply {
-            Ok(Reply::Tile(tile)) => tile.generation = view.generation,
+            Ok(Reply::Tile(tile) | Reply::PartialTile(tile)) => tile.generation = view.generation,
             Ok(Reply::DjvuTile(tile)) => tile.generation = view.generation,
             Ok(Reply::Data { generation, .. }) => *generation = view.generation,
             Ok(Reply::Failed { generation, .. }) => *generation = Some(view.generation),
@@ -804,7 +820,7 @@ fn reply_matches(demand: &Demand, serial: u64, reply: &Reply) -> bool {
         (Work::Text(_) | Work::DjvuText(_) | Work::Prepare(..), Reply::Data { generation, .. }) => {
             *generation == serial
         }
-        (Work::Pdf(tile, _), Reply::Tile(answer)) => {
+        (Work::Pdf(tile, _), Reply::Tile(answer) | Reply::PartialTile(answer)) => {
             answer.generation == serial
                 && (answer.width, answer.height) == (tile.width, tile.height)
         }

@@ -18,7 +18,21 @@ for line in sys.stdin:
             print("open", file=log)
         if case == "open":
             reply("error", code="invalid-source", message="refused open")
-        reply("opened")
+        if case == "djvu":
+            reply("opened", djvu={"epoch":1, "pageCount":3, "docType":"single", "pages":[None]*3})
+        else:
+            reply("opened")
+    elif "djvuRead" in req:
+        req = req["djvuRead"]
+        p, g = req["task"]["pageNumber"], req["generation"]
+        with open("requests", "a") as log:
+            print(p, file=log)
+        if p == 2:
+            reply("error", code="unavailable", message="no such component", generation=g)
+        else:
+            zones = [{"type":"line", "lineId":0, "text":f"line {p}", "xmin":0, "ymin":0, "xmax":60, "ymax":9}]
+            reply("data", generation=g, data={"op":"page-text", "value":{"text":f"line {p}",
+                  "pageWidth":60, "pageHeight":90, "zones":zones}})
     else:
         req = req["read"]
         p, g = req["payload"]["pageNumber"], req["generation"]
@@ -75,12 +89,18 @@ fn copy_uses_only_the_current_terminal_reply() {
         let request = CopyRequest {
             first_page: 1,
             last_page: 3,
-            first_offset: 0,
+            // Inside the first line of a DjVu, which is copied whole.
+            first_offset: if case == "djvu" { 2 } else { 0 },
             last_offset: None,
             first_text: None,
             last_text: None,
         };
-        let result = copy_pdf_file(grant, "revision".into(), &request, false);
+        let source = if case == "djvu" {
+            TextSource::djvu(grant, "revision".into(), Arc::default())
+        } else {
+            TextSource::pdf(grant, "revision".into())
+        };
+        let result = copy_file(source, &request, false);
         let requests = match case.as_str() {
             "open" => {
                 assert!(result.unwrap_err().contains("refused open"));
@@ -97,6 +117,14 @@ fn copy_uses_only_the_current_terminal_reply() {
             "missing" => {
                 let result = result.unwrap();
                 assert_eq!((result.text.as_str(), result.failed_pages), ("1\n3", 1));
+                "open\n1\n2\n3\n"
+            }
+            "djvu" => {
+                let result = result.unwrap();
+                assert_eq!(
+                    (result.text.as_str(), result.failed_pages),
+                    ("line 1\nline 3", 1)
+                );
                 "open\n1\n2\n3\n"
             }
             "older" => {
@@ -119,7 +147,7 @@ fn copy_uses_only_the_current_terminal_reply() {
     fs::write(&engine, ENGINE).unwrap();
     fs::set_permissions(engine, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(dir.path().join("book.pdf"), b"%PDF-1.4\n").unwrap();
-    let whole = ["open", "stale", "modified", "missing", "older"].map(|case| (case, None));
+    let whole = ["open", "stale", "modified", "missing", "older", "djvu"].map(|case| (case, None));
     let chosen = ["missing", "modified"].map(|case| (case, Some("chosen")));
     for (case, pages) in whole.into_iter().chain(chosen) {
         fs::write(dir.path().join("requests"), "").unwrap();

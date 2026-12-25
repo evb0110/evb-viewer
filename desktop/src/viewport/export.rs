@@ -11,8 +11,9 @@ use crate::{
         self,
         docx::{Outcome, Request},
     },
+    pilot_edit::combine::LostText,
     shell::{
-        catalog::Command,
+        catalog::{Command, Strings},
         commands::Action,
         settings::Settings,
         theme::{KeyboardControl, Theme},
@@ -237,14 +238,19 @@ impl Viewer {
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
             let choice = destination.await;
             let stop = Stop::default();
-            let Ok(Some((path, strings))) = viewer.update(cx, |viewer, cx| {
+            let Ok(Some((path, chosen, strings))) = viewer.update(cx, |viewer, cx| {
+                let strings = cx.global::<Settings>().active.strings.clone();
+                // The reader approved the file as it is now, not as the worker finds it.
+                let choice = choice.map(|choice| {
+                    choice.map(|path| path.map(|path| (request.choose(&path, &strings), path)))
+                });
                 viewer.controls.set_picker(false);
                 cx.notify();
                 if viewer.shared().is_none_or(|doc| doc.read(cx).key != owner) {
                     return None;
                 }
-                let path = match choice {
-                    Ok(Ok(Some(path))) => path,
+                let (chosen, path) = match choice {
+                    Ok(Ok(Some(chosen))) => chosen,
                     Ok(Ok(None)) => return None,
                     _ => {
                         viewer.open_error("errors.ocr.exportDocx", None, cx);
@@ -255,10 +261,12 @@ impl Viewer {
                 viewer.export.outcome = None;
                 viewer
                     .record(serde_json::json!({"event": "docx-started", "pages": selected_count}));
-                Some((path, cx.global::<Settings>().active.strings.clone()))
+                Some((path, chosen, strings))
             }) else {
                 return;
             };
+            #[cfg(test)]
+            crate::store::drill::point("export:chosen").unwrap();
             let reveal_target = path.clone();
             let name = path
                 .file_name()
@@ -267,7 +275,7 @@ impl Viewer {
                 .into_owned();
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let work = cx.background_executor().spawn(async move {
-                request.run(&path, &stop, &strings, &|done, total| {
+                request.run(chosen?, &stop, &strings, &|done, total| {
                     let _ = tx.unbounded_send((done, total));
                 })
             });
@@ -613,6 +621,44 @@ impl Viewer {
             }),
         )
     }
+}
+
+/// Names the pages of a converted DjVu that lost their text. A long list ends in a number.
+fn text_lost_message(pages: &[u32], strings: &Strings) -> String {
+    const NAMED: usize = 20;
+    let mut listed = pages
+        .iter()
+        .take(NAMED)
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pages.len() > NAMED {
+        listed = fill(
+            strings.text("scanCleanup.sourceTextOmittedMorePages"),
+            &[
+                ("pages", listed),
+                ("remaining", (pages.len() - NAMED).to_string()),
+            ],
+        );
+    }
+    fill(
+        &strings.count("djvu.textLostPages", pages.len()),
+        &[("pages", listed)],
+    )
+}
+
+/// The same for documents made of several files: one line for each file that lost text.
+pub(crate) fn text_lost_in_files(lost: &[LostText], strings: &Strings) -> String {
+    const NAMED: usize = 5;
+    let mut lines: Vec<String> = lost
+        .iter()
+        .take(NAMED)
+        .map(|lost| format!("{}: {}", lost.file, text_lost_message(&lost.pages, strings)))
+        .collect();
+    if lost.len() > NAMED {
+        lines.push("…".into());
+    }
+    lines.join("\n")
 }
 
 /// Formats the omitted-annotation / layout warning copy shared between the
@@ -1025,10 +1071,15 @@ impl Viewer {
         self.export._task = Some(cx.spawn_in(window, async move |viewer, cx| {
             let response = response.await;
             let _ = viewer.update_in(cx, |viewer, window, cx| {
+                let strings = &cx.global::<Settings>().active.strings;
+                // The reader approved the file as it is now, not as the worker finds it.
+                let response = response.map(|choice| {
+                    choice.map(|path| path.map(|path| request.choose(&source, &path, strings)))
+                });
                 viewer.controls.set_picker(false);
                 cx.notify();
                 match response {
-                    Ok(Ok(Some(path)))
+                    Ok(Ok(Some(chosen)))
                         if viewer
                             .shared()
                             .is_some_and(|s| s.read(cx).key == source.owner) =>
@@ -1038,7 +1089,7 @@ impl Viewer {
                         if request.format == output::Format::Pdf && window.focused(cx) == previous {
                             window.focus(&viewer.focus, cx);
                         }
-                        viewer.run_output(source, request, path, cx);
+                        viewer.run_output(source, request, chosen, cx);
                     }
                     Ok(Ok(_)) => {}
                     _ => viewer.open_error("errors.export.writeFailed", None, cx),
@@ -1051,13 +1102,13 @@ impl Viewer {
         &mut self,
         source: output::Source,
         request: output::Export,
-        path: PathBuf,
+        chosen: Result<output::Chosen, output::OutputNotice>,
         cx: &mut Context<Self>,
     ) {
         let strings = cx.global::<Settings>().active.strings.clone();
         let stop = Stop::default();
         let count = request.pages.len() as u32;
-        let chosen = request.pages.clone();
+        let pages = request.pages.clone();
         let format = request.format;
         let readers = cx
             .global::<crate::workspace::session::Session>()
@@ -1074,11 +1125,18 @@ impl Viewer {
             serde_json::json!({"event":"output-started","pages":count,"format":format.suffix()}),
         );
         self.export._task = Some(cx.spawn(async move |viewer, cx| {
+            #[cfg(test)]
+            crate::store::drill::point("export:chosen").unwrap();
             let (tx, rx) = futures::channel::mpsc::unbounded();
             let work = cx.background_executor().spawn(async move {
-                let result = request.run(&source, &path, &stop, &strings, &mut |done, total| {
-                    let _ = tx.unbounded_send((done, total));
-                });
+                let result = match chosen {
+                    Ok(chosen) => {
+                        request.run(&source, chosen, &stop, &strings, &mut |done, total| {
+                            let _ = tx.unbounded_send((done, total));
+                        })
+                    }
+                    Err(notice) => output::Outcome::Warning(notice),
+                };
                 drop(tx);
                 let opened = match &result {
                     output::Outcome::Saved { paths, .. } if format == output::Format::Pdf => Some(
@@ -1099,7 +1157,7 @@ impl Viewer {
                 }
                 if let Some(opened) = opened {
                     match opened {
-                        Ok(pdf) => viewer.open_converted(pdf, &chosen, cx),
+                        Ok(pdf) => viewer.open_converted(pdf, &pages, cx),
                         Err(path) => viewer.open_error("errors.file.open", Some(path), cx),
                     }
                 }
@@ -1113,7 +1171,7 @@ impl Viewer {
                 let (outcome, notice, reveal) = match result {
                     output::Outcome::Saved {
                         paths,
-                        omitted,
+                        text_lost,
                         dpi_clamped,
                     } => {
                         let first = paths.first().cloned();
@@ -1129,9 +1187,9 @@ impl Viewer {
                             summary.push_str(" · ");
                             summary.push_str(&name.to_string_lossy());
                         }
-                        if omitted {
+                        if !text_lost.is_empty() {
                             summary.push_str(" · ");
-                            summary.push_str(strings.text("djvu.sourceTextOmitted"));
+                            summary.push_str(&text_lost_message(&text_lost, strings));
                         }
                         if let Some((requested, used, page_count)) = dpi_clamped {
                             summary.push_str(" · ");
@@ -1152,7 +1210,7 @@ impl Viewer {
                                 &[("count", paths.len().to_string())],
                             ));
                         }
-                        let warn = omitted || dpi_clamped.is_some() || split;
+                        let warn = !text_lost.is_empty() || dpi_clamped.is_some() || split;
                         if warn {
                             crate::app_log::warn(&format!("export finished: {summary}"));
                         }
@@ -1399,6 +1457,60 @@ mod tests {
     use crate::ui::ToastTone;
     use crate::viewport::tab::tests::editable_tab;
     use std::{fs, time::Duration};
+
+    /// The place is refused for what is there when the chooser closes, although it is free again
+    /// before the worker starts. So what the worker finds there never counts as approved.
+    #[gpui::test]
+    fn a_destination_is_judged_when_the_chooser_closes(cx: &mut gpui::TestAppContext) {
+        use crate::store::drill::testing;
+        for (name, format) in [
+            ("late.docx", None),
+            ("late.png", Some(output::Format::Png)),
+            ("late.tif", Some(output::Format::MultipageTiff)),
+        ] {
+            let (dir, view, cx) = editable_tab(name, cx);
+            cx.executor().allow_parking();
+            let dir = dir.canonicalize().unwrap();
+            let path = dir.join(name);
+            fs::create_dir(&path).unwrap();
+            cx.update(|window, cx| {
+                cx.global_mut::<crate::workspace::session::Session>().store =
+                    Some(crate::store::Store::open(&dir.join("store")).unwrap());
+                view.update(cx, |viewer, cx| {
+                    let generation = viewer.page_targets().generation;
+                    match format {
+                        None => viewer.export_docx_pages(vec![1], generation, cx),
+                        Some(format) => {
+                            let request = output::Export {
+                                format,
+                                pages: vec![1],
+                                conversion: Default::default(),
+                                bookmarks: false,
+                            };
+                            viewer.choose_output(request, generation, window, cx);
+                        }
+                    }
+                })
+            });
+            let folder = path.clone();
+            testing::on("export:chosen", move || fs::remove_dir(&folder));
+            cx.simulate_new_path_selection(|_| Some(path.clone()));
+            cx.run_until_parked();
+            testing::clear();
+            cx.update(|_, cx| {
+                let viewer = view.read(cx);
+                assert!(!viewer.exporting());
+                let outcome = viewer.export.outcome.as_ref().unwrap();
+                let detail = outcome.detail.as_deref().unwrap_or_default();
+                assert!(
+                    outcome.warn && detail.contains("Expected a regular output file"),
+                    "{name}: {detail}"
+                );
+            });
+            assert!(!path.exists());
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
 
     #[gpui::test]
     fn multipage_tiff_shows_the_page_count_and_the_current_phase(cx: &mut gpui::TestAppContext) {
@@ -1994,4 +2106,36 @@ fn print_failure_uses_localized_title_and_keeps_technical_reason(cx: &mut gpui::
         );
         assert!(!toast.title.contains("PRINT_SENTINEL"));
     });
+}
+
+#[test]
+fn lost_text_is_named_by_page_in_every_language() {
+    use crate::shell::catalog::language;
+    let english = Strings::new(language("en"));
+    assert_eq!(
+        text_lost_message(&[12, 40, 41], &english),
+        "Text was not kept on 3 pages: 12, 40, 41."
+    );
+    assert_eq!(
+        text_lost_message(&[7], &english),
+        "Text was not kept on 1 page: 7."
+    );
+    let file = |name: &str, pages: &[u32]| LostText {
+        file: name.into(),
+        pages: pages.to_vec(),
+    };
+    assert_eq!(
+        text_lost_in_files(&[file("a.djvu", &[7]), file("b.djvu", &[1, 2])], &english),
+        "a.djvu: Text was not kept on 1 page: 7.\nb.djvu: Text was not kept on 2 pages: 1, 2."
+    );
+    let files = vec![file("a.djvu", &[7]); 9];
+    assert_eq!(text_lost_in_files(&files, &english).lines().count(), 6);
+    let many: Vec<u32> = (1..=25).collect();
+    assert!(text_lost_message(&many, &english).ends_with("19, 20 and 5 more."));
+    for locale in ["de", "es", "fr", "it", "nl", "pt", "pt-BR", "ru"] {
+        let message = text_lost_message(&[12, 40, 41], &Strings::new(language(locale)));
+        assert!(message.contains("12, 40, 41"), "{locale}: {message}");
+        assert!(!message.contains(['{', '}']), "{locale}: {message}");
+        assert!(!message.starts_with("Text was"), "{locale}: {message}");
+    }
 }

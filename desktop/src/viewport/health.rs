@@ -22,7 +22,7 @@ use crate::shell::{
 };
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, Context, Global, MouseButton,
-    MouseDownEvent, Pixels, Role, Task, Window, div, prelude::*, size,
+    MouseDownEvent, Pixels, Role, Task, Window, div, prelude::*, px, size,
 };
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -46,6 +46,7 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     matches!(
         code,
         "too-large"
+            | "damaged-image"
             | "unsupported-filter"
             | "corrupt-xref"
             | "invalid-request"
@@ -56,19 +57,31 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     )
 }
 
-/// What a refused page says, and the label of its Retry. A page over a size limit has none:
-/// asking again cannot make it smaller.
-fn refusal_notice(strings: &Strings, error: Option<&Error>) -> (String, Option<String>) {
+/// What a refused page, or a page painted without some rows of a picture, says, and the label of
+/// its Retry. A page over a size limit or with a damaged picture has none: asking again changes
+/// neither.
+fn notice_text(
+    strings: &Strings,
+    painted: bool,
+    error: Option<&Error>,
+) -> (String, Option<String>) {
+    if painted {
+        return (strings.text("common.pageImageIncomplete").to_owned(), None);
+    }
     match error {
         Some(error) if error.code == "too-large" => {
-            // The renderer files damaged picture data under the same code. Only a refusal that
-            // speaks of a limit is about size.
+            // The renderer files pictures it can only stream alone under the same code. Only a
+            // refusal that speaks of a limit is about size.
             let otherwise = if error.message.contains("exceed") {
                 "errors.file.pageTooLarge"
             } else {
                 "common.pageRenderFailed"
             };
             (strings.size_refusal(&error.message, otherwise), None)
+        }
+        Some(error) if error.code == "damaged-image" => {
+            let damaged = strings.text("scanCleanup.errors.damagedImage");
+            (damaged.to_owned(), None)
         }
         _ => (
             strings.text("common.pageRenderFailed").to_owned(),
@@ -175,7 +188,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut notices = Vec::new();
-        for &(page, paper) in &frame.refused {
+        let refused = frame.refused.iter().map(|notice| (notice, false));
+        let damaged = frame.damaged.iter().map(|notice| (notice, true));
+        for (&(page, paper), painted) in refused.chain(damaged) {
             let Some(visible) = visible_shell_rect(paper, bounds) else {
                 continue;
             };
@@ -185,9 +200,10 @@ impl Viewer {
                 .document
                 .as_ref()
                 .and_then(|document| document.tiles.refusal(page));
-            let (message, retry) = refusal_notice(&settings.strings, error);
+            let (message, retry) = notice_text(&settings.strings, painted, error);
             let mut notice = div()
                 .id(("retry-page", page as usize))
+                .debug_selector(|| "page-notice".into())
                 .cursor_default()
                 .role(if retry.is_some() {
                     Role::Button
@@ -233,11 +249,12 @@ impl Viewer {
                 .into_any_element();
             let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
             let measured = notice.layout_as_root(max, window, cx);
-            notice.prepaint_at(
-                Bounds::centered_at(visible.center(), measured).origin,
-                window,
-                cx,
-            );
+            let mut at = Bounds::centered_at(visible.center(), measured).origin;
+            if painted {
+                // Leave the rows that are there to the reader.
+                at.y = (visible.bottom() - measured.height - px(12.)).max(visible.top());
+            }
+            notice.prepaint_at(at, window, cx);
             notices.push(notice);
         }
         notices
@@ -551,18 +568,37 @@ mod tests {
                 "This page is too large to display.",
             ),
             (
-                "Short Flate image row",
+                "Streamed image reused as a mask",
                 strings.text("common.pageRenderFailed"),
             ),
         ] {
             let error = Error::new("too-large", message);
             assert_eq!(
-                super::refusal_notice(&strings, Some(&error)),
+                super::notice_text(&strings, false, Some(&error)),
                 (words.to_owned(), None)
             );
         }
+        let picture = Error::new("damaged-image", "The Flate picture has no readable rows");
+        assert_eq!(
+            super::notice_text(&strings, false, Some(&picture)),
+            (
+                "A picture in this PDF is damaged and could not be read.".to_owned(),
+                None
+            )
+        );
+        assert_eq!(
+            super::notice_text(&strings, true, None),
+            (
+                "A picture on this page is damaged. Only part of it is shown.".to_owned(),
+                None
+            )
+        );
         let damaged = Error::new("corrupt-xref", "broken");
-        assert!(super::refusal_notice(&strings, Some(&damaged)).1.is_some());
+        assert!(
+            super::notice_text(&strings, false, Some(&damaged))
+                .1
+                .is_some()
+        );
     }
 
     use super::*;
@@ -581,6 +617,7 @@ mod tests {
         }
         for code in [
             "too-large",
+            "damaged-image",
             "unsupported-filter",
             "corrupt-xref",
             "invalid-request",
@@ -635,6 +672,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame: frame.clone(),
+                marks: Vec::new(),
                 zoom: false,
                 pressed: false,
                 deadline: None,
@@ -655,6 +693,7 @@ mod tests {
             viewer.last_complete_frame = Some(frame.clone());
             viewer.page_turn_hold = Some(PageTurnHold {
                 frame,
+                marks: Vec::new(),
                 zoom: false,
                 pressed: false,
                 deadline: None,

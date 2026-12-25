@@ -427,6 +427,7 @@ export default {
             inkPlacementTooLarge:
                 'Le placement par encre n’est pas disponible pour les documents de plus de 20 000 pages. Sélectionnez une plage limitée ou un autre alignement.',
             corruptXref: 'L’index du PDF est corrompu et n’a pas pu être lu.',
+            damagedImage: 'Une image de ce PDF est endommagée et n’a pas pu être lue.',
             unsupportedFilter: 'Ce PDF utilise un filtre d’image non pris en charge.',
             invalidRequest: 'La demande de nettoyage du scan est invalide. Vérifiez le document et les réglages, puis réessayez.',
             io: 'Le PDF n’a pas pu être lu ou le résultat nettoyé n’a pas pu être écrit.',
@@ -465,6 +466,7 @@ export default {
         },
         completedTitle: 'Nettoyage des scans terminé',
         completedPartialTitle: 'Pages sélectionnées nettoyées',
+        notSavedYet: 'Pas encore enregistré.',
         openResultFailed: "Le PDF nettoyé n'a pas pu être ouvert",
         outputClosedBeforeSaveAs:
             'Enregistrer sous n’est plus disponible depuis cette notification. Utilisez Enregistrer sous dans l’onglet du PDF nettoyé, ou rouvrez le PDF.',
@@ -897,8 +899,8 @@ export default {
         saveOptions: 'Options d’enregistrement',
         print: 'Imprimer',
         printCurrentPage: 'Imprimer la page actuelle',
-        exportDocx: 'Exporter DOCX',
-        cancelDocxExport: 'Annuler l’export DOCX',
+        exportDocx: 'Exporter un document Word',
+        cancelDocxExport: 'Annuler l’export Word',
         undo: 'Annuler',
         redo: 'Rétablir',
         navigateBack: 'Précédent',
@@ -1324,8 +1326,9 @@ export default {
         partialComplete: 'OCR terminé avec des avertissements',
         existingTextKept: 'Pages ayant conservé leur texte existant : {count}',
         noPagesToProcess: 'Aucune page ne nécessitait d’OCR',
-        exportDocx: 'Exporter DOCX',
+        exportDocx: 'Exporter un document Word',
         start: 'Lancer l’OCR',
+        keepReading: 'Vous pouvez fermer cette fenêtre et continuer à lire ou à ajouter des notes.',
         cancel: 'Annuler l’OCR',
         stillRunning: {
             title: 'L’OCR est encore en cours',
@@ -1340,7 +1343,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'Le texte source n’a pas été inclus. Le PDF converti ne contient que des images de pages. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
+            'Une partie du texte source n’a pas pu être conservée. Lancez l’OCR pour ajouter du texte permettant la recherche et la copie.',
+        textLostPages: plural({
+            one: 'Le texte n’a pas été conservé sur {count} page : {pages}.',
+            other: 'Le texte n’a pas été conservé sur {count} pages : {pages}.',
+        }),
         bannerHint: 'Ce fichier DjVu est en lecture seule — convertissez-le en PDF pour le modifier',
         convertToPdf: 'Convertir en PDF...',
         overlayConverting: 'Conversion de DjVu en PDF...',
@@ -1395,6 +1402,7 @@ export default {
         unitTerabyte: 'To',
         pdfPage: 'Page PDF {page}',
         pageRenderFailed: 'Impossible d’afficher cette page',
+        pageImageIncomplete: 'Une image de cette page est endommagée. Seule une partie est affichée.',
         pageInteractionFailed: 'Les liens et les interactions avec les annotations de la page {page} n’ont pas pu être chargés.',
     },
     print: {
@@ -2374,6 +2382,8 @@ export default {
         availableTitle: 'Mise à jour disponible',
         availableDescription: 'La version {version} est disponible. La télécharger en arrière-plan ?',
         offerDescription: 'La version {version} est disponible.',
+        byHandDescription:
+            'La version {version} est disponible. Cette copie d’EVB Viewer ne peut pas se mettre à jour elle-même : téléchargez la nouvelle version et installez-la.',
         toolbarAvailableTooltip: 'La mise à jour {version} est disponible. Cliquez pour télécharger.',
         toolbarDownloadFailedTooltip: 'Échec du téléchargement de {version}. Cliquez pour réessayer.',
         toolbarReadyTooltip: 'La version {version} est prête. Cliquez pour installer et redémarrer.',
@@ -2403,6 +2413,15 @@ export default {
             'Une autre version a démarré après la demande de mise à jour. L’installation n’a pas été confirmée. Réessayez la mise à jour ou téléchargez la version manuellement.',
         installPermissionDenied:
             'Vous n’avez pas l’autorisation de mettre à jour cette application. Demandez à votre administrateur d’installer la mise à jour ou utilisez une copie dans votre dossier Applications.',
+        installPasswordReason: 'Le mot de passe administrateur est nécessaire pour mettre à jour {name}.',
+        installNotAuthorized:
+            'La mise à jour n’a pas été installée, car le mot de passe n’a pas été accepté ou sa fenêtre a été fermée. Votre version actuelle continue de fonctionner : réessayez, ou téléchargez la version et installez-la vous-même.',
+        noPasswordDialog:
+            'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
+        packagesBusy:
+            'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
+        dependenciesMissing:
+            'Le système n’a pas pu fournir les paquets nécessaires à cette mise à jour, mais votre version actuelle continue de fonctionner : mettez votre système à jour et réessayez, ou téléchargez la version et installez-la vous-même.',
         installPreparationFailed: 'La mise à jour n’a pas pu être préparée pour l’installation. Réessayez plus tard.',
         storeUpdates: 'Les mises à jour de cette version sont fournies par Microsoft Store.',
         signedBuildRequired: 'Les mises à jour nécessitent une version de l’application distribuée et signée.',
@@ -2419,6 +2438,7 @@ export default {
         systemInstalling: 'Installation de la mise à jour…',
         installAction: 'Installer et redémarrer',
         downloadAction: 'Télécharger',
+        downloadPageAction: 'Ouvrir la page de téléchargement',
         deferAction: 'Plus tard',
         skipAction: 'Ignorer cette version',
         checkingAction: 'Vérification...',
@@ -2538,6 +2558,8 @@ export default {
             applyingOperation: 'Une opération applique encore des modifications. Réessayez d’enregistrer dans un instant.',
             signedOriginal:
                 'Ce fichier est un original signé. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
+            incompleteOriginal:
+                'Ce fichier est endommagé et contient peut-être encore des pages absentes ici. Choisissez un autre nom. Vos modifications restent disponibles dans l’éditeur.',
             reservedTarget:
                 'Le fichier ne peut pas être enregistré à cet emplacement. Choisissez un autre dossier. Vos modifications restent disponibles dans l’éditeur.',
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
@@ -2545,6 +2567,8 @@ export default {
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
             savedWithoutRecovered:
                 'Enregistré, sauf les modifications récupérées des signets, des libellés de page ou de la page d’ouverture. Ce PDF n’a pas pu être lu entièrement. Ces modifications sont conservées et une nouvelle tentative aura lieu au prochain démarrage.',
+            savedWithoutLeftOut:
+                'Enregistré, sauf les modifications récupérées qui n’ont pas pu être lues. Une copie complète est conservée dans {path}.',
             savedLostRights:
                 'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
@@ -2676,8 +2700,9 @@ export default {
             inkTooShort: 'Tracez un trait plus long.',
             inkTooComplex: 'Ce dessin est trop complexe. Divisez-le en plusieurs traits.',
             markupFragments: 'Ce surlignage couvre trop de fragments de texte (maximum {limit}). Divisez-le en surlignages plus petits.',
-            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF ou BMP.',
+            imageFormat: 'Choisissez une image PNG, JPEG, WebP, TIFF, GIF, BMP ou SVG.',
             imageTooLarge: 'Cette image est trop grande pour être insérée.',
+            imageHtml: 'Ce SVG contient du texte HTML qui ne peut pas être inséré. Exportez-le en image PNG.',
             imageBytesMissing: 'Les données de l’image ne sont plus disponibles. L’image n’a pas été enregistrée.',
             finishNote: 'Terminez ou annulez d’abord la note en cours.',
             finishPicture: 'Terminez ou annulez d’abord le placement de l’image en cours.',
@@ -2725,6 +2750,8 @@ export default {
             sessionRestoreDescription:
                 'Les onglets de votre dernière session n’ont pas pu être rouverts. Leurs données de récupération ont été conservées.',
             documentLeftOut: 'Un document d’une session précédente n’a pas pu être repris. Ses fichiers sont conservés dans {path}.',
+            changesLeftOut:
+                'Certaines modifications non enregistrées n’ont pas pu être lues. Les autres sont ouvertes et une copie complète est conservée dans {path}.',
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
@@ -2735,6 +2762,8 @@ export default {
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
+            pagesMissingDescription:
+                '{fileName} est endommagé ou incomplet. Une copie réparée est ouverte et des pages peuvent y manquer. Enregistrez-la sous un nouveau nom. Le fichier d’origine reste inchangé.',
             documentNotReopenedDescription:
                 '{fileName} a arrêté la visionneuse pendant son ouverture, il n’a donc pas été rouvert. Vous pouvez le rouvrir depuis Fichiers récents.',
             workingCopyLostTitle: 'Modifications non enregistrées introuvables',
