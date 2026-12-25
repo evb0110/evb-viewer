@@ -354,7 +354,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(3),
         false,
         &stop,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap();
     let Optimized::Ready(candidate) = ready else {
@@ -413,7 +413,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(3),
         false,
         &stop,
-        &mut |_| {},
+        &mut |_, _| {},
     ) else {
         panic!("a smaller copy of the damaged file");
     };
@@ -439,7 +439,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(0),
         false,
         &stop,
-        &mut |_| {},
+        &mut |_, _| {},
     );
     assert!(
         matches!(
@@ -469,7 +469,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             &optimize::Choice::Preset(0),
             false,
             &stop,
-            &mut |_| {}
+            &mut |_, _| {}
         ),
         Ok(Optimized::Ineligible("signed"))
     ));
@@ -488,7 +488,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
         &optimize::Choice::Preset(0),
         false,
         &stop,
-        &mut |_| {},
+        &mut |_, _| {},
     );
     assert!(
         matches!(
@@ -507,7 +507,7 @@ fn optimize_offers_a_smaller_valid_copy_and_refuses_what_it_must_not_rewrite() {
             &optimize::Choice::Preset(0),
             false,
             &stopped,
-            &mut |_| {}
+            &mut |_, _| {}
         ),
         Err(None)
     ));
@@ -633,7 +633,7 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
         &lossless,
         false,
         &stop,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap()
     {
@@ -658,7 +658,7 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     // The recommended preset: smaller, valid, measured; structure and text kept; pixels close.
     let high = optimize::Choice::Preset(1);
     let Optimized::Ready(candidate) =
-        optimize::optimize(&supervisor, 1, &source, &high, false, &stop, &mut |_| {}).unwrap()
+        optimize::optimize(&supervisor, 1, &source, &high, false, &stop, &mut |_, _| {}).unwrap()
     else {
         panic!("High quality shrinks a 600 DPI photo");
     };
@@ -695,9 +695,16 @@ fn optimize_on_the_typeset_photo_control_meets_the_ledger_checks() {
     values.jpeg_quality = 40;
     values.color = 1;
     let custom = optimize::Choice::Custom(values);
-    let Optimized::Ready(gray) =
-        optimize::optimize(&supervisor, 1, &source, &custom, false, &stop, &mut |_| {}).unwrap()
-    else {
+    let Optimized::Ready(gray) = optimize::optimize(
+        &supervisor,
+        1,
+        &source,
+        &custom,
+        false,
+        &stop,
+        &mut |_, _| {},
+    )
+    .unwrap() else {
         panic!("custom settings shrink further");
     };
     assert!(gray.optimized < candidate.optimized);
