@@ -30,7 +30,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -346,9 +346,14 @@ struct Attempted {
     tag: String,
 }
 
+/// The result while the waiter has not finished it.
+fn partial(staging: &Path) -> PathBuf {
+    staging.join(format!("{RESULT_FILE}.partial"))
+}
+
 /// Whether a waiter has left a result, or the file for one because it was ended.
 pub fn has_traces(staging: &Path) -> bool {
-    staging.join(RESULT_FILE).exists() || system::partial(staging).exists()
+    staging.join(RESULT_FILE).exists() || partial(staging).exists()
 }
 
 /// What the last handoff left in the app's staging directory, and the release it
