@@ -30,7 +30,14 @@
 !macroend
 
 !macro customInstall
-  !insertmacro evbRemoveCombine
+  ; A repair for all users can run for another administrator, whose own version
+  ; keeps its command.
+  ReadRegStr $R0 HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf\command" ""
+  ${if} $evbRepair == "false"
+  ${orIf} $installMode != "all"
+  ${orIf} $R0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" %*'
+    !insertmacro evbRemoveCombine
+  ${endIf}
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationName" "${PRODUCT_NAME}"
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationDescription" "${PRODUCT_NAME}"
   WriteRegStr SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}" "Software\${APP_ID}\Capabilities"

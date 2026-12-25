@@ -32,16 +32,25 @@
     ${endIf}
 !macroend
 
+!include "${__FILEDIR__}\shipped-names.nsh"
+
 ; Setup never leaves the computer without a complete app. It unpacks the new
 ; version beside the installed one, moves the old folder aside, moves the new one
-; into its place and deletes the old one last. Both folders have names that did
-; not exist before, and are recorded before they are used. Only recorded folders
-; are ever deleted.
+; into its place and clears the old one last. Both folders have names that did
+; not exist before, and are recorded before they are used.
+;
+; Only files and folders that a release has shipped are deleted, by their names.
+; Anything else in an old folder belongs to the user and moves back to where it
+; was. If it cannot, the old folder stays, in the record and in the log.
 ;
 ; Should a power cut stop this, an entry runs setup again at the next sign-in.
 ; Windows keeps an entry whose name starts with "!" until its command has ended,
 ; so a second cut is covered too.
+;
+; The record: Folder and Aside are the replacement under way. Each value under
+; Folders is a folder to clear, with the place its other files return to.
 !define EVB_REPAIR_KEY "Software\${APP_GUID}-setup"
+!define EVB_FOLDERS_KEY "${EVB_REPAIR_KEY}\Folders"
 !define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
 !define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
 !define EVB_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
@@ -79,37 +88,32 @@
   Call evbFlushFile
 !macroend
 
-; What cannot be deleted now stays recorded for the next setup.
-!macro evbDeleteRecorded NAME
-  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" "${NAME}"
-  ${if} $R3 != ""
-    RMDir /r "$R3"
-    ${ifNot} ${FileExists} "$R3"
-      DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" "${NAME}"
-    ${endIf}
+; A value that does not read back counts as not written.
+!macro evbRecord KEY NAME VALUE
+  WriteRegStr SHELL_CONTEXT "${KEY}" "${NAME}" "${VALUE}"
+  ClearErrors
+  ReadRegStr $R3 SHELL_CONTEXT "${KEY}" "${NAME}"
+  ${if} ${errors}
+  ${orIf} $R3 S!= "${VALUE}"
+    DetailPrint "Not recorded: ${NAME}"
+    StrCpy $evbFlushed "false"
   ${endIf}
 !macroend
 
-; A folder that setup did not install keeps its new name.
-!macro evbDeleteAside
-  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" AsideIsOurs
-  ${if} $R3 == "1"
-    !insertmacro evbDeleteRecorded Aside
-  ${else}
-    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
-  ${endIf}
+!macro evbClearFolders
+  !ifdef BUILD_UNINSTALLER
+    Call un.evbClearFolders
+  !else
+    Call evbClearFolders
+  !endif
 !macroend
 
 !macro evbForgetRepair
   DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
-  !insertmacro evbDeleteRecorded Stage
-  !insertmacro evbDeleteAside
-  ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage
-  ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
-  ${if} "$R3$R4" == ""
-    DeleteRegKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
-  ${endIf}
+  DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+  !insertmacro evbClearFolders
+  DeleteRegKey /ifempty SHELL_CONTEXT "${EVB_REPAIR_KEY}"
   !insertmacro evbFlushRegistry
 !macroend
 
@@ -127,11 +131,193 @@
   SetOutPath $TEMP
 !macroend
 
+; Turns a path into "folder", "file", "link" or "none". What cannot be read, for
+; example without permission, is a link: nobody may look inside or delete it.
+!macro evbFileType VAR
+  Push $0
+  Push $1
+  StrCpy $0 ${VAR}
+  System::Call 'kernel32::GetFileAttributes(t r0) i .r1 ?e'
+  Pop $0
+  ${if} $1 == -1
+    ${if} $0 == 2
+    ${orIf} $0 == 3
+      StrCpy $0 "none"
+    ${else}
+      StrCpy $0 "link"
+    ${endIf}
+  ${else}
+    IntOp $0 $1 & 0x400
+    IntOp $1 $1 & 0x10
+    ${if} $0 != 0
+      StrCpy $0 "link"
+    ${elseif} $1 != 0
+      StrCpy $0 "folder"
+    ${else}
+      StrCpy $0 "file"
+    ${endIf}
+  ${endIf}
+  Pop $1
+  Exch $0
+  Pop ${VAR}
+!macroend
+
+!macro evbShippedName NAME
+  StrCmp $R0 "${NAME}" shipped
+!macroend
+
+!macro evbClearFunctions UN
+  ; Takes a path inside an app folder, returns "true" or "false".
+  Function ${UN}evbIsShipped
+    Exch $R0
+    !insertmacro evbShippedNames
+    StrCpy $R0 "false"
+    Goto done
+    shipped:
+    StrCpy $R0 "true"
+    done:
+    Exch $R0
+  FunctionEnd
+
+  ; Deletes what was shipped from $evbClearFrom and moves the rest to the same
+  ; place in $evbClearHome. Without a home the rest stays. Takes the folder
+  ; inside, "" or with a backslash at its end. Nothing is overwritten: Rename
+  ; fails if the name is taken.
+  Function ${UN}evbClearFolder
+    Exch $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    Push $R4
+    Push $R5
+
+    FindFirst $R1 $R2 "$evbClearFrom\$R0*.*"
+    ${DoWhile} $R2 != ""
+      ${if} $R2 != "."
+      ${andIf} $R2 != ".."
+        StrCpy $R3 "$R0$R2"
+        StrCpy $R5 "$evbClearFrom\$R3"
+        !insertmacro evbFileType $R5
+        ; A folder has a backslash in the list, and a link is never ours.
+        StrCpy $R4 "false"
+        ${if} $R5 != "link"
+          ${if} $R5 == "folder"
+            Push "$R3\"
+          ${else}
+            Push "$R3"
+          ${endIf}
+          Call ${UN}evbIsShipped
+          Pop $R4
+        ${endIf}
+
+        ${if} $R4 == "true"
+        ${andIf} $R5 == "file"
+          Delete "$evbClearFrom\$R3"
+        ${elseif} $R4 == "false"
+        ${andIf} $evbClearHome != ""
+          CreateDirectory "$evbClearHome\$R0"
+          ClearErrors
+          Rename "$evbClearFrom\$R3" "$evbClearHome\$R3"
+          ${if} ${errors}
+          ${andIf} $R5 == "folder"
+            ; Both places can have this folder.
+            StrCpy $R5 "$evbClearHome\$R3"
+            !insertmacro evbFileType $R5
+            StrCpy $R4 "true"
+          ${endIf}
+        ${endIf}
+        ${if} $R4 == "true"
+        ${andIf} $R5 == "folder"
+          Push "$R3\"
+          Call ${UN}evbClearFolder
+          RMDir "$evbClearFrom\$R3"
+        ${endIf}
+      ${endIf}
+      FindNext $R1 $R2
+    ${Loop}
+    FindClose $R1
+
+    Pop $R5
+    Pop $R4
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Pop $R0
+  FunctionEnd
+
+  ; Clears every recorded folder. One that is still there keeps its record for
+  ; the next setup.
+  Function ${UN}evbClearFolders
+    Push $R0
+    Push $R1
+    Push $R2
+    Push $R3
+
+    ; The only complete version is the one that still has to return.
+    ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+    ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+    ${if} $R0 == ""
+    ${orIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
+      StrCpy $R1 ""
+    ${endIf}
+
+    StrCpy $R2 0
+    ${Do}
+      EnumRegValue $R3 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" $R2
+      ${if} $R3 == ""
+        ${ExitDo}
+      ${endIf}
+      IntOp $R2 $R2 + 1
+      ${if} $R3 != $R1
+        ReadRegStr $evbClearHome SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"
+        StrCpy $evbClearFrom $R3
+        StrCpy $R0 "$R3"
+        !insertmacro evbFileType $R0
+        ${if} $R0 == "folder"
+          Push ""
+          Call ${UN}evbClearFolder
+          RMDir "$R3"
+          StrCpy $R0 "$R3"
+          !insertmacro evbFileType $R0
+        ${endIf}
+        ${if} $R0 == "none"
+          ; The moves must reach the disk before the record goes.
+          !ifndef BUILD_UNINSTALLER
+            ${if} ${FileExists} "$evbClearHome\${APP_EXECUTABLE_FILENAME}"
+              !insertmacro evbFlushFile "$evbClearHome\${APP_EXECUTABLE_FILENAME}"
+            ${endIf}
+          !endif
+          DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"
+          IntOp $R2 $R2 - 1
+        ${else}
+          DetailPrint "Kept: $R3"
+          ClearErrors
+          FileOpen $R0 "$TEMP\${APP_FILENAME}-setup.log" a
+          ${ifNot} ${errors}
+            FileSeek $R0 0 END
+            FileWriteUTF16LE /BOM $R0 "${VERSION} kept $R3$\r$\n"
+            FileClose $R0
+          ${endIf}
+        ${endIf}
+      ${endIf}
+    ${Loop}
+    DeleteRegKey /ifempty SHELL_CONTEXT "${EVB_FOLDERS_KEY}"
+
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Pop $R0
+  FunctionEnd
+!macroend
+
 !macro customHeader
   Var evbFlushed
+  Var evbClearFrom
+  Var evbClearHome
   !ifndef BUILD_UNINSTALLER
     Var packageArch
     Var evbRepair
+    Var evbSuffix
     Var evbStage
     Var evbAside
     Var evbOldFolder
@@ -196,7 +382,29 @@
       Pop $R1
       Pop $R0
     FunctionEnd
+
+    !insertmacro evbClearFunctions ""
+  !else
+    ; customRemoveFiles takes the place of two of electron-builder's functions.
+    !pragma warning disable 6010
+    !insertmacro evbClearFunctions "un."
   !endif
+!macroend
+
+; The uninstaller leaves the files of the user where they are. In an update, a
+; busy program stops it before it has changed anything.
+!macro customRemoveFiles
+  !insertmacro evbLeaveFolder
+  Delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ${if} ${isUpdated}
+  ${andIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    Abort `Can't delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}".`
+  ${endIf}
+  StrCpy $evbClearFrom "$INSTDIR"
+  StrCpy $evbClearHome ""
+  Push ""
+  Call un.evbClearFolder
+  RMDir "$INSTDIR"
 !macroend
 
 ; Runs once the scope is chosen and setup is elevated, because both read the
@@ -224,11 +432,7 @@
       Rename "$R1" "$R0"
     ${Loop}
   ${endIf}
-  !insertmacro evbDeleteRecorded Stage
-  ${if} $R0 == ""
-  ${orIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
-    !insertmacro evbDeleteAside
-  ${endIf}
+  !insertmacro evbClearFolders
 
   StrCpy $evbRepair "false"
   ${GetParameters} $R2
@@ -300,29 +504,20 @@
 !macro customReplace
   evbChooseNames:
   System::Call 'kernel32::GetTickCount() i .R0'
-  IntFmt $R0 "%08X" $R0
-  StrCpy $evbStage "$INSTDIR.new-$R0"
-  StrCpy $evbAside "$INSTDIR.old-$R0"
+  IntFmt $evbSuffix "%08X" $R0
+  StrCpy $evbStage "$INSTDIR.new-$evbSuffix"
+  StrCpy $evbAside "$INSTDIR.old-$evbSuffix"
   ${if} ${FileExists} "$evbStage"
   ${orIf} ${FileExists} "$evbAside"
     Sleep 50
     Goto evbChooseNames
   ${endIf}
 
-  ; Only an installation is deleted, and only from its registered folder.
-  StrCpy $R1 "0"
-  ${if} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
-    ${if} $INSTDIR == $evbOldFolder
-    ${orIf} $INSTDIR == $evbUserFolder
-    ${orIf} $evbRepair == "true"
-      StrCpy $R1 "1"
-    ${endIf}
-  ${endIf}
   StrCpy $evbFlushed "true"
-  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
-  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage "$evbStage"
-  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside "$evbAside"
-  WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" AsideIsOurs "$R1"
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
+  !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
+  !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbAside" "$INSTDIR"
+  !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
   !insertmacro evbFlushRegistry
   ${if} $evbFlushed == "false"
     Goto evbNotArmed
@@ -345,7 +540,7 @@
   StrCpy $R1 "$evbStage"
   System::Call 'kernel32::CreateDirectory(t R1, p 0) i .R0'
   ${if} $R0 = 0
-    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage
+    DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$evbStage"
     Goto evbUnpackFailed
   ${endIf}
   SetOutPath "$evbStage"
@@ -445,20 +640,58 @@
   !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
 
   ; The new version takes over the entries of the one it replaced in the same
-  ; folder. A version in another folder is removed by its own uninstaller.
+  ; folder. The uninstaller of any other version removes its entries.
   ${if} $evbOldElsewhere == "true"
     StrCpy $keepShortcuts "false"
+    !insertmacro evbMoveOther SHELL_CONTEXT $evbOldFolder
     !insertmacro uninstallOldVersion SHELL_CONTEXT
     !insertmacro handleUninstallResult SHELL_CONTEXT
   ${endIf}
   ${if} $evbUserFolder != ""
     ${if} $evbUserReplaced == "true"
-      ; Its uninstaller must not touch the new version in that folder.
-      WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "$evbAside"
+      !insertmacro evbHideFolder HKCU "$evbAside"
+    ${else}
+      !insertmacro evbMoveOther HKCU $evbUserFolder
     ${endIf}
     !insertmacro uninstallOldVersion HKEY_CURRENT_USER
     !insertmacro handleUninstallResult HKEY_CURRENT_USER
+    ; Its uninstaller failed: no entry may point to a folder that is gone.
+    ReadRegStr $R0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${if} $R0 == "$PLUGINSDIR\none"
+      ${if} $evbUserReplaced == "false"
+      ${andIf} ${FileExists} "$evbUserFolder\${UNINSTALL_FILENAME}"
+        WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation "$evbUserFolder"
+      ${else}
+        DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY}"
+        DeleteRegKey HKCU "${INSTALL_REGISTRY_KEY}"
+      ${endIf}
+    ${endIf}
   ${endIf}
+!macroend
+
+; An uninstaller up to 0.1.637 deletes everything in the registered folder, with
+; the files of the user. It gets an empty one.
+!macro evbHideFolder ROOT MOVED
+  CreateDirectory "$PLUGINSDIR\none"
+  WriteRegStr ${ROOT} "${INSTALL_REGISTRY_KEY}" InstallLocation "$PLUGINSDIR\none"
+  ${if} ${FileExists} "${MOVED}\${UNINSTALL_FILENAME}"
+    WriteRegStr ${ROOT} "${UNINSTALL_REGISTRY_KEY}" UninstallString '"${MOVED}\${UNINSTALL_FILENAME}"'
+  ${endIf}
+!macroend
+
+; Moves a version in another folder aside, to be cleared like the replaced one.
+; If that fails, its files stay.
+!macro evbMoveOther ROOT FOLDER
+  StrCpy $R0 "${FOLDER}.old-$evbSuffix"
+  ${ifNot} ${FileExists} "$R0"
+    StrCpy $evbFlushed "true"
+    !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R0" "${FOLDER}"
+    !insertmacro evbFlushRegistry
+    ${if} $evbFlushed == "true"
+      Rename "${FOLDER}" "$R0"
+    ${endIf}
+  ${endIf}
+  !insertmacro evbHideFolder ${ROOT} "$R0"
 !macroend
 
 ; The new version is in place by now, so its setup goes on.

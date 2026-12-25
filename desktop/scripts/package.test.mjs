@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,7 +13,7 @@ import { macBundleInfo, macDmgOptions, selectDeveloperId, stageLegacyLauncher } 
 import { nativeInstallerNames } from '../../scripts/release/nativeArtifacts.ts';
 import { requireSigningRunner } from '../../scripts/release/rehearsal/hostedRunner.ts';
 import { linuxFloor, linuxMimeTypes, packagePlan, reserveOutput, updateMetadata, verifyBuild } from './package-plan.mjs';
-import { nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
+import { checkShippedNames, nativeSystemDllPattern, windowsSigning } from './package-windows.mjs';
 import { findRejectedWindowsDlls } from './windows-dll-policy.mjs';
 
 const shipping = parse(readFileSync(new URL('../../electron-builder.yml', import.meta.url), 'utf8'));
@@ -152,8 +152,7 @@ test('setup chooses the folder after scope and elevation, and replaces the app i
 test('setup keeps a complete app: the old folder moves aside only for a complete new one', () => {
     for (const { customReplace } of setupMacros()) {
         inOrder(customReplace, [
-            'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Stage',
-            'WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside ',
+            '!insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside ',
             '!insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "false"\n    Goto evbNotArmed',
             'kernel32::CreateDirectory',
@@ -182,26 +181,107 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
     }
 });
 
-test('setup deletes only the folders it recorded, and a foreign folder keeps its files', () => {
+test('setup and the uninstaller delete nothing but shipped names, and a user file goes back', (t) => {
     for (const macros of setupMacros()) {
+        // No recursive delete at all: a folder goes only once it is empty.
+        const script = Object.values(macros).join('\n');
+        assert.doesNotMatch(script, /RMDir \/r|RMDir \/REBOOTOK|Delete \/REBOOTOK/u);
         const deletions = Object.entries(macros).flatMap(([name, text]) =>
-            [...text.matchAll(/RMDir \/r .*/gu)].map(([line]) => [name, line]),
+            [...text.matchAll(/^\s*(Delete .*)/gmu)].map(([, line]) => [name, line]),
         );
-        assert.deepEqual(deletions, [['evbDeleteRecorded', 'RMDir /r "$R3"']]);
-        inOrder(macros.evbDeleteAside, ['AsideIsOurs', '${if} $R3 == "1"', 'evbDeleteRecorded Aside', '${else}']);
+        assert.deepEqual(deletions, [
+            ['evbClearFunctions', 'Delete "$evbClearFrom\\$R3"'],
+            ['customRemoveFiles', 'Delete "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'],
+        ]);
+        inOrder(macros.evbClearFunctions, [
+            '!insertmacro evbShippedNames\n    StrCpy $R0 "false"',
+            '${if} $R5 != "link"',
+            'Call ${UN}evbIsShipped',
+            '${if} $R4 == "true"\n        ${andIf} $R5 == "file"\n          Delete',
+            '${elseif} $R4 == "false"\n        ${andIf} $evbClearHome != ""',
+            'Rename "$evbClearFrom\\$R3" "$evbClearHome\\$R3"',
+            // The record goes only with its folder.
+            '${if} $R0 == "none"',
+            'DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"',
+            '${else}',
+            'FileOpen $R0 "$TEMP\\${APP_FILENAME}-setup.log" a',
+        ]);
+        // The uninstaller of an old version gets an empty folder.
+        inOrder(macros.evbHideFolder, ['CreateDirectory "$PLUGINSDIR\\none"', 'InstallLocation "$PLUGINSDIR\\none"']);
+        inOrder(macros.customReplace, [
+            'evbMoveOther SHELL_CONTEXT $evbOldFolder',
+            'uninstallOldVersion SHELL_CONTEXT',
+            'evbHideFolder HKCU "$evbAside"',
+            'evbMoveOther HKCU $evbUserFolder',
+            'uninstallOldVersion HKEY_CURRENT_USER',
+        ]);
         inOrder(macros.customSectionStart, [
             'evbChooseFolder:',
             '${andIfNot} ${FileExists} "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"',
             'StrCpy $INSTDIR "$INSTDIR\\${APP_FILENAME}"',
         ]);
     }
+
+    const payload = scratch(t);
+    const add = (name) => {
+        mkdirSync(path.dirname(path.join(payload, name)), { recursive: true });
+        writeFileSync(path.join(payload, name), '');
+    };
+    for (const identity of ['stable', 'rehearsal']) {
+        const options = { platform: 'win32', arch: 'x64', env };
+        const plan =
+            identity === 'stable'
+                ? packagePlan({ ...options, identity, unsigned: true, version: '0.1.638', env: {} })
+                : rehearsal('win32', 'x64');
+        plan.files.forEach(([, name]) => add(name));
+    }
+    ['LICENSES.chromium.html', 'locales/ru.pak', 'resources/app.asar', 'resources/THIRD-PARTY-NOTICES.txt'].forEach(add);
+    checkShippedNames(payload);
+    add('resources/My notes.pdf');
+    assert.throws(() => checkShippedNames(payload), /: resources\\My notes\.pdf$/u);
+});
+
+test('setup reads its whole record back before it moves anything, and keeps older records', () => {
+    for (const macros of setupMacros()) {
+        inOrder(macros.evbRecord, [
+            'WriteRegStr',
+            'ClearErrors',
+            'ReadRegStr $R3',
+            '${if} ${errors}',
+            '${orIf} $R3 S!= "${VALUE}"',
+            'StrCpy $evbFlushed "false"',
+        ]);
+        inOrder(macros.customReplace, [
+            'StrCpy $evbFlushed "true"',
+            'evbRecord "${EVB_REPAIR_KEY}" Folder "$INSTDIR"',
+            'evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"',
+            'evbRecord "${EVB_FOLDERS_KEY}" "$evbAside" "$INSTDIR"',
+            'evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""',
+            '${if} $evbFlushed == "false"\n    Goto evbNotArmed',
+            'Rename "$INSTDIR"',
+        ]);
+        inOrder(macros.evbMoveOther, ['evbRecord "${EVB_FOLDERS_KEY}" "$R0" "${FOLDER}"', '${if} $evbFlushed == "true"', 'Rename']);
+        // The key goes only when it is empty.
+        const script = Object.values(macros).join('\n');
+        assert.doesNotMatch(script, /DeleteRegKey SHELL_CONTEXT "\$\{EVB_/u);
+    }
+});
+
+test('an all-users repair leaves the Combine command of another version alone', () => {
+    const [, { customInstall }] = setupMacros();
+    inOrder(customInstall, [
+        '${if} $evbRepair == "false"',
+        '${orIf} $installMode != "all"',
+        '${orIf} $R0 == \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}" %*\'',
+        'evbRemoveCombine',
+    ]);
 });
 
 test('a repair restores a moved folder, respects a removal and leaves another user alone', () => {
     for (const macros of setupMacros()) {
         inOrder(macros.customSectionStart, [
             'Rename "$R1" "$R0"',
-            '!insertmacro evbDeleteRecorded Stage',
+            '!insertmacro evbClearFolders',
             '"--evb-repair"',
             '${ifNot} ${FileExists} "$R0\\${APP_EXECUTABLE_FILENAME}"',
             '${orIfNot} ${FileExists} "$R1\\*.*"',

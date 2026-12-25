@@ -538,6 +538,13 @@ jobs:
           compression-level: 0
           retention-days: 2
 
+      # After the upload, so the setup of a failed test can be inspected.
+      - name: Test the setup with files of a user
+        if: matrix.target == 'win-x64'
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./desktop/scripts/windows/setup-test.ps1 -Setup "$env:RUNNER_TEMP/offload-packages/EVB-Viewer-$env:VERSION-x64-setup.exe" -Version $env:VERSION
+
   windows_wasm:
     name: Offload Windows WASM Transfer
     if: ${{ github.repository == 'evb0110/evb-viewer' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && inputs.lane == 'windows-check' }}

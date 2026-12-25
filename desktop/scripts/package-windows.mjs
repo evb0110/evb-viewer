@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { verifyAuthenticode } from '../../scripts/release/assert-windows-publisher.mjs';
 import { verifyWindowsPeDependencies } from '../../scripts/release/windows-pe-dependencies.mjs';
@@ -26,7 +27,28 @@ function checkPublisher(file, plan) {
     verifyAuthenticode(file, plan.expected.windowsPublisher, { SystemRoot, PATH, TEMP, TMP, PSModulePath });
 }
 
+// Setup and the uninstaller delete only what this list names. A file missing
+// here would stay on the user's disk as if it were their own.
+export function shippedNames() {
+    const list = readFileSync(new URL('../../build/shipped-names.nsh', import.meta.url), 'utf8');
+    return [...list.matchAll(/^ {2}!insertmacro evbShippedName "(.+)"$/gmu)].map(([, name]) => name.toLowerCase());
+}
+
+export function checkShippedNames(payload) {
+    const known = new Set(shippedNames());
+    const missing = readdirSync(payload, { recursive: true, withFileTypes: true })
+        .map((entry) => {
+            const name = path.relative(payload, path.join(entry.parentPath, entry.name)).split(path.sep).join('\\');
+            return entry.isDirectory() ? name + '\\' : name;
+        })
+        .filter((name) => !known.has(name.toLowerCase()));
+    if (missing.length) {
+        throw new Error(`Add to build/shipped-names.nsh: ${missing.join(', ')}`);
+    }
+}
+
 export function checkWindowsPayload(plan, payload) {
+    checkShippedNames(payload);
     const systemDllPattern = nativeSystemDllPattern();
     const check = (files) => verifyWindowsPeDependencies({ allowedMachines: [plan.arch], files, systemDllPattern });
     const errors = check(plan.files.map(([, name]) => path.join(payload, name)));
