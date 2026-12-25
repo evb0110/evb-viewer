@@ -2635,7 +2635,7 @@ mod tests {
         for (reason, says) in [
             (NotStored::FileChanged, "changed after it was opened"),
             (NotStored::TooManyPages, "more than 20000 pages"),
-            (NotStored::Failed, "could not be written"),
+            (NotStored::Failed, "could not be saved"),
         ] {
             cx.update(|_, cx| {
                 let shared = view.read(cx).shared().cloned().unwrap();

@@ -468,10 +468,10 @@ export default {
         completedTitle: 'Limpieza del escaneo completada',
         completedPartialTitle: 'Páginas seleccionadas limpiadas',
         choicesNotStored: {
-            title: 'Estas opciones de limpieza no se guardan',
-            fileChanged: 'El archivo cambió después de abrirlo. Tus opciones se aplican hasta que lo cierres.',
-            tooManyPages: 'No se pueden guardar opciones para más de {max} páginas. Se aplican hasta que cierres el archivo.',
-            failed: 'No se pudo escribir el archivo de configuración. Tus opciones se aplican hasta que cierres el archivo.',
+            title: 'Estos ajustes de limpieza no se guardan',
+            fileChanged: 'El archivo cambió después de abrirlo. Tus ajustes se aplican hasta que lo cierres.',
+            tooManyPages: 'No se pueden guardar ajustes para más de {max} páginas. Se aplican hasta que cierres el archivo.',
+            failed: 'No se pudieron guardar estos ajustes. Se aplican hasta que cierres el documento.',
         },
         notSavedYet: 'Aún sin guardar.',
         openResultFailed: 'El PDF limpio no se pudo abrir',
@@ -2383,9 +2383,9 @@ export default {
         downloadingDescription: 'Descargando {version}: {percent} %',
         readyTitle: 'Actualización lista para instalar',
         readyDescription: 'La versión {version} se ha descargado. Reinicia ahora para instalarla.',
-        successorDescription: 'Descargue EVB Viewer. Recibirá sus documentos abiertos, cambios sin guardar, pizarras y ajustes.',
-        successorReadyDescription: 'EVB Viewer se abrirá con todo su trabajo y sustituirá a EVB Viewer Next.',
-        successorOccupied: 'EVB Viewer está abierto. Ciérrelo e inténtelo de nuevo.',
+        successorDescription: 'Descarga EVB Viewer. Recibirá tus documentos abiertos, cambios sin guardar, pizarras y ajustes.',
+        successorReadyDescription: 'EVB Viewer se abrirá con todo tu trabajo y sustituirá a EVB Viewer Next.',
+        successorOccupied: 'EVB Viewer está abierto. Ciérralo e inténtalo de nuevo.',
         upToDateTitle: 'Estás al día',
         upToDateDescription: 'Ya tienes la versión más reciente ({version}).',
         noNewerVersionTitle: 'No hay ninguna versión más reciente',
@@ -2403,7 +2403,8 @@ export default {
             'No se pudo descargar la actualización, pero tu versión actual sigue funcionando: inténtalo de nuevo en unos minutos.',
         downloadStorageFailed:
             'No se pudo guardar la actualización, pero tu versión actual sigue funcionando: libera espacio en el disco e inténtalo de nuevo.',
-        installFailed: 'No se pudo instalar la actualización. Descarga la versión manualmente.',
+        installFailed:
+            'No se pudo instalar la actualización, pero tu versión actual sigue funcionando. Busca actualizaciones e inténtalo de nuevo. Si vuelve a fallar, instala tú mismo la versión desde el sitio web.',
         installNotConfirmed:
             'Después de solicitar la actualización, se inició una versión distinta. La instalación no se ha confirmado. Intenta actualizar de nuevo o descarga la versión manualmente.',
         installPermissionDenied:
@@ -2779,7 +2780,7 @@ export default {
                 'No se pudieron leer algunos cambios sin guardar. Los demás están abiertos y se conserva una copia completa en {path}.',
             windowLeftOut: 'No se pudieron volver a abrir las pestañas de una ventana anterior. Sus datos se conservan en {path}.',
             storeLeftOut:
-                'Hay trabajo de una sesión anterior también en otro lugar, que la aplicación no ha abierto. Se conserva en {path}.',
+                'Parte del trabajo de una sesión anterior está en otra carpeta. La aplicación no lo ha abierto. Se conserva en {path}.',
             folderLeftOut: 'No se pudieron leer algunos datos de recuperación de sesiones anteriores. Se conservan en {path}.',
             protectionLeftOut:
                 'El registro que protege un archivo firmado estaba dañado. Al guardar ese documento, EVB Viewer pedirá un archivo nuevo. El registro se conserva en {path}.',
@@ -3047,20 +3048,20 @@ export default {
     },
     nextImport: {
         movedTitle: 'EVB Viewer Next ahora es EVB Viewer',
-        movedDescription: 'Sus documentos abiertos, cambios sin guardar, pizarras y ajustes están aquí.',
+        movedDescription: 'Tus documentos abiertos, cambios sin guardar, pizarras y ajustes están aquí.',
         leftDescription: 'Algunos elementos se quedaron en la carpeta antigua y se conservan allí: {path}',
         laterTitle: 'EVB Viewer Next aún no se ha trasladado',
         laterDescription: 'No se ha perdido nada. EVB Viewer lo intentará de nuevo la próxima vez que se inicie.',
         fullDescription:
-            'No se ha perdido nada, pero no hay suficiente espacio libre en el disco. Libere espacio y vuelva a iniciar EVB Viewer.',
+            'No se ha perdido nada, pero no hay suficiente espacio libre en el disco. Libera espacio y vuelve a iniciar EVB Viewer.',
         sharedDescription:
-            '{path} lleva a una carpeta que usan ambas aplicaciones. No se ha trasladado nada y su trabajo sigue en EVB Viewer Next. Dé a cada aplicación su propia carpeta y vuelva a iniciar EVB Viewer.',
+            '{path} lleva a una carpeta que usan ambas aplicaciones. No se ha trasladado nada y tu trabajo sigue en EVB Viewer Next. Da a cada aplicación su propia carpeta y vuelve a iniciar EVB Viewer.',
         linkedDescription:
-            'La carpeta de datos de EVB Viewer Next, {path}, es un enlace. No se ha trasladado nada. Ponga la carpeta real en lugar del enlace y vuelva a iniciar EVB Viewer.',
+            'La carpeta de datos de EVB Viewer Next, {path}, es un enlace. No se ha trasladado nada. Pon la carpeta real en lugar del enlace y vuelve a iniciar EVB Viewer.',
         appKeptTitle: 'EVB Viewer Next sigue instalado',
         appKeptDescription:
-            'Su carpeta {path} también contiene archivos que no son de la aplicación, así que no se ha borrado nada en ella. Mueva sus archivos a otro lugar y EVB Viewer quitará la aplicación antigua en un inicio posterior.',
+            'Su carpeta {path} también contiene archivos que no son de la aplicación, así que no se ha borrado nada en ella. Mueve tus archivos a otro lugar y EVB Viewer quitará la aplicación antigua en un inicio posterior.',
         unfinishedDescription:
-            'Una parte de su trabajo de EVB Viewer Next no ha llegado. La carpeta {path} lo contiene todo. Si la carpeta falta, recupérela de una copia de seguridad. Después vuelva a iniciar EVB Viewer.',
+            'Una parte de tu trabajo de EVB Viewer Next no ha llegado. La carpeta {path} lo contiene todo. Si la carpeta falta, recupérala de una copia de seguridad. Después vuelve a iniciar EVB Viewer.',
     },
 };

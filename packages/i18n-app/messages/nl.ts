@@ -471,10 +471,10 @@ export default {
         completedTitle: 'Scanopschoning voltooid',
         completedPartialTitle: "Geselecteerde pagina's opgeschoond",
         choicesNotStored: {
-            title: 'Deze opschoonkeuzes worden niet bewaard',
-            fileChanged: 'Het bestand is na het openen gewijzigd. Uw keuzes gelden totdat u het sluit.',
-            tooManyPages: 'Keuzes voor meer dan {max} pagina’s kunnen niet worden bewaard. Ze gelden totdat u het bestand sluit.',
-            failed: 'Het instellingenbestand kon niet worden geschreven. Uw keuzes gelden totdat u het bestand sluit.',
+            title: 'Deze opschooninstellingen worden niet opgeslagen',
+            fileChanged: 'Het bestand is na het openen gewijzigd. Uw instellingen gelden totdat u het sluit.',
+            tooManyPages: 'Instellingen voor meer dan {max} pagina’s kunnen niet worden opgeslagen. Ze gelden totdat u het bestand sluit.',
+            failed: 'Deze instellingen konden niet worden opgeslagen. Ze gelden totdat u het document sluit.',
         },
         openResultFailed: 'De opgeschoonde PDF kon niet worden geopend',
         notSavedYet: 'Nog niet opgeslagen.',
@@ -2414,7 +2414,8 @@ export default {
             'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         downloadStorageFailed:
             'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
-        installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installFailed:
+            'De update kon niet worden geïnstalleerd, maar uw huidige versie blijft werken. Zoek naar updates en probeer het opnieuw. Lukt het weer niet, installeer de versie dan zelf vanaf de website.',
         installNotConfirmed:
             'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
@@ -2742,7 +2743,7 @@ export default {
             imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
             imageDamaged: 'Dit afbeeldingsbestand is beschadigd en kan niet worden geplaatst.',
             pictureUnwritable:
-                'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Je andere wijzigingen blijven behouden.',
+                'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Uw andere wijzigingen blijven behouden.',
             finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
@@ -2794,7 +2795,7 @@ export default {
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',
             windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
             storeLeftOut:
-                'Werk uit een eerdere sessie staat ook op een tweede plek, die de app niet heeft geopend. Het is bewaard in {path}.',
+                'Een deel van het werk uit een eerdere sessie staat in een andere map. De app heeft het niet geopend. Het is bewaard in {path}.',
             folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
             protectionLeftOut:
                 'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
@@ -2836,13 +2837,13 @@ export default {
             startupTitle: 'Starten van de app mislukt',
             startupDescription: 'De app kon niet volledig opstarten. Laad opnieuw en probeer het nog eens.',
             startupFailed:
-                'De app kon niet worden gestart. Start de app opnieuw. Helpt dat niet, start dan de computer opnieuw op. Je documenten en je niet-opgeslagen werk blijven op deze computer staan.',
+                'De app kon niet worden gestart. Start de app opnieuw. Helpt dat niet, start dan de computer opnieuw op. Uw documenten en uw niet-opgeslagen werk blijven op deze computer staan.',
             startupInUse:
-                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Zie je de app niet, start dan de computer opnieuw op.',
+                'De app is al geopend, maar reageert niet. Sluit de app en start die opnieuw. Ziet u de app niet, start dan de computer opnieuw op.',
             startupDiskFull:
-                'Er is niet genoeg vrije schijfruimte om de app te starten. Maak ruimte vrij en start de app opnieuw. Je niet-opgeslagen werk blijft bewaard.',
+                'Er is niet genoeg vrije schijfruimte om de app te starten. Maak ruimte vrij en start de app opnieuw. Uw niet-opgeslagen werk blijft bewaard.',
             startupNoAccess:
-                'De app kan de eigen bestanden niet lezen of wijzigen. Controleer of je account deze map en alles erin mag wijzigen en start de app opnieuw: {path}',
+                'De app kan de eigen bestanden niet lezen of wijzigen. Controleer of uw account deze map en alles erin mag wijzigen en start de app opnieuw: {path}',
             startupOtherComputer:
                 'Dit profiel staat gemarkeerd als geopend op een andere computer, ‘{name}’. Als EVB Viewer daar nog open is, sluit het dan eerst. Als u het profiel op twee computers tegelijk gebruikt, kan opgeslagen werk beschadigd raken.',
             startupSameNameComputer:
