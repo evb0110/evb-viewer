@@ -1,0 +1,19 @@
+desktop/src/viewport/controls/combine.rs
+  s_262490ae11b27e::t_851439b65a955e 2282-2284,2313-2322
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e2997ebaf80d962e3db96e1b01f4ccbf2808ec2b",
+  "prompts": {},
+  "sessions": {
+    "s_262490ae11b27e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "61d4460d-158b-4d48-b8d8-07f7559d7606",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
