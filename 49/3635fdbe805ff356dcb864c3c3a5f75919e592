@@ -1,0 +1,93 @@
+scripts/release/release.mjs
+  s_eb308f48f68db5::t_a60736fc9abe88 18-21,25-26,65-74,83,88-90,289-374,421-431,522-526
+desktop/src/workspace/session/tests.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 13,2573-2574,2608,2627-2633,2641,2665,2671,2677,2697,2700-2701,2723,7229-7232,7317-7320,7340-7343
+desktop/src/workspace/session/tests/update_restart.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 1-722
+desktop/src/pilot_edit.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 300,343,513-514,671,679-680,708-710,1427,1597-1599,2660-2697,2703
+desktop/src/store/witness.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 96,768-775
+desktop/src/viewport/controls.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 1062-1064
+desktop/src/workspace/window.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 3624-3629,4180-4181,4183-4192,4196,4229-4232
+native/evb-native-support/Cargo.toml
+  s_eb308f48f68db5::t_a60736fc9abe88 12
+scripts/ci/run-desktop-engine-tests.mjs
+  s_eb308f48f68db5::t_a60736fc9abe88 29-31,100-103
+native/pdf-page-ops/Cargo.toml
+  s_eb308f48f68db5::t_a60736fc9abe88 22,47,52
+native/Cargo.lock
+  ai_agent 591,626,647,892
+desktop/src/engine.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 14,299-300,303,320,324,533-536,1233-1234,1242-1246,1275,1285-1289,1294-1299,1385-1392
+desktop/src/pilot_edit/tests.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 1844
+desktop/src/workspace/document.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 157-160,925-943,976-982,991-992,1000,1006,1015-1021,1025-1026,1038,1047,1071
+desktop/src/store/publication.rs
+  ai_agent 357,364,405-410,419,664
+desktop/src/workspace/document_pages.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 424,978-1007
+scripts/release/publish-web-and-extension.mjs
+  s_eb308f48f68db5::t_a60736fc9abe88 34-36,71-83,369-373
+docs/release-channels.md
+  s_eb308f48f68db5::t_a60736fc9abe88 129-132
+desktop/src/jobs/tests.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 300-325,509,511-512,518,532,539
+desktop/src/pilot_edit/combine_process_tests.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 773-779,839,851,856-876,933-944,965,967,969-972
+scripts/release/release-status.mjs
+  s_eb308f48f68db5::t_a60736fc9abe88 10,14-15,21-36,53-62
+tests/unit/scripts/publishWebAndExtension.test.ts
+  s_eb308f48f68db5::t_a60736fc9abe88 3,122,126-127,160-174,181,207,219
+native/pdf-page-ops/fuzz/Cargo.lock
+  ai_agent 412,433,454,663
+native/pdf-search/Cargo.toml
+  s_eb308f48f68db5::t_a60736fc9abe88 34
+docs/gpui-next-parity.md
+  s_eb308f48f68db5::t_a60736fc9abe88 529
+desktop/src/store/mod.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 20-21
+native/evb-engine/Cargo.toml
+  s_eb308f48f68db5::t_a60736fc9abe88 21-22
+desktop/src/workspace/session.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 42,752-774,776-779,796-800,802,804,806,811,816-819,2030,2032-2033,2158-2191,2212-2224,2229-2231
+desktop/src/jobs/mod.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 892,894,896-900
+desktop/src/pilot_edit/page_process_tests.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 4761-4821
+desktop/src/store/installed/space.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 9-12,16-19
+tests/unit/scripts/releaseStatus.test.ts
+  s_eb308f48f68db5::t_a60736fc9abe88 22-26,36,40,48-56,91-112,129-131,232,244-245
+desktop/src/store/fsio.rs
+  ai_agent 295-296,301-323,325-330,349-350,370-371
+desktop/src/store/tests.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 1554,1605-1624,2423-2599
+native/evb-engine/tests/view.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 936-1003
+native/scan-job/Cargo.toml
+  s_eb308f48f68db5::t_a60736fc9abe88 19
+desktop/src/store/directory.rs
+  s_eb308f48f68db5::t_a60736fc9abe88 29,240-244,281-282,503,515-518,546-639,781-782,793,1059,2391,2439,2454
+tests/unit/scripts/releaseOrchestrator.test.ts
+  s_eb308f48f68db5::t_a60736fc9abe88 334-404
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "493635fdbe805ff356dcb864c3c3a5f75919e592",
+  "prompts": {},
+  "sessions": {
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
