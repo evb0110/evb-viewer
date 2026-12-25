@@ -129,6 +129,10 @@ pub struct ImageReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub source_text_lost: Option<Vec<LostText>>,
+    /// The inputs, counted from 0, whose list of attached files could not be read in full.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub damaged_attachments: Option<Vec<u32>>,
 }
 
 /// A DjVu among a job's inputs whose text the PDF does not hold in full.

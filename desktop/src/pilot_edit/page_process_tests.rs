@@ -3369,9 +3369,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done {
-            text_lost: Vec::new(),
-        }
+        Paged::Done { losses: Vec::new() }
     );
     let pages = boxes(&doc);
 

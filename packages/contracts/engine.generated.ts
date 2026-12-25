@@ -72,7 +72,11 @@ export type Fingerprint = { bytes: number, sha256: string, };
 
 export type ImageOptions = { names: Array<string>, imagePageWidthPoints?: number, reportSourceText?: boolean, };
 
-export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>, };
+export type ImageReport = { pageCount: number, sourceTextLost?: Array<LostText>,
+/**
+ * The inputs, counted from 0, whose list of attached files could not be read in full.
+ */
+damagedAttachments?: Array<number>, };
 
 export type Job = { "kind": "djvu-to-pdf", "options": DjvuOptions } | { "kind": "djvu-read", "options": DjvuReadOptions } | { "kind": "fingerprint" } | { "kind": "ocr", "options": OcrOptions } | { "kind": "optimize", "options": OptimizeOptions } | { "kind": "pdf-operation", "options": PdfOptions } | { "kind": "scan-detect", "options": DetectOptions } | { "kind": "scan-convert", "options": ConvertOptions } | { "kind": "pdf-structure", "options": StructureOperation } | { "kind": "search", "options": SearchTask } | { "kind": "images-to-pdf", "options": ImageOptions } | { "kind": "image-export", "options": ExportOptions };
 

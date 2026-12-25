@@ -2191,6 +2191,7 @@ export default {
         justNow: 'Agora mesmo',
     },
     pageOps: {
+        attachmentsDamaged: 'A lista de arquivos anexados está danificada. Os arquivos ilegíveis não foram mantidos.',
         deletePages: 'Excluir páginas',
         extractPages: 'Extrair para um novo PDF',
         rotateCw: 'Girar no sentido horário',

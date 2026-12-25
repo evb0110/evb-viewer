@@ -2178,6 +2178,7 @@ export default {
         justNow: 'Justo ahora',
     },
     pageOps: {
+        attachmentsDamaged: 'La lista de archivos adjuntos está dañada. Los archivos que no se pudieron leer no se han conservado.',
         deletePages: 'Eliminar páginas',
         extractPages: 'Extraer a un nuevo PDF',
         rotateCw: 'Girar en sentido horario',

@@ -2203,6 +2203,7 @@ export default {
         justNow: 'Gerade eben',
     },
     pageOps: {
+        attachmentsDamaged: 'Die Liste der angehängten Dateien ist beschädigt. Nicht lesbare Dateien wurden nicht übernommen.',
         deletePages: 'Seiten löschen',
         extractPages: 'In neue PDF extrahieren',
         rotateCw: 'Im Uhrzeigersinn drehen',

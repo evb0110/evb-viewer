@@ -156,51 +156,69 @@ fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
 pub struct Combined {
     pub output: jobs::Output,
     pub pages: u64,
-    pub text_lost: Vec<LostText>,
+    pub losses: Vec<FileLoss>,
 }
 
-/// A DjVu whose text the PDF does not hold in full.
+/// What the PDF does not hold in full of one input.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LostText {
+pub struct FileLoss {
     pub file: String,
-    /// The DjVu's own page numbers.
-    pub pages: Vec<u32>,
+    pub lost: Lost,
 }
 
-/// The files that lost text, in the order of `inputs`: the DjVu documents of several files, which
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lost {
+    /// The text of these pages of a DjVu, by its own page numbers.
+    Text(Vec<u32>),
+    /// Attached files: the list of them is damaged.
+    Attachments,
+}
+
+/// The files that lost something, in the order of `inputs`: the DjVu documents of several files, which
 /// were converted before (`converted`), and those the engine's `report` names by their place.
-fn text_lost(
+fn losses(
     inputs: &[PathBuf],
     converted: Vec<(PathBuf, Vec<u32>)>,
     report: &serde_json::Value,
-) -> Vec<LostText> {
+) -> Vec<FileLoss> {
     // A file given twice has the place of the first.
     let place = |path: &PathBuf| inputs.iter().position(|input| input == path);
-    let mut found: Vec<(usize, Vec<u32>)> = converted
+    let input = |at: &serde_json::Value| {
+        let at = usize::try_from(at.as_u64()?).ok()?;
+        inputs.get(at).and_then(place)
+    };
+    let mut found: Vec<(usize, Lost)> = converted
         .into_iter()
-        .filter_map(|(path, pages)| Some((place(&path)?, pages)))
+        .filter_map(|(path, pages)| Some((place(&path)?, Lost::Text(pages))))
         .collect();
     for lost in report["sourceTextLost"].as_array().into_iter().flatten() {
-        let input = lost["input"]
-            .as_u64()
-            .and_then(|at| inputs.get(at as usize));
-        if let Some(input) = input.and_then(place) {
-            found.push((input, lost_pages(&lost["pages"])));
+        if let Some(input) = input(&lost["input"]) {
+            found.push((input, Lost::Text(lost_pages(&lost["pages"]))));
         }
     }
-    found.retain(|(_, pages)| !pages.is_empty());
+    found.retain(|(_, lost)| *lost != Lost::Text(Vec::new()));
+    let damaged = report["damagedAttachments"].as_array();
+    found.extend(
+        damaged
+            .into_iter()
+            .flatten()
+            .filter_map(|at| Some((input(at)?, Lost::Attachments))),
+    );
     found.sort();
     found.dedup();
     found
         .into_iter()
-        .filter_map(|(input, pages)| {
-            let file = inputs.get(input)?.file_name()?;
-            Some(LostText {
-                file: file.to_string_lossy().into_owned(),
-                pages,
+        .filter_map(|(input, lost)| {
+            Some(FileLoss {
+                file: file_name(inputs.get(input)?)?,
+                lost,
             })
         })
         .collect()
+}
+
+pub(super) fn file_name(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_string_lossy().into_owned())
 }
 
 fn lost_pages(pages: &serde_json::Value) -> Vec<u32> {
@@ -262,13 +280,13 @@ pub fn combine(
     Ok(Combined {
         output,
         pages,
-        text_lost: text_lost(inputs, converted_lost, &report),
+        losses: losses(inputs, converted_lost, &report),
     })
 }
 
 /// `sources` as one PDF, for an insertion or an image opened as a document: a single PDF as it is,
 /// anything else converted first into scratch that lives as long as the returned holder. On a worker.
-pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Error> {
+pub fn one_pdf(sources: &[PathBuf]) -> Result<(Option<Scratch>, PathBuf, Vec<FileLoss>), Error> {
     one_pdf_reporting(sources, &Stop::default(), &mut |_| {})
         .map_err(|error| error.unwrap_or_else(no_pdf))
 }
@@ -278,7 +296,7 @@ pub fn one_pdf_reporting(
     sources: &[PathBuf],
     stop: &Stop,
     progress: &mut dyn FnMut(Progress),
-) -> Result<(Option<Scratch>, PathBuf, Vec<LostText>), Option<Error>> {
+) -> Result<(Option<Scratch>, PathBuf, Vec<FileLoss>), Option<Error>> {
     let stopped = || stop.stopped();
     let ended = |error: Error| (!stop.stopped()).then_some(error);
     match sources {
@@ -313,7 +331,7 @@ pub fn one_pdf_reporting(
             progress(place.opening());
             let output = result.output.ok_or_else(no_pdf)?;
             checked(&output, &result.report, &stopped).map_err(ended)?;
-            let lost = text_lost(sources, converted_lost, &result.report);
+            let lost = losses(sources, converted_lost, &result.report);
             Ok((Some(scratch), output, lost))
         }
     }
@@ -355,23 +373,33 @@ mod tests {
     }
 
     #[test]
-    fn lost_text_names_each_file_once_in_the_order_given() {
-        let inputs = ["a/several.djvu", "a/photo.png", "b/one.djvu", "b/one.djvu"];
+    fn a_loss_names_each_file_once_in_the_order_given() {
+        let inputs = [
+            "a/several.djvu",
+            "a/photo.png",
+            "b/one.djvu",
+            "b/one.djvu",
+            "c/a.pdf",
+        ];
         let inputs = inputs.map(PathBuf::from);
         let report = json!({"sourceTextLost": [
             {"input": 2, "pages": [3, 4]},
             {"input": 3, "pages": [3, 4]},
-        ]});
+        ], "damagedAttachments": [4, 9]});
         let converted = vec![(inputs[0].clone(), vec![12])];
-        let lost = |file: &str, pages: &[u32]| LostText {
+        let lost = |file: &str, lost: Lost| FileLoss {
             file: file.into(),
-            pages: pages.to_vec(),
+            lost,
         };
         assert_eq!(
-            text_lost(&inputs, converted, &report),
-            [lost("several.djvu", &[12]), lost("one.djvu", &[3, 4])]
+            losses(&inputs, converted, &report),
+            [
+                lost("several.djvu", Lost::Text(vec![12])),
+                lost("one.djvu", Lost::Text(vec![3, 4])),
+                lost("a.pdf", Lost::Attachments),
+            ]
         );
         let kept = vec![(inputs[0].clone(), Vec::new())];
-        assert!(text_lost(&inputs, kept, &json!({"pageCount": 4})).is_empty());
+        assert!(losses(&inputs, kept, &json!({"pageCount": 4})).is_empty());
     }
 }

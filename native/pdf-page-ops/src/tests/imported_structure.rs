@@ -1,0 +1,291 @@
+// What a document keeps when its pages join another one: field names, calculation and attachments.
+
+/// A one-page invoice: `A` and `B` give `Total`, by the calculation order `order`. With `indirect`
+/// the names are objects of their own.
+fn invoice(values: [&str; 3], indirect: bool, script: &str) -> Document {
+    let (mut document, page) = create_test_document();
+    let mut fields = Vec::new();
+    for (index, (name, value)) in ["A", "B", "Total"].into_iter().zip(values).enumerate() {
+        let mut name = Object::string_literal(name);
+        if indirect {
+            name = document.add_object(name).into();
+        }
+        let bottom = 100 + 50 * index as i64;
+        let mut field = dictionary! {
+            "Type" => "Annot", "Subtype" => "Widget", "FT" => "Tx", "P" => page, "T" => name,
+            "V" => Object::string_literal(value),
+            "Rect" => vec![10.into(), bottom.into(), 150.into(), (bottom + 30).into()],
+        };
+        if index == 2 {
+            let action = dictionary! {"S" => "JavaScript", "JS" => Object::string_literal(script)};
+            field.set("AA", dictionary! {"C" => action});
+        }
+        fields.push(Object::Reference(document.add_object(field)));
+    }
+    let order = document.add_object(Object::Array(vec![fields[2].clone(), fields[0].clone()]));
+    document.get_dictionary_mut(page).unwrap().set("Annots", fields.clone());
+    document.catalog_mut().unwrap().set(
+        "AcroForm",
+        dictionary! {
+            "Fields" => fields, "CO" => order, "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+        },
+    );
+    document
+}
+
+const SUM: &str = r#"AFSimple_Calculate("SUM", new Array ("A", "B"));"#;
+
+fn saved(mut document: Document) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// The calculation order as (field name, script).
+fn calculation_order(document: &Document) -> Vec<(String, String)> {
+    let form = document.catalog().unwrap().get(b"AcroForm").unwrap();
+    let form = document.dereference(form).unwrap().1.as_dict().unwrap();
+    let Ok(order) = form.get(b"CO") else {
+        return Vec::new();
+    };
+    let text = |value: &Object| {
+        lopdf::decode_text_string(document.dereference(value).unwrap().1).unwrap()
+    };
+    let order = document.dereference(order).unwrap().1.as_array().unwrap();
+    order
+        .iter()
+        .map(|field| {
+            let field = document.get_dictionary(field.as_reference().unwrap()).unwrap();
+            let script = field.get(b"AA").ok().map(|actions| {
+                let action = actions.as_dict().unwrap().get(b"C").unwrap();
+                text(document.dereference(action).unwrap().1.as_dict().unwrap().get(b"JS").unwrap())
+            });
+            (text(field.get(b"T").unwrap()), script.unwrap_or_default())
+        })
+        .collect()
+}
+
+fn field_values(document: &Document) -> Vec<(String, String)> {
+    form_fields(document).into_iter().map(|(name, value, _)| (name, value)).collect()
+}
+
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+/// Writes a made file for a check by qpdf and pdf.js when `EVB_KEEP_COMBINED` names a folder.
+fn keep(name: &str, bytes: &[u8]) {
+    if let Ok(folder) = std::env::var("EVB_KEEP_COMBINED") {
+        std::fs::write(std::path::Path::new(&folder).join(name), bytes).unwrap();
+    }
+}
+
+#[test]
+fn joined_forms_with_the_same_indirect_names_stay_separate_and_calculate() {
+    let first = saved(invoice(["1", "2", "3"], true, SUM));
+    let second = saved(invoice(["10", "20", "30"], true, SUM));
+    let third = saved(invoice(["5", "6", "11"], false, SUM));
+    let fields = [
+        ("A", "1"), ("B", "2"), ("Total", "3"),
+        ("A+1", "10"), ("B+1", "20"), ("Total+1", "30"),
+        ("A+2", "5"), ("B+2", "6"), ("Total+2", "11"),
+    ];
+    let sum = |suffix: &str| format!(r#"AFSimple_Calculate("SUM", new Array ("A{suffix}", "B{suffix}"));"#);
+    let order = [
+        ("Total", &*sum("")), ("A", ""),
+        ("Total+1", &*sum("+1")), ("A+1", ""),
+        ("Total+2", &*sum("+2")), ("A+2", ""),
+    ];
+
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&first, &second, &third]).unwrap().data;
+    keep("invoices.pdf", &merged);
+    let output = Document::load_mem(&merged).unwrap();
+    assert_eq!(field_values(&output), owned(&fields));
+    assert_eq!(calculation_order(&output), owned(&order));
+
+    let inserted = insert_browser_pdf_pages(&first, &second, 0).unwrap().data;
+    let output = Document::load_mem(&inserted).unwrap();
+    assert_eq!(field_values(&output), owned(&fields[..6]));
+    assert_eq!(calculation_order(&output), owned(&order[..4]));
+
+    // A document without a form takes the form as it is.
+    let plain = saved(create_test_document().0);
+    let output = insert_browser_pdf_pages(&plain, &second, 1).unwrap().data;
+    let output = Document::load_mem(&output).unwrap();
+    assert_eq!(field_values(&output), owned(&[("A", "10"), ("B", "20"), ("Total", "30")]));
+    assert_eq!(calculation_order(&output), owned(&order[..2]));
+}
+
+#[test]
+fn a_calculation_that_cannot_follow_its_renamed_fields_keeps_its_value() {
+    let first = saved(invoice(["1", "2", "3"], false, SUM));
+    let dynamic = r#"var all = 0; for (var i in names) all += getField(names[i]).value;"#;
+    let second = saved(invoice(["10", "20", "30"], false, dynamic));
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&first, &second]).unwrap().data;
+    let output = Document::load_mem(&merged).unwrap();
+    assert_eq!(calculation_order(&output), owned(&[("Total", SUM), ("A", ""), ("A+1", "")]));
+    // Nothing is renamed, so nothing has to be followed.
+    let plain = saved(create_test_document().0);
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&plain, &second]).unwrap().data;
+    let output = Document::load_mem(&merged).unwrap();
+    assert_eq!(calculation_order(&output), owned(&[("Total", dynamic), ("A", "")]));
+}
+
+#[test]
+fn a_calculation_in_a_packed_shared_script_follows_and_a_damaged_order_is_left_out() {
+    let first = saved(invoice(["1", "2", "3"], false, SUM));
+    let mut second = invoice(["10", "20", "30"], false, SUM);
+    let mut stream = Stream::new(Dictionary::new(), SUM.repeat(20).into_bytes());
+    stream.compress().unwrap();
+    assert!(stream.dict.has(b"Filter"));
+    let script = second.add_object(stream);
+    let action = second.add_object(dictionary! {"S" => "JavaScript", "JS" => script});
+    let (total, a) = {
+        let page = second.get_pages()[&1];
+        let fields = second.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+        (fields[2].as_reference().unwrap(), fields[0].as_reference().unwrap())
+    };
+    for field in [total, a] {
+        second.get_dictionary_mut(field).unwrap().set("AA", dictionary! {"C" => action});
+    }
+    // The order also names an object that is gone, one that is no field, and a number.
+    let order = vec![Object::Reference((900, 0)), script.into(), 7.into(), total.into(), a.into()];
+    let form = second.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap();
+    form.set("CO", order);
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&first, &saved(second.clone())]).unwrap().data;
+    let output = Document::load_mem(&merged).unwrap();
+    let followed = SUM.replace(r#""A""#, r#""A+1""#).replace(r#""B""#, r#""B+1""#).repeat(20);
+    assert_eq!(
+        calculation_order(&output),
+        owned(&[("Total", SUM), ("A", ""), ("Total+1", &followed), ("A+1", &followed)])
+    );
+
+    let form = second.catalog_mut().unwrap().get_mut(b"AcroForm").unwrap().as_dict_mut().unwrap();
+    form.set("CO", 7);
+    let merged = page_structure_bytes(PageStructureEdit::Merge, &[&first, &saved(second)]).unwrap().data;
+    let output = Document::load_mem(&merged).unwrap();
+    assert_eq!(calculation_order(&output), owned(&[("Total", SUM), ("A", "")]));
+}
+
+/// A one-page document with files attached: (key, shown name, contents).
+fn with_attachments(files: &[(&str, &str, &str)]) -> Document {
+    let (mut document, _) = create_test_document();
+    let mut names = Vec::new();
+    for (key, shown, contents) in files {
+        let stream = Stream::new(dictionary! {"Type" => "EmbeddedFile"}, contents.as_bytes().to_vec());
+        let stream = document.add_object(stream);
+        let file = document.add_object(dictionary! {
+            "Type" => "Filespec", "F" => lopdf::text_string(shown), "UF" => lopdf::text_string(shown),
+            "EF" => dictionary! {"F" => stream},
+        });
+        names.extend([lopdf::text_string(key), file.into()]);
+    }
+    let leaf = document.add_object(dictionary! {"Names" => names});
+    let tree = document.add_object(dictionary! {"Kids" => vec![Object::Reference(leaf)]});
+    document.catalog_mut().unwrap().set("Names", dictionary! {"EmbeddedFiles" => tree});
+    document
+}
+
+/// The attached files of a made document as (key, shown name, contents).
+fn attachments(document: &Document) -> Vec<(String, String, String)> {
+    let names = document.catalog().unwrap().get(b"Names").unwrap().as_dict().unwrap();
+    let tree = document.dereference(names.get(b"EmbeddedFiles").unwrap()).unwrap().1;
+    let pairs = tree.as_dict().unwrap().get(b"Names").unwrap().as_array().unwrap();
+    pairs
+        .chunks_exact(2)
+        .map(|pair| {
+            let file = document.dereference(&pair[1]).unwrap().1.as_dict().unwrap();
+            let shown = lopdf::decode_text_string(file.get(b"UF").unwrap()).unwrap();
+            assert_eq!(lopdf::decode_text_string(file.get(b"F").unwrap()).unwrap(), shown);
+            let stream = file.get(b"EF").unwrap().as_dict().unwrap().get(b"F").unwrap();
+            let stream = document.dereference(stream).unwrap().1.as_stream().unwrap();
+            let contents = String::from_utf8(stream.content.clone()).unwrap();
+            (lopdf::decode_text_string(&pair[0]).unwrap(), shown, contents)
+        })
+        .collect()
+}
+
+fn merged_with_damage(inputs: &[&[u8]]) -> (Document, Vec<usize>, Vec<u8>) {
+    let inputs: Vec<_> = inputs.iter().map(|bytes| (*bytes, bytes.len() as u64)).collect();
+    let mut output = Vec::new();
+    let merged = merge_sources(&inputs, &mut output).unwrap();
+    assert_eq!(merged.page_count as usize, inputs.len());
+    (Document::load_mem(&output).unwrap(), merged.damaged_attachments, output)
+}
+
+fn files(files: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+    files.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect()
+}
+
+#[test]
+fn attached_files_of_every_input_are_kept_under_names_of_their_own() {
+    let first = saved(with_attachments(&[("data.xml", "data.xml", "1"), ("note", "note", "2")]));
+    let second = saved(with_attachments(&[
+        ("a.txt", "a.txt", "3"), ("data.xml", "data.xml", "4"), ("key", "note", "5"),
+    ]));
+    let third = saved(with_attachments(&[("data.xml", "data.xml", "6"), ("счёт.xml", "счёт.xml", "7")]));
+    let (output, damaged, bytes) = merged_with_damage(&[&first, &second, &third]);
+    keep("attachments.pdf", &bytes);
+    assert!(damaged.is_empty());
+    // Sorted by key, as a name tree must be.
+    let expected = files(&[
+        ("a.txt", "a.txt", "3"), ("data (2).xml", "data (2).xml", "4"),
+        ("data (3).xml", "data (3).xml", "6"), ("data.xml", "data.xml", "1"),
+        ("key", "note (2)", "5"), ("note", "note", "2"), ("счёт.xml", "счёт.xml", "7"),
+    ]);
+    assert_eq!(attachments(&output), expected);
+
+    let output = insert_browser_pdf_pages(&first, &third, 0).unwrap().data;
+    let output = Document::load_mem(&output).unwrap();
+    let expected = files(&[
+        ("data (2).xml", "data (2).xml", "6"), ("data.xml", "data.xml", "1"),
+        ("note", "note", "2"), ("счёт.xml", "счёт.xml", "7"),
+    ]);
+    assert_eq!(attachments(&output), expected);
+}
+
+#[test]
+fn a_damaged_list_of_attached_files_is_reported_and_its_readable_files_are_kept() {
+    let first = saved(with_attachments(&[("one", "one", "1")]));
+    let mut second = with_attachments(&[("two", "two", "2"), ("lost", "lost", "3")]);
+    let leaf = {
+        let names = second.catalog().unwrap().get(b"Names").unwrap().as_dict().unwrap();
+        let tree = names.get(b"EmbeddedFiles").unwrap().as_reference().unwrap();
+        let kids = second.get_dictionary(tree).unwrap().get(b"Kids").unwrap().as_array().unwrap();
+        kids[0].as_reference().unwrap()
+    };
+    let names = second.get_dictionary_mut(leaf).unwrap().get_mut(b"Names").unwrap();
+    names.as_array_mut().unwrap()[3] = Object::Reference((900, 0));
+    let second = saved(second);
+    let (output, damaged, bytes) = merged_with_damage(&[&first, &second]);
+    keep("damaged-attachments.pdf", &bytes);
+    assert_eq!(damaged, [1]);
+    assert_eq!(attachments(&output), files(&[("one", "one", "1"), ("two", "two", "2")]));
+
+    // A list that cannot be read at all, and one that is not there.
+    for (list, expected) in [
+        (Object::Reference((900, 0)), vec![1]),
+        (Object::Integer(5), vec![1]),
+        (dictionary! {"Names" => 5}.into(), vec![1]),
+        (dictionary! {"Names" => vec![Object::string_literal("odd")]}.into(), vec![1]),
+        (Object::Null, vec![]),
+        (dictionary! {"Names" => Vec::<Object>::new()}.into(), vec![]),
+    ] {
+        let mut second = create_test_document().0;
+        let names = dictionary! {"EmbeddedFiles" => list.clone()};
+        second.catalog_mut().unwrap().set("Names", names);
+        let (output, damaged, _) = merged_with_damage(&[&first, &saved(second)]);
+        assert_eq!(damaged, expected, "{list:?}");
+        assert_eq!(catalog_names_of_kids(&output), ["one"], "{list:?}");
+    }
+}
+
+/// The keys of the first list, which is left as it was: one node of kids.
+fn catalog_names_of_kids(document: &Document) -> Vec<String> {
+    let names = document.catalog().unwrap().get(b"Names").unwrap().as_dict().unwrap();
+    let tree = document.dereference(names.get(b"EmbeddedFiles").unwrap()).unwrap().1;
+    let kids = tree.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
+    let leaf = document.dereference(&kids[0]).unwrap().1.as_dict().unwrap();
+    let names = leaf.get(b"Names").unwrap().as_array().unwrap();
+    names.chunks_exact(2).map(|pair| lopdf::decode_text_string(&pair[0]).unwrap()).collect()
+}
