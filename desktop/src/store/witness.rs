@@ -335,7 +335,7 @@ pub fn approval_of(file: &File, stat: &Stat) -> String {
         .ok()
         .flatten();
     #[cfg(test)]
-    let changed = changed.map(|at| super::drill::testing::clock(at));
+    let changed = changed.map(super::drill::testing::clock);
     let changed = changed.map_or_else(|| UNKNOWN.into(), |changed| changed.to_string());
     format!("{}{CHANGED}{changed}", stat.fact())
 }
