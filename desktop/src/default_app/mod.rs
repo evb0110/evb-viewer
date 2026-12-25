@@ -451,7 +451,12 @@ fn show_set_failed(detail: String, cx: &mut App) {
                 .text("dialogs.defaultViewer.setFailed")
                 .to_owned()
         })
-        .unwrap_or_else(|| "Could not set EVB Viewer Next as the default app.".to_owned());
+        .unwrap_or_else(|| {
+            format!(
+                "Could not set {} as the default app.",
+                crate::version::product_name()
+            )
+        });
     session::add_error_notice(title, Some(detail), cx);
 }
 
