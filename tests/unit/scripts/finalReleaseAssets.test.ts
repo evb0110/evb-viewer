@@ -19,7 +19,10 @@ afterEach(async () => {
 const sha512 = (content: string) => createHash('sha512').update(content).digest('base64');
 const entry = (name: string, content: string) => [`  - url: ${name}`, `    sha512: ${sha512(content)}`, `    size: ${content.length}`];
 
-/** Both products publish the same names; only the Electron build adds block maps and Windows provenance. */
+const marker = 'evb-viewer-native.json';
+const commit = 'a'.repeat(40);
+
+/** Both publish the same names. Electron adds block maps and Windows provenance, the native app its marker. */
 function release(product: TProduct, version: string): TFiles {
     const prefix = `EVB-Viewer-${version}-`;
     const names = ['arm64.dmg', 'arm64.zip', 'x64-setup.exe', 'arm64-setup.exe', 'amd64.deb', 'arm64.deb'];
@@ -29,6 +32,9 @@ function release(product: TProduct, version: string): TFiles {
             files.set(`${prefix}${name}.blockmap`, 'blocks');
         }
         files.set(`${prefix}win-x64-provenance.json`, '{}').set(`${prefix}win-arm64-provenance.json`, '{}');
+    }
+    if (product === 'native') {
+        files.set(marker, JSON.stringify({ schema: 1, version, commit }) + '\n');
     }
     const feed = (listed: string[], extra: string[] = []) => {
         const [first = ''] = listed;
@@ -149,6 +155,28 @@ describe('final release files', () => {
             expect(result.stderr).toContain(`Unexpected final release asset: ${name}`);
         },
     );
+
+    it('takes no release for the native app without its marker', async () => {
+        const files = release('native', stable);
+        files.delete(marker);
+        expect((await check(files)).stderr).toContain('Missing final release asset');
+        expect((await check(files, stable, { EVB_RELEASE_DESKTOP: 'native' })).stderr).toContain('ordered with the native desktop app');
+    });
+
+    it('refuses the marker of the native app in an Electron release', async () => {
+        for (const version of [stable, nightly]) {
+            const files = release('electron', version).set(marker, JSON.stringify({ schema: 1, version, commit }));
+            expect((await check(files, version)).stderr).toContain('Unexpected final release asset');
+        }
+    });
+
+    it('refuses a marker of another release', async () => {
+        const wrong = edit(release('native', stable), marker, (text) => text.replace(stable, '0.2.1'));
+        expect((await check(wrong)).stderr).toContain(marker);
+        const files = release('native', stable);
+        expect(await check(files, stable, { EVB_RELEASE_TARGET_SHA: commit })).toEqual({ status: 0, stderr: '' });
+        expect((await check(files, stable, { EVB_RELEASE_TARGET_SHA: 'b'.repeat(40) })).stderr).toContain(marker);
+    });
 
     it('refuses a Nightly that lost its Windows provenance instead of taking it for the native app', async () => {
         const files = release('electron', nightly);

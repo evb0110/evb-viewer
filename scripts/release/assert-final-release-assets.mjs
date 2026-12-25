@@ -4,7 +4,14 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { assertPublishUpdaterMetadataPolicy } from './policy.mjs';
 import { androidAssetNames, assertAndroidReleaseAssets } from './androidReleaseArtifacts.mjs';
-import { builtDesktopApp, optionalDesktopFiles, readDesktopFeed, requiredDesktopFiles } from './desktopReleaseFiles.mjs';
+import {
+    builtDesktopApp,
+    nativeMarker,
+    nativeMarkerFile,
+    optionalDesktopFiles,
+    readDesktopFeed,
+    requiredDesktopFiles,
+} from './desktopReleaseFiles.mjs';
 import { hashFile } from './release-hash.mjs';
 
 const artifactsDir = path.resolve(process.argv[2] ?? 'artifacts');
@@ -33,6 +40,13 @@ const allowed = new Set([
 const unexpected = files.filter((name) => !allowed.has(name));
 if (unexpected.length) {
     throw new Error(`Unexpected final release asset: ${unexpected.join(', ')}`);
+}
+if (app === 'native') {
+    const marker = readFileSync(path.join(artifactsDir, nativeMarkerFile), 'utf8');
+    const commit = process.env.EVB_RELEASE_TARGET_SHA || JSON.parse(marker).commit;
+    if (!/^[0-9a-f]{40}$/u.test(commit) || marker !== nativeMarker(version, commit)) {
+        throw new Error(`${nativeMarkerFile} is not the one of ${version} from commit ${commit}`);
+    }
 }
 assertPublishUpdaterMetadataPolicy(files, { EVB_RELEASE_HAS_MAC_SIGNING: String(signedMac) });
 for (const feed of required.filter((name) => name.endsWith('.yml'))) {

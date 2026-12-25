@@ -73,7 +73,7 @@ describe('release status', () => {
     });
 
     it('accepts the native app, which has no Windows provenance files', async () => {
-        const native = assets.filter((name) => !name.endsWith('-provenance.json'));
+        const native = [...assets.filter((name) => !name.endsWith('-provenance.json')), 'evb-viewer-native.json'];
         expect((await summarizeReleaseStatus('v1.2.3', deps(native))).complete).toBe(true);
         const half = assets.filter((name) => !name.endsWith('win-x64-provenance.json'));
         expect((await summarizeReleaseStatus('v1.2.3', deps(half))).missing).toEqual([`EVB-Viewer-${version}-win-x64-provenance.json`]);

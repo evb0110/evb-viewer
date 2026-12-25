@@ -6,6 +6,13 @@
 // it cannot start. desktop/scripts/windows/stable.nsh checks it again.
 export const windowsFloor = '10.0.17134';
 
+// The last EVB Viewer Next moves its user to EVB Viewer only when the release
+// has this file. An Electron release must never get it (desktop/updater/src/selector.rs).
+export const nativeMarkerFile = 'evb-viewer-native.json';
+
+/** @param {string} version @param {string} commit */
+export const nativeMarker = (version, commit) => JSON.stringify({ schema: 1, version, commit }) + '\n';
+
 /** @typedef {'electron' | 'native'} TDesktopApp */
 /** @typedef {{url: string, sha512: string, size: number}} IFeedEntry */
 
@@ -13,12 +20,11 @@ export const windowsFloor = '10.0.17134';
 const windowsProvenance = (version) => ['x64', 'arm64'].map((arch) => `EVB-Viewer-${version}-win-${arch}-provenance.json`);
 
 /**
- * Only the Electron packaging writes Windows provenance files, and only a
- * Stable release can carry the native app.
+ * Only a Stable release can carry the native app, and then it has the marker.
  * @param {string} version @param {readonly string[]} files @returns {TDesktopApp}
  */
 export function builtDesktopApp(version, files) {
-    return version.includes('-nightly.') || windowsProvenance(version).some((name) => files.includes(name)) ? 'electron' : 'native';
+    return files.includes(nativeMarkerFile) && !version.includes('-nightly.') ? 'native' : 'electron';
 }
 
 /** @param {string} version @param {TDesktopApp} app @param {boolean} [signedMac] */
@@ -34,7 +40,7 @@ export function requiredDesktopFiles(version, app, signedMac = true) {
         ...(signedMac ? ['latest-mac.yml'] : []),
         'latest-win-x64.yml',
         'latest-win-arm64.yml',
-        ...(app === 'electron' ? windowsProvenance(version) : []),
+        ...(app === 'electron' ? windowsProvenance(version) : [nativeMarkerFile]),
     ];
 }
 

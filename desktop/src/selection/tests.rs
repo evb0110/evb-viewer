@@ -791,6 +791,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, Some(layer::PageData::Text(inventory_partial())));
     assert_eq!(text.status(2), layer::TextStatus::Partial);
     assert_eq!(text.status(2).as_str(), "partial");
+    assert!(!text.has_text_on(2), "the rest of the page may have none");
 
     // Failed / unavailable text read.
     assert!(text.request(1, 1).is_some());
@@ -803,6 +804,7 @@ fn text_status_uses_non_user_facing_diagnostic_enum() {
     text.receive(1, Some(layer::PageData::Text(inventory("emoji"))));
     assert_eq!(text.status(4), layer::TextStatus::Ready);
     assert_eq!(text.status(4).as_str(), "ready");
+    assert!(text.has_text_on(4));
 }
 
 fn indexed_hit(page_match_index: usize, start_offset: usize, matched: &str) -> crate::search::Hit {
@@ -1209,16 +1211,31 @@ fn marked_inventory(entries: &[(&str, &str, f64, f64)]) -> Inventory {
         "content": {
             "items": items,
             "styles": {
-                "f1": { "ascent": 800, "descent": -200, "charWidths": {} }
+                "f1": { "ascent": 0.8, "descent": -0.2, "charWidths": {} }
             }
         }
     }))
     .expect("marked inventory")
 }
 
+#[test]
+fn a_mark_covers_the_words_under_it_in_text_order() {
+    let page = marked_inventory(&[
+        ("mc0", "Metric", 72.0, 660.0),
+        ("mc1", "Value", 240.0, 660.0),
+        ("mc2", "Revenue", 72.0, 635.0),
+    ]);
+    assert_eq!(page.words_in(&[[240., 655., 270., 675.]]), "Value");
+    assert_eq!(
+        page.words_in(&[[72., 630., 114., 650.], [72., 655., 270., 675.]]),
+        "Metric Value Revenue"
+    );
+    assert_eq!(page.words_in(&[]), "");
+}
+
 struct A11yProbeView {
     layer: layer::Layer,
-    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::LinkAction>>>,
+    actions: std::rc::Rc<std::cell::RefCell<Vec<layer::PageAction>>>,
 }
 
 impl gpui::Render for A11yProbeView {
@@ -1411,6 +1428,8 @@ fn tagged_pdf_preserves_nested_tables_lists_and_containers_in_a11y_tree(
 
     // Artifact must be omitted completely.
     assert!(!json_text.contains("Page header artifact"));
+    // AccessKit counts heading levels from zero.
+    assert_eq!(find_role("Heading")[0].1["aria"]["level"], 0);
 
     // Outer pages document contains the PDF Document node directly (not flattened cells).
     let (_, pages_doc) = nodes

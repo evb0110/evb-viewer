@@ -126,12 +126,15 @@ inputs. The Store edition stays on Electron.
   Without `minor` the tool takes the next patch. In `cut-release.yml` the choice
   is `desktop=native`. To resume an unpublished native tag, pass
   `desktop=native` again; the default would rebuild it with Electron.
+- Every native release also carries `evb-viewer-native.json`. The last EVB Viewer
+  Next offers the move to EVB Viewer only from a release that has this file.
+  Never add it to an Electron release or remove it from a native one.
 - Way back: publish a version above the installed native one with
   `desktop=electron`, so 0.2.1 or higher after 0.2.0. A 0.1.x never replaces it.
   Installed native apps take it from the same update files on Windows and macOS.
   On macOS the native helper keeps the native app until Electron has run for 10
-  seconds, because Electron cannot confirm its start. If it does not start, or closes
-  sooner, the native app comes back. From then on Electron updates itself.
+  seconds, because Electron cannot confirm its start. If it does not start, or
+  closes sooner, the native app comes back. From then on Electron updates itself.
   A native version is confirmed at its first drawn page or Start page. The
   previous app goes only after the new one has passed its signature check again.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:

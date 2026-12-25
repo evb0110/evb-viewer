@@ -2,6 +2,10 @@ export type TDesktopApp = 'electron' | 'native';
 
 export const windowsFloor: string;
 
+export const nativeMarkerFile: string;
+
+export function nativeMarker(version: string, commit: string): string;
+
 export function builtDesktopApp(version: string, files: readonly string[]): TDesktopApp;
 
 export function requiredDesktopFiles(version: string, app: TDesktopApp, signedMac?: boolean): string[];

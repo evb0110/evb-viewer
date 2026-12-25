@@ -34,6 +34,7 @@ function nativeRelease() {
     files.set('latest-win-x64.yml', feed(setup, bytes(setup)));
     files.set('latest-win-arm64.yml', feed('EVB-Viewer-0.2.0-arm64-setup.exe', bytes('EVB-Viewer-0.2.0-arm64-setup.exe')));
     files.set('latest-mac.yml', feed('EVB-Viewer-0.2.0-arm64.zip', bytes('EVB-Viewer-0.2.0-arm64.zip'), false));
+    files.set('evb-viewer-native.json', Buffer.from('{}'));
     return files.set('release-shared-build.tar', Buffer.from('tar')).set('SHA256SUMS', Buffer.from('sums'));
 }
 
