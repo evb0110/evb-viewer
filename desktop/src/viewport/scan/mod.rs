@@ -664,6 +664,17 @@ impl Viewer {
             .is_some_and(|shared| shared.read(cx).scan.loading())
     }
 
+    /// The reason why turns, cuts, boxes and zones cannot be changed yet.
+    fn scan_geometry_wait(&self, cx: &App) -> Option<SharedString> {
+        self.shared()?.read(cx).scan_geometry_held(cx).then(|| {
+            let strings = &cx.global::<Settings>().active.strings;
+            strings
+                .text("scanCleanup.runDisabled.loadingChoices")
+                .to_owned()
+                .into()
+        })
+    }
+
     fn scan_has_included_page(&self, cx: &App) -> bool {
         self.shared().is_some_and(|shared| {
             let options = &shared.read(cx).scan.options;
@@ -2468,6 +2479,76 @@ mod tests {
                 let pressed = cx.read(|cx| view.read(cx).scan.refused.is_some());
                 assert_eq!(pressed, !held, "{id} {state:?}");
             }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn turns_cuts_and_boxes_wait_for_the_saved_choices_and_say_so(cx: &mut gpui::TestAppContext) {
+        use crate::scan::review::LoadState;
+        let (dir, view, cx) = crate::viewport::tab::tests::uneditable_tab("scan-held-tools", cx);
+        // Only a session with a profile has saved choices to wait for.
+        crate::viewport::tab::tests::install(cx, Some(dir.join("profile")), None);
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.toggle_scan(window, cx)));
+        cx.simulate_resize(size(px(1280.), px(2400.)));
+        cx.run_until_parked();
+        for (state, held) in [
+            (LoadState::Loading, true),
+            (LoadState::Loaded, false),
+            (LoadState::Loading, true),
+            (LoadState::Failed, false),
+        ] {
+            for (tab, control) in [
+                (SettingsTab::Document, "scan-doc-rotation-1"),
+                (SettingsTab::Page, "scan-page-rotation-seg-1"),
+            ] {
+                cx.update(|_, cx| {
+                    view.update(cx, |viewer, cx| {
+                        viewer.scan.settings_tab = tab;
+                        viewer.scan.preview_view_mode = PreviewViewMode::Original;
+                        viewer.shared().unwrap().clone().update(cx, |document, _| {
+                            document.scan.options = Options::default();
+                            document.scan.load_state = state;
+                        });
+                        cx.notify();
+                    });
+                });
+                cx.refresh().unwrap();
+                cx.run_until_parked();
+                let wait = cx.read(|cx| view.read(cx).scan_geometry_wait(cx));
+                assert_eq!(wait.as_deref(), held.then_some("Loading settings…"));
+
+                let turn = cx.debug_bounds(control).unwrap();
+                cx.simulate_click(turn.center(), gpui::Modifiers::none());
+                let turned = cx.read(|cx| view.read(cx).scan_options(cx).page(1).rotation_degrees);
+                assert_eq!(turned, if held { 0 } else { 90 }, "{control} {state:?}");
+            }
+
+            // A pull at the spread cutter of the original.
+            cx.update(|_, cx| {
+                view.update(cx, |viewer, cx| {
+                    viewer.shared().unwrap().clone().update(cx, |document, _| {
+                        document.scan.options = Options::default();
+                        document
+                            .scan
+                            .options
+                            .edit_page(1, |page| page.layout_override = PageLayout::Spread);
+                        document.scan.load_state = state;
+                    });
+                    viewer.scan.image = Some(Bounds::new(
+                        point(px(100.), px(50.)),
+                        size(px(400.), px(300.)),
+                    ));
+                    viewer.scan.preview_ui.stage_bounds = None;
+                    let press = gpui::MouseDownEvent {
+                        position: point(px(300.), px(150.)),
+                        button: MouseButton::Left,
+                        ..Default::default()
+                    };
+                    assert_eq!(viewer.scan_press(&press, cx), !held, "{state:?}");
+                    assert_eq!(viewer.scan.cutter_drag.take().is_some(), !held, "{state:?}");
+                });
+            });
         }
         let _ = std::fs::remove_dir_all(dir);
     }

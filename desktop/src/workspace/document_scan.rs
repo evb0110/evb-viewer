@@ -733,16 +733,21 @@ impl SharedDocument {
         self.scan.settle_prefs_flushes(written.is_ok());
     }
 
-    /// One review edit, then detection for the new choices if they need it. While the saved choices
-    /// load, turns, cuts, crop boxes and zones do not change.
+    /// Whether turns, cuts, crop boxes and zones wait for the saved choices: a saved turn may still
+    /// arrive, and coordinates would not fit it.
+    pub fn scan_geometry_held(&self, cx: &gpui::App) -> bool {
+        self.scan.loading() && session::profile(cx).is_some()
+    }
+
+    /// One review edit, then detection for the new choices if they need it. Geometry does not change
+    /// while it is held; the tools for it are disabled then.
     pub fn edit_scan(
         &mut self,
         pages: u32,
         edit: impl FnOnce(&mut crate::scan::settings::Options),
         cx: &mut Context<Self>,
     ) {
-        // A saved turn may still arrive, and coordinates would not fit it.
-        let held = self.scan.loading() && session::profile(cx).is_some();
+        let held = self.scan_geometry_held(cx);
         let edited = self.scan.edit(|options| {
             let mut next = options.clone();
             edit(&mut next);
