@@ -98,7 +98,10 @@ impl Viewer {
             let (step, counts) = if run.stop.stopped() {
                 ("scanCleanup.detectAll.canceling", None)
             } else if !run.converts() {
-                ("scanCleanup.activity.detail.normalizing", None)
+                (
+                    "scanCleanup.activity.detail.normalizing",
+                    Some((run.done, run.total)),
+                )
             } else if run.done < run.total {
                 (
                     "scanCleanup.activity.detail.rendering",

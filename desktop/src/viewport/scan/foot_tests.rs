@@ -246,10 +246,13 @@ fn one_press_and_one_cancel_from_checking_to_cleaning(cx: &mut TestAppContext) {
     scan(&view, cx, |review, generation| {
         let records = records(&dir, review, generation, &[]);
         assert!(review.settle(serial, Ok(records)));
-        let run = review.begin_run((1..=PAGES as u32).collect(), review.options.clone());
-        assert!(!run.stop.stopped());
+        // Original images are measured for most of the run, with the pages counted.
+        let mut options = review.options.clone();
+        options.preserve_original_quality = true;
+        let run = review.begin_run((1..=PAGES as u32).collect(), options);
+        assert!(!run.stop.stopped() && !run.converts());
     });
-    assert!(shown(cx, "scan-progress"));
+    assert!(shown(cx, "scan-progress") && shown(cx, "scan-counts"));
     click(cx, "scan-stoprun");
     let run = review(&view, cx, |review| {
         let run = review.run.as_ref().unwrap();
