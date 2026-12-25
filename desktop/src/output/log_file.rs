@@ -6,7 +6,7 @@ use super::{
 use crate::{
     app_log,
     shell::catalog::Strings,
-    store::{Store, fsio, guard},
+    store::{fsio, guard},
 };
 use std::{
     io::{self, Write as _},
@@ -17,28 +17,19 @@ use std::{
 pub struct LogFile {
     destination: Destination,
     path: PathBuf,
-    /// Where an interrupted write leaves its record. Start-up settles both places.
+    /// The folder where an interrupted write leaves its record.
     records: PathBuf,
 }
 
 impl LogFile {
     /// Approves `path` with the file that is there now. Call it when the chooser closes. A name
-    /// without `.txt` gets it, but then never replaces a file.
-    pub fn choose(
-        mut path: PathBuf,
-        store: Option<&Store>,
-        strings: &Strings,
-    ) -> Result<Self, String> {
+    /// without `.txt` gets it, but then never replaces a file. `records` is a folder of the app.
+    pub fn choose(mut path: PathBuf, records: PathBuf, strings: &Strings) -> Result<Self, String> {
         let chosen = Form::Text.names(&path);
         if !chosen {
             path.as_mut_os_string().push(".txt");
         }
         (|| -> io::Result<Self> {
-            // The log must be savable without the store too, which may be what failed.
-            let records = match store {
-                Some(store) => store.root().to_path_buf(),
-                None => crate::application::profile_root()?,
-            };
             let resolved = fsio::resolve_destination(&path)?;
             if guard::reserved_for_output(&resolved, &app_log::log_dir()?)? {
                 return Err(io::Error::other("cannot save in application state"));

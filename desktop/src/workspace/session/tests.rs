@@ -354,6 +354,30 @@ fn an_update_can_launch_from_a_preserved_start_tab(cx: &mut gpui::TestAppContext
     assert_eq!(eligible.get(), Some(true));
 }
 
+/// A diagnostic run can have the store of the real profile, but does not own it. The records of
+/// interrupted exports wait for the app that does.
+#[gpui::test]
+fn only_a_session_with_a_profile_settles_interrupted_exports(cx: &mut gpui::TestAppContext) {
+    let in_store = crate::output::Interrupted::new();
+    let in_profile = crate::output::Interrupted::new();
+    for owner in [false, true] {
+        let app = cx.new_app();
+        let options = app.update(|cx| {
+            let options = test_session(cx);
+            let session = cx.global_mut::<Session>();
+            session.store = Some(Store::open(&in_store.root).unwrap());
+            session.profile = owner.then(|| in_profile.root.clone());
+            options
+        });
+        app.spawn(async move |mut cx| start(options, None, &mut cx).await)
+            .detach();
+        app.run_until_parked();
+        assert_eq!(app.read(|cx| workspaces(cx).len()), 1);
+        assert_eq!(in_store.settled(), owner);
+        assert_eq!(in_profile.settled(), owner);
+    }
+}
+
 #[gpui::test]
 fn settings_load_failure_toast_has_a_title_and_storage_detail(cx: &mut gpui::TestAppContext) {
     let profile = tempfile::tempdir().unwrap();

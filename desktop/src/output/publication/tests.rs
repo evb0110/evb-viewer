@@ -393,6 +393,33 @@ fn abandoned() -> (Batch, Vec<Entry>, PathBuf) {
     (batch, files, folder)
 }
 
+/// An interrupted write under `root`, for the tests of start-up. Settling it gives `target` its
+/// old bytes and removes `record`.
+pub(crate) struct Interrupted {
+    pub root: PathBuf,
+    pub target: PathBuf,
+    pub record: PathBuf,
+    _batch: Batch,
+}
+
+impl Interrupted {
+    pub fn new() -> Self {
+        let (batch, files, record) = abandoned();
+        Self {
+            root: batch.store.clone(),
+            target: files[0].target.clone(),
+            record,
+            _batch: batch,
+        }
+    }
+
+    pub fn settled(&self) -> bool {
+        let old = fs::read(&self.target).unwrap() == b"old one.png";
+        assert_eq!(old, !self.record.exists());
+        old
+    }
+}
+
 /// A root whose records cannot be read.
 fn unreadable() -> Batch {
     let batch = Batch::new();

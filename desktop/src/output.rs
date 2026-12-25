@@ -12,6 +12,8 @@ mod publication;
 pub use printing::Warning;
 pub use printing::{Orientation, Prepared, Print};
 pub(crate) use publication::recover;
+#[cfg(test)]
+pub(crate) use publication::tests::Interrupted;
 
 use publication::{Destination, Part};
 use std::{io, path::Path};
