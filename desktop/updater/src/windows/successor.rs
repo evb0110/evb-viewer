@@ -119,6 +119,15 @@ fn interrupted(scope: Scope) -> io::Result<bool> {
         || registry_values(root(scope), &format!(r"{record}\Back"))? > 0)
 }
 
+/// Whether a setup of EVB Viewer may still have to finish, for this user or for
+/// all. A record that cannot be read says so too. That setup runs again from
+/// where it was started, at sign-in or by hand, so its file has to stay.
+pub fn setup_unfinished() -> bool {
+    [Scope::ThisUser, Scope::AllUsers]
+        .into_iter()
+        .any(|scope| interrupted(scope).unwrap_or(true))
+}
+
 /// The EVB Viewer that the setup recorded for `scope`. `None` only if there is
 /// certainly none: an app that is missing for the moment is an error.
 fn installed(scope: Scope) -> io::Result<Option<PathBuf>> {
@@ -353,7 +362,7 @@ mod tests {
     use super::*;
     use std::fs;
     use windows_sys::Win32::System::Registry::{
-        REG_SZ, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
+        REG_DWORD, REG_SZ, RegCreateKeyW, RegDeleteTreeW, RegOverridePredefKey, RegSetKeyValueW,
     };
 
     fn wide(text: &str) -> Vec<u16> {
@@ -419,6 +428,23 @@ mod tests {
         assert_eq!(status, ERROR_SUCCESS);
     }
 
+    /// A value of another type, which the reader refuses.
+    fn set_number(root: HKEY, key: &str, name: &str) {
+        let (key, name, value) = (wide(key), wide(name), 1_u32);
+        // SAFETY: NUL-terminated names, and the size of the value in bytes.
+        let status = unsafe {
+            RegSetKeyValueW(
+                root,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_DWORD,
+                (&raw const value).cast(),
+                size_of_val(&value) as u32,
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+    }
+
     fn delete(root: HKEY, key: &str) {
         // SAFETY: a NUL-terminated name below a root of this test.
         let status = unsafe { RegDeleteTreeW(root, wide(key).as_ptr()) };
@@ -454,6 +480,7 @@ mod tests {
         // Only a copy for all users: it is started, or replaced for all users.
         let registry = Registry::new();
         assert_eq!((scope().unwrap(), found()), (Scope::ThisUser, None));
+        assert!(!setup_unfinished());
         let for_all = copy(HKEY_LOCAL_MACHINE, &shared, "0.2.0", true);
         assert_eq!(scope().unwrap(), Scope::AllUsers);
         assert_eq!(found().as_ref(), Some(&for_all));
@@ -484,6 +511,7 @@ mod tests {
         let record = format!("{key}-setup");
         set(HKEY_CURRENT_USER, &record, "Folder", ours.to_str().unwrap());
         unclear("a replacement under way");
+        assert!(setup_unfinished());
 
         // Another cut left only the version that must return, and then not even
         // the entry of its folder.
@@ -494,6 +522,7 @@ mod tests {
         unclear("a version that must return");
         delete(HKEY_CURRENT_USER, &key);
         unclear("a version that must return, without an entry");
+        assert!(setup_unfinished());
 
         // A copy that is gone as a whole was removed by hand. What the setup
         // still wants to clear says nothing about it.
@@ -508,6 +537,16 @@ mod tests {
         set(HKEY_CURRENT_USER, &folders, aside.to_str().unwrap(), "");
         assert_eq!(found().as_ref(), Some(&for_all));
         assert_eq!(scope().unwrap(), Scope::AllUsers);
+        assert!(!setup_unfinished());
+
+        // The same record for all users, and then one that is no text.
+        set(HKEY_LOCAL_MACHINE, &record, "Folder", "shared");
+        assert!(setup_unfinished());
+        delete(HKEY_LOCAL_MACHINE, &record);
+        assert!(!setup_unfinished());
+        set_number(HKEY_CURRENT_USER, &record, "Folder");
+        assert!(setup_unfinished());
+        delete(HKEY_CURRENT_USER, &record);
 
         set(HKEY_CURRENT_USER, &key, "InstallLocation", "nowhere");
         unclear("no folder");
