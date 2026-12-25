@@ -1000,7 +1000,8 @@ impl Viewer {
         let weak = viewer.downgrade();
         let expire_weak = viewer.downgrade();
         Some(
-            ToastItem::new(format!("viewer-equalize-{tab_id}-{seq}"), tone, title)
+            ToastItem::new(format!("viewer-equalize-{tab_id}"), tone, title)
+                .revision(seq)
                 .description(description)
                 .lifetime(ToastLifetime::Default)
                 .on_dismiss(move |_, cx| {
@@ -1789,6 +1790,25 @@ mod tests {
         // When pages 0 and 3 have /VP, the non-VP size (500x700) wins as most common.
         let (_, mc_vp, _) = bucket_pages(&sizes, &[0, 3]);
         assert_eq!(mc_vp, (500.0, 700.0));
+    }
+
+    #[gpui::test]
+    fn a_repeated_result_keeps_its_message_and_starts_its_time_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("equalize-again", cx);
+        let [first, second] = [(); 2].map(|()| {
+            view.update(cx, |viewer, cx| {
+                viewer.record_equalize_outcome(EqualizeOutcome {
+                    resized: 2,
+                    ..Default::default()
+                });
+                viewer.equalize_toast("tab", &cx.entity(), cx).unwrap()
+            })
+        });
+        assert_eq!(first.id, second.id, "the message stays in its place");
+        assert_ne!(first.revision, second.revision, "its time starts again");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

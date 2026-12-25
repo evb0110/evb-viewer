@@ -852,6 +852,9 @@ const ZOOM_HOLD_LIMIT: Duration = Duration::from_millis(250);
 
 struct PageTurnHold {
     frame: HeldFrame,
+    /// The search matches on this picture: page-space quads, and whether each is the current one.
+    /// The new view's text replaces the old page's, so they are taken as the hold begins.
+    marks: Vec<(Placement, Vec<[f64; 8]>, bool)>,
     /// A zoom or view mode change shows the same place, so marks and pointer
     /// input stay on the shown picture. A turn's belong to the new page.
     zoom: bool,
@@ -2164,12 +2167,42 @@ impl Viewer {
                 .clone()
                 .filter(|frame| frame.document_id == document.id)
                 .map(|frame| PageTurnHold {
+                    marks: if zoom {
+                        Vec::new()
+                    } else {
+                        self.marks_on(document, &frame.places)
+                    },
                     frame,
                     zoom,
                     pressed: false,
                     deadline: None,
                 });
         }
+    }
+
+    /// The search matches on `places`, for a picture that outlives its pages' text.
+    fn marks_on(
+        &self,
+        document: &Document,
+        places: &[Placement],
+    ) -> Vec<(Placement, Vec<[f64; 8]>, bool)> {
+        let on = |page: usize| places.iter().find(|place| place.number == page).copied();
+        if let Source::Djvu(view) = &document.source {
+            return self
+                .djvu_marks(view)
+                .into_iter()
+                .filter_map(|(page, quads, current)| {
+                    Some((on(page as usize)?, quads.to_vec(), current))
+                })
+                .collect();
+        }
+        self.search_marks()
+            .iter()
+            .filter_map(|mark| {
+                let place = on(mark.page)?;
+                Some((place, document.text.mark_quads(mark)?, mark.current))
+            })
+            .collect()
     }
 
     /// The button went up, or its release was lost.
@@ -2981,6 +3014,11 @@ impl Viewer {
         let same = near(area.0, self.viewport.0) && near(area.1, self.viewport.1);
         if area.0 > 0.0 && area.1 > 0.0 && !same {
             self.geometry = Some(self.fit(area, window.scale_factor()));
+        } else if self.continuous
+            && let Some(geometry) = &self.geometry
+        {
+            // A fling passes several pages in a frame, so last frame's number is already wrong.
+            self.page = geometry.page_indicator(geometry.settled(self.scroll), self.page);
         }
     }
 
@@ -3098,6 +3136,26 @@ impl Viewer {
         }
         self.last_prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.0;
         frame
+    }
+
+    /// The page area as last drawn, and its scale factor.
+    pub(crate) fn drawn_area(&self) -> Option<(Bounds<Pixels>, f32)> {
+        let area = self.page_hitbox.as_ref()?;
+        Some((area.bounds, self.scale_factor))
+    }
+
+    /// Draws the first view of a document that opened behind another tab, in the area that tab has,
+    /// so that the first switch to it shows the page. Memory pressure takes it back
+    /// (`release_if_hidden`).
+    pub(crate) fn draw_behind(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale_factor: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if self.geometry.is_none() && matches!(self.status, Status::Open) {
+            self.prepare(bounds, scale_factor, false, cx);
+        }
     }
 
     /// Where the placed pages' text and marks sit in the window.
@@ -4687,6 +4745,16 @@ impl Viewer {
         cx.emit(TabEvent::FileOpened(path));
     }
 
+    #[cfg(test)]
+    pub(crate) fn first_view_ready_for_test(&self) -> bool {
+        self.opening_page_ready()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn painted_a_page_for_test(&self) -> bool {
+        self.painted_frames > 0
+    }
+
     /// Stands in for the first painted page: inert test readers never deliver one.
     #[cfg(test)]
     pub(crate) fn commit_open_for_test(&mut self, cx: &mut Context<Self>) {
@@ -5130,15 +5198,17 @@ impl Render for Viewer {
                         #[cfg(test)]
                         entity.update(cx, |viewer, _| {
                             let marks = viewer.search_marks();
-                            let drawn = viewer.document.as_ref().map_or(0, |document| {
-                                marks
-                                    .iter()
-                                    .filter(|mark| {
-                                        !frame.held && document.text.mark_quads(mark).is_some()
-                                    })
-                                    .count()
-                            });
-                            viewer.painted_marks = drawn;
+                            viewer.painted_marks = match &viewer.page_turn_hold {
+                                Some(hold) if frame.held && !viewer.quiet.on => {
+                                    viewer.found().map_or(0, |_| hold.marks.len())
+                                }
+                                _ if frame.held => 0,
+                                _ => viewer.document.as_ref().map_or(0, |document| {
+                                    (marks.iter())
+                                        .filter(|mark| document.text.mark_quads(mark).is_some())
+                                        .count()
+                                }),
+                            };
                         });
                         let painted_annotations = {
                             let viewer = entity.read(cx);
@@ -5150,11 +5220,20 @@ impl Render for Viewer {
                                             .as_ref()
                                             .filter(|hold| hold.frame.document_id == document.id)
                                     {
-                                        viewer.paint_held_annotations(
+                                        let painted = viewer.paint_held_annotations(
                                             window,
                                             &hold.frame.places,
                                             cx,
-                                        )
+                                        );
+                                        // A search closed meanwhile takes its marks along.
+                                        if viewer.found().is_some() {
+                                            for (place, quads, current) in &hold.marks {
+                                                let color =
+                                                    if *current { CURRENT_MARK } else { MARK };
+                                                paint_at(window, *place, quads, color);
+                                            }
+                                        }
+                                        painted
                                     } else {
                                         Vec::new()
                                     }
@@ -7633,6 +7712,33 @@ mod tests {
                 assert!(viewer.page_turn_hold.is_none());
                 assert_eq!(viewer.painted_marks, 1, "the mark comes with its page");
             });
+        });
+
+        // A turn away keeps the match on the picture that stays, until the search closes.
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, _| viewer.jump(10));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                let text = &viewer.document.as_ref().unwrap().text;
+                let marks = viewer.search_marks();
+                assert!(marks.iter().all(|mark| text.mark_quads(mark).is_none()));
+                assert_eq!(viewer.painted_marks, 1, "the held page keeps its mark");
+                viewer.tab.sidebar.as_mut().unwrap().found = None;
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| {
+                assert!(viewer.page_turn_hold.is_some());
+                assert_eq!(viewer.painted_marks, 0, "a closed search has no marks");
+                deliver_tiles(viewer, &mut generation);
+            });
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).page_turn_hold.is_none());
+            view.update(cx, |viewer, _| viewer.jump(25));
+            window.draw(cx).clear(cx);
+            view.update(cx, |viewer, _| deliver_tiles(viewer, &mut generation));
+            window.draw(cx).clear(cx);
         });
 
         // The completed turn left no timer behind to forget its frame.

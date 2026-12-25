@@ -462,6 +462,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_toolbar_shows_the_page_of_its_own_frame_in_a_fling(cx: &mut TestAppContext) {
+        use super::super::layout::ViewMode;
+        let (dir, view, cx) = editable_tab("quiet-toolbar", cx);
+        for (mode, rotation) in [
+            (ViewMode::Single, 0),
+            (ViewMode::Facing, 0),
+            (ViewMode::Facing, 90),
+        ] {
+            view.update(cx, |viewer, cx| {
+                viewer.view_mode = mode;
+                viewer.rotation = rotation;
+                book(viewer, 600, &mut 1000, cx);
+                viewer.zoom = super::super::Zoom::Manual(0.4);
+                viewer.jump(1);
+            });
+            let mut pages = Vec::new();
+            for dy in [0.0, 300.0, 900.0, 1500.0, 1500.0, 900.0] {
+                cx.executor().advance_clock(TICK);
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, cx| {
+                        wheel(viewer, dy, cx);
+                        cx.notify();
+                    });
+                    window.draw(cx).clear(cx);
+                });
+                let (shown, page) = cx.read(|cx| {
+                    let viewer = view.read(cx);
+                    (viewer.drawn_place().0, viewer.page)
+                });
+                assert!(
+                    shown.ends_with(&format!(" page {page}")),
+                    "{mode:?} {rotation}: the toolbar shows {shown}, the pages are at {page}"
+                );
+                pages.push(page);
+            }
+            assert!(pages.last().unwrap() > &(pages[0] + 4), "{pages:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn the_strip_is_as_wide_as_the_row_of_a_turned_two_page_view(cx: &mut TestAppContext) {
         let (dir, view, cx) = editable_tab("quiet-row", cx);
         view.update(cx, |viewer, cx| {

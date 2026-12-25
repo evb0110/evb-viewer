@@ -945,7 +945,14 @@ impl WorkspaceWindow {
                         v.release_cold(cx);
                     });
                 }
-                TabTemperature::Warm => {}
+                TabTemperature::Warm => {
+                    let area = (self.model.pane_of(&id))
+                        .and_then(|pane| self.tabs.get(pane.active.as_ref()?))
+                        .and_then(|shown| shown.read(cx).drawn_area());
+                    if let Some((bounds, scale)) = area {
+                        viewer.update(cx, |v, cx| v.draw_behind(bounds, scale, cx));
+                    }
+                }
             }
         }
     }
@@ -2396,7 +2403,11 @@ impl WorkspaceWindow {
                     self.remove_tab(tab, window, cx);
                 }
             }
-            TabEvent::FileOpened(path) => self.clear_open_failure(path, cx),
+            TabEvent::FileOpened(path) => {
+                self.clear_open_failure(path, cx);
+                // The tab in front shows its page: those kept warm behind it draw theirs.
+                self.reconcile_tab_lifecycle(cx);
+            }
             TabEvent::Workspace(action) => self.run(*action, window, cx),
             TabEvent::Chosen(index) => {
                 let surface = self.tabs.get(tab).map(Entity::entity_id);
