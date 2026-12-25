@@ -8345,6 +8345,13 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
         }
     };
     draw(&mut view);
+    // A focused button is pressed when the key goes up.
+    let enter = |view: &mut gpui::VisualTestContext| {
+        view.simulate_keystrokes("enter");
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+    };
     let before = view.update(|window, cx| window.focused(cx));
     view.simulate_keystrokes("f8");
     draw(&mut view);
@@ -8353,11 +8360,13 @@ fn r17_1_narrow_window_fullscreen_and_keyboard_focus_order(cx: &mut gpui::TestAp
     view.simulate_keystrokes("tab");
     draw(&mut view);
     assert_ne!(view.update(|window, cx| window.focused(cx)), stack);
-    view.simulate_keystrokes("enter");
+    enter(&mut view);
     draw(&mut view);
     assert_eq!(view.read(|cx| toasts.read(cx).visible_ids().len()), 1);
     assert_eq!(view.update(|window, cx| window.focused(cx)), stack);
-    view.simulate_keystrokes("tab enter");
+    view.simulate_keystrokes("tab");
+    draw(&mut view);
+    enter(&mut view);
     draw(&mut view);
     assert!(view.read(|cx| toasts.read(cx).is_empty()));
     let after = view.update(|window, cx| window.focused(cx));
