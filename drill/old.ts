@@ -356,7 +356,8 @@ async function updateTo(page: Page, wanted: RegExp | null, clickButton: RegExp |
 }
 const CHECK = /Nach Updates suchen|Check for Updates/u;
 const DOWNLOAD = /Herunterladen|Download/u;
-const RESTART = /neu starten|Restart/u;
+// Not the status bar's "restart to update": that one only opens the dialog.
+const RESTART = /Installieren und neu starten|Install and Restart/u;
 const updateSteps: Record<string, (page: Page) => Promise<void>> = {
     'update-check': (page) => updateTo(page, /\[.*(Herunterladen|Download)/u, CHECK),
     'update-download': (page) => updateTo(page, /\[.*(neu starten|Restart)/u, DOWNLOAD),
@@ -364,6 +365,7 @@ const updateSteps: Record<string, (page: Page) => Promise<void>> = {
     'update-download-fails': (page) => updateTo(page, /fehlgeschlagen|failed|nicht erreichbar|konnte/u, DOWNLOAD, 150_000),
     async 'update-install'(page) {
         await updateTo(page, null, RESTART);
+        await delay(1000); // the clicked dialog fades out
         for (let i = 0; i < 200; i++) {
             await delay(150);
             const now = await updateStatus(page).catch(() => null);
