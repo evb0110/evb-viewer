@@ -585,8 +585,11 @@ impl Viewer {
         self.editor.set_busy_for_test(busy);
     }
 
+    /// Whether the tab is empty and unused: a file or a page of the app may open in it, and nothing
+    /// is lost when it closes. A tab whose file is still opening is taken.
     pub(crate) fn vacant(&self) -> bool {
         self.document.is_none()
+            && !matches!(self.status, Status::Opening)
             && !self.is_cold()
             && self.shared().is_none()
             && !self.controls.picker
@@ -627,10 +630,6 @@ impl Viewer {
             Tool::Settings => self.open_settings_page(window, cx),
             Tool::TaskManager => self.open_task_manager_page(window, cx),
         }
-    }
-
-    pub(crate) fn can_reuse_for_open(&self) -> bool {
-        self.vacant() && !matches!(self.status, Status::Opening)
     }
 
     pub(crate) fn accept(&mut self, opened: Opened, cx: &mut Context<Self>) {

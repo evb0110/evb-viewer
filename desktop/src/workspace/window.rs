@@ -2520,7 +2520,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).can_reuse_for_open()
+            && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.open_path(path, cx));
             self.activate(&tab, window, cx);
@@ -2569,7 +2569,7 @@ impl WorkspaceWindow {
     ) {
         if !new_tab
             && let Some((tab, viewer)) = self.pane_viewer(pane)
-            && viewer.read(cx).can_reuse_for_open()
+            && viewer.read(cx).vacant()
         {
             viewer.update(cx, |viewer, cx| viewer.accept(opened, cx));
             self.activate(&tab, window, cx);
@@ -2645,7 +2645,7 @@ impl WorkspaceWindow {
                     && !self.moving(tab)
                     && self.tabs.get(tab).is_some_and(|viewer| {
                         let viewer = viewer.read(cx);
-                        viewer.can_reuse_for_open() && !viewer.unsaved(cx)
+                        viewer.vacant() && !viewer.unsaved(cx)
                     })
                 {
                     self.remove_tab(tab, window, cx);
@@ -3453,7 +3453,7 @@ impl WorkspaceWindow {
         if self
             .tabs
             .get(tab)
-            .is_some_and(|viewer| viewer.read(cx).can_reuse_for_open())
+            .is_some_and(|viewer| viewer.read(cx).vacant())
         {
             self.close_tab(tab, window, cx);
         }
@@ -3470,7 +3470,7 @@ impl WorkspaceWindow {
             return Decision::Blocked;
         };
         // The only tab, empty: Close closes the window, as before tabs.
-        if self.tabs.len() == 1 && viewer.read(cx).can_reuse_for_open() {
+        if self.tabs.len() == 1 && viewer.read(cx).vacant() {
             if self.try_close(window, cx) {
                 window.remove_window();
                 return Decision::Ready;

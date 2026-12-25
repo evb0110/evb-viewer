@@ -9108,7 +9108,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert!(cx.debug_bounds("start-page").is_some());
-        assert!(cx.read(|cx| view.read(cx).can_reuse_for_open()));
+        assert!(cx.read(|cx| view.read(cx).vacant()));
         let hint = cx.debug_bounds("start-hint").expect("hint line");
         let search = cx.debug_bounds("recent-search");
 
