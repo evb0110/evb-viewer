@@ -28,6 +28,7 @@ pub(crate) use figures::read_saved as read_saved_picture;
 mod find;
 mod health;
 mod input;
+mod marked_words;
 mod page_raster;
 mod pages;
 mod quiet;

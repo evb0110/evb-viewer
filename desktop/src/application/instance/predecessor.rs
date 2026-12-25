@@ -125,7 +125,7 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
 mod posix {
     use super::*;
     use crate::application::{Activation, MAX_FILES, argument};
-    use futures::channel::mpsc::Sender;
+    use futures::channel::mpsc::UnboundedSender;
     use std::{
         ffi::OsStr,
         fs,
@@ -434,7 +434,7 @@ mod posix {
 
     pub(in super::super) fn receive(
         mut stream: UnixStream,
-        sender: &mut Sender<Activation>,
+        sender: &UnboundedSender<Activation>,
     ) -> io::Result<()> {
         let mut bytes = Vec::new();
         (&mut stream)
@@ -443,10 +443,10 @@ mod posix {
         if bytes.len() <= super::super::LIMIT
             && let Some(files) = urls(&bytes)
         {
-            let _ = sender.try_send(Activation::Urls(files));
+            let _ = sender.unbounded_send(Activation::Urls(files));
         }
-        // ACK always means that the profile is occupied. A full queue or an
-        // unsupported payload cannot authorize a second writer.
+        // ACK always means that the profile is occupied. An unsupported payload
+        // cannot authorize a second writer.
         stream.write_all(b"ACK")
     }
 
@@ -588,12 +588,12 @@ mod posix {
                 fs::read_link(socket.parent().unwrap().join(COOKIE)).unwrap()
             );
             let mut client = UnixStream::connect(socket).unwrap();
-            instance::deadline(&client).unwrap();
+            instance::deadline(&client, std::time::Duration::from_secs(2)).unwrap();
             let (stream, _) = f.listener.accept().unwrap();
-            let (mut tx, mut rx) = futures::channel::mpsc::channel(1);
+            let (tx, mut rx) = futures::channel::mpsc::unbounded();
             client.write_all("START\0/book shelf\x004\0EVB Viewer\0--no-sandbox\0a #1.pdf\0ܫܠܡܐ.djvu\x004\0x\0yz".as_bytes()).unwrap();
             client.shutdown(Shutdown::Write).unwrap();
-            instance::receive(stream, &mut tx).unwrap();
+            instance::receive(stream, &tx).unwrap();
             let mut reply = Vec::new();
             client.read_to_end(&mut reply).unwrap();
             assert_eq!(reply, b"ACK");

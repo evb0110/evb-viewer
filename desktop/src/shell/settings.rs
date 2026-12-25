@@ -553,6 +553,9 @@ pub struct Preferences {
     pub pen_pressure: PenPressure,
     /// `sidebarWidth`: persisted sidebar width in logical pixels (220..=520, default 272, W34).
     pub sidebar_width: f64,
+    /// `lastOcrLanguages`: the languages of the last OCR started in any file, primary first. Empty
+    /// before the first one.
+    pub ocr_languages: Vec<&'static str>,
     /// `assistantWidth`: persisted assistant panel width in logical pixels (240..=560, default 384, W34).
     pub assistant_width: f64,
     scale: usize,
@@ -654,6 +657,13 @@ impl Preferences {
                 SIDEBAR_WIDTH_MIN,
                 SIDEBAR_WIDTH_MAX,
                 SIDEBAR_WIDTH_DEFAULT,
+            ),
+            ocr_languages: crate::ocr::registry::known(
+                data["lastOcrLanguages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
             ),
             assistant_width: clamp_panel_width(
                 data["assistantWidth"].as_f64(),
@@ -967,13 +977,26 @@ impl Settings {
             Ok(()) => {
                 let data = unreadable();
                 let default_bytes = serde_json::to_vec_pretty(&data).expect("settings object");
-                let (saved, error, error_detail) = match fsio::write_atomic(file, &default_bytes) {
+                let mut written = write(file, Some(&bytes), &default_bytes);
+                if written.is_err() {
+                    match read(file) {
+                        Ok(None) => written = write(file, None, &default_bytes),
+                        // Another program, such as a sync tool, has put other settings there.
+                        Ok(Some(now)) if now != bytes && now != default_bytes => {
+                            return Self::load(profile.as_deref());
+                        }
+                        _ => {}
+                    }
+                }
+                let (saved, error, error_detail) = match written {
                     Ok(()) => (Some(default_bytes), None, None),
                     Err(error) => {
                         let detail = format!("{}: {error}", file.display());
                         crate::app_log::error(&format!("cannot write default settings: {detail}"));
-                        // The damaged file may still be there; its copy is safe, so a later save replaces it.
+                        // The damaged file may still be there. Its copy is safe, so a later save
+                        // replaces it, but no file from another program.
                         let current = read(file).ok().flatten();
+                        let current = current.filter(|now| *now == bytes || *now == default_bytes);
                         (current, Some("errors.settings.save"), Some(detail))
                     }
                 };
@@ -1165,6 +1188,22 @@ impl Settings {
         store.active.suppress_unencrypted_save_notice = true;
         Preferences::migrate(&mut store.data);
         store.data["suppressUnencryptedSaveNotice"] = true.into();
+        store.pending = true;
+        Self::flush(cx);
+    }
+
+    /// The languages of an OCR that started: the next file starts with them.
+    pub fn remember_ocr_languages(languages: &[&'static str], cx: &mut App) {
+        let store = cx.global_mut::<Self>();
+        if store.active.ocr_languages == languages {
+            return;
+        }
+        store.active.ocr_languages = languages.to_vec();
+        if !store.writable {
+            return;
+        }
+        Preferences::migrate(&mut store.data);
+        store.data["lastOcrLanguages"] = languages.into();
         store.pending = true;
         Self::flush(cx);
     }
@@ -1710,6 +1749,41 @@ mod tests {
     }
 
     #[test]
+    fn settings_restored_during_the_recovery_are_used_and_not_overwritten() {
+        use crate::store::drill::testing as drill;
+        let restored = br#"{"version":2,"authorName":"Ada","usageCountEnabled":false}"#;
+        for back in [Some(restored), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.json");
+            fs::write(&file, b"damaged").unwrap();
+            let place = file.clone();
+            let mut first = true;
+            drill::on("manifest-temp-written", move || {
+                if std::mem::take(&mut first) {
+                    match back {
+                        Some(bytes) => fs::write(&place, bytes)?,
+                        None => fs::remove_file(&place)?,
+                    }
+                }
+                Ok(())
+            });
+            let store = Settings::load(Some(dir.path()));
+            drill::clear();
+            assert!(store.writable);
+            assert_eq!(store.error, None);
+            assert!(!store.active.usage_count);
+            assert_eq!(store.saved, read(&file).unwrap());
+            if let Some(bytes) = back {
+                assert_eq!(store.active.author_name, "Ada");
+                assert_eq!(fs::read(&file).unwrap(), bytes);
+                assert_eq!(store.startup_notice, None);
+            } else {
+                assert!(!Settings::load(Some(dir.path())).active.usage_count);
+            }
+        }
+    }
+
+    #[test]
     fn settings_replace_the_damaged_file_when_the_defaults_could_not() {
         use crate::store::drill::{Forced, testing as drill};
         let dir = tempfile::tempdir().unwrap();
@@ -2010,6 +2084,28 @@ mod tests {
         assert_eq!(on_disk["inkThickness"], STROKE_WIDTH_MAX);
         assert_eq!(on_disk["textSize"], TEXT_SIZE_MIN);
         assert_eq!(on_disk["shapeStrokeWidth"], STROKE_WIDTH_MAX);
+    }
+
+    #[gpui::test]
+    fn the_languages_of_the_last_ocr_survive_a_restart(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Settings::load(Some(dir.path())));
+            assert!(cx.global::<Settings>().active.ocr_languages.is_empty());
+            Settings::remember_ocr_languages(&["rus", "eng"], cx);
+        });
+        cx.run_until_parked();
+        let reloaded = Settings::load(Some(dir.path()));
+        assert_eq!(reloaded.active.ocr_languages, ["rus", "eng"]);
+
+        // A list written by hand or by another version keeps what this one can read.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"lastOcrLanguages": ["deu", "xxx", 7, "deu", "fra", "ita", "spa", "eng"]}"#,
+        )
+        .unwrap();
+        let odd = Settings::load(Some(dir.path()));
+        assert_eq!(odd.active.ocr_languages, ["deu", "fra", "ita", "spa"]);
     }
 
     #[gpui::test]

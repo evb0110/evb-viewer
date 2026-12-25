@@ -4,7 +4,13 @@ use crate::{
     store::fsio,
     workspace::session::Trace,
 };
-use std::{io, path::Path};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Seek as _, SeekFrom, Write as _},
+    path::Path,
+    thread,
+    time::Duration,
+};
 
 pub(crate) struct Failure(pub(super) io::Error, pub(super) Strings);
 
@@ -15,10 +21,15 @@ impl From<io::Error> for Failure {
     }
 }
 
-/// Only reads. A settings file that another process owns must stay as it is.
 fn saved_language() -> Strings {
     super::profile_root()
-        .and_then(|profile| std::fs::read(profile.join("settings.json")))
+        .map(|profile| language_of(&profile))
+        .unwrap_or_default()
+}
+
+/// Only reads. A settings file that another process owns must stay as it is.
+fn language_of(profile: &Path) -> Strings {
+    fs::read(profile.join("settings.json"))
         .ok()
         .and_then(|bytes| language_in(&bytes))
         .map_or_else(Strings::default, Strings::new)
@@ -83,6 +94,73 @@ pub(crate) fn show(strings: &Strings, error: &io::Error, log: Option<&Trace>) {
         }));
     }
     dialog(title, &description);
+}
+
+/// Says once how many files did not reach the Combine list. Explorer starts one process for each.
+pub(super) fn not_added(profile: &Path, files: usize) -> io::Result<()> {
+    count_missed(profile, files, Duration::from_secs(3), |files| {
+        let strings = language_of(profile);
+        dialog(
+            strings.text("combinePdf.title"),
+            &strings.count("combinePdf.notAdded", files),
+        );
+    })
+}
+
+/// Adds `files` to the count that all these processes share. The one that gets the lock waits until
+/// the count rests for `quiet` and tells it; the others end.
+fn count_missed(
+    profile: &Path,
+    files: usize,
+    quiet: Duration,
+    mut tell: impl FnMut(usize),
+) -> io::Result<()> {
+    let count = profile.join("native-combine-missed");
+    let lock = profile.join("native-combine-missed.lock");
+    fsio::assert_no_symlink(&count)?;
+    fsio::assert_no_symlink(&lock)?;
+    let open = |path: &Path| {
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+    };
+    let missed = || fs::metadata(&count).map_or(0, |file| file.len() as usize);
+    // The count has a lock of its own, so that nothing is added between reading and emptying it.
+    // It is never deleted: a process could still add to a deleted file.
+    let mut dots = open(&count)?;
+    dots.lock()?;
+    dots.seek(SeekFrom::End(0))?;
+    dots.write_all(&vec![b'.'; files])?;
+    drop(dots);
+    let take = || -> io::Result<usize> {
+        let dots = open(&count)?;
+        dots.lock()?;
+        let files = dots.metadata()?.len() as usize;
+        dots.set_len(0)?;
+        Ok(files)
+    };
+    // Looks again after unlocking: a process that came while the lock was held has ended.
+    while missed() > 0 {
+        let lock = open(&lock)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let mut seen = 0;
+        while seen != missed() {
+            seen = missed();
+            thread::sleep(quiet);
+        }
+        let files = take()?;
+        if files > 0 {
+            tell(files);
+        }
+        lock.unlock()?;
+    }
+    Ok(())
 }
 
 /// Asks whether to open a profile that another computer may still use. None
@@ -337,6 +415,43 @@ mod tests {
         assert_eq!(language_in(b"\0\0"), None);
         let german = Strings::new(language_in(br#"{"locale":"de"}"#).unwrap());
         assert!(describe(&german, &io::ErrorKind::Other.into()).starts_with("Die App"));
+    }
+
+    #[test]
+    fn processes_that_reach_no_app_share_one_message() {
+        let profile = tempfile::tempdir().unwrap();
+        let told = std::sync::Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for _ in 0..40 {
+                scope.spawn(|| {
+                    count_missed(profile.path(), 2, Duration::from_secs(1), |files| {
+                        told.lock().unwrap().push(files);
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(told.into_inner().unwrap(), [80]);
+    }
+
+    #[test]
+    fn a_file_missed_while_others_are_told_is_never_lost() {
+        let profile = tempfile::tempdir().unwrap();
+        let told = std::sync::atomic::AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        // No pause: every count is read while others add to it.
+                        count_missed(profile.path(), 1, Duration::ZERO, |files| {
+                            told.fetch_add(files, std::sync::atomic::Ordering::Relaxed);
+                        })
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(told.into_inner(), 16 * 50);
     }
 
     #[test]
