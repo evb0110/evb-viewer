@@ -104,15 +104,23 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Option<Request> {
 }
 
 fn print(request: &Request) -> Result<serde_json::Value, Error> {
+    print_using(request, engine::run, handoff)
+}
+
+fn print_using(
+    request: &Request,
+    prepare: impl FnOnce(&[&Path], &Scratch, serde_json::Value) -> Result<engine::Outcome, Error>,
+    deliver: impl FnOnce(&Path, &Request) -> Result<serde_json::Value, Error>,
+) -> Result<serde_json::Value, Error> {
     let scratch = Scratch::create()?;
     let job = json!({
         "kind": "pdf-operation",
         "options": { "operation": "printLayoutFile", "payload": "single auto" },
     });
-    let prepared = engine::run(&[&request.file], &scratch, job)?;
+    let prepared = prepare(&[&request.file], &scratch, job)?;
     // Pages that need no appearance leave the source to print as it is.
     let path = prepared.output.unwrap_or_else(|| request.file.clone());
-    let delivered = handoff(&path, request)?;
+    let delivered = deliver(&path, request)?;
     Ok(json!({ "prepared": path != request.file, "delivered": delivered }))
 }
 
@@ -634,6 +642,65 @@ mod platform {
 mod tests {
     use super::parse;
     use std::{env, fs, process, time::SystemTime};
+
+    #[test]
+    fn unchanged_print_preparation_delivers_the_selected_version() {
+        let root = tempfile::tempdir().unwrap();
+        let original = crate::whiteboard::build_blank_pdf(2);
+        let later = crate::whiteboard::build_blank_pdf(1);
+        let source = root.path().join("original.pdf");
+        fs::write(&source, &original).unwrap();
+        let request = parse([source.clone().into_os_string()].into_iter()).unwrap();
+        let receipt = super::print_using(
+            &request,
+            |inputs, _, _| {
+                assert_eq!(fs::read(inputs[0]).unwrap(), original);
+                fs::remove_file(&source).unwrap();
+                fs::write(&source, &later).unwrap();
+                Ok(super::engine::Outcome {
+                    output: None,
+                    report: serde_json::json!({}),
+                })
+            },
+            |path, request| {
+                assert_eq!(fs::read(path).unwrap(), original);
+                assert_eq!(request.file, source);
+                Ok(serde_json::json!({}))
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt["prepared"], false);
+        assert_eq!(fs::read(&source).unwrap(), later);
+    }
+
+    #[test]
+    fn generated_print_layout_is_delivered_instead_of_the_source() {
+        let root = tempfile::tempdir().unwrap();
+        let original = crate::whiteboard::build_blank_pdf(2);
+        let layout = crate::whiteboard::build_blank_pdf(1);
+        let source = root.path().join("original.pdf");
+        fs::write(&source, &original).unwrap();
+        let request = parse([source.clone().into_os_string()].into_iter()).unwrap();
+        let receipt = super::print_using(
+            &request,
+            |inputs, scratch, _| {
+                assert_eq!(fs::read(inputs[0]).unwrap(), original);
+                let output = scratch.path().join("layout.pdf");
+                fs::write(&output, &layout).unwrap();
+                Ok(super::engine::Outcome {
+                    output: Some(output),
+                    report: serde_json::json!({}),
+                })
+            },
+            |path, _| {
+                assert_eq!(fs::read(path).unwrap(), layout);
+                Ok(serde_json::json!({}))
+            },
+        )
+        .unwrap();
+        assert_eq!(receipt["prepared"], true);
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
 
     #[test]
     fn save_to_requires_a_new_file() {
