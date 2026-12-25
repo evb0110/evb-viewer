@@ -1707,6 +1707,14 @@ impl WorkspaceWindow {
         }
     }
 
+    /// Before the system ends the app: what stands in an open field of any tab becomes an edit or a setting.
+    pub(super) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewers: Vec<_> = self.tabs.values().cloned().collect();
+        for viewer in viewers {
+            viewer.update(cx, |viewer, cx| viewer.keep_typed_values(window, cx));
+        }
+    }
+
     pub(crate) fn open_updates_dialog(
         &mut self,
         window: &mut Window,
