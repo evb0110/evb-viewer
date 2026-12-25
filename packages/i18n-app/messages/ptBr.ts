@@ -752,7 +752,7 @@ export default {
         resetProviderTitle: 'Redefinir provedor',
         resetProviderConfirm: 'Redefinir {name} para as configurações padrão?',
         deleteProviderTitle: 'Excluir provedor',
-        deleteProviderConfirm: 'Remover a instância de provedor {name}?',
+        deleteProviderConfirm: 'Remover a instância de provedor {name}? As conversas dela neste aplicativo também serão removidas.',
         accentColor: 'Cor de destaque',
         clearAccentColor: 'Limpar cor',
         runtime: 'Execução',
