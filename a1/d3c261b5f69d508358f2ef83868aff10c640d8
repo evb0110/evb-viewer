@@ -1,0 +1,132 @@
+packages/i18n-app/messages/de.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 479,482,2658-2660,2806
+desktop/src/pilot_edit/page_process_tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 4606-4760
+desktop/updater/src/windows.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 198-199,205,303-305,307-312,316,732
+native/ocr-policy/tests/columns.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 1-372
+desktop/src/output.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 15-16
+desktop/src/store/installed/next.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 11,13,49-50,476-479,541-547,553-571,580,582-586,655,660,1317-1319,1864
+desktop/src/workspace/window/focus_redraw.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 1-123
+desktop/src/selection/copy_process_tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 192-193
+packages/i18n-app/messages/it.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 459,474-477,2625-2627,2769
+desktop/src/assistant/mcp/tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 213-230
+desktop/src/pilot_edit/tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 1412-1417,3009,3011-3015
+packages/i18n-app/messages/fr.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 471-472,474-475,2641-2643,2782
+desktop/src/viewport/scan/mod.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 2638,4195,4212,4216-4233,4238-4242,4392-4448
+.github/workflows/offload.yml
+  s_e2ade70f4e6a20::t_b511dec880613c 597-639
+desktop/src/field.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 2154-2158,2784-2788,2924-2925,2939-2945,2948,2955,2962
+native/evb-raster-io/src/lib.rs
+  ai_agent 1887-1905,2108,2659-2681
+desktop/src/viewport/agent/jobs.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 158,162,477-482,803,805-808,818-846
+desktop/src/output/pdf_copy.rs
+  s_e2ade70f4e6a20::t_7fabbec71ab348 49-50,62,68,92-96,179-182,257-287,320-323,392
+build/installer.nsh
+  s_e2ade70f4e6a20::t_b511dec880613c 35-1418,1422-1425,1428-1431,1435-1436,1471
+desktop/src/engine.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 695-700,1263-1270
+desktop/updater/src/identity.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 82-90,140-144
+packages/i18n-app/messages/ptBr.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 460,475-478,2630-2632,2769
+desktop/src/output/publication.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 20-21,246-247,309-311,314-316,421-443,476-479,540-570,577-594,597-604,632-682,688-692,695-697,700-731,739,764-778,784,796-807,809,811-812,815,831,841,849,854,856-873,875-876,878-883,888
+  s_e2ade70f4e6a20::t_7fabbec71ab348 175,181,183,191
+packages/i18n-app/messages/nl.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 474-477,2629-2631,2718,2770,2812,2814,2816,2818
+native/evb-raster-io/tests/png.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 565,574-636
+packages/i18n-app/messages/pt.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 460,475-478,2635-2637,2774
+native/ocr-policy/src/layout.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 277-310,313-315,390-444,453-462,464,467-476,478,485-515
+desktop/updater/src/windows/sys.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 17,34,256,259,263,361-370,377-401,413,425,429
+desktop/scripts/windows/setup-test.ps1
+  s_e2ade70f4e6a20::t_b511dec880613c 1-553
+desktop/scripts/package.test.mjs
+  s_e2ade70f4e6a20::t_b511dec880613c 3,17,107-439,581-583
+desktop/src/workspace/window.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 15-16,486-487,815-816,818,1100-1110,5393
+desktop/src/application.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 687,692,760
+patches/app-builder-lib@26.15.3.patch
+  s_e2ade70f4e6a20::t_b511dec880613c 51-123
+pnpm-lock.yaml
+  ai_agent 94,9087,9688,9757,9766
+packages/i18n-app/messages/en.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 408,1240-1243,2581-2583,2714
+desktop/src/output/publication/tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 3,398-428,559-742,747,749,779,781,784-911,913-930,932-980,982-1186
+desktop/src/store/installed/inspection.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 238-246,299-300,311
+desktop/scripts/package-windows.mjs
+  s_e2ade70f4e6a20::t_b511dec880613c 1,30-49,51
+desktop/src/ocr/run.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 617-618
+desktop/src/workspace/session.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 317-318,386,429-432,2247,2259-2260,2481-2495,2530-2534
+desktop/updater/tests/windows_handoff.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 124,134,146,196-200,218,237,256,427,1032-1048,1052-1055,1059
+desktop/src/workspace/session/tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 7934-7953
+desktop/updater/tests/windows_sys.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 121-158
+packages/i18n-app/messages/ru.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 1270,2682-2684,2769,2822
+desktop/src/updates/tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 1504,1623-1626,1634,1706-1717,1742,1781,1788,1791,1799,1802
+desktop/src/viewport/controls.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 1865
+desktop/src/viewport/scan/handles.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 89-90,106,250-252,311-327,376-381
+desktop/src/store/installed/next_tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 3,116-123,125,954-1115,2178-2180
+desktop/src/store/installed/tests.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 572-640
+desktop/src/viewport/controls/output.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 664-675
+desktop/src/workspace/window/first_frame.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 22,207,209,219,274,356,363,367,431
+native/ocr-policy/tests/single_letters.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 1-159
+desktop/scripts/windows/stable.nsh
+  s_e2ade70f4e6a20::t_b511dec880613c 18,27-39,50-52
+native/ocr-policy/src/fusion/lookalike.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 40-78,141-144,154-166,247-252
+desktop/src/assistant/mcp/mod.rs
+  s_e2ade70f4e6a20::t_b511dec880613c 87,111-121,147,158-160,169-173
+packages/i18n-app/messages/es.ts
+  s_e2ade70f4e6a20::t_b511dec880613c 471-474,2386-2388,2614-2616,2754,3026,3031,3033,3035,3038,3040
+build/package-files.cjs
+  s_e2ade70f4e6a20::t_b511dec880613c 1-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "a1d3c261b5f69d508358f2ef83868aff10c640d8",
+  "prompts": {},
+  "sessions": {
+    "s_e2ade70f4e6a20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "21581c3b-0dc7-467c-bcf4-b1e9edfde66a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
