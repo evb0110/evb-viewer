@@ -1,0 +1,222 @@
+electron/features/search/searchIndex.ts
+  ai_agent 22
+tests/e2e/electron/helpers/fixtures.ts
+  ai_agent 26-27
+tests/unit/scripts/changedAreaClassifier.test.ts
+  ai_agent 630
+tests/integration/native/electron/engineExecutableResolution.test.ts
+  ai_agent 1-47
+desktop/src/viewport/results.rs
+  s_22944223155345::t_efee34e5d55bfe 925-939
+desktop/scripts/old-reader/register.mjs
+  ai_agent 1
+tests/integration/native/desktopSearchSemanticsParity.test.ts
+  ai_agent 9-10,106,133,148,176
+tests/integration/native/nativePlacedImageLifecycle.test.ts
+  ai_agent 30,161,178
+tests/integration/native/pdfimagesReplacementParity.test.ts
+  ai_agent 12,368,638,659,680,723,752,807,818,829,890
+tests/helpers/nonEmbeddedCjkSearchFixture.ts
+  ai_agent 1-77
+packages/i18n-app/messages/fr.ts
+  s_450585edc74dda::t_732a9b49a579e3 1421,1954-1957,2428
+.dependency-cruiser.cjs
+  ai_agent 74-75
+packages/i18n-app/messages/it.ts
+  s_450585edc74dda::t_732a9b49a579e3 1416,1946-1949,2408
+scripts/scan.ts
+  ai_agent 11,300,372
+tests/helpers/croppedPdfFixture.ts
+  ai_agent 1-3,5,7,22-25,28-33,36-55,57-88,90-106,108-110,112-117,119-126,128-137,139-146,148-154,157-158,160-165,167-205
+.github/workflows/ci.yml
+  s_82d9e1180e1f86::t_35b21a707621d1 4-5,9-45,48,50-51,54,57-59,62-347,349-350,353-360,365-367,372,375,377,379-381,385,387-464,466-479,481-482,484-501,503-575,577-578,581-589,592-790,792-812,814-820,822-859,863-864,866-867,870-878,880-885,887-906,908,910-941,943-967,969,971-995,997-1061,1063-1076,1078-1091,1093,1097,1102-1107,1109-1110,1113-1135,1137-1139,1141-1453
+desktop/src/viewport/controls/output.rs
+  s_22944223155345::t_efee34e5d55bfe 2144-2168,2170-2185
+  s_22944223155345::t_521354ff64fddf 502-512,533-537,634
+  s_22944223155345::t_d6c314982d3716 3,2169
+desktop/scripts/old-reader-check.mjs
+  ai_agent 5-6,11-12,33,51
+scripts/test-ocr-quality-corpus.mjs
+  ai_agent 26
+packages/i18n-app/messages/ru.ts
+  s_450585edc74dda::t_732a9b49a579e3 1438,1986-1989,2463
+desktop/src/workspace/recent.rs
+  s_450585edc74dda::t_732a9b49a579e3 15,57-67,74,93-96,148-149,207,246,250,252,258-291,295-320,360,418-420,448-479,572,575-576,578,580,585-586,626-628,646,656,660-733
+  s_450585edc74dda::t_de4e03cf94cfdb 292-294,577,579,581-584
+tests/helpers/recognizedText.ts
+  ai_agent 1-18
+tests/integration/native/desktopRasterExportEngine.test.ts
+  ai_agent 8,84,117,166,199,211,239,259,297,339,368,394,412,438,454
+tests/integration/native/desktopViewerDataAndLabels.test.ts
+  ai_agent 9,12,88,264,399
+scripts/release/verifyPackagedCorePdfSmoke.ts
+  ai_agent 48-49
+tests/integration/native/pdfPageCountParity.test.ts
+  ai_agent 5-7,110
+tests/e2e/electron/scan-cleanup/scanCleanupLowDpiLargePage.e2e.test.ts
+  ai_agent 9
+tests/unit/scripts/ocrQualityEngine.test.ts
+  ai_agent 23
+scripts/diagnostics/scan-cleanup-preview-harness.mjs
+  ai_agent 905,932
+tests/fixtures/release/roundtrip/hooks.mjs
+  ai_agent 2
+packages/i18n-app/messages/de.ts
+  s_450585edc74dda::t_732a9b49a579e3 1426,1961-1964,2429
+packages/i18n-app/messages/ptBr.ts
+  s_450585edc74dda::t_732a9b49a579e3 1420,1946-1949,2415
+tests/integration/native/electron/pageOutputWithoutPoppler.test.ts
+  ai_agent 1-37,39,41-64,69-76,79-80,82-86,89-93,97-98,101-119,122-220,222-228
+scripts/diagnostics/scan-cleanup-corpus-verify.mjs
+  ai_agent 22-23,795,985
+scripts/lib/evbEngineBinary.d.mts
+  ai_agent 1-14
+tests/integration/native/desktopPdfEngineOperations.test.ts
+  ai_agent 25-26,147,156,172,181,195,208,219,241,253,265,277,286,296,304,493,515,581,596,601,658,676,703,713,742,754,772,800
+packages/i18n-app/messages/es.ts
+  s_450585edc74dda::t_732a9b49a579e3 1414,1937-1940,2401
+packages/i18n-app/messages/nl.ts
+  s_450585edc74dda::t_732a9b49a579e3 1419,1947-1950,2412
+tests/integration/native/popplerUserUnitCropBoxGeometry.test.ts
+  ai_agent 1-2,5,8-10,28,51,108
+desktop/src/viewport/pages.rs
+  s_22944223155345::t_521354ff64fddf 199-200,205-215
+packages/pdf-core/nativeTextPage.ts
+  ai_agent 1-104
+tests/integration/native/desktopPdfLargeFileEngine.test.ts
+  ai_agent 12,15-16,163,185,208,210,214,232,234,245,247,254-258,264-268,272-273,278,281-282,296,306,354,362
+desktop/src/workspace/session/history.rs
+  s_450585edc74dda::t_732a9b49a579e3 4,6-13,21-23,35-36,74-78,90-91,152-170,184,203-206,219,230,337-386
+tests/integration/native/desktopPdfRasterEngine.test.ts
+  ai_agent 4,6,9,13,233,265,415,459,584,793,929,994,1002,1009,1051,1058
+desktop/scripts/old-reader/generated/app.mjs
+  ai_agent 1-1929
+desktop/src/viewport/bookmarks.rs
+  s_22944223155345::t_efee34e5d55bfe 4278-4287
+tests/integration/native/nativePdfText.test.ts
+  ai_agent 9-11,81,148,222,229,360
+electron/features/search/pdfTextExtraction.ts
+  ai_agent 8-9,21-22,60,83-85
+.oxlintrc.json
+  ai_agent 16
+tests/e2e/electron/helpers/electronApiHelpers.ts
+  ai_agent 7,12,149
+scripts/ocrQualityEngine.mjs
+  ai_agent 5
+tests/integration/native/ocrOutputContract.test.ts
+  ai_agent 12-14,91,135,150,188,234,274,326
+desktop/src/viewport/controls/view.rs
+  s_450585edc74dda::t_732a9b49a579e3 59,2785-2787,2822,2833-2856,3047,3078,3181,3247
+electron/features/search/pdfPageTexts.ts
+  ai_agent 14
+tests/integration/native/electron/desktopEngineLifecycle.test.ts
+  ai_agent 1-17,20-53,55-58,60,62-64,67-71,75-91,93-95,98-105,107,109-138,141-142,144-152,156-219
+tests/integration/native/nativeSearchWordBoxes.test.ts
+  ai_agent 1-2,18,122
+tests/e2e/electron/helpers/viewerCommittedSurfaceContract.ts
+  ai_agent 4
+tests/integration/native/ocrTextLayerReaders.test.ts
+  ai_agent 12-13,16,214,235
+desktop/src/viewport/tab.rs
+  ai_agent 4108
+tests/integration/native/electron/nativePdfPublication.test.ts
+  ai_agent 1-48
+packages/i18n-app/messages/pt.ts
+  s_450585edc74dda::t_732a9b49a579e3 1421,1948-1951,2419
+desktop/scripts/make-scan-witnesses.mjs
+  ai_agent 31
+desktop/src/workspace/actions.rs
+  s_450585edc74dda::t_732a9b49a579e3 5,18-19,35,57-62
+tests/fixtures/release/roundtrip/legacyReader.ts
+  ai_agent 37,44
+desktop/src/workspace/window.rs
+  s_450585edc74dda::t_732a9b49a579e3 362-363,1879-1897
+electron/features/search/public.ts
+  ai_agent 12
+desktop/src/viewport/controls/settings_page.rs
+  s_450585edc74dda::t_732a9b49a579e3 3078-3082
+scripts/lib/evbEngineBinary.mjs
+  ai_agent 1-56
+desktop/src/workspace/session/tests/ahead.rs
+  s_450585edc74dda::t_732a9b49a579e3 231-236,238-244,246-313
+  s_450585edc74dda::t_de4e03cf94cfdb 237,245
+tests/fixtures/release/roundtrip/legacyWriter.ts
+  ai_agent 11
+desktop/src/viewport/export.rs
+  s_69a1e63d3cb444::t_d0dd7308413742 1892-1894
+  s_69a1e63d3cb444::t_0ed09c30b27793 1196,1218-1221,1224,1884-1891,1895-1925
+tests/helpers/enginePdf.ts
+  ai_agent 1-135
+tests/integration/native/desktopImageCombineEngine.test.ts
+  ai_agent 12-13,293,295,337,339-340,342,370-372,388,402,457,509,511-512,525,532,555,568,614,625,640-642,677
+tests/integration/native/desktopPdfStructureContract.test.ts
+  ai_agent 6-8,113,119,128,139,157,176,183,203,235,261
+scripts/release/roundtrip/README.md
+  ai_agent 14
+tests/helpers/ocrOutputFixtures.ts
+  ai_agent 4-5
+scripts/lib/runEngine.ts
+  ai_agent 1-119
+desktop/src/viewport.rs
+  s_22944223155345::t_efee34e5d55bfe 2778-2779,2781-2784,2796
+desktop/src/workspace/session.rs
+  s_450585edc74dda::t_732a9b49a579e3 14-16,1139-1151
+tests/integration/native/nativePdfSave.test.ts
+  ai_agent 2,10-11,34-35,59,82,101,104
+packages/i18n-app/messages/en.ts
+  s_450585edc74dda::t_732a9b49a579e3 1403,1920-1923,2377
+desktop/scripts/old-reader/freeze.mjs
+  ai_agent 1-12,14-45,49-56,58-59
+tests/e2e/electron/viewer/viewerSmoke.e2e.test.ts
+  ai_agent 25
+desktop/scripts/old-reader/generated/app.d.mts
+  ai_agent 1-58
+.github/workflows/review-save-undo.yml
+  ai_agent 1-260
+desktop/src/viewport/controls.rs
+  s_22944223155345::t_521354ff64fddf 2517
+tests/integration/native/nativeBookmarkContinuation.test.ts
+  ai_agent 26,89,107
+.github/workflows/offload.yml
+  ai_agent 724
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7f985c9e417861d61b37ff3de725d95f19c54a72",
+  "prompts": {},
+  "sessions": {
+    "s_22944223155345": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fb8bab07-de2e-49b4-b8c1-9052c9d707c6",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_450585edc74dda": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05e8a3b8-cae5-4a4b-8d7a-c0f6a1c890bc",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_69a1e63d3cb444": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3f07b00d-f213-4f26-b17d-51fd88b515f9",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    },
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
