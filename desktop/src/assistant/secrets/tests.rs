@@ -70,6 +70,59 @@ fn native_secrets_round_trip_while_providers_json_stays_byte_identical() {
 }
 
 #[test]
+fn an_account_whose_old_secrets_cannot_be_read_is_told_once() {
+    use crate::assistant::providers::store::UnreadSecrets;
+    let accounts = |ids: &[(&str, bool)]| {
+        let instances: Vec<_> = ids
+            .iter()
+            .map(|(id, enabled)| {
+                serde_json::json!({"id": id, "driver": "claude", "displayName": format!("Name {id}"),
+                    "enabled": enabled,
+                    "environment": [{"name": "KEY", "secret": true, "encrypted": "b3BhcXVl"},
+                        {"name": "PLAIN", "secret": false, "value": "x"}]})
+            })
+            .collect();
+        serde_json::json!({"version": 1, "instances": instances}).to_string()
+    };
+    let profile = tempfile::tempdir().unwrap();
+    assert!(UnreadSecrets::find(profile.path()).is_none());
+    let providers = profile.path().join("assistant").join("providers.json");
+    std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
+    let written = accounts(&[
+        ("claude", true),
+        ("claude_new", true),
+        ("claude_gone", true),
+        ("claude_off", false),
+    ]);
+    std::fs::write(&providers, &written).unwrap();
+    let store = Store::open(profile.path(), Box::new(Memory::new()));
+    // A value entered here, or deleted here, needs no notice.
+    store.set("claude_new", "env:KEY", "synthetic").unwrap();
+    store.revoke("claude_gone", "env:KEY").unwrap();
+    let strings = crate::shell::catalog::Strings::new(0);
+    let notice = UnreadSecrets::find(profile.path())
+        .unwrap()
+        .notice(&strings);
+    assert!(notice.contains("\u{2068}Name claude\u{2069}"), "{notice}");
+    // It comes again until it was shown.
+    UnreadSecrets::find(profile.path()).unwrap().told();
+    assert!(UnreadSecrets::find(profile.path()).is_none());
+    // Later changes keep that, and an account added since is told on its own.
+    store.set("claude", "env:OTHER", "synthetic").unwrap();
+    assert!(UnreadSecrets::find(profile.path()).is_none());
+    assert_eq!(std::fs::read_to_string(&providers).unwrap(), written);
+    std::fs::write(
+        &providers,
+        accounts(&[("claude", true), ("claude_2", true)]),
+    )
+    .unwrap();
+    let notice = UnreadSecrets::find(profile.path())
+        .unwrap()
+        .notice(&strings);
+    assert!(notice.contains("\u{2068}Name claude_2\u{2069}"), "{notice}");
+}
+
+#[test]
 fn deletion_and_sign_out_cannot_be_undone_by_a_fallback() {
     let profile = tempfile::tempdir().unwrap();
     let memory = Memory::new();

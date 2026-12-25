@@ -5,7 +5,10 @@
 //! annotation ID, link target, or bookmark path) when opened so scrolling
 //! while the menu is open never redirects an action, and closes cleanly when
 //! the document's page set changes.
-use super::{Source, Viewer, controls::Choice};
+use super::{
+    Source, Viewer,
+    controls::{Choice, CopyForm},
+};
 use crate::{
     application::update,
     history::annotations::{Entity, Kind},
@@ -67,6 +70,7 @@ pub(super) enum CanvasChoice {
     CopySelection,
     CopySelectionParagraphs,
     SearchSelection(Phrase),
+    CopySelectionWithPage,
     MarkupSelection(Action),
     AddNoteHere {
         page: usize,
@@ -100,6 +104,7 @@ impl CanvasChoice {
             Self::CopySelection => "copy-selection",
             Self::CopySelectionParagraphs => "copy-selection-paragraphs",
             Self::SearchSelection(_) => "search-selection",
+            Self::CopySelectionWithPage => "copy-selection-with-page",
             Self::MarkupSelection(action) => action.descriptor().0,
             Self::AddNoteHere { .. } => "add-note-here",
             Self::AddNoteToSelection { .. } => "add-note-to-selection",
@@ -392,12 +397,21 @@ impl Viewer {
                     Choice::Canvas(CanvasChoice::CopySelection),
                     strings.text("contextMenu.copyTextToClipboard"),
                 )
+                .shortcut(Action::Copy.hint())
                 .into(),
             );
             entries.push(
                 ui::MenuItem::new(
                     Choice::Canvas(CanvasChoice::CopySelectionParagraphs),
                     strings.text("textReview.paragraphs"),
+                )
+                .shortcut(Action::CopyAsParagraphs.hint())
+                .into(),
+            );
+            entries.push(
+                ui::MenuItem::new(
+                    Choice::Canvas(CanvasChoice::CopySelectionWithPage),
+                    strings.text("contextMenu.copyWithPageNumber"),
                 )
                 .into(),
             );
@@ -589,7 +603,8 @@ impl Viewer {
                 | CanvasChoice::CopyLink(_)
                 | CanvasChoice::CopyAnnotationText(_)
                 | CanvasChoice::CopySelection
-                | CanvasChoice::CopySelectionParagraphs => {}
+                | CanvasChoice::CopySelectionParagraphs
+                | CanvasChoice::CopySelectionWithPage => {}
                 CanvasChoice::OpenAnnotationNote { id, .. }
                     if open_id.as_deref() == Some(id.as_str()) =>
                 {
@@ -663,7 +678,11 @@ impl Viewer {
                 self.dispatch(Action::Copy, Origin::Menu, target, window, cx);
             }
             CanvasChoice::CopySelectionParagraphs => {
-                self.copy_selection(true, cx);
+                let target = self.document.as_ref().map(|doc| doc.id);
+                self.dispatch(Action::CopyAsParagraphs, Origin::Menu, target, window, cx);
+            }
+            CanvasChoice::CopySelectionWithPage => {
+                self.copy_selection(CopyForm::WithPage, cx);
             }
             CanvasChoice::SearchSelection(phrase) => {
                 self.search_phrase(phrase, window, cx);
@@ -946,6 +965,9 @@ mod tests {
             "contextMenu.addNoteToSelection",
             "contextMenu.copyTextToClipboard",
             "contextMenu.searchInDocument",
+            "contextMenu.copyWithPageNumber",
+            "contextMenu.citedPage",
+            "contextMenu.citedPages",
             "contextMenu.openPopUpNote",
             "contextMenu.insertImage",
             "contextMenu.insertImageFromFile",

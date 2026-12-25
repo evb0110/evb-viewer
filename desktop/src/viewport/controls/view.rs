@@ -10,7 +10,7 @@ use crate::shell::{
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
-use crate::workspace::{recent::Entry, session};
+use crate::workspace::{close::JobKind, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
@@ -505,8 +505,8 @@ impl Viewer {
                 .replace("{page}", &format!("\u{2068}{name}\u{2069}"));
             button = button.aria_description(tip.clone()).tooltip_text(tip);
         }
-        if action == Action::Reader(Command::ContinuousScroll) {
-            button = button.pressed(selected);
+        if state.toggles {
+            button = button.pressed(state.selected);
         }
         if action == Action::Reader(Command::QuickNote) {
             let hint = if state.selected {
@@ -1737,11 +1737,7 @@ impl Viewer {
             .id(trigger.id)
             .role(Role::Button)
             .aria_label(label.clone())
-            .aria_toggled(if active_state {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
+            .aria_expanded(self.menu_opened_by(trigger.id, cx))
             .flex_none()
             .flex()
             .items_center()
@@ -2564,6 +2560,29 @@ impl Viewer {
                 Option::<String>::None,
                 Option::<String>::None,
             ));
+        }
+
+        // Beside the editor's own notice: a Save can have both to tell.
+        if self.editor.recovered_left
+            && self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).saved_without_waiting())
+        {
+            let dismiss_viewer = weak.clone();
+            items.push(
+                ToastItem::new(
+                    format!("viewer-recovered-{tab_id}"),
+                    ToastTone::Warning,
+                    text(cx, "errors.save.savedWithoutRecovered"),
+                )
+                .lifetime(ToastLifetime::Persistent)
+                .on_dismiss(move |_, cx| {
+                    let _ = dismiss_viewer.update(cx, |viewer, cx| {
+                        viewer.editor.recovered_left = false;
+                        cx.notify();
+                    });
+                }),
+            );
         }
 
         if let Some(toast) = self.editor_toast(tab_id, &weak, cx) {
@@ -3783,11 +3802,41 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
+            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::StopOcr(_) => {
                 let clear = matches!(dialog.panel, Panel::ClearRecent);
+                let stops_job = match &dialog.panel {
+                    Panel::StopOcr(_) => true,
+                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
+                    _ => false,
+                };
                 let (title, description, rows) = match &dialog.panel {
-                    Panel::ConfirmClose { scope, .. } => {
-                        let (t, d) = self.confirm_close_copy(*scope, cx);
+                    Panel::StopOcr(question) => {
+                        let (t, d) = self.stop_ocr_copy(question, cx);
+                        (
+                            t,
+                            d,
+                            vec![
+                                text(cx, "ocr.stillRunning.wait"),
+                                text(cx, "ocr.stillRunning.stop"),
+                            ],
+                        )
+                    }
+                    Panel::ConfirmClose { changes, .. } if stops_job => {
+                        let (t, d) = self.confirm_stop_copy(changes, cx);
+                        (
+                            t,
+                            d,
+                            vec![
+                                text(cx, "tabs.keepJobRunning"),
+                                text(cx, "tabs.closeAndStopJob"),
+                            ],
+                        )
+                    }
+                    Panel::ConfirmClose { scope, changes, .. } => {
+                        let (t, mut d) = self.confirm_close_copy(*scope, cx);
+                        if !changes.jobs.is_empty() {
+                            d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
+                        }
                         (
                             t,
                             d,
@@ -3827,7 +3876,7 @@ impl Viewer {
                     modal.body_description(description).close_ring(false)
                 };
                 for (index, label) in rows.into_iter().enumerate() {
-                    let button = match (clear, index) {
+                    let button = match (clear || stops_job, index) {
                         (true, 0) => crate::ui::DialogButton::secondary(label, row(index)),
                         (true, _) => crate::ui::DialogButton::danger(label, row(index)),
                         (false, 0) => crate::ui::DialogButton::ghost(label, row(index)),
@@ -3855,6 +3904,50 @@ impl Viewer {
             }
         }
     }
+    /// The question about the jobs that closing stops: its title names the first, and its text
+    /// says of each how far it is.
+    pub(super) fn confirm_stop_copy(
+        &self,
+        changes: &crate::workspace::close::Changes,
+        cx: &App,
+    ) -> (String, String) {
+        let words = |kind| match kind {
+            JobKind::Ocr => ("tabs.stopOcrTitle", "tabs.closeStopsOcr"),
+            JobKind::Cleanup => ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup"),
+        };
+        let title = changes.jobs.first().map_or_else(String::new, |job| {
+            text(cx, words(job.kind).0)
+                .replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)))
+        });
+        let running = self
+            .shared()
+            .map(|shared| shared.read(cx).running_jobs())
+            .unwrap_or_default();
+        let body: Vec<String> = changes
+            .jobs
+            .iter()
+            .flat_map(|job| {
+                let pages = running
+                    .iter()
+                    .find(|(now, _)| now == job)
+                    .and_then(|(_, pages)| *pages);
+                [
+                    pages.map(|pages| pages_done(pages, cx)),
+                    Some(text(cx, words(job.kind).1)),
+                ]
+            })
+            .flatten()
+            .collect();
+        (title, body.join(" "))
+    }
+
+    /// What the running OCR has done, once it counts pages.
+    pub(super) fn ocr_pages_done(&self, cx: &App) -> Option<String> {
+        let jobs = self.shared()?.read(cx).running_jobs();
+        let (_, pages) = jobs.into_iter().find(|(job, _)| job.kind == JobKind::Ocr)?;
+        Some(pages_done(pages?, cx))
+    }
+
     pub(super) fn confirm_close_copy(
         &self,
         scope: crate::workspace::close::Scope,
@@ -3874,6 +3967,18 @@ impl Viewer {
             .replace("{name}", &format!("\u{2068}{name}\u{2069}"));
         (text(cx, title_key), description)
     }
+}
+
+/// "120 of 500 pages are done."
+fn pages_done((done, total): (u32, u32), cx: &App) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    crate::ocr::session::fill(
+        strings.text("tabs.jobPagesDone"),
+        &[
+            ("done", strings.format_uint(u64::from(done))),
+            ("total", strings.format_uint(u64::from(total))),
+        ],
+    )
 }
 
 /// Spinner, label and, while files are queued, Cancel.

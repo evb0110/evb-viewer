@@ -13,6 +13,7 @@
 pub(crate) mod copy;
 mod geometry;
 pub(crate) mod layer;
+mod marked;
 #[cfg(test)]
 pub(crate) mod tests;
 
