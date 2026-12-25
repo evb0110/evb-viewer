@@ -985,6 +985,49 @@ mod pointer_tests {
     }
 
     #[gpui::test]
+    fn the_menu_on_a_highlight_inside_selected_text_copies_the_selection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::commands::Action;
+        use crate::viewport::context_menu::CanvasChoice;
+        use crate::viewport::controls::Choice;
+        let (dir, view, cx) = editable_tab("selection-over-highlight", cx);
+        let [start, end] = mount(&view, cx, false);
+        cx.run_until_parked();
+        let drag = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        };
+        drag(cx);
+        view.update_in(cx, |viewer, window, cx| {
+            viewer.run_canvas_choice(CanvasChoice::MarkupSelection(Action::Highlight), window, cx);
+            assert_eq!(viewer.edit_snapshot().unwrap().1.live().count(), 1);
+        });
+        cx.run_until_parked();
+        drag(cx);
+        view.update_in(cx, |viewer, window, cx| {
+            // A drag that begins beside the highlight leaves it unselected.
+            viewer.editor.select(None);
+            let selected = viewer.selected_text_for_test();
+            assert!(!selected.is_empty());
+            viewer.canvas_context_menu(start, window, cx);
+            assert_eq!(viewer.editor.selected.len(), 1);
+            let copy = viewer
+                .controls
+                .menu_choice_matching(
+                    |choice| matches!(choice, Choice::Canvas(CanvasChoice::CopySelection)),
+                    cx,
+                )
+                .expect("the selection's own Copy");
+            viewer.chosen(copy, window, cx);
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied, Some(selected));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn drag_from_a_link_selects_and_a_click_activates_only_on_release(
         cx: &mut gpui::TestAppContext,
     ) {

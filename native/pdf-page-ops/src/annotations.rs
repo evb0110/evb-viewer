@@ -40,6 +40,16 @@ pub(crate) fn ensure_annotation_editable_flags(
     Ok(())
 }
 
+/// The popup a note names. A reference to an object that is not in the file reads as `null` and
+/// names none; one that was not loaded stays, so that writing it fails.
+pub(crate) fn note_popup_ref(
+    document: &impl PdfObjectSource,
+    note: &Dictionary,
+) -> Option<ObjectId> {
+    annotation_related_ref(note, b"Popup")
+        .filter(|id| !matches!(document.stored_object(*id), Some(Object::Null)))
+}
+
 pub(crate) fn resolve_note_target(
     document: &impl PdfObjectSource,
     target_id: ObjectId,
@@ -63,7 +73,7 @@ pub(crate) fn resolve_note_target(
     Ok(NoteTarget {
         annotation_id: target_id,
         annotation_subtype: target_subtype,
-        popup_ref: annotation_related_ref(target_dict, b"Popup"),
+        popup_ref: note_popup_ref(document, target_dict),
         target_is_popup: false,
     })
 }
@@ -265,11 +275,14 @@ pub(crate) fn update_note_geometry(
             marker_rect_to_pdf_rect(update.marker_rect, page_view, page_rotation)?
         };
 
+        let color = read_annotation_color(document, document.dictionary(target.annotation_id)?);
         let target_dict = document.dictionary_mut(target.annotation_id)?;
         let placement = (destination_page_id, pdf_rect, modified_at);
         let pdf_rect = place_note_target(target_dict, marker_form, placement, update);
         if marker_form {
             attach_pdf_2_0_note_appearance_to_object(document, target.annotation_id)?;
+        } else if target.annotation_subtype == "text" {
+            recolor_note_picture(document, target.annotation_id, color)?;
         }
         if let Some(popup_id) = target.popup_ref {
             let popup_dict = document.dictionary_mut(popup_id)?;
@@ -724,6 +737,7 @@ pub(crate) fn set_text_box_fields(
         page_rotation,
         rect,
     );
+    drop_stale_rich_text(dict, &editor.text);
     dict.set("Contents", text_object(&editor.text));
     let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
     dict.set(
@@ -851,6 +865,27 @@ fn attach_pdf_2_0_note_appearance_to_object(
             "N" => Object::Reference(appearance_ref),
         },
     );
+    Ok(())
+}
+
+/// A picture stored with a note shows the colour it was drawn in, and print and other programs draw
+/// the picture. A note that was `color` before an update gets a new picture when it is another now.
+fn recolor_note_picture(
+    document: &mut impl PdfObjectStore,
+    object_id: ObjectId,
+    color: Option<String>,
+) -> Result<()> {
+    let note = document.dictionary(object_id)?;
+    if !note.has(b"AP") || read_annotation_color(document, note) == color {
+        return Ok(());
+    }
+    let Some(stream) = synthesized_note_icon_stream(document, note) else {
+        return Ok(());
+    };
+    let picture = document.add_object(stream);
+    let note = document.dictionary_mut(object_id)?;
+    note.set("AP", dictionary! { "N" => Object::Reference(picture) });
+    note.remove(b"AS");
     Ok(())
 }
 
@@ -1408,8 +1443,28 @@ pub(crate) fn set_annotation_object_contents(
 }
 
 pub(crate) fn set_annotation_dict_contents(dict: &mut Dictionary, text: &str, modified_at: &str) {
+    drop_stale_rich_text(dict, text);
     dict.set("Contents", note_contents(text));
     set_annotation_modified_at(dict, modified_at);
+}
+
+/// Drops the formatted copy (`/RC`) of an annotation's text when `text` replaces another one: a program
+/// that prefers it would go on showing the old text. The same text, as a move sends it, keeps the
+/// formatting, and so does a `/Contents` stored as an object of its own, which cannot be read here.
+fn drop_stale_rich_text(dict: &mut Dictionary, text: &str) {
+    let old = match dict.get(b"Contents") {
+        Ok(Object::Reference(_)) => return,
+        Ok(contents) => pdf_string_to_text(contents).unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let lines = |text: &str| {
+        text.trim_matches('\0')
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+    };
+    if lines(&old) != lines(text) {
+        dict.remove(b"RC");
+    }
 }
 
 pub(crate) fn parse_hex_digit(value: u8) -> Option<u8> {

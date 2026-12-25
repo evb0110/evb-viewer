@@ -2162,7 +2162,10 @@ pub(crate) fn read_annotation_date(
         .and_then(|value| parse_pdf_date_timestamp(&value))
 }
 
-fn read_annotation_color(document: &impl PdfObjectSource, dict: &Dictionary) -> Option<String> {
+pub(crate) fn read_annotation_color(
+    document: &impl PdfObjectSource,
+    dict: &Dictionary,
+) -> Option<String> {
     let object = dict.get(b"C").ok()?;
     let values = document.resolved(object).ok()?.as_array().ok()?;
     if !matches!(values.len(), 1 | 3 | 4) {
