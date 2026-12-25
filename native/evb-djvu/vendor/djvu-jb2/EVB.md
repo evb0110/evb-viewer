@@ -6,5 +6,5 @@ The only source change is the record limit in src/direct.rs, src/image.rs and
 src/dict.rs. Both 0.46 and 1.0.0-rc.3 stop every stream at 65,536 records,
 which refuses valid dense 400 DPI pages that DjVuLibre decodes. A page stream
 may now use 65,536 records plus one per four page pixels. Comment octets draw
-on the same budget in page and dictionary streams. The dictionary limit stays
-65,536. Remove the patch when upstream scales the page record limit.
+on the budget of their stream. A dictionary stream may use 1,048,576 records,
+because a shared dictionary can hold more than 65,536 symbols. Remove the patch when upstream raises both limits.
