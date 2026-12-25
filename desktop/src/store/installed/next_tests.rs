@@ -5,7 +5,8 @@ use crate::{
         Store,
         directory::DocumentDirectory,
         drill::testing as hooks,
-        fsio, kept_notices,
+        fsio,
+        kept_notices::{self, KeptCause, KeptOriginal},
         manifest::{self, Manifest, Revision},
         signed,
         testing::scratch,
@@ -77,7 +78,9 @@ impl Pair {
             br#"{"version":2,"theme":"dark","authorName":"Ada"}"#,
         );
         recents(&pair.next, &[&board]);
-        kept_notices::remember(&pair.next, &board, &pair.base.join("kept.pdf")).unwrap();
+        let kept = pair.base.join("kept.pdf");
+        let notice = KeptOriginal::new(&board, kept, KeptCause::OtherProgram);
+        kept_notices::remember(&pair.next, &notice).unwrap();
         working_copy(&pair.root, "own", &pair.base.join("own.pdf"));
         window(&pair.root, "w-own", &[("own", "-")]);
         write(
@@ -716,6 +719,37 @@ fn a_whiteboard_whose_name_is_taken_gets_a_new_one_everywhere() {
     assert!(pair.refused().is_empty());
     let recent = json(&pair.profile.join("recentFiles.json"));
     assert_eq!(recent["files"][0]["originalPath"], text(&moved));
+}
+
+#[test]
+fn every_kept_copy_is_known_under_its_new_name() {
+    let pair = Pair::new();
+    let boards = |profile: &Path| profile.join("Whiteboards");
+    let copies = [
+        ("one.pdf", KeptCause::FailedSave),
+        ("two.pdf", KeptCause::OtherProgram),
+        ("three.pdf", KeptCause::OtherProgram),
+    ];
+    let notice =
+        |dir: &Path, copy: &str, cause| KeptOriginal::new(&dir.join(BOARD), dir.join(copy), cause);
+    let theirs = boards(&pair.next);
+    write(&theirs.join(BOARD), b"%PDF-1.7 drawn by hand");
+    for (copy, cause) in copies {
+        write(&theirs.join(copy), copy.as_bytes());
+        kept_notices::remember(&pair.next, &notice(&theirs, copy, cause)).unwrap();
+    }
+    let ours = boards(&pair.profile);
+    write(&ours.join(BOARD), b"%PDF-1.7 drawn by hand");
+    write(&ours.join("ours.pdf"), b"ours");
+    let own = notice(&ours, "ours.pdf", KeptCause::OtherProgram);
+    kept_notices::remember(&pair.profile, &own).unwrap();
+    assert!(pair.run().unwrap());
+    let found = kept_notices::find(&pair.profile, &ours.join(BOARD));
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(found.contains(&own));
+    for (copy, cause) in copies {
+        assert!(found.contains(&notice(&ours, copy, cause)), "{found:?}");
+    }
 }
 
 #[test]
