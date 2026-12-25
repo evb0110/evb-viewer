@@ -2391,7 +2391,8 @@ export default {
         downloadFailed: 'The update could not be downloaded, but your current version keeps working: try again in a few minutes.',
         downloadStorageFailed:
             'The update could not be saved, but your current version keeps working: free up some disk space and try again.',
-        installFailed: 'The update could not be installed. Download the release manually.',
+        installFailed:
+            'The update could not be installed, but your current version keeps working. Check for updates and try again. If that fails too, install the version from the website yourself.',
         installNotConfirmed:
             'A different version started after the update was requested. Installation has not been confirmed. Try updating again or download the release manually.',
         installPermissionDenied:
@@ -2401,6 +2402,10 @@ export default {
             'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
         noPasswordDialog:
             'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        stillInstalling:
+            'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
+        installIncomplete:
+            'The update stopped halfway, so the app may not open any more. If the disk is full, free up some space. Then open a terminal and run “sudo dpkg --configure -a”. If the app still does not open, install it again from the website.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
@@ -2427,7 +2432,7 @@ export default {
             'An earlier update was not finished, but your current version keeps working: quit the app, open it again and check for updates.',
         installRestartComputer: 'The update is only complete after a restart: restart your computer, then open the app again.',
         installSuppressed:
-            'This version could not be installed several times, but your current version keeps working: wait for the next version.',
+            'Several attempts to install this version failed, but your current version keeps working: wait for the next version.',
         installPreparationFailed: 'The update could not be prepared for installation. Try again later.',
         storeUpdates: 'Updates for this build are delivered by Microsoft Store.',
         signedBuildRequired: 'Updates require a signed packaged build.',

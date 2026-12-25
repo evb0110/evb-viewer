@@ -749,6 +749,11 @@ pub fn run(
             startup::installing_notice(store, &settings.active.strings);
             return Ok(());
         }
+        Some(evb_desktop::updates::Launch::StillInstalling) => {
+            #[cfg(target_os = "linux")]
+            startup::still_installing(&settings.active.strings);
+            return Ok(());
+        }
         Some(evb_desktop::updates::Launch::Run(updates)) => Some(updates),
         None => None,
     };
