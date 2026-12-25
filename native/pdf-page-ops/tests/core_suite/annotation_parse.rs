@@ -1451,6 +1451,44 @@ fn conformance_keeps_unreachable_signatures_and_validates_optional_catalog_dicti
         metadata_command(Op::Conformance, &input, None)["isSigned"],
         false
     );
+    // A filled signature field that cannot be read is no proof that there is no signature.
+    let circle = document.new_object_id();
+    document.set_object(circle, Object::Reference(circle));
+    let kind = document.add_object(dictionary! {"FT" => "Sig"});
+    for (field, unreadable) in [
+        (dictionary! {"FT" => "Sig"}, false),
+        (dictionary! {"FT" => "Sig", "V" => Object::Null}, false),
+        (
+            dictionary! {"FT" => "Tx", "V" => Object::Reference((999_999, 0))},
+            false,
+        ),
+        (
+            dictionary! {"FT" => "Sig", "V" => Object::Reference((999_999, 0))},
+            true,
+        ),
+        (
+            dictionary! {"FT" => "Sig", "V" => Object::Reference(circle)},
+            true,
+        ),
+        (dictionary! {"FT" => "Sig", "V" => 7}, true),
+        (
+            dictionary! {"Parent" => kind, "V" => Object::Reference((999_999, 0))},
+            true,
+        ),
+    ] {
+        let label = format!("{field:?}");
+        let id = document.add_object(field);
+        document.save(&input).unwrap();
+        let facts = metadata_command(Op::Conformance, &input, None);
+        assert_eq!(facts["isSigned"], false, "{label}");
+        assert_eq!(
+            facts["hasUnreadableSignature"] == true,
+            unreadable,
+            "{label}"
+        );
+        document.objects.remove(&id);
+    }
+    document.objects.remove(&circle);
     document
         .get_dictionary_mut(root)
         .unwrap()
