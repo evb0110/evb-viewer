@@ -639,7 +639,7 @@ pub fn engine_path() -> io::Result<PathBuf> {
 struct Engine {
     child: Child,
     #[cfg(windows)]
-    job: Option<job::Control>,
+    job: Option<crate::windows_job::Control>,
 }
 
 impl Engine {
@@ -654,7 +654,7 @@ impl Engine {
 
     #[cfg(windows)]
     fn spawn(engine: &Path, mode: &str) -> io::Result<Self> {
-        let (command, control) = job::command(engine, mode)?;
+        let (command, control) = crate::windows_job::command(&engine.with_file_name("evb-windows-job-launcher.exe"), engine, [mode], "")?;
         Ok(Self {
             child: piped(command).spawn()?,
             job: Some(control),
@@ -1139,70 +1139,6 @@ impl Drop for Scratch {
     }
 }
 
-/// On Windows the engine runs inside a Job Object owned by
-/// `evb-windows-job-launcher`, which ships next to the engine. The launcher
-/// kills the job when its control pipe closes, so the engine dies with this
-/// process however it exits.
-#[cfg(windows)]
-mod job {
-    use std::{
-        ffi::OsStr,
-        fs::File,
-        io,
-        os::windows::{ffi::OsStrExt, io::FromRawHandle, process::CommandExt},
-        path::Path,
-        process::Command,
-        sync::atomic::{AtomicU32, Ordering},
-    };
-    use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
-        System::{
-            Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
-            Threading::CREATE_NO_WINDOW,
-        },
-    };
-
-    /// The server end of the launcher's control pipe. It is not inheritable.
-    pub type Control = File;
-
-    pub fn command(engine: &Path, mode: &str) -> io::Result<(Command, Control)> {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            r"\\.\pipe\evb-viewer-next-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain([0]).collect();
-        let pipe = unsafe {
-            CreateNamedPipeW(
-                wide.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
-                4096,
-                4096,
-                0,
-                std::ptr::null(),
-            )
-        };
-        if pipe == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: a fresh handle that nothing else owns.
-        let control = unsafe { File::from_raw_handle(pipe) };
-        let mut command = Command::new(engine.with_file_name("evb-windows-job-launcher.exe"));
-        command
-            .arg(&name)
-            .arg("1")
-            .arg("--")
-            .arg(engine)
-            .arg(mode)
-            .creation_flags(CREATE_NO_WINDOW);
-        Ok((command, control))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1262,7 +1198,8 @@ mod tests {
     #[test]
     #[ignore = "requires evb-engine and evb-windows-job-launcher beside the test executable"]
     fn stop_running_view_without_a_supervisor_fault() {
-        let (command, control) = job::command(&engine_path().unwrap(), "view").unwrap();
+        let engine_path = engine_path().unwrap();
+        let (command, control) = crate::windows_job::command(&engine_path.with_file_name("evb-windows-job-launcher.exe"), &engine_path, ["view"], "").unwrap();
         let mut engine = Engine {
             child: piped(command).stderr(Stdio::piped()).spawn().unwrap(),
             job: Some(control),

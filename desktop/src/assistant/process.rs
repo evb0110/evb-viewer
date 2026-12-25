@@ -216,52 +216,8 @@ fn command(program: &Path, args: &[OsString]) -> io::Result<(Command, Option<()>
 
 #[cfg(windows)]
 fn command(program: &Path, args: &[OsString]) -> io::Result<(Command, Option<std::fs::File>)> {
-    use std::{
-        ffi::OsStr,
-        os::windows::{ffi::OsStrExt, io::FromRawHandle, process::CommandExt},
-        sync::atomic::{AtomicU32, Ordering},
-    };
-    use windows_sys::Win32::{
-        Foundation::INVALID_HANDLE_VALUE,
-        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
-        System::{
-            Pipes::{CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
-            Threading::CREATE_NO_WINDOW,
-        },
-    };
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let name = format!(
-        r"\\.\pipe\evb-viewer-next-provider-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain([0]).collect();
-    // SAFETY: the name is NUL-terminated; a fresh handle is owned below.
-    let pipe = unsafe {
-        CreateNamedPipeW(
-            wide.as_ptr(),
-            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            4096,
-            4096,
-            0,
-            std::ptr::null(),
-        )
-    };
-    if pipe == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    let control = unsafe { std::fs::File::from_raw_handle(pipe) };
     let launcher = std::env::current_exe()?.with_file_name("evb-windows-job-launcher.exe");
-    let mut command = Command::new(launcher);
-    command
-        .arg(&name)
-        .arg("1")
-        .arg("--")
-        .arg(program)
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW);
+    let (command, control) = crate::windows_job::command(&launcher, program, args, "-provider")?;
     Ok((command, Some(control)))
 }
 

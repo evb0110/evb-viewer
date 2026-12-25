@@ -51,6 +51,8 @@ mod job_check;
 // the supervisor until then, and its lifecycle tests run on Unix.
 #[cfg_attr(any(not(test), not(unix)), allow(dead_code))]
 mod jobs;
+#[cfg(windows)]
+mod windows_job;
 mod layout;
 mod ledger;
 mod local_time;
