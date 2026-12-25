@@ -127,8 +127,9 @@ inputs. The Store edition stays on Electron.
   again; the default would rebuild it with Electron.
 - Way back: publish a higher version with `desktop=electron`. Installed native
   apps take it from the same update files on Windows and macOS. On macOS the
-  native helper installs it once and does not wait for a confirmation, which
-  Electron cannot give. From then on Electron updates itself.
+  native helper keeps the native app until Electron has run for 10 seconds,
+  because Electron cannot confirm its start. If it does not start, or closes
+  sooner, the native app comes back. From then on Electron updates itself.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.

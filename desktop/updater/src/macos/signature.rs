@@ -104,6 +104,11 @@ impl Trust {
         matches!(self, Self::DeveloperId { .. })
     }
 
+    /// Whether `bundle` is the edition without a helper or an acknowledgement.
+    pub(super) fn is_electron_edition(self, bundle: &Path) -> bool {
+        self.has_electron_edition() && bundle::is_electron(bundle)
+    }
+
     /// Only EVB Viewer itself has an Electron edition to go back to.
     fn has_electron_edition(self) -> bool {
         match self {
@@ -211,7 +216,7 @@ impl MacVerifier {
         })?;
         let main = candidate.join("Contents/MacOS").join(&info.executable);
         let helper = candidate.join("Contents/MacOS").join(HELPER_EXECUTABLE);
-        let brings_helper = !(trust.has_electron_edition() && bundle::is_electron(candidate));
+        let brings_helper = !trust.is_electron_edition(candidate);
         if brings_helper {
             self.verify_helper(&helper, trust)?;
         }

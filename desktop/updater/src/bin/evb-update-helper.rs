@@ -87,6 +87,12 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        #[cfg(all(target_os = "macos", feature = "fixture"))]
+        (Some(flag), Some(time)) if flag == evb_updater::macos::fixture::RUN_FLAG => {
+            let time = time.to_str().and_then(|time| time.parse().ok());
+            std::thread::sleep(std::time::Duration::from_millis(time.unwrap_or(0)));
+            ExitCode::SUCCESS
+        }
         _ => ExitCode::from(USAGE),
     }
 }
@@ -177,7 +183,7 @@ fn run(mode: Mode) -> ExitCode {
             policy: Ok(fixture::POLICY),
             recheck: &fixture::LocalRecheck,
             make_verifier: MacVerifier::fixture,
-            launcher: &fixture::NoLaunch,
+            launcher: &fixture::FixtureLaunch,
             timeouts: fixture::timeouts(),
         };
         return ExitCode::from(run_handoff(staging, &exe, &config, &mut stdin, &mut stdout));

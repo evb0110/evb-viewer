@@ -96,7 +96,12 @@ fn make_app(path: &Path, version: &str, edition: Edition, id: &str) {
         ),
     )
     .unwrap();
-    fs::copy("/usr/bin/true", bin.join("fixture")).unwrap();
+    // The Electron edition has to run, so its executable is one built here.
+    let main = match edition {
+        Edition::Electron => env!("CARGO_BIN_EXE_evb-update-helper"),
+        _ => "/usr/bin/true",
+    };
+    fs::copy(main, bin.join("fixture")).unwrap();
     match edition {
         Edition::Native { helper } => {
             fs::copy(helper, bin.join(HELPER_EXECUTABLE)).unwrap();
@@ -143,6 +148,8 @@ struct Case {
     stage: PathBuf,
     zip: PathBuf,
     new: &'static str,
+    /// How long the launched app runs; without it, it never starts.
+    runs_ms: Option<&'static str>,
 }
 
 impl Case {
@@ -187,12 +194,16 @@ impl Case {
             target,
             zip,
             new,
+            runs_ms: None,
         }
     }
 
     fn helper(&self) -> Command {
         let mut command = Command::new(self.stage.join(HELPER_EXECUTABLE));
         command.env(FIXTURE, "1");
+        if let Some(time) = self.runs_ms {
+            command.env(fixture::RUN_ENV, time);
+        }
         command
     }
 
@@ -408,12 +419,16 @@ fn stale_ack_and_a_journal_pointing_outside_staging_are_rejected() {
     case.version(&case.target, OLD);
 }
 
-/// The way back: Electron has no helper and never acknowledges its launch.
+/// The way back: Electron has no helper and never acknowledges its launch. A
+/// main process that keeps running is the sign, and the old bundle waits for it.
 #[test]
-fn a_higher_electron_edition_stays_installed_without_an_acknowledgement() {
-    let case = Case::updating_to(HIGHER, Edition::Electron);
+fn a_higher_electron_edition_is_installed_once_it_keeps_running() {
+    let mut case = Case::updating_to(HIGHER, Edition::Electron);
+    case.runs_ms = Some("8000");
     let mut child = case.start("");
     decide(&mut child, "commit");
+    case.wait_phase(Phase::Launched);
+    case.version(&case.stage.join("swap.app"), OLD);
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&output.stdout).contains("\"outcome\":\"installed\""));
@@ -421,28 +436,71 @@ fn a_higher_electron_edition_stays_installed_without_an_acknowledgement() {
     case.version(&case.target, HIGHER);
     assert!(!case.stage.join("swap.app").exists());
     // A native copy elsewhere shares the staging directory and must not undo it.
-    for _ in 0..2 {
+    assert!(matches!(
+        acknowledge_launch(&case.stage, &case.target, OLD).unwrap(),
+        Recovery::Resolved(Outcome::Installed { .. })
+    ));
+    case.version(&case.target, HIGHER);
+}
+
+#[test]
+fn an_electron_edition_that_does_not_keep_running_is_put_back_once() {
+    for runs_ms in [None, Some("200")] {
+        let mut case = Case::updating_to(HIGHER, Edition::Electron);
+        case.runs_ms = runs_ms;
+        let mut child = case.start("");
+        decide(&mut child, "commit");
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(11), "{runs_ms:?}");
+        assert_eq!(case.phase(), Phase::RolledBack);
+        case.version(&case.target, OLD);
         assert!(matches!(
-            acknowledge_launch(&case.stage, &case.target, OLD).unwrap(),
-            Recovery::Resolved(Outcome::Installed { .. })
+            fixture::recover(&case.stage).unwrap(),
+            Recovery::Resolved(Outcome::RolledBack { .. })
         ));
-        case.version(&case.target, HIGHER);
+        case.version(&case.target, OLD);
     }
 }
 
 #[test]
-fn an_interrupted_way_back_never_puts_native_back() {
-    for stop in ["exchanged", "swapped", "launched"] {
+fn an_interrupted_way_back_keeps_both_bundles_only_while_electron_is_intact() {
+    let framework = "Contents/Frameworks/Electron Framework.framework";
+    for (stop, damaged) in [
+        (
+            "exchanged",
+            format!("{framework}/Versions/A/Electron Framework"),
+        ),
+        ("swapped", "Contents/Resources/app.asar".to_owned()),
+        ("launched", "Contents/Info.plist".to_owned()),
+    ] {
         let case = Case::updating_to(HIGHER, Edition::Electron);
         let mut child = case.start(stop);
         decide(&mut child, "commit");
         assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
-        case.version(&case.target, HIGHER);
+        let phase = case.phase();
+        for _ in 0..2 {
+            assert_eq!(
+                fixture::recover(&case.stage).unwrap(),
+                Recovery::Pending { phase },
+                "{stop}"
+            );
+            case.version(&case.target, HIGHER);
+            case.version(&case.stage.join("swap.app"), OLD);
+        }
+
+        let damaged = case.target.join(damaged);
+        let mut bytes = fs::read(&damaged).unwrap();
+        bytes.push(b'\n');
+        fs::write(&damaged, bytes).unwrap();
         let result = case.helper().arg("--recover").output().unwrap();
-        assert_eq!(result.status.code(), Some(0), "{stop}");
-        assert_eq!(case.phase(), Phase::Installed);
-        case.version(&case.target, HIGHER);
-        assert!(!case.stage.join("swap.app").exists());
+        assert_eq!(
+            result.status.code(),
+            Some(11),
+            "{stop}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(case.phase(), Phase::RolledBack);
+        case.version(&case.target, OLD);
     }
 }
 
@@ -463,8 +521,14 @@ fn a_native_version_after_electron_starts_clean_and_can_update_again() {
             helper: env!("CARGO_BIN_EXE_evb-update-helper"),
         },
     );
+    let main = case.target.join("Contents/MacOS/fixture");
+    let intact = fs::read(&main).unwrap();
+    fs::write(&main, b"damaged").unwrap();
+    assert!(fixture::recover(&case.stage).is_err());
+    case.version(&case.stage.join("swap.app"), OLD);
+    fs::write(&main, intact).unwrap();
     assert!(matches!(
-        acknowledge_launch(&case.stage, &case.target, later).unwrap(),
+        fixture::recover(&case.stage).unwrap(),
         Recovery::Resolved(Outcome::Installed { .. })
     ));
     case.version(&case.target, later);

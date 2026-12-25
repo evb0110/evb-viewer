@@ -31,6 +31,9 @@ pub struct Timeouts {
     pub launch_grace: Duration,
     /// How long the helper waits for the new version's acknowledgement.
     pub ack: Duration,
+    /// How long one main process of the Electron edition, which never
+    /// acknowledges, has to run before its launch counts as confirmed.
+    pub stays_up: Duration,
     pub poll: Duration,
 }
 
@@ -41,6 +44,7 @@ impl Default for Timeouts {
             shipit: Duration::from_secs(5 * 60),
             launch_grace: Duration::from_secs(20),
             ack: Duration::from_secs(120),
+            stays_up: Duration::from_secs(10),
             poll: Duration::from_millis(250),
         }
     }
@@ -109,8 +113,8 @@ impl Error {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
 pub enum Outcome {
-    /// The new version runs and acknowledged its launch. The Electron edition
-    /// cannot acknowledge, so for it the start alone counts.
+    /// The new version runs and acknowledged its launch, or is the Electron
+    /// edition, which cannot acknowledge, and kept running.
     Installed { version: String },
     /// The new version was installed, then the previous one put back.
     RolledBack { reason: Reason, detail: String },
@@ -169,6 +173,41 @@ fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool)
 /// Listing failures count as "still running": never move a bundle blind.
 fn bundle_idle(target: &Path) -> bool {
     processes_inside(target).is_ok_and(|found| found.is_empty())
+}
+
+/// Watches for one process that keeps running the bundle's main executable.
+/// It reads the kernel's image path, and nothing runs from the target when the
+/// bundles are exchanged, so such a process runs the new version.
+struct SteadyProcess {
+    bundle: PathBuf,
+    main: PathBuf,
+    seen: Option<(u32, Instant)>,
+}
+
+impl SteadyProcess {
+    fn of(bundle: &Path) -> Option<Self> {
+        let info = bundle::info(bundle).ok()?;
+        Some(Self {
+            bundle: bundle.to_owned(),
+            main: bundle.join("Contents/MacOS").join(info.executable),
+            seen: None,
+        })
+    }
+
+    fn has_run_for(&mut self, wanted: Duration) -> bool {
+        let running: Vec<u32> = processes_inside(&self.bundle)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, image)| *image == self.main)
+            .map(|(pid, _)| pid)
+            .collect();
+        self.seen = self
+            .seen
+            .filter(|(pid, _)| running.contains(pid))
+            .or_else(|| running.first().map(|&pid| (pid, Instant::now())));
+        self.seen
+            .is_some_and(|(_, since)| since.elapsed() >= wanted)
+    }
 }
 
 fn installed_version(bundle: &Path) -> Option<String> {
@@ -489,14 +528,19 @@ impl Session {
         let _ = self.record(Phase::Launched, None, None);
         #[cfg(feature = "fixture")]
         fixture::checkpoint("launched");
-        // Electron knows nothing of this helper and never acknowledges. It was
-        // verified in place and LaunchServices started it: that is the end.
-        if bundle::is_electron(&target) {
-            return self.installed();
-        }
+        // `open` succeeding only means that LaunchServices took the request.
+        let mut electron = self
+            .trust
+            .is_electron_edition(&target)
+            .then(|| SteadyProcess::of(&target))
+            .flatten();
         let started = Instant::now();
         loop {
-            if ack_matches(&self.dir, &self.journal.new_version) {
+            if ack_matches(&self.dir, &self.journal.new_version)
+                || electron
+                    .as_mut()
+                    .is_some_and(|process| process.has_run_for(timeouts.stays_up))
+            {
                 return self.installed();
             }
             let elapsed = started.elapsed();
@@ -582,7 +626,7 @@ pub enum Recovery {
     Idle,
     /// A live helper holds the staging lock; an old version should yield.
     HelperRunning,
-    /// The new version runs and has not acknowledged; nothing was moved.
+    /// The new version is not confirmed yet; nothing was moved.
     Pending { phase: Phase },
     /// The transaction is finished, now or earlier. Discard the directory.
     Resolved(Outcome),
@@ -690,21 +734,14 @@ fn recover_with(
                     "the new version acknowledged its launch",
                 );
             }
-            if bundle::is_electron(&journal.target) {
-                return resolve(
-                    &mut journal,
-                    Phase::Installed,
-                    None,
-                    "the Electron edition is installed and never acknowledges",
-                );
-            }
             if !bundle_idle(&journal.target) {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
             }
             check_target(&journal.target, dir)?;
-            let verifier = make_verifier(journal.target.clone());
+            // The kept copy sets the requirement: the installed one may be bad.
+            let verifier = make_verifier(journal.staged.clone());
             let trust = verifier.trust(&policy()?)?;
             if trust.assesses()
                 && ReleaseTag::this_build()
@@ -722,16 +759,25 @@ fn recover_with(
             {
                 return Err(Error::new(Reason::Invalid, "missing rollback bundle"));
             }
-            let old = verifier.verify_bundle(
-                &journal.staged,
-                trust,
-                &verifier.installed_requirement()?,
-            )?;
+            let requirement = verifier.installed_requirement()?;
+            let old = verifier.verify_bundle(&journal.staged, trust, &requirement)?;
             if old.version != journal.old_version {
                 return Err(Error::new(
                     Reason::Version,
                     "the rollback copy has the wrong version",
                 ));
+            }
+            // Electron never acknowledges, so its silence proves nothing. If it
+            // is intact it stays, and so does the previous bundle, until a later
+            // version starts here. Anything else is put back.
+            if trust.is_electron_edition(&journal.target)
+                && verifier
+                    .verify_bundle(&journal.target, trust, &requirement)
+                    .is_ok_and(|info| same_version(&info.version, &journal.new_version))
+            {
+                return Ok(Recovery::Pending {
+                    phase: journal.phase,
+                });
             }
             if !matches!(shipit_install_running(&old.identifier), Ok(false))
                 || !bundle_idle(&journal.target)
@@ -749,14 +795,17 @@ fn recover_with(
                 "the new version never acknowledged its launch",
             )
         }
-        // Electron or the user has replaced the app since, so neither the
-        // rollback copy nor this transaction matters any more.
+        // Electron or the user has replaced the app since. If that version is
+        // intact, neither the rollback copy nor this transaction matters.
         _ if at_target.as_deref().is_some_and(|installed| {
             ReleaseTag::parse_version(installed)
                 .zip(ReleaseTag::parse_version(&journal.new_version))
                 .is_some_and(|(installed, new)| installed > new)
         }) =>
         {
+            let verifier = make_verifier(journal.target.clone());
+            let trust = verifier.trust(&policy()?)?;
+            verifier.verify_bundle(&journal.target, trust, &verifier.installed_requirement()?)?;
             resolve(
                 &mut journal,
                 Phase::Installed,
@@ -819,6 +868,7 @@ pub mod fixture {
     //! LaunchServices, never a window: fixture bundles hold command-line tools.
 
     use std::path::Path;
+    use std::process::{Command, Stdio};
     use std::time::Duration;
     use std::{fs, io};
 
@@ -842,6 +892,10 @@ pub mod fixture {
     /// Set on a helper process to stop it right after the named step.
     pub const STOP_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_STOP";
     pub const STOP_EXIT_CODE: i32 = 86;
+    /// Set on a helper process to launch the bundle's main executable, which
+    /// has to be this crate's helper, for so many milliseconds.
+    pub const RUN_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_RUN_MS";
+    pub const RUN_FLAG: &str = "--fixture-run";
 
     pub fn artifact_name(version: &str) -> String {
         super::super::signature::archive_name(version).expect("a release version")
@@ -889,11 +943,21 @@ pub mod fixture {
         }
     }
 
-    /// The test process acknowledges from outside or deliberately does not.
-    pub struct NoLaunch;
+    /// Like `open`, it succeeds whether or not the app then runs. Without
+    /// [`RUN_ENV`] nothing starts, and the test process may acknowledge.
+    pub struct FixtureLaunch;
 
-    impl Launcher for NoLaunch {
-        fn launch(&self, _: &Path) -> io::Result<()> {
+    impl Launcher for FixtureLaunch {
+        fn launch(&self, bundle: &Path) -> io::Result<()> {
+            if let Some(time) = std::env::var_os(RUN_ENV) {
+                let _ = Command::new(bundle.join("Contents/MacOS/fixture"))
+                    .arg(RUN_FLAG)
+                    .arg(time)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
             Ok(())
         }
     }
@@ -909,6 +973,7 @@ pub mod fixture {
             shipit: Duration::from_secs(5),
             launch_grace: Duration::from_millis(1500),
             ack: Duration::from_secs(10),
+            stays_up: Duration::from_secs(1),
             poll: Duration::from_millis(50),
         }
     }
