@@ -894,7 +894,7 @@ impl Worker<'_> {
             .map_or(1, usize::from)
             .clamp(1, 4);
         // Pages all engines have read, so that the progress moves during a wave.
-        let read = AtomicU32::new(0);
+        let read = AtomicU32::new(kept.page);
         let page_read = || {
             let read = read.fetch_add(1, Ordering::Relaxed) + 1;
             if read.is_multiple_of(PROGRESS_STRIDE) {

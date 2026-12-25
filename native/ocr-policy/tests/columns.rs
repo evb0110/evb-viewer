@@ -203,6 +203,27 @@ fn a_heading_over_two_of_three_columns_stands_before_both() {
     assert_eq!(order, ["A", "Heading", "B", "C"]);
 }
 
+#[test]
+fn a_gutter_that_the_text_of_a_column_crosses_parts_no_columns() {
+    let local = [(0.5, 0.2, 0.9, 0.85), (0.66, 0.1, 0.25, 0.6)]
+        .map(|(x, y_top, y_bottom, confidence)| ColumnGutter {
+            x,
+            confidence,
+            ..gutter(y_top, y_bottom)
+        })
+        .into();
+    let order = ordered_by(
+        local,
+        &[
+            ("A", [50., 250., 480., 900.], 9),
+            ("B1", [520., 250., 950., 450.], 9),
+            ("Heading", [680., 470., 800., 490.], 1),
+            ("B2", [520., 500., 950., 900.], 9),
+        ],
+    );
+    assert_eq!(order, ["A", "B1", "Heading", "B2"]);
+}
+
 fn line(words: &[(&str, Rect, f64)]) -> Line {
     let words: Vec<_> = words
         .iter()

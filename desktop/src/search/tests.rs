@@ -145,9 +145,8 @@ if op is None:
 elif op == "text":
     pages = options["pages"]
     note("asked", pages)
-    if pages[0] > 8 and not (root / "hung").exists():
-        (root / "hung").touch()
-        time.sleep(30)
+    while pages[0] > 8 and not (root / "go").exists():
+        time.sleep(0.02)
     lines = []
     for page in pages:
         item = {"str":f"page {page}","transform":[12,0,0,12,10,700],"width":30,"height":12,"hasEOL":True}
@@ -185,11 +184,29 @@ else:
     };
     let deadline = Instant::now() + Duration::from_secs(25);
     ask(1, "first");
-    while !dir.path().join("hung").exists() {
+    let noted = |name: &str| -> Vec<Value> {
+        let lines = fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+        lines
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    };
+    // How many engines share the rest depends on the computer.
+    let asked = || {
+        let mut pages: Vec<u64> = noted("asked")
+            .iter()
+            .flat_map(|batch| batch.as_array().unwrap())
+            .map(|page| page.as_u64().unwrap())
+            .collect();
+        pages.sort_unstable();
+        pages
+    };
+    while asked().len() < 40 {
         assert!(Instant::now() < deadline, "the second round never started");
         thread::sleep(Duration::from_millis(10));
     }
     ask(2, "second");
+    fs::write(dir.path().join("go"), b"").unwrap();
     loop {
         match receiver.try_recv() {
             Ok(Event::Results {
@@ -205,16 +222,15 @@ else:
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let noted = |name: &str| -> Vec<Value> {
-        let lines = fs::read_to_string(dir.path().join(name)).unwrap();
-        lines
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    };
     let first: Vec<u32> = (1..=8).collect();
     let rest: Vec<u32> = (9..=40).collect();
-    assert_eq!(noted("asked"), [json!(first), json!(rest), json!(rest)]);
+    let mut expected: Vec<u64> = (1..=40).chain(9..=40).collect();
+    expected.sort_unstable();
+    assert_eq!(
+        asked(),
+        expected,
+        "the pages read before the change are kept"
+    );
     assert_eq!(
         noted("followed"),
         [
