@@ -1,0 +1,33 @@
+native/pdf-image-combine/src/tiff_io/tests.rs
+  s_e2ade70f4e6a20::t_4959f06183d96b 3842-3871
+native/evb-engine/src/image_export/pdf.rs
+  s_e2ade70f4e6a20::t_4959f06183d96b 487,489,493-516,546
+native/pdf-page-ops/src/viewer_images.rs
+  s_e2ade70f4e6a20::t_eb995630985c77 12
+  s_e2ade70f4e6a20::t_4959f06183d96b 1004
+native/evb-engine/tests/native_scan_export.rs
+  s_e2ade70f4e6a20::t_4959f06183d96b 38-51,53-54,59,809-891
+native/evb-engine/src/image_export.rs
+  s_e2ade70f4e6a20::t_4959f06183d96b 468-477
+native/pdf-page-ops/src/scan_cleanup_pdf.rs
+  s_e2ade70f4e6a20::t_4959f06183d96b 3057-3060,3063-3065,5866
+  s_e2ade70f4e6a20::t_6e949982a58b0a 3031,3034,3056,3397,3483,3507,3528,3560,5152-5153,5199-5201,5607,5612-5613,5686-5704,5771,5888-5922
+native/pdf-image-combine/src/tiff_io.rs
+  s_e2ade70f4e6a20::t_4959f06183d96b 4376-4379
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "987620711248e7c26861018c6b43aa6b042bbc5c",
+  "prompts": {},
+  "sessions": {
+    "s_e2ade70f4e6a20": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "21581c3b-0dc7-467c-bcf4-b1e9edfde66a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
