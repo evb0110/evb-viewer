@@ -264,6 +264,7 @@ impl Place for Successor {
         _: Option<&str>,
         policy: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
+        _: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked> {
         let scope = scope()?;
         if !proceed() {

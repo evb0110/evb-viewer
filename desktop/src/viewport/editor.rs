@@ -908,7 +908,8 @@ impl Viewer {
 
     /// A press with the draw tool starts a stroke on the page under it.
     pub(super) fn stroke_from(&mut self, position: Point<Pixels>) -> bool {
-        if self.editor.tool != Some(Tool::Draw) || self.editor.busy() {
+        // A stroke made while a Save runs joins the edits that Save does not hold.
+        if self.editor.tool != Some(Tool::Draw) || self.editor.busy_non_save() {
             return false;
         }
         let Some(doc) = &self.document else {

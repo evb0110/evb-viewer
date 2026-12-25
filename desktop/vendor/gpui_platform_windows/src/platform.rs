@@ -1736,6 +1736,15 @@ fn file_save_dialog(
     }
 
     if let Some(suggested_name) = suggested_name {
+        // The dialog adds the ending before it asks about replacing a file.
+        if let Some(extension) = evb_pointer::picker::default_extension(&suggested_name) {
+            unsafe {
+                dialog
+                    .SetDefaultExtension(&HSTRING::from(extension))
+                    .context("failed to set the default file name ending")
+                    .log_err()
+            };
+        }
         unsafe {
             dialog
                 .SetFileName(&HSTRING::from(suggested_name))
