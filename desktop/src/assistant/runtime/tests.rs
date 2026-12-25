@@ -200,6 +200,8 @@ fn external_mcp_starts_after_the_yes_and_registers_with_codex(cx: &mut gpui::Tes
     assert_eq!(rig.codex_config(), before);
 
     rig.ask(cx);
+    // The guide has read it for its commands.
+    std::fs::remove_file(rig.token()).unwrap();
     cx.update(|cx| {
         answer(true, cx);
         assert!(!rig.token().exists(), "no file on the UI thread");

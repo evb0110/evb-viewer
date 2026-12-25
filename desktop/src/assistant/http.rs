@@ -92,6 +92,8 @@ pub struct Server {
     shared: Arc<Shared>,
     /// Ends with the accept thread, which holds the port.
     accept: Mutex<Option<mpsc::Receiver<()>>>,
+    /// So that the handler ends with the server's owner, not on the accept thread.
+    _handler: Arc<dyn Handler>,
 }
 
 impl Server {
@@ -115,13 +117,13 @@ impl Server {
             connections: AtomicUsize::new(0),
             active: Mutex::new(Vec::new()),
         });
-        let state = shared.clone();
+        let (state, serves) = (shared.clone(), handler.clone());
         let (serving, accept) = mpsc::channel::<()>();
         thread::Builder::new()
             .name("evb-mcp-accept".into())
             .spawn(move || {
                 let _serving = serving;
-                let listener = listener;
+                let (listener, handler) = (listener, serves);
                 for stream in listener.incoming() {
                     if state.stopping.is_cancelled() {
                         break;
@@ -152,6 +154,7 @@ impl Server {
             address,
             shared,
             accept: Mutex::new(Some(accept)),
+            _handler: handler,
         })
     }
 

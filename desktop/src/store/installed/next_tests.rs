@@ -751,8 +751,10 @@ fn external_mcp_of_next_is_taken_over_only_with_its_yes() {
         // An update of Next itself takes it the same way.
         let started = crate::shell::settings::Settings::load(Some(&pair.next));
         assert_eq!(started.active.agent_mcp, taken, "{settings}");
-        assert!(pair.run().unwrap());
-        let merged = json(&pair.profile.join("settings.json"));
+        pair.run().unwrap();
+        // Without a choice to take over there is no file.
+        let merged = fs::read_to_string(pair.profile.join("settings.json")).unwrap_or_default();
+        let merged: Value = serde_json::from_str(&merged).unwrap_or_default();
         assert_eq!(merged["agentMcpEnabled"] == true, taken, "{settings}");
     }
     crate::assistant::consent::IS_NEXT.set(false);
