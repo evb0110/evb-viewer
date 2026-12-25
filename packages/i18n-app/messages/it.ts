@@ -2578,6 +2578,8 @@ export default {
                 'Un altro programma ha modificato questo PDF dopo che EVB Viewer aveva iniziato a salvarlo, durante il salvataggio o in seguito, quindi la versione di subito prima del salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             failedSaveKeptOriginal:
                 'Il salvataggio di questo PDF non è riuscito dopo che il file era già stato sostituito, quindi la versione precedente al salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
+            earlierVersionKept:
+                'Una versione precedente di questo PDF è stata conservata accanto come {path}. Se questo PDF è corretto, puoi eliminare {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non lo chiudi.',
             browserStorageTitle: 'Lo spazio di archiviazione del browser non è disponibile',
             browserStorageDescription: '«{name}» è aperto in memoria, ma non riapparirà dopo il ricaricamento.',
             xfaFormUnsupportedTitle: 'Modulo XFA non supportato',
@@ -2811,6 +2813,10 @@ export default {
             storeLeftOut:
                 'Parte del lavoro di una sessione precedente si trova in un’altra cartella. L’app non l’ha aperta. È conservata in {path}.',
             folderLeftOut: 'Non è stato possibile leggere alcuni dati di recupero di sessioni precedenti. Sono conservati in {path}.',
+            keptOriginalsLeftOut:
+                'L’elenco delle versioni precedenti dei PDF conservate accanto ai tuoi file era danneggiato. Le versioni che indicava possono essere ancora lì. L’elenco danneggiato è conservato in {path}.',
+            versionLeftBehind:
+                'Un salvataggio è stato interrotto in una sessione precedente. La versione del file di prima del salvataggio può essere ancora nella cartella {path}, in un file nascosto con .evb-replaced, .bak o .tmp nel nome. L’app non ha potuto stabilire a quale file appartiene.',
             protectionLeftOut:
                 'Il record che protegge un file firmato era danneggiato. Quando salverai quel documento, EVB Viewer chiederà un nuovo file. Il record è conservato in {path}.',
             secretsNotCarried:

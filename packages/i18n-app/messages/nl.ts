@@ -2583,6 +2583,8 @@ export default {
                 'Een ander programma heeft deze PDF gewijzigd nadat EVB Viewer hem begon op te slaan, tijdens het opslaan of later, daarom is de versie van vlak voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             failedSaveKeptOriginal:
                 'Het opslaan van deze PDF is mislukt nadat het bestand al was vervangen, daarom is de versie van voor het opslaan ernaast bewaard als {path}. Vergelijk de twee bestanden en houd het bestand dat u wilt: is deze PDF juist, verwijder dan {path}. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
+            earlierVersionKept:
+                'Een eerdere versie van deze PDF is ernaast bewaard als {path}. Is deze PDF juist, dan kunt u {path} verwijderen. Deze melding komt bij elke opening van deze PDF terug totdat u die sluit.',
             browserStorageTitle: 'Browseropslag is niet beschikbaar',
             browserStorageDescription: '‘{name}’ is in het geheugen geopend, maar verschijnt niet opnieuw na herladen.',
             xfaFormUnsupportedTitle: 'XFA-formulier niet ondersteund',
@@ -2814,6 +2816,10 @@ export default {
             storeLeftOut:
                 'Een deel van het werk uit een eerdere sessie staat in een andere map. De app heeft het niet geopend. Het is bewaard in {path}.',
             folderLeftOut: 'Sommige herstelgegevens uit eerdere sessies konden niet worden gelezen. Ze zijn bewaard in {path}.',
+            keptOriginalsLeftOut:
+                'De lijst met eerdere PDF-versies die naast uw bestanden zijn bewaard, was beschadigd. De versies in die lijst kunnen er nog zijn. De beschadigde lijst is bewaard in {path}.',
+            versionLeftBehind:
+                'Het opslaan is in een eerdere sessie onderbroken. De versie van het bestand van vóór dat opslaan kan nog in de map {path} staan, in een verborgen bestand met .evb-replaced, .bak of .tmp in de naam. De app kon niet bepalen bij welk bestand die hoort.',
             protectionLeftOut:
                 'De registratie die een ondertekend bestand beschermt, was beschadigd. Bij het opslaan van dat document vraagt EVB Viewer om een nieuw bestand. De registratie is bewaard in {path}.',
             secretsNotCarried:

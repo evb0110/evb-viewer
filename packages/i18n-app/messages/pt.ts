@@ -2590,6 +2590,8 @@ export default {
                 'Outro programa alterou este PDF depois de o EVB Viewer começar a gravá-lo, durante a gravação ou mais tarde, por isso a versão de imediatamente antes dessa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             failedSaveKeptOriginal:
                 'A gravação deste PDF falhou depois de o ficheiro já ter sido substituído, por isso a versão anterior a essa gravação foi conservada ao lado como {path}. Compare os dois ficheiros e fique com o que pretende: se este PDF estiver correto, elimine {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
+            earlierVersionKept:
+                'Foi conservada uma versão anterior deste PDF ao lado, como {path}. Se este PDF estiver correto, pode eliminar {path}. Este aviso volta sempre que abrir este PDF, até o fechar.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2817,6 +2819,10 @@ export default {
             windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
             storeLeftOut: 'Parte do trabalho de uma sessão anterior está noutra pasta. A aplicação não a abriu. Foi mantida em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Foram mantidos em {path}.',
+            keptOriginalsLeftOut:
+                'A lista de versões anteriores de PDF conservadas ao lado dos seus ficheiros estava danificada. As versões que indicava ainda podem lá estar. A lista danificada foi mantida em {path}.',
+            versionLeftBehind:
+                'Uma gravação foi interrompida numa sessão anterior. A versão do ficheiro anterior a essa gravação pode ainda estar na pasta {path}, num ficheiro oculto com .evb-replaced, .bak ou .tmp no nome. A aplicação não conseguiu determinar a que ficheiro pertence.',
             protectionLeftOut:
                 'O registo que protege um ficheiro assinado estava danificado. Ao guardar esse documento, o EVB Viewer pedirá um novo ficheiro. O registo foi mantido em {path}.',
             secretsNotCarried:

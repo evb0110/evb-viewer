@@ -4,18 +4,20 @@
 //
 //   node desktop/scripts/old-reader/freeze.mjs v0.1.637
 //   node desktop/scripts/old-reader/freeze.mjs v0.1.524 older
+//   node desktop/scripts/old-reader/freeze.mjs v0.1.637 notices
 //
 // The bundle holds the app's own modules from that tag and the installed versions of its small dependencies.
 // `electron` stays an import: each check supplies its own stub. `app.mjs` is the newest
 // release: freeze it again only for a newer one. `older.mjs` is the first release with this document store.
+// `notices.mjs` is only the list of kept originals, which the Rust tests of `store/kept_notices.rs` run.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { build } from 'esbuild';
 
 const [ref, name = 'app'] = process.argv.slice(2);
-if (!ref || !['app', 'older'].includes(name)) {
-    throw new Error('usage: freeze.mjs RELEASE_TAG [app|older]');
+if (!ref || !['app', 'older', 'notices'].includes(name)) {
+    throw new Error('usage: freeze.mjs RELEASE_TAG [app|older|notices]');
 }
 // What `start.mjs` needs beside the store to read a whole profile.
 const PROFILE_READERS = `
@@ -24,6 +26,23 @@ const PROFILE_READERS = `
     export { getAssistantInstanceConfigs } from '@electron/features/agent/assistantInstances';
     export { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';
     export { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+`;
+const NOTICES = `export { findKeptOriginal, forgetKeptOriginal, rememberKeptOriginal } from '@electron/file-access/keptOriginalNotices';`;
+const APP = `
+    export * as store from '@electron/file-access/documentStore';
+    export * as settings from '@electron/settings';
+    export * as recentFiles from '@electron/recentFiles';
+    export * as checkpoints from '@electron/workspaceCheckpointStore';
+    export { createDesktopPublication } from '@electron/file-access/documentPublication';
+    export { contentWitness } from '@document-store/contentWitness';
+    export { openDocument } from '@document-store/documentDirectory';
+    export { createNodeStorePort } from '@document-store/nodeStorePort';
+    export { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+    export {
+        captureCanonicalAnnotationRecovery,
+        restoreCanonicalAnnotationRecovery,
+    } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
+    export { decodeWorkspaceTabDrafts, readWorkspaceRecoveryMetadata } from '@contracts/workspaceCheckpoint';
 `;
 const here = import.meta.dirname;
 const root = path.resolve(here, '../../..');
@@ -38,23 +57,7 @@ try {
     execFileSync('tar', ['-x', '-C', source], { input: archive });
     await build({
         stdin: {
-            contents: `
-                export * as store from '@electron/file-access/documentStore';
-                export * as settings from '@electron/settings';
-                export * as recentFiles from '@electron/recentFiles';
-                export * as checkpoints from '@electron/workspaceCheckpointStore';
-                ${name === 'app' ? PROFILE_READERS : ''}
-                export { createDesktopPublication } from '@electron/file-access/documentPublication';
-                export { contentWitness } from '@document-store/contentWitness';
-                export { openDocument } from '@document-store/documentDirectory';
-                export { createNodeStorePort } from '@document-store/nodeStorePort';
-                export { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-                export {
-                    captureCanonicalAnnotationRecovery,
-                    restoreCanonicalAnnotationRecovery,
-                } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
-                export { decodeWorkspaceTabDrafts, readWorkspaceRecoveryMetadata } from '@contracts/workspaceCheckpoint';
-            `,
+            contents: { notices: NOTICES, older: APP, app: APP + PROFILE_READERS }[name],
             loader: 'ts',
             resolveDir: source,
         },

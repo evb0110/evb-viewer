@@ -2585,6 +2585,8 @@ export default {
                 'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
             failedSaveKeptOriginal:
                 'O salvamento deste PDF falhou depois que o arquivo já havia sido substituído, por isso a versão anterior a esse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
+            earlierVersionKept:
+                'Uma versão anterior deste PDF foi mantida ao lado como {path}. Se este PDF estiver certo, você pode excluir {path}. Este aviso volta sempre que você abrir este PDF, até que você o feche.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
@@ -2813,6 +2815,10 @@ export default {
             storeLeftOut:
                 'Parte do trabalho de uma sessão anterior está em outra pasta. O aplicativo não a abriu. Ela foi mantida em {path}.',
             folderLeftOut: 'Não foi possível ler alguns dados de recuperação de sessões anteriores. Eles foram mantidos em {path}.',
+            keptOriginalsLeftOut:
+                'A lista de versões anteriores de PDF mantidas ao lado dos seus arquivos estava danificada. As versões que ela indicava ainda podem estar lá. A lista danificada foi mantida em {path}.',
+            versionLeftBehind:
+                'Um salvamento foi interrompido em uma sessão anterior. A versão do arquivo de antes desse salvamento ainda pode estar na pasta {path}, em um arquivo oculto com .evb-replaced, .bak ou .tmp no nome. O aplicativo não conseguiu determinar a qual arquivo ela pertence.',
             protectionLeftOut:
                 'O registro que protege um arquivo assinado estava danificado. Ao salvar esse documento, o EVB Viewer pedirá um novo arquivo. O registro foi mantido em {path}.',
             secretsNotCarried:

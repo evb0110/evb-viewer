@@ -1,12 +1,17 @@
 //! Persisted kept-original notices (`electron/file-access/keptOriginalNotices.ts`, ED-24).
 //!
-//! `<profile>/kept-original-notices.json` maps a normalized original PDF path to the path of the
-//! `(original)` copy that an interrupted, failed or conflicted save kept beside it. Notices reappear each
+//! `<profile>/kept-original-notices.json` maps the key of the original PDF, as 0.1.637 writes it, to the
+//! path of the `(original)` copy that an interrupted, failed or conflicted save kept beside it. Notices reappear each
 //! time that PDF opens until the reader dismisses them or the kept copy is removed.
 //!
-//! One PDF can have several copies. Every one but the first that another program's change caused has a key
-//! of its own: the PDF's path, the cause and the copy's path, one to a line. Earlier builds keep such an
-//! entry when they write the file, and show only the plain one.
+//! 0.1.637 knows one copy of a PDF, under the plain key: the PDF's path. The first copy has it here too,
+//! and a record with its cause: the PDF's path, a name of `RECORDS` and the copy's path, one to a line.
+//! Every further copy has a key of its own: the PDF's path, the cause and the copy's path. The old app
+//! keeps such entries when it writes the file, but it may dismiss the plain entry or write another copy
+//! over it, and the list does not say which. The record stays then, and the copy is told as an earlier
+//! version until it is dismissed here. So a copy dismissed in the old app can be told here once more.
+//!
+//! A key of an earlier build of this app is in lower case on macOS and Windows. It is found too.
 use super::fsio;
 use crate::shell::catalog::Strings;
 use serde_json::{Map, Value};
@@ -24,15 +29,8 @@ pub enum KeptCause {
     OtherProgram,
     /// A Save replaced the file and then failed, or never finished.
     FailedSave,
-}
-
-impl KeptCause {
-    fn name(self) -> &'static str {
-        match self {
-            Self::OtherProgram => "other-program",
-            Self::FailedSave => "failed-save",
-        }
-    }
+    /// The old app no longer lists it, so the reader may know of it already.
+    Earlier,
 }
 
 /// The earlier version of `original` that a Save kept beside it.
@@ -53,42 +51,265 @@ impl KeptOriginal {
     }
 }
 
+/// The names in the keys of copies beside the plain one.
+const CAUSES: [(&str, KeptCause); 2] = [
+    ("other-program", KeptCause::OtherProgram),
+    ("failed-save", KeptCause::FailedSave),
+];
+/// The names in the keys that record the copy under the plain key.
+const RECORDS: [(&str, KeptCause); 2] = [
+    ("plain-other-program", KeptCause::OtherProgram),
+    ("plain-failed-save", KeptCause::FailedSave),
+];
+
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn path(profile: &Path) -> PathBuf {
     profile.join(FILE_NAME)
 }
 
-/// Normalizes a path for lookup (`normalizePathForLookup`): canonicalize when possible,
-/// otherwise absolute lexical normalization, case-folded on case-insensitive platforms.
+/// The key of `path` as 0.1.637 writes it (`normalizePathForLookup`): the real path in its own spelling, or
+/// that of the nearest folder there is and the rest as given. On Windows without the `\\?\` prefix, and the
+/// name in lower case where the folder ignores case.
 pub fn normalize_key(path: &Path) -> String {
-    let resolved = fs::canonicalize(path)
-        .or_else(|_| std::path::absolute(path))
-        .unwrap_or_else(|_| path.to_path_buf());
-    let raw = resolved.to_string_lossy();
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let (folder, rest) = absolute
+        .ancestors()
+        .find_map(|there| {
+            let real = fs::canonicalize(there).ok()?;
+            Some((real, absolute.strip_prefix(there).ok()?.to_path_buf()))
+        })
+        .unwrap_or_else(|| (absolute.clone(), PathBuf::new()));
     #[cfg(windows)]
     {
-        raw.replace('/', "\\").to_lowercase()
+        windows_key(folder, rest)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(windows))]
     {
-        raw.to_lowercase()
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        raw.into_owned()
+        let whole = if rest.as_os_str().is_empty() {
+            folder
+        } else {
+            folder.join(rest)
+        };
+        whole.to_string_lossy().into_owned()
     }
 }
 
-/// Reads the notice map. Only a missing file starts empty; any other error fails so an update
-/// never overwrites unreadable notices.
-fn read_map(file: &Path) -> io::Result<BTreeMap<String, String>> {
+/// The key of `rest`, which is missing, in the real `folder`, or of `folder` itself.
+#[cfg(windows)]
+fn windows_key(folder: PathBuf, rest: PathBuf) -> String {
+    let (folder, rest) = match (folder.parent(), folder.file_name()) {
+        (Some(parent), Some(name)) if rest.as_os_str().is_empty() && !folder.is_dir() => {
+            (parent.to_path_buf(), PathBuf::from(name))
+        }
+        _ => (folder, rest),
+    };
+    let mut key = plain(&folder.to_string_lossy());
+    if key.starts_with(r"\\") {
+        // The computer and its share.
+        let end = key.match_indices('\\').nth(3).map(|(at, _)| at);
+        let end = end.unwrap_or(key.len());
+        key[..end].make_ascii_lowercase();
+    } else if let Some(drive) = key.get_mut(..1) {
+        drive.make_ascii_uppercase();
+    }
+    if rest.as_os_str().is_empty() {
+        return key;
+    }
+    let rest = rest.to_string_lossy();
+    if !key.ends_with('\\') {
+        key.push('\\');
+    }
+    if rest.bytes().any(|b| b.is_ascii_uppercase()) && ignores_case(&folder, &rest) {
+        key + &rest.to_ascii_lowercase()
+    } else {
+        key + &rest
+    }
+}
+
+/// Whether `folder` finds an entry under its name in the other case. `first` is asked before the others.
+#[cfg(windows)]
+fn ignores_case(folder: &Path, first: &str) -> bool {
+    let others = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink()))
+        .take(64)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned());
+    std::iter::once(first.to_owned())
+        .chain(others)
+        .find_map(|name| {
+            let turned: String = name
+                .chars()
+                .map(|c| match c.is_ascii_lowercase() {
+                    true => c.to_ascii_uppercase(),
+                    false => c.to_ascii_lowercase(),
+                })
+                .collect();
+            if turned == name {
+                return None;
+            }
+            let real = fs::canonicalize(folder.join(&name)).ok()?;
+            match fs::canonicalize(folder.join(&turned)) {
+                Ok(other) => Some(other == real),
+                Err(error) => fsio::is_missing(&error).then_some(false),
+            }
+        })
+        .unwrap_or(false)
+}
+
+/// `text` without the `\\?\` that `canonicalize` adds on Windows.
+fn plain(text: &str) -> String {
+    let Some(rest) = text.strip_prefix(r"\\?\").filter(|_| cfg!(windows)) else {
+        return text.to_owned();
+    };
+    match rest.get(..4) {
+        Some(unc) if unc.eq_ignore_ascii_case(r"UNC\") => format!(r"\\{}", &rest[4..]),
+        _ => rest.to_owned(),
+    }
+}
+
+/// `text` in lower case where the system usually ignores case.
+fn folded(text: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        text.to_lowercase()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The key earlier builds of this app wrote: all of it in lower case where the system usually ignores
+/// case, and on Windows with the prefix of `canonicalize`.
+pub(super) fn earlier_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf());
+    folded(&resolved.to_string_lossy())
+}
+
+/// A PDF whose notices are looked for.
+struct Wanted<'a> {
+    path: &'a Path,
+    /// Its real path, while it is there.
+    real: Option<PathBuf>,
+    key: String,
+    /// The spellings its keys can have, folded.
+    folded: [String; 2],
+}
+
+impl<'a> Wanted<'a> {
+    fn new(path: &'a Path) -> Self {
+        let key = normalize_key(path);
+        Self {
+            path,
+            real: fs::canonicalize(path).ok(),
+            folded: [folded(&key), plain(&earlier_key(path))],
+            key,
+        }
+    }
+
+    /// Whether `pdf`, from a key, is this PDF, of which `kept` is a copy.
+    fn is(&self, pdf: &str, kept: &str) -> bool {
+        if pdf == self.key {
+            return true;
+        }
+        if !self.folded.contains(&folded(&plain(pdf))) {
+            return false;
+        }
+        // The key of the old app for another file, in a folder that minds case.
+        if fs::canonicalize(pdf).is_ok_and(|real| Some(real) != self.real)
+            && normalize_key(Path::new(pdf)) == pdf
+        {
+            return false;
+        }
+        // An earlier build's key has no case. The copy has: a save names it after its PDF.
+        match self.path.file_name().and_then(|name| {
+            let copied = copied_from(Path::new(kept).file_name()?.to_str()?)?;
+            (folded(&copied) == folded(name.to_str()?)).then_some(copied)
+        }) {
+            Some(copied) if Path::new(&copied).file_name() == self.path.file_name() => true,
+            Some(copied) => {
+                self.real.is_some()
+                    && fs::canonicalize(self.path.with_file_name(copied)).ok() == self.real
+            }
+            None => !self.has_neighbour(),
+        }
+    }
+
+    /// Whether the folder has another file whose name differs only in case.
+    fn has_neighbour(&self) -> bool {
+        let Some((folder, name)) = self.path.parent().zip(self.path.file_name()) else {
+            return false;
+        };
+        let name = folded(&name.to_string_lossy());
+        let mut entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.any(|entry| {
+            folded(&entry.file_name().to_string_lossy()) == name
+                && fs::canonicalize(entry.path()).ok() != self.real
+        })
+    }
+
+    /// The copies `notices` tells of this PDF.
+    fn copies(&self, notices: &Notices) -> Vec<Copy> {
+        let mut copies = copies(notices);
+        copies.retain(|copy| self.is(&copy.pdf, &copy.kept));
+        copies
+    }
+}
+
+/// The name of the PDF of which a save named the copy `kept`, unless it had to cut the name.
+fn copied_from(kept: &str) -> Option<String> {
+    let (stem, ending) = match kept.rfind('.') {
+        Some(dot) if dot > 0 => kept.split_at(dot),
+        _ => (kept, ""),
+    };
+    let (pdf, number) = stem.strip_suffix(')')?.rsplit_once(" (original")?;
+    let number = number.strip_prefix(' ').unwrap_or(number);
+    number
+        .bytes()
+        .all(|digit| digit.is_ascii_digit())
+        .then(|| format!("{pdf}{ending}"))
+}
+
+/// Sets a damaged file aside, so that the start can name its place (`Untold::with_lists`).
+pub(crate) fn check(profile: &Path) -> io::Result<()> {
+    let _held = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    read_to_change(&path(profile)).map(drop)
+}
+
+/// Whether `name` is a damaged file of notices that was set aside.
+pub(super) fn is_aside(name: &str) -> bool {
+    name.strip_prefix(FILE_NAME)
+        .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".corrupt"))
+}
+
+/// Reads the notice map to change it. A damaged file is set aside and starts empty, as the old app
+/// starts over; one that cannot be read fails, so an update never overwrites its notices.
+fn read_to_change(file: &Path) -> io::Result<Notices> {
+    match read_map(file) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            let aside = crate::shell::settings::quarantine_corrupt_file(file)?;
+            log::warn!(
+                "The list of kept originals is damaged and set aside as {}: {error}",
+                aside.display()
+            );
+            Ok(BTreeMap::new())
+        }
+        read => read,
+    }
+}
+
+/// Reads the notice map. Only a missing file is empty, and a damaged one is `InvalidData`.
+fn read_map(file: &Path) -> io::Result<Notices> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
         Err(error) if fsio::is_missing(&error) => return Ok(BTreeMap::new()),
         Err(error) => return Err(error),
     };
-    let parsed: Value = serde_json::from_slice(&bytes)
+    let parsed: Value = crate::bounded_json::places_from_slice(&bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let Some(object) = parsed.as_object() else {
         return Err(io::Error::new(
@@ -102,7 +323,7 @@ fn read_map(file: &Path) -> io::Result<BTreeMap<String, String>> {
         .collect())
 }
 
-fn write_map(file: &Path, notices: &BTreeMap<String, String>) -> io::Result<()> {
+fn write_map(file: &Path, notices: &Notices) -> io::Result<()> {
     let object: Map<String, Value> = notices
         .iter()
         .map(|(k, v)| (k.clone(), Value::String(v.clone())))
@@ -112,24 +333,118 @@ fn write_map(file: &Path, notices: &BTreeMap<String, String>) -> io::Result<()> 
     fsio::write_atomic(file, &bytes)
 }
 
-/// The cause a key of `original`'s notices names, or `None` for another PDF's key.
-fn cause_in(key: &str, original: &str) -> Option<KeptCause> {
-    let rest = key.strip_prefix(original)?;
-    if rest.is_empty() {
-        return Some(KeptCause::OtherProgram);
-    }
-    let (cause, _) = rest.strip_prefix('\n')?.split_once('\n')?;
-    [KeptCause::OtherProgram, KeptCause::FailedSave]
-        .into_iter()
-        .find(|known| known.name() == cause)
+/// The PDF an entry is about, and the cause its key names. A plain key names none.
+fn parts<'a>(key: &'a str, kept: &str) -> (&'a str, Option<&'a str>) {
+    key.strip_suffix(kept)
+        .and_then(|key| key.strip_suffix('\n'))
+        .and_then(|key| key.rsplit_once('\n'))
+        .map_or((key, None), |(pdf, cause)| (pdf, Some(cause)))
 }
 
-/// The key for a copy that another program's change caused: the plain one unless another copy has it.
-fn plain_key(notices: &BTreeMap<String, String>, original: String, kept: &str) -> String {
-    if notices.get(&original).is_none_or(|first| first == kept) {
-        original
+fn key_of(pdf: &str, name: &str, kept: &str) -> String {
+    format!("{pdf}\n{name}\n{kept}")
+}
+
+type Notices = BTreeMap<String, String>;
+
+/// How the list holds a copy.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// Under the plain key alone, as the old app writes it.
+    Plain,
+    /// By an entry of this app.
+    Own,
+    /// By a record whose plain entry is gone or names another copy.
+    Left,
+}
+
+/// A copy the list tells of. `pdf` is its PDF as the key has it.
+struct Copy {
+    pdf: String,
+    kept: String,
+    /// As it was recorded.
+    cause: KeptCause,
+    held: Held,
+}
+
+/// Every copy the list tells of, each once.
+fn copies(notices: &Notices) -> Vec<Copy> {
+    let find = |names: &[(&str, KeptCause)], name| {
+        let found = names.iter().find(|(known, _)| *known == name);
+        found.map(|(_, cause)| *cause)
+    };
+    notices
+        .iter()
+        .filter_map(|(key, kept)| {
+            let (pdf, name) = parts(key, kept);
+            let (cause, held) = match name {
+                None => {
+                    let recorded =
+                        |(name, _): &(&str, _)| notices.contains_key(&key_of(pdf, name, kept));
+                    if RECORDS.iter().any(recorded) {
+                        return None;
+                    }
+                    (KeptCause::OtherProgram, Held::Plain)
+                }
+                Some(name) => match find(&RECORDS, name) {
+                    Some(cause) if notices.get(pdf) == Some(kept) => (cause, Held::Own),
+                    Some(cause) => (cause, Held::Left),
+                    None => (find(&CAUSES, name)?, Held::Own),
+                },
+            };
+            Some(Copy {
+                pdf: pdf.to_owned(),
+                kept: kept.clone(),
+                cause,
+                held,
+            })
+        })
+        .collect()
+}
+
+/// Adds `copy`, under the plain key while that is free.
+fn add(notices: &mut Notices, copy: Copy) {
+    let Copy {
+        pdf,
+        kept,
+        cause,
+        held,
+    } = copy;
+    let is_free = !notices.contains_key(&pdf);
+    let names = if is_free || held == Held::Left {
+        RECORDS
     } else {
-        format!("{original}\n{}\n{kept}", KeptCause::OtherProgram.name())
+        CAUSES
+    };
+    if !is_free || held != Held::Plain {
+        let name = names.iter().find(|(_, known)| *known == cause);
+        let name = name.map_or(names[0].0, |(name, _)| name);
+        notices.insert(key_of(&pdf, name, &kept), kept.clone());
+    }
+    if is_free {
+        notices.insert(pdf, kept);
+    }
+}
+
+/// Makes `told` the copies the list tells of `wanted`. The plain key keeps its copy. A free one gets the
+/// first that is there, so that the old app tells it, and before others one it has not listed yet.
+fn tell(notices: &mut Notices, wanted: &Wanted, mut told: Vec<Copy>) {
+    let plain = notices.get(&wanted.key).cloned();
+    told.sort_by_key(|copy| {
+        (
+            plain.as_ref() != Some(&copy.kept),
+            fs::metadata(&copy.kept).is_err(),
+            copy.held == Held::Left,
+        )
+    });
+    notices.retain(|key, kept| {
+        let (pdf, name) = parts(key, kept);
+        let mut known = CAUSES.iter().chain(&RECORDS);
+        name.is_some_and(|name| !known.any(|(known, _)| *known == name)) || !wanted.is(pdf, kept)
+    });
+    for copy in told {
+        let pdf = wanted.key.clone();
+        add(notices, Copy { pdf, ..copy });
     }
 }
 
@@ -139,14 +454,23 @@ pub fn remember(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
-    let mut notices = read_map(&file)?;
-    let original = normalize_key(&notice.original);
+    let mut notices = read_to_change(&file)?;
+    let before = notices.clone();
+    let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy().into_owned();
-    let key = match notice.cause {
-        KeptCause::OtherProgram => plain_key(&notices, original, &kept),
-        cause => format!("{original}\n{}\n{kept}", cause.name()),
-    };
-    notices.insert(key, kept);
+    let mut told = wanted.copies(&notices);
+    if !told.iter().any(|copy| copy.kept == kept) {
+        told.push(Copy {
+            pdf: wanted.key.clone(),
+            kept,
+            cause: notice.cause,
+            held: Held::Own,
+        });
+    }
+    tell(&mut notices, &wanted, told);
+    if notices == before {
+        return Ok(());
+    }
     write_map(&file, &notices)
 }
 
@@ -160,21 +484,27 @@ pub(super) fn merge(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
-    let mut notices = read_map(&file)?;
-    let known = notices.len();
-    for (key, kept) in read_map(&path(from))? {
-        let named = key
-            .strip_suffix(kept.as_str())
-            .and_then(|key| key.strip_suffix('\n'))
-            .and_then(|key| key.rsplit_once('\n'));
-        let kept = rename(&kept);
-        let key = match named {
-            Some((original, cause)) => format!("{}\n{cause}\n{kept}", rename(original)),
-            None => plain_key(&notices, rename(&key), &kept),
-        };
-        notices.insert(key, kept);
+    let mut notices = read_to_change(&file)?;
+    let before = notices.clone();
+    for mut copy in copies(&read_map(&path(from))?) {
+        // The list is one of this app, also where an earlier build wrote no record.
+        if copy.held == Held::Plain {
+            copy.held = Held::Own;
+        }
+        let mut pdf = rename(&copy.pdf);
+        if Path::new(&pdf).is_absolute() {
+            pdf = normalize_key(Path::new(&pdf));
+        }
+        let kept = rename(&copy.kept);
+        let known = copies(&notices);
+        if !known
+            .iter()
+            .any(|known| known.pdf == pdf && known.kept == kept)
+        {
+            add(&mut notices, Copy { pdf, kept, ..copy });
+        }
     }
-    if notices.len() == known {
+    if notices == before {
         return Ok(());
     }
     write_map(&file, &notices)
@@ -185,12 +515,15 @@ pub fn find(profile: &Path, original: &Path) -> Vec<KeptOriginal> {
     let Ok(notices) = read_map(&path(profile)) else {
         return Vec::new();
     };
-    let key = normalize_key(original);
-    notices
+    Wanted::new(original)
+        .copies(&notices)
         .into_iter()
-        .filter_map(|(found, kept)| {
-            let cause = cause_in(&found, &key)?;
-            Some(KeptOriginal::new(original, kept.into(), cause))
+        .map(|copy| {
+            let cause = match copy.held {
+                Held::Left => KeptCause::Earlier,
+                Held::Plain | Held::Own => copy.cause,
+            };
+            KeptOriginal::new(original, copy.kept.into(), cause)
         })
         .filter(|notice| fs::metadata(&notice.kept).is_ok())
         .collect()
@@ -202,12 +535,14 @@ pub fn forget(profile: &Path, notice: &KeptOriginal) -> io::Result<()> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let file = path(profile);
-    let mut notices = read_map(&file)?;
-    let before = notices.len();
-    let original = normalize_key(&notice.original);
+    let mut notices = read_to_change(&file)?;
+    let before = notices.clone();
+    let wanted = Wanted::new(&notice.original);
     let kept = notice.kept.to_string_lossy();
-    notices.retain(|key, path| cause_in(key, &original).is_none() || *path != kept);
-    if notices.len() != before {
+    let mut told = wanted.copies(&notices);
+    told.retain(|copy| copy.kept != kept);
+    tell(&mut notices, &wanted, told);
+    if notices != before {
         write_map(&file, &notices)?;
     }
     Ok(())
@@ -220,9 +555,13 @@ pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
         .text(match notice.cause {
             KeptCause::OtherProgram => "errors.file.recoveryKeptOriginal",
             KeptCause::FailedSave => "errors.file.failedSaveKeptOriginal",
+            KeptCause::Earlier => "errors.file.earlierVersionKept",
         })
         .replace("{path}", &display)
 }
+
+#[cfg(test)]
+mod stable_tests;
 
 #[cfg(test)]
 mod tests {
@@ -290,18 +629,92 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 0.1.637 takes a file it cannot parse for an empty one. Here its bytes stay beside the new file.
     #[test]
-    fn unreadable_notice_file_is_not_overwritten() {
-        let dir = crate::store::testing::scratch("kept-notices-err");
+    fn a_damaged_notice_file_is_set_aside_and_new_notices_are_kept() {
+        let dir = crate::store::testing::scratch("kept-notices-damaged");
         let profile = dir.join("profile");
         fs::create_dir_all(&profile).unwrap();
-        let file = path(&profile);
-        fs::write(&file, b"{ not valid json").unwrap();
-        let original = dir.join("book.pdf");
-        let kept = dir.join("book (original).pdf");
+        let (original, kept) = (dir.join("book.pdf"), dir.join("book (original).pdf"));
+        fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
         let notice = KeptOriginal::new(&original, kept, KeptCause::OtherProgram);
-        assert!(remember(&profile, &notice).is_err());
-        assert_eq!(fs::read(&file).unwrap(), b"{ not valid json");
+        for (round, damaged) in ["{ not valid json", "[]", "null"].into_iter().enumerate() {
+            fs::write(path(&profile), damaged).unwrap();
+            let remembered = remember(&profile, &notice);
+            assert!(remembered.is_ok(), "{damaged}: {remembered:?}");
+            assert_eq!(find(&profile, &original), std::slice::from_ref(&notice));
+            let aside: Vec<_> = fs::read_dir(&profile)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|e| e == "corrupt"))
+                .map(|path| fs::read_to_string(path).unwrap())
+                .collect();
+            assert_eq!(aside.len(), round + 1);
+            assert!(aside.iter().any(|text| text == damaged));
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_notice_file_that_cannot_be_read_stays() {
+        let dir = crate::store::testing::scratch("kept-notices-err");
+        let file = path(&dir);
+        fs::create_dir(&file).unwrap();
+        let notice = KeptOriginal::new(
+            &dir.join("book.pdf"),
+            dir.join("book (original).pdf"),
+            KeptCause::OtherProgram,
+        );
+        assert!(remember(&dir, &notice).is_err());
+        assert!(file.is_dir());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 0.1.637 skips a value that is not a path, and its own file reads as it is.
+    #[test]
+    fn a_notice_of_stable_stays_beside_an_odd_one() {
+        let dir = crate::store::testing::scratch("kept-notices-stable");
+        let written: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/stable-0.1.637/kept-original-notices.json.fixture"
+        ))
+        .unwrap();
+        let (_, kept) = written.as_object().unwrap().iter().next().unwrap();
+        let name = Path::new(kept.as_str().unwrap()).file_name().unwrap();
+        let (original, kept) = (dir.join("first.pdf"), dir.join(name));
+        fs::write(&kept, b"%PDF-1.4 old\n").unwrap();
+        let mut stored = Map::new();
+        stored.insert(normalize_key(&original), kept.to_str().unwrap().into());
+        stored.insert("/odd.pdf".into(), Value::Null);
+        fs::write(path(&dir), Value::Object(stored).to_string()).unwrap();
+        let notice = KeptOriginal::new(&original, kept, KeptCause::OtherProgram);
+        assert_eq!(find(&dir, &original), [notice]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn half_a_character_in_a_path_does_not_name_its_neighbour() {
+        let dir = crate::store::testing::scratch("kept-notices-half");
+        let write = |name: &str| {
+            fs::write(dir.join(name), b"%PDF-1.4\n").unwrap();
+            dir.join(name)
+        };
+        let neighbour = write("half \u{fffd}.pdf");
+        let kept = write("half \u{fffd} (original).pdf");
+        let whole = write("whole.pdf");
+        let of = |pdf: &Path| KeptOriginal::new(pdf, kept.clone(), KeptCause::OtherProgram);
+        remember(&dir, &of(&neighbour)).unwrap();
+        remember(&dir, &of(&whole)).unwrap();
+        let text = fs::read_to_string(path(&dir)).unwrap();
+        fs::write(path(&dir), text.replace('\u{fffd}', r"\ud83d")).unwrap();
+        assert_eq!(find(&dir, &neighbour), []);
+        assert_eq!(find(&dir, &whole), []);
+        // What it says stays beside a new notice.
+        let copy = write("whole (original).pdf");
+        let new = KeptOriginal::new(&whole, copy, KeptCause::FailedSave);
+        remember(&dir, &new).unwrap();
+        assert_eq!(find(&dir, &whole), [new]);
+        let listed = copies(&read_map(&path(&dir)).unwrap());
+        assert_eq!(listed.len(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

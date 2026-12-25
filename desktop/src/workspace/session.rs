@@ -2510,11 +2510,20 @@ pub async fn start(
         let store = cx.global::<Session>().store.as_ref();
         store.map(|store| (store.root().to_owned(), store.unrecorded()))
     });
+    let profile_of_notices = profile_dir.clone();
     let mut untold = match left_store {
         Some((root, unrecorded)) => {
             cx.background_executor()
                 .spawn(async move {
-                    let untold = left_out::untold(&root).with(unrecorded);
+                    let mut untold = left_out::untold(&root).with(unrecorded);
+                    if let Some(profile) = profile_of_notices {
+                        if let Err(error) = crate::store::kept_notices::check(&profile) {
+                            stderr_line!(
+                                "evb-viewer-next: kept-original notices cannot be read: {error}"
+                            );
+                        }
+                        untold = untold.with_lists(&root, &profile);
+                    }
                     (!untold.is_empty()).then_some((root, untold))
                 })
                 .await

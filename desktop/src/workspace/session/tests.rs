@@ -10,6 +10,7 @@ mod ahead;
 mod pictures;
 mod recovery;
 mod scan_results;
+mod unknown_place;
 
 /// Deletes the folder of a session whose windows are still open. The checkpoint thread would
 /// otherwise write into it while it goes.
@@ -1816,6 +1817,63 @@ fn failed_session_claim_surfaces_session_restore_notice(cx: &mut gpui::TestAppCo
         "expected session restore notice in {notices:?}"
     );
     delete_profile(&root, cx);
+}
+
+/// What the window says after a start with `profile` and the store of an installed app, which lies elsewhere.
+fn told_at_start(cx: &gpui::TestAppContext, profile: &Path, store: &Store) -> Vec<String> {
+    let cx = cx.new_app();
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        install(
+            Some(profile.to_owned()),
+            Some(store.clone()),
+            Recent::load(Some(profile), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+    let told = cx.read(|cx| workspaces(cx)[0].read(cx).unwrap().notice_texts());
+    cx.quit();
+    told
+}
+
+/// A damaged list of kept originals is set aside at the start, or by a Save during the session. A start
+/// names the place of each once.
+#[gpui::test]
+fn each_damaged_list_of_kept_originals_is_named_once(cx: &mut gpui::TestAppContext) {
+    use crate::store::{fsio, kept_notices};
+    let root = crate::store::testing::scratch("kept-notices-told");
+    let profile = root.join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let store = Store::open(&root.join("state/namespace/document-store")).unwrap();
+    let list = kept_notices::path(&profile);
+    let mut known = Vec::new();
+    for damage in ["{ at a start", "{ at a later start", "{ found by a Save"] {
+        std::fs::write(&list, damage).unwrap();
+        if damage.contains("Save") {
+            let (book, kept) = ("book.pdf", "book (original).pdf");
+            let (book, kept) = (root.join(book), root.join(kept));
+            let kept = KeptOriginal::new(&book, kept, KeptCause::FailedSave);
+            kept_notices::remember(&profile, &kept).unwrap();
+        }
+        let told = told_at_start(cx, &profile, &store);
+        let mut aside = fsio::list(&profile).unwrap();
+        aside.retain(|name| name.ends_with(".corrupt") && !known.contains(name));
+        assert_eq!(aside.len(), 1, "{damage}: {aside:?}");
+        let place = profile.join(&aside[0]);
+        assert_eq!(std::fs::read_to_string(&place).unwrap(), damage);
+        assert_eq!(told.len(), 1, "{damage}: {told:?}");
+        assert!(told[0].contains(place.to_str().unwrap()), "{told:?}");
+        known.append(&mut aside);
+        let told = told_at_start(cx, &profile, &store);
+        assert_eq!(told, Vec::<String>::new(), "{damage}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// ED-24: a persisted kept-original notice reappears when the document opens and is forgotten on

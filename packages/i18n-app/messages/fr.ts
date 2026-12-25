@@ -2594,6 +2594,8 @@ export default {
                 'Un autre programme a modifié ce PDF après qu’EVB Viewer a commencé à l’enregistrer, pendant l’enregistrement ou plus tard ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             failedSaveKeptOriginal:
                 'L’enregistrement de ce PDF a échoué alors que le fichier avait déjà été remplacé ; la version d’avant cet enregistrement a donc été conservée à côté sous le nom {path}. Comparez les deux fichiers et gardez celui que vous voulez : si ce PDF est le bon, supprimez {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
+            earlierVersionKept:
+                'Une version antérieure de ce PDF a été conservée à côté sous le nom {path}. Si ce PDF est le bon, vous pouvez supprimer {path}. Cet avis revient à chaque ouverture de ce PDF jusqu’à ce que vous le fermiez.',
             browserStorageTitle: 'Le stockage du navegador est indisponible',
             browserStorageDescription: '« {name} » est ouvert en mémoire, mais ne réapparaîtra pas après rechargement.',
             xfaFormUnsupportedTitle: 'Formulaire XFA non pris en charge',
@@ -2827,6 +2829,10 @@ export default {
                 'Une partie du travail d’une session précédente se trouve dans un autre dossier. L’application ne l’a pas ouverte. Elle est conservée dans {path}.',
             folderLeftOut:
                 'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
+            keptOriginalsLeftOut:
+                'La liste des versions précédentes de PDF conservées à côté de vos fichiers était endommagée. Les versions qu’elle mentionnait peuvent toujours s’y trouver. La liste endommagée est conservée dans {path}.',
+            versionLeftBehind:
+                'Un enregistrement a été interrompu lors d’une session précédente. La version du fichier d’avant cet enregistrement peut encore se trouver dans le dossier {path}, dans un fichier masqué dont le nom contient .evb-replaced, .bak ou .tmp. L’application n’a pas pu déterminer à quel fichier elle appartient.',
             protectionLeftOut:
                 'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
             secretsNotCarried:

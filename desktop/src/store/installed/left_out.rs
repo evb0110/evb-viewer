@@ -11,7 +11,9 @@
 //! A window record that cannot be read is moved into the folder, so it never stops another start. Of
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
 //! counts as told when the reader closes it, and the first Save of the document names it once more. A
-//! second store of the same profile stays in its own place, and only its path is noted.
+//! second store of the same profile stays in its own place, and only its path is noted. So does a damaged list
+//! of kept originals, which lies in the profile. Of an interrupted publish to a place that cannot be told, the
+//! folder is named, because a version of the file can be left there and the document can forget the record.
 //!
 //! A folder of the store that cannot be read is renamed beside its place, and its contents return at
 //! the first start that can read it. An unreadable store is renamed too. It returns as a whole while
@@ -25,9 +27,10 @@
 //! documents it concerns alone.
 use super::inspection::{self, Checked};
 use crate::{
+    bounded_json::shown,
     shell::catalog::Strings,
     store::{
-        drill, fsio,
+        drill, fsio, kept_notices,
         manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME},
         signed,
     },
@@ -67,6 +70,15 @@ struct LeftOut {
     folders: BTreeMap<String, Notice>,
     /// Damaged records of signed originals, by their file name in `left-out/signed-originals`.
     originals: BTreeMap<String, Notice>,
+    /// Interrupted publishes to a place that cannot be told, by `publish`.
+    publishes: BTreeMap<String, Notice>,
+    /// The damaged lists of kept originals the reader was told about, by their file name in the profile.
+    told_lists: BTreeSet<String>,
+}
+
+/// Names a publish by its destination and its own staging name.
+pub(super) fn publish(destination: &str, temp: Option<&str>) -> String {
+    format!("{destination}\n{}", temp.unwrap_or_default())
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -234,11 +246,19 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
     Ok(Some(windows))
 }
 
-/// What the list of `root` names outside of it that nobody was told about yet. The list goes away with `root`.
-fn untold_places(root: &Path) -> io::Result<Vec<String>> {
-    let mut names = due(load(root)?.folders, |name| above(root).join(name));
-    names.retain(|name| !above(root).join(name).starts_with(root));
-    Ok(names)
+/// What the list of `root` says of places outside of it: the ones nobody was told about yet, and the damaged
+/// lists of kept originals the reader knows of. The list goes away with `root`.
+fn outside(root: &Path) -> io::Result<LeftOut> {
+    let left = load(root)?;
+    let mut folders = due(left.folders, |name| above(root).join(name));
+    folders.retain(|name| !above(root).join(name).starts_with(root));
+    let is_due = |names: Vec<String>| names.into_iter().map(|name| (name, Notice::Due)).collect();
+    Ok(LeftOut {
+        folders: is_due(folders),
+        publishes: is_due(due(left.publishes, |_| root.to_owned())),
+        told_lists: left.told_lists,
+        ..LeftOut::default()
+    })
 }
 
 /// Whether a document in `root` was saved to a file that is out of reach now, or may have other bytes. So may
@@ -301,7 +321,7 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     };
     let new = aside_name(root, REPLACED);
     let only_copies = holds_only_copies(root);
-    let mut places = untold_places(root)?;
+    let mut passed_on = outside(root)?;
     let (written, all) = carry_windows(&store, windows);
     let undo = |error| {
         for record in &written {
@@ -311,14 +331,17 @@ pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     };
     if only_copies {
         // By its whole path it is named as a place with work in it.
-        places.push(new.to_string_lossy().into_owned());
+        let place = new.to_string_lossy().into_owned();
+        passed_on.folders.insert(place, Notice::Due);
     } else if !all {
-        places.push(listed_name(root, &new));
+        let place = listed_name(root, &new);
+        passed_on.folders.insert(place, Notice::Due);
     }
-    if !places.is_empty() {
+    if passed_on != LeftOut::default() {
         let named = load(&store).and_then(|mut left| {
-            left.folders
-                .extend(places.into_iter().map(|name| (name, Notice::Due)));
+            left.folders.extend(passed_on.folders);
+            left.publishes.extend(passed_on.publishes);
+            left.told_lists.extend(passed_on.told_lists);
             save(&store, &left)
         });
         if let Err(error) = named {
@@ -493,6 +516,9 @@ pub(super) fn keep(
     for (id, notice) in checked.left_out {
         left.documents.entry(id).or_insert(notice);
     }
+    for publish in checked.publishes.values().flatten() {
+        left.publishes.entry(publish.clone()).or_insert(Notice::Due);
+    }
     // First, because all that follows can fail.
     mark(root, left.documents.keys());
     for place in store.map(places).unwrap_or_default() {
@@ -540,9 +566,11 @@ pub(super) fn keep(
             refused.extend(every_document(root));
         }
         let originals = originals.into_iter().map(|(id, ..)| id);
-        refused.extend(originals.clone());
+        let documents = checked.publishes.into_keys().chain(originals);
         unrecorded.documents = due_documents(root, left.documents);
-        unrecorded.documents.extend(originals);
+        unrecorded.documents.extend(documents.clone());
+        refused.extend(documents);
+        unrecorded.publishes = due(left.publishes, |_| root.to_owned());
         unrecorded.folders = due(left.folders, |name| above(root).join(name));
         let in_place = folders.iter().map(|(folder, _)| listed_name(root, folder));
         unrecorded.folders.extend(in_place);
@@ -731,6 +759,9 @@ pub(crate) struct Untold {
     files: Vec<String>,
     folders: Vec<String>,
     originals: Vec<String>,
+    publishes: Vec<String>,
+    /// Damaged lists of kept originals.
+    lists: Vec<PathBuf>,
 }
 
 /// The entries nobody was told about, without those whose place is missing. An interrupted start can
@@ -790,6 +821,8 @@ fn listed(root: &Path) -> io::Result<Untold> {
                 name.ends_with(".json") && name != FILE_NAME && !left.told_windows.contains(name)
             })
             .collect(),
+        publishes: due(left.publishes, |_| root.to_owned()),
+        lists: Vec::new(),
         documents: due_documents(root, left.documents),
         folders: due(left.folders, |name| above(root).join(name)),
         originals: due(left.originals, |name| original_place(root, name)),
@@ -802,6 +835,7 @@ impl Untold {
         for (names, more) in [
             (&mut self.documents, unrecorded.documents),
             (&mut self.folders, unrecorded.folders),
+            (&mut self.publishes, unrecorded.publishes),
         ] {
             for name in more {
                 if !names.contains(&name) {
@@ -809,6 +843,17 @@ impl Untold {
                 }
             }
         }
+        self
+    }
+
+    /// Adds the damaged lists of kept originals in `profile`, which a start or a Save set aside there.
+    pub(crate) fn with_lists(mut self, root: &Path, profile: &Path) -> Self {
+        let told = load(root).unwrap_or_default().told_lists;
+        let mut names = fsio::list(profile).unwrap_or_default();
+        names.retain(|name| kept_notices::is_aside(name) && !told.contains(name));
+        names.sort();
+        self.lists
+            .extend(names.into_iter().map(|name| profile.join(name)));
         self
     }
 
@@ -837,6 +882,8 @@ impl Untold {
             && self.files.is_empty()
             && self.folders.is_empty()
             && self.originals.is_empty()
+            && self.publishes.is_empty()
+            && self.lists.is_empty()
     }
 
     pub(crate) fn notices(&self, root: &Path, strings: &Strings) -> Vec<String> {
@@ -869,10 +916,22 @@ impl Untold {
                 original_place(root, name),
             )
         });
+        let publishes = self.publishes.iter().map(|publish| {
+            let destination = publish.lines().next().unwrap_or_default();
+            let folder = Path::new(destination).parent().unwrap_or(Path::new(""));
+            let folder = shown(&folder.to_string_lossy()).into_owned();
+            text("errors.workspace.versionLeftBehind", folder.into())
+        });
+        let lists = self
+            .lists
+            .iter()
+            .map(|list| text("errors.workspace.keptOriginalsLeftOut", list.clone()));
         folders
             .chain(documents)
             .chain(files)
             .chain(originals)
+            .chain(publishes)
+            .chain(lists)
             .collect()
     }
 
@@ -897,6 +956,12 @@ impl Untold {
             for name in self.originals {
                 left.originals.insert(name, Notice::Settled);
             }
+            for publish in self.publishes {
+                left.publishes.insert(publish, Notice::Settled);
+            }
+            let lists = self.lists.iter().filter_map(|list| list.file_name());
+            left.told_lists
+                .extend(lists.map(|name| name.to_string_lossy().into_owned()));
         })
     }
 }

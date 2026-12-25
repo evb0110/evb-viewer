@@ -29,6 +29,7 @@ use super::{
 };
 use crate::shell::status::{Message as _, Voice};
 use crate::{
+    bounded_json::shown,
     engine::Error,
     field,
     pilot_edit::combine::LostText,
@@ -2344,7 +2345,7 @@ impl WorkspaceWindow {
         for document in documents {
             let name = document
                 .file_name
-                .or(document.source_ref)
+                .or_else(|| Some(shown(&document.source_ref?).into_owned()))
                 .unwrap_or_default();
             self.persistent_notice("errors.workspace.documentNotReopenedDescription", &name, cx);
         }
@@ -2415,18 +2416,23 @@ impl WorkspaceWindow {
         };
         let name = format!(
             "\u{2068}{}\u{2069}",
-            path.file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
+            shown(
+                &path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            )
         );
         let description = if reason.contains("{name}") {
             reason.replace("{name}", &name)
         } else {
             format!("{name}: {reason}")
         };
+        let place = path.to_string_lossy();
+        let place = shown(&place);
         let details = match technical.filter(|detail| !detail.trim().is_empty()) {
-            Some(detail) => format!("{}\n{detail}", path.display()),
-            None => path.display().to_string(),
+            Some(detail) => format!("{place}\n{detail}"),
+            None => place.into_owned(),
         };
         let mut item = ui::ToastItem::error(
             open_failure_id(&path),

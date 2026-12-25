@@ -2606,6 +2606,8 @@ export default {
                 'Ein anderes Programm hat dieses PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             failedSaveKeptOriginal:
                 'Das Speichern dieses PDFs ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            earlierVersionKept:
+                'Eine frühere Fassung dieses PDFs wurde daneben als {path} aufbewahrt. Ist dieses PDF richtig, können Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2854,6 +2856,10 @@ export default {
                 'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            keptOriginalsLeftOut:
+                'Die Liste früherer PDF-Fassungen, die neben Ihren Dateien aufbewahrt wurden, war beschädigt. Die darin genannten Fassungen können noch vorhanden sein. Die beschädigte Liste liegt in {path}.',
+            versionLeftBehind:
+                'Ein Speichervorgang wurde in einer früheren Sitzung unterbrochen. Die Fassung der Datei von davor kann noch im Ordner {path} liegen, in einer versteckten Datei mit .evb-replaced, .bak oder .tmp im Namen. Die App konnte nicht feststellen, zu welcher Datei sie gehört.',
             protectionLeftOut:
                 'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
             secretsNotCarried:

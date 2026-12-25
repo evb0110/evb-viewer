@@ -2544,6 +2544,8 @@ export default {
                 'Another program changed this PDF after EVB Viewer began saving it, during the save or later, so the version from just before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             failedSaveKeptOriginal:
                 'A save of this PDF failed after the file had already been replaced, so the version from before that save was kept next to it as {path}. Compare the two files and keep the one you want: if this PDF is right, delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
+            earlierVersionKept:
+                'An earlier version of this PDF was kept next to it as {path}. If this PDF is right, you can delete {path}. This notice comes back each time you open this PDF until you dismiss it.',
             browserStorageTitle: 'Browser storage is unavailable',
             browserStorageDescription: '“{name}” is open in memory, but it will not reappear after reload.',
             xfaFormUnsupportedTitle: 'XFA form not supported',
@@ -2758,6 +2760,10 @@ export default {
             windowLeftOut: 'The tabs of one earlier window could not be reopened. Their record is kept in {path}.',
             storeLeftOut: 'Some work from an earlier session is in another folder. The app did not open it. It is kept in {path}.',
             folderLeftOut: 'Some recovery data from earlier sessions could not be read. It is kept in {path}.',
+            keptOriginalsLeftOut:
+                'The list of earlier PDF versions kept beside your files was damaged. Versions it named may still be there. The damaged list is kept in {path}.',
+            versionLeftBehind:
+                'A save was interrupted in an earlier session. The version of the file from before that save may still be in the folder {path}, in a hidden file with .evb-replaced, .bak or .tmp in its name. The app could not tell which file it belongs to.',
             protectionLeftOut:
                 'The record that protects a signed file was damaged. EVB Viewer will ask for a new file when you save that document. The record is kept in {path}.',
             secretsNotCarried:

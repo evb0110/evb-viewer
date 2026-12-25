@@ -469,10 +469,7 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         let unknown = [".rowGapFraction", ".pointerY", ".sourceWitness"];
         recent.retain(|field| !unknown.iter().any(|name| field.ends_with(name)));
         assert_eq!(recent, [""; 0]);
-        // On macOS and Windows this app gives the entry another key. #3488 repairs that.
-        if cfg!(target_os = "linux") {
-            assert_eq!(report["kept"][&*book.to_string_lossy()], json!(copies[0]));
-        }
+        assert_eq!(report["kept"][&*book.to_string_lossy()], json!(copies[0]));
         assert_eq!(report["tokenKept"], true);
         assert_eq!(
             lost(&report, "rewritten", "settings.json"),
