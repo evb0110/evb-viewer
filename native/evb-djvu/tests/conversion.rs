@@ -587,6 +587,31 @@ fn distinct_bibliographic_fields_stay_separate_and_subject_wins_in_pdf() {
     }
 }
 
+/// The damaged chunk holds only the title and author, so the pages still convert.
+#[test]
+fn a_damaged_annotation_chunk_does_not_stop_the_conversion() {
+    for id in [b"ANTz", b"METz"] {
+        let mut input = append_anta(PHOTO, r#"(metadata (Title "Kept"))"#);
+        if !input.len().is_multiple_of(2) {
+            input.push(0);
+        }
+        input.extend_from_slice(id);
+        input.extend_from_slice(&2u32.to_be_bytes());
+        // Zeroes, as a lost disk block leaves them, name a block size above the limit.
+        input.extend_from_slice(&[0, 0]);
+        let length = (input.len() - 12) as u32;
+        input[8..12].copy_from_slice(&length.to_be_bytes());
+
+        let pdf = read(&convert(&input, &compact(), |_, _| true).unwrap().pdf);
+        assert_eq!(pdf.get_pages().len(), 1);
+        let info = dictionary(&pdf, reference(&pdf.trailer, b"Info"));
+        assert_eq!(
+            decode_text_string(info.get(b"Title").unwrap()).unwrap(),
+            "Kept"
+        );
+    }
+}
+
 #[test]
 fn dense_jb2_page_over_64k_records_keeps_every_dot() {
     // DjVuLibre cjb2 writes 90,001 records for 3 x 3 dots on a 5 px pitch.
