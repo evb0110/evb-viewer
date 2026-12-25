@@ -102,6 +102,47 @@ test('Next can open every Stable file type and never claims to be its default', 
     assert.doesNotMatch(installer, /WriteRegStr HKCU "Software\\Classes\\\.\$\{EXT\}"/u);
 });
 
+test('setup unpacks the new version before it removes the old one and forgets its repair entry last', () => {
+    const require = createRequire(import.meta.url);
+    const templates = path.join(
+        path.dirname(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib/package.json')),
+        'templates/nsis',
+    );
+    const section = readFileSync(path.join(templates, 'installSection.nsh'), 'utf8');
+    const steps = [
+        'stageAppPackage',
+        'customBeforeReplace',
+        'uninstallOldVersion SHELL_CONTEXT',
+        'placeAppPackage',
+        'customInstall',
+        'customAfterReplace',
+    ];
+    const positions = steps.map((step) => section.indexOf(`!insertmacro ${step}\n`));
+    assert.ok(positions.every((position) => position >= 0));
+    assert.deepEqual(
+        positions,
+        positions.toSorted((a, b) => a - b),
+    );
+});
+
+test('the setups of Next and of EVB Viewer each define every step of the repair once', () => {
+    const shared = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const native = readFileSync(new URL('./windows/stable.nsh', import.meta.url), 'utf8');
+    const [common, electron, next] = shared.split(/^!ifndef EVB_NATIVE\n|^!else\n/mu);
+    const customInit = electron.slice(0, electron.indexOf('!if '));
+    for (const setup of [common + customInit + next, common + native]) {
+        const macros = [...setup.matchAll(/^!macro (\w+).*\n([\s\S]*?)^!macroend$/gmu)];
+        const names = macros.map(([, name]) => name);
+        assert.deepEqual(names, [...new Set(names)]);
+        const body = Object.fromEntries(macros.map(([, name, text]) => [name, text]));
+        for (const name of ['customBeforeReplace', 'customBeforePlace', 'customReplaceFailed', 'customAfterReplace']) {
+            assert.ok(body[name], name);
+        }
+        assert.match(body.customInit, /!insertmacro evbResumeRepair\n/u);
+        assert.match(body.customUnInstall, /!insertmacro evbCancelRepair\n/u);
+    }
+});
+
 test('Next uses the Stable Finder layout with its own artwork at both display scales', async () => {
     const artwork = fileURLToPath(new URL('../assets/next/', import.meta.url));
     const dmg = macDmgOptions(shipping, artwork);

@@ -32,9 +32,142 @@
     ${endIf}
 !macroend
 
+; A power cut can stop an update after the old version is removed. Setup
+; therefore leaves an entry that runs it again at the next sign-in, and removes
+; the entry when the new version is complete. Windows keeps an entry whose name
+; starts with "!" until its command has ended, so a second cut is covered too.
+!define EVB_REPAIR_KEY "Software\${APP_GUID}-setup"
+!define EVB_REPAIR_ENTRY "!${APP_GUID}-setup"
+!define EVB_REPAIR_ARGUMENTS "--evb-repair --updated /S"
+!define EVB_RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
+
+; Flushing a root key itself need not reach the file that holds its subkeys.
+!macro evbFlushKey ROOT KEY
+  System::Call 'advapi32::RegOpenKeyEx(p ${ROOT}, t "${KEY}", i 0, i 0x20019, *p 0 .R3)'
+  System::Call 'advapi32::RegFlushKey(p R3)'
+  System::Call 'advapi32::RegCloseKey(p R3)'
+!macroend
+
+!macro evbFlushRegistry
+  ${if} $installMode == "all"
+    !insertmacro evbFlushKey 0x80000002 "Software"
+  ${else}
+    !insertmacro evbFlushKey 0x80000001 "Software"
+    !insertmacro evbFlushKey 0x80000001 "Software\Classes"
+  ${endIf}
+!macroend
+
+!macro evbForgetRepair
+  DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
+  DeleteRegKey SHELL_CONTEXT "${EVB_REPAIR_KEY}"
+  !insertmacro evbFlushRegistry
+!macroend
+
+; Setup for all users also replaces the version of the current user.
+!macro evbReadOldVersion VAR
+  ReadRegStr ${VAR} SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+  ${if} ${VAR} == ""
+  ${andIf} $installMode == "all"
+    ReadRegStr ${VAR} HKCU "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+  ${endIf}
+!macroend
+
+!macro customBeforeReplace
+  !insertmacro evbReadOldVersion $R0
+  ${if} $R0 != ""
+    StrCpy $R1 "/currentuser"
+    ${if} $installMode == "all"
+      StrCpy $R1 "/allusers"
+    ${endIf}
+    StrCpy $R2 '"$EXEPATH" ${EVB_REPAIR_ARGUMENTS} $R1'
+    StrLen $R3 $R2
+    ; Windows ignores a longer entry.
+    ${if} $R3 >= 260
+      GetFullPathName /SHORT $R2 "$EXEPATH"
+      StrCpy $R2 '"$R2" ${EVB_REPAIR_ARGUMENTS} $R1'
+      StrLen $R3 $R2
+    ${endIf}
+    ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder "$INSTDIR"
+    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldFolder "$R1"
+    WriteRegStr SHELL_CONTEXT "${EVB_REPAIR_KEY}" From "$R0"
+    ${if} $R3 < 260
+      WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"
+    ${endIf}
+    !insertmacro evbFlushRegistry
+  ${endIf}
+!macroend
+
+; A cut can leave a part of the old version without its uninstaller. Only the
+; old version's own folder is emptied, never another one the user has chosen.
+!macro customBeforePlace
+  ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldFolder
+  ${if} $R0 != ""
+  ${andIf} $R0 == $INSTDIR
+    RMDir /r "$INSTDIR"
+  ${endIf}
+!macroend
+
+!macro customReplaceFailed
+  ; The old uninstaller puts its files back when it fails, and removes its
+  ; entry only after the files are gone.
+  !insertmacro evbReadOldVersion $R1
+  ${if} $R1 != ""
+    !insertmacro evbForgetRepair
+  ${endIf}
+!macroend
+
+!macro customAfterReplace
+  Push "$INSTDIR"
+  Call flushDirectory
+  !insertmacro evbFlushRegistry
+  !insertmacro evbForgetRepair
+!macroend
+
+; Belongs into customInit.
+!macro evbResumeRepair
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "--evb-repair" $R1
+  ${ifNot} ${errors}
+    ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
+    ReadRegStr $R1 SHELL_CONTEXT "${EVB_REPAIR_KEY}" From
+    ReadRegStr $R2 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayVersion
+    ; Any other version was installed after the cut and stays.
+    ${if} $R2 != ""
+    ${andIf} $R2 != $R1
+    ${andIf} $R2 != "${VERSION}"
+      StrCpy $R0 ""
+    ${endIf}
+    ${if} $R0 == ""
+      !insertmacro evbForgetRepair
+      !insertmacro quitSuccess
+    ${endIf}
+    StrCpy $INSTDIR "$R0"
+    ; Setup for all users reads the folder again. The old version's uninstaller
+    ; needs its own folder, if that is still registered.
+    ReadRegStr $R1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${if} $R1 == ""
+      WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation "$R0"
+    ${endIf}
+  ${endIf}
+!macroend
+
+; Belongs into customUnInstall. What the user removes must not come back.
+!macro evbCancelRepair
+  ${ifNot} ${isUpdated}
+    !insertmacro evbForgetRepair
+    RMDir /r "$INSTDIR.new-version"
+  ${endIf}
+!macroend
+
 ; Next shares the graceful shutdown check but never owns the Electron shell command.
 ; desktop/scripts/windows/stable.nsh brings the native app's own hooks.
 !ifndef EVB_NATIVE
+!macro customInit
+  !insertmacro evbResumeRepair
+!macroend
+
 !if "${APP_ID}" == "com.evb.viewer"
 !macro customInstall
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf" "" "Combine into PDF with EVB Viewer"
@@ -44,6 +177,7 @@
 !macroend
 
 !macro customUnInstall
+  !insertmacro evbCancelRepair
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
 !macroend
 !else
@@ -79,6 +213,7 @@
 !macroend
 
 !macro customUnInstall
+  !insertmacro evbCancelRepair
   DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}"
   DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}"
   !insertmacro evbNextTypes remove

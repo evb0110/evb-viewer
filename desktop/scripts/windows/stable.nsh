@@ -15,6 +15,7 @@
     SetErrorLevel 1
     Quit
   ${endIf}
+  !insertmacro evbResumeRepair
 !macroend
 
 ; Settings > Default apps lists the app under this name.
@@ -40,6 +41,7 @@
 !macroend
 
 !macro customUnInstall
+  !insertmacro evbCancelRepair
   !insertmacro evbRemoveCombine
   DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}"
   DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}\Capabilities"
