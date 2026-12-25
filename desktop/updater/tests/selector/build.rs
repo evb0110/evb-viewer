@@ -32,7 +32,7 @@ fn verify_rehearsal() {
     let version = env::var("EVB_APP_VERSION").expect("rehearsal-feed requires EVB_APP_VERSION");
     assert!(
         version::ReleaseTag::parse_version(&version).is_some_and(|tag| tag.is_rehearsal()),
-        "rehearsal-feed requires EVB_APP_VERSION=0.0.1-nightly.YYYYMMDD.N"
+        "rehearsal-feed requires EVB_APP_VERSION=0.0.1-nightly.YYYYMMDD.N or 0.1.60000 to 0.1.65535"
     );
     let origin =
         env::var("EVB_REHEARSAL_ORIGIN").expect("rehearsal-feed requires EVB_REHEARSAL_ORIGIN");

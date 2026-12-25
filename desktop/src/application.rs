@@ -596,6 +596,7 @@ pub fn run(
     mut options: Options,
     window_size: Option<(f32, f32)>,
     mut paths: Vec<PathBuf>,
+    unknown_switches: Vec<String>,
     reader_teardown: Option<u32>,
 ) -> Result<(), startup::Failure> {
     let (mut tx, mut rx) = mpsc::channel(16);
@@ -617,6 +618,10 @@ pub fn run(
         profile = Some(dir);
         owner = Some(instance);
     }
+    // Only now is there a log: an app started from the desktop has no console.
+    for name in unknown_switches {
+        stderr_line!("evb-viewer-next: unknown option {name}");
+    }
     // Before anything reads this profile, so that the first window shows what moved here.
     let takes_over_next = crate::version::Identity::THIS_BUILD == crate::version::Identity::Stable;
     let next_import = profile
@@ -627,6 +632,8 @@ pub fn run(
         .as_deref()
         .map(crate::stable_import::run_sync_default);
     let settings = Settings::load(profile.as_deref());
+    crate::crash_report::obey(settings.active.error_reports);
+    let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
     crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
@@ -649,7 +656,7 @@ pub fn run(
     #[cfg(target_os = "macos")]
     match_stable_font_smoothing();
     #[cfg(windows)]
-    let driver_failed = graphics::prepare(profile.as_deref());
+    let driver_failed = graphics::prepare(profile.as_deref(), &settings.active.strings);
     let app = gpui_platform::application().with_assets(crate::ui::Assets);
     let mut reopen = tx.clone();
     app.on_open_urls(move |urls| {
@@ -764,6 +771,9 @@ pub fn run(
             cx.update(|cx| {
                 #[cfg(windows)]
                 graphics::watch(driver_failed, cx);
+                if let Some(waiting) = crash_reports {
+                    crate::crash_report::watch(waiting, cx);
+                }
                 cx.global_mut::<Workspace>().presenting = false;
                 pump(cx);
             });
