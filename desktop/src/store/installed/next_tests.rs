@@ -1609,6 +1609,31 @@ fn a_draft_that_comes_again_gets_the_whiteboard_it_was_made_for() {
     assert_eq!(pair.manifest("board").destination, Some(text(&again)));
 }
 
+/// The draft in the store stays, but its whiteboard has other pages now. So it is no reason to leave the
+/// work out: it comes again, with the whiteboard it was made on.
+#[test]
+fn a_draft_whose_whiteboard_changed_does_not_count_as_here() {
+    let pair = Pair::filled();
+    let backup = pair.base.join("backup");
+    copy_tree(&pair.next, &backup);
+    pair.run().unwrap();
+    let documents = pair.root.join("documents");
+    let earlier = files(&documents.join("board"));
+    fs::write(pair.board(), b"%PDF-1.7 drawn further").unwrap();
+    copy_tree(&backup, &pair.next);
+    assert!(pair.run().unwrap());
+    assert_eq!(files(&documents.join("board")), earlier);
+    let again = pair.board().with_file_name(BOARD_2);
+    assert_eq!(fs::read(&again).unwrap(), b"%PDF-1.7 drawn by hand");
+    let place = Some(text(&again));
+    let ids = fsio::list(&documents).unwrap();
+    let on_it = ids
+        .iter()
+        .filter(|id| pair.manifest(id).destination == place);
+    assert_eq!(on_it.count(), 1, "{ids:?}");
+    assert_eq!(pair.refused(), ["board"]);
+}
+
 #[test]
 fn only_a_file_counts_as_a_whiteboard_that_is_here() {
     let folder = |board: &Path| write(&board.join("inner.txt"), b"theirs");

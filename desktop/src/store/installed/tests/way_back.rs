@@ -241,13 +241,14 @@ fn a_folder_that_cannot_be_read_or_recorded_is_told() {
 fn a_full_disk_hides_no_interrupted_publish_and_no_damaged_list() {
     for known in [false, true] {
         let copy = Copy::new();
+        copy.document("own");
+        copy.start().unwrap().1.unwrap().ready(0).unwrap();
         let damaged = |n: u8| {
             let name = format!("kept-original-notices.json.{n}.corrupt");
             fs::write(copy.base.join(&name), b"{ damaged").unwrap();
             name
         };
         let told = damaged(5);
-        fs::create_dir_all(&copy.root).unwrap();
         let lists = left_out::Untold::default().with_lists(&copy.root, &copy.base);
         lists.told(&copy.root).unwrap();
         let new = damaged(6);
