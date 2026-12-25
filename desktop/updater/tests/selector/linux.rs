@@ -1,9 +1,7 @@
 //! The root half of a Linux install against the same private release server.
 //! dpkg and apt are a recording; nothing here runs as root.
 use super::*;
-use evb_updater::linux::{
-    COMMIT, Fields, Installed, Packages, Problem, Reply, Request, Site, serve,
-};
+use evb_updater::linux::{COMMIT, Fields, Installed, Packages, Reply, Request, Site, serve};
 use std::cell::{Cell, RefCell};
 
 const PACKAGE: &str = "evb-viewer-next";

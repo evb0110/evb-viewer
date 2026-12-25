@@ -138,10 +138,15 @@ impl Outcome {
         }
     }
 
-    /// Why the version that was asked for is not in place.
+    /// Why the version that was asked for is not in place. A quit that was
+    /// cancelled is no failure.
     pub fn problem(&self) -> Option<Problem> {
         match self {
-            Self::Installed { .. } => None,
+            Self::Installed { .. }
+            | Self::NotApplied {
+                reason: Reason::Cancelled,
+                ..
+            } => None,
             Self::NotApplied { reason, .. } => Some((*reason).into()),
             Self::RolledBack { .. } => Some(Problem::DidNotStart),
             Self::Pending { .. } => Some(Problem::Interrupted),
