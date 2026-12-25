@@ -2820,6 +2820,7 @@ export default {
             }),
             sessionRestoreDescription:
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
+            hearNoMore: 'Nicht mehr darauf hinweisen',
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             changesLeftOut:

@@ -1628,6 +1628,90 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
     delete_profile(&root, cx);
 }
 
+/// A document whose manifest is not there is named at every start, also after its notice was closed, until
+/// the reader wants to hear no more of it. Its folder stays.
+#[gpui::test]
+fn the_reader_ends_the_notice_of_a_document_that_cannot_open(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("unproved-notice");
+    let store_dir = root.join("document-store");
+    let folder = store_dir.join("documents/book");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("r1.pdf"), b"work").unwrap();
+    std::fs::create_dir(store_dir.join("left-out")).unwrap();
+    let list = store_dir.join("left-out/left-out.json");
+    std::fs::write(&list, br#"{"documents":{"book":"due"}}"#).unwrap();
+    let store = Store::open(&store_dir).unwrap();
+    let options = cx.update(|cx| {
+        cx.set_global(Settings::load(Some(&root)));
+        crate::application::install_test_workspace(cx);
+        crate::assistant::runtime::install_with(None, true, vec![], cx);
+        let options = Options {
+            pilot: false,
+            file: None,
+            tile: 512,
+            log: None,
+            cycles: None,
+            script: Vec::new(),
+            pause: std::time::Duration::ZERO,
+            edits: None,
+            memory: None,
+        };
+        install(
+            Some(root.clone()),
+            Some(store),
+            Recent::load(Some(&root), false).unwrap(),
+            options.clone(),
+            (900., 672.),
+            cx,
+        );
+        options
+    });
+    cx.spawn(async move |mut cx| start(options, None, &mut cx).await)
+        .detach();
+    cx.run_until_parked();
+
+    let due = || {
+        !left_out::untold(&store_dir)
+            .take_unproved(&store_dir)
+            .is_empty()
+    };
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let place = folder.to_string_lossy().into_owned();
+    let shown = |cx: &gpui::TestAppContext| {
+        let notices = cx.read(|cx| handle.read(cx).unwrap().notice_texts());
+        notices.iter().position(|text| text.contains(&place))
+    };
+    let index = shown(cx).expect("the folder is named");
+    assert!(due());
+    handle
+        .update(cx, |workspace, _, cx| workspace.dismiss_notice(index, cx))
+        .unwrap();
+    assert!(shown(cx).is_none() && due(), "closed for this session only");
+
+    let settle = handle
+        .update(cx, |workspace, _, cx| {
+            workspace.add_unproved_notice(folder.clone(), cx);
+            let toasts = workspace.toasts();
+            let host = toasts.read(cx);
+            let item = host
+                .ids()
+                .iter()
+                .filter_map(|id| host.item_for_test(id))
+                .find(|item| item.title.contains(&place))
+                .unwrap();
+            let labels: Vec<_> = item.actions.iter().map(|a| a.label.to_string()).collect();
+            assert_eq!(labels, ["Reveal in Folder", "Do not tell me again"]);
+            item.actions[1].on_click.clone()
+        })
+        .unwrap();
+    cx.update_window(handle.window(), |_, window, cx| settle(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(shown(cx).is_none() && !due());
+    assert_eq!(std::fs::read(folder.join("r1.pdf")).unwrap(), b"work");
+    delete_profile(&root, cx);
+}
+
 /// W08: a failed session claim (e.g., unreadable workspaces path) is reported at startup instead
 /// of silently opening an empty window.
 #[gpui::test]

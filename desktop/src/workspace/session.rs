@@ -2510,8 +2510,10 @@ pub async fn start(
         None => None,
     };
     let mut copies = Vec::new();
+    let mut unproved = Vec::new();
     if let Some((root, untold)) = &mut untold {
         copies = untold.take_copies(root);
+        unproved = untold.take_unproved(root);
         cx.update(|cx| {
             let strings = &cx
                 .global::<crate::shell::settings::Settings>()
@@ -2569,7 +2571,11 @@ pub async fn start(
         let settings = cx.global::<crate::shell::settings::Settings>();
         recovery.notices(&settings.active.strings)
     }));
-    if !startup_notices.is_empty() || !kept_originals.is_empty() || !copies.is_empty() {
+    if !startup_notices.is_empty()
+        || !kept_originals.is_empty()
+        || !copies.is_empty()
+        || !unproved.is_empty()
+    {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
             for notice in &kept_originals {
@@ -2593,6 +2599,9 @@ pub async fn start(
                         }
                         for copy in copies {
                             workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
+                        }
+                        for folder in unproved {
+                            workspace.add_unproved_notice(folder, cx);
                         }
                     })
                     .is_ok()

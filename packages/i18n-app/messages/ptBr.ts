@@ -2781,6 +2781,7 @@ export default {
                 other: 'O aplicativo foi fechado inesperadamente. {count} abas foram restauradas.',
             }),
             sessionRestoreDescription: 'Não foi possível reabrir as abas da última sessão. Os dados de recuperação foram mantidos.',
+            hearNoMore: 'Não avisar novamente',
             documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os arquivos dele foram mantidos em {path}.',
             changesLeftOut:
                 'Não foi possível ler algumas alterações não salvas. As demais estão abertas e uma cópia completa foi mantida em {path}.',

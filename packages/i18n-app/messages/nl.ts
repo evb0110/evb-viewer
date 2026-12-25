@@ -2783,6 +2783,7 @@ export default {
             }),
             sessionRestoreDescription:
                 'De tabbladen van uw vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
+            hearNoMore: 'Niet meer melden',
             documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
             changesLeftOut:
                 'Sommige niet-opgeslagen wijzigingen konden niet worden gelezen. De andere zijn geopend en een volledige kopie is bewaard in {path}.',

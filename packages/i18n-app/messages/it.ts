@@ -2778,6 +2778,7 @@ export default {
             }),
             sessionRestoreDescription:
                 'Non è stato possibile riaprire le schede dell’ultima sessione. I dati di ripristino sono stati conservati.',
+            hearNoMore: 'Non avvisare più',
             documentLeftOut:
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
             changesLeftOut:

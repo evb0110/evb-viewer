@@ -2,7 +2,8 @@
 //! takes it, and the reader is told once.
 //!
 //! `left-out.json` names documents whose directory has no manifest, which stay where they are. One with
-//! work in it is named at every start until its manifest is back, and then it opens as any other. A
+//! work in it is named at every start until its manifest is back, and then it opens as any other, until it
+//! is moved away, or until the reader wants to hear no more of it. A
 //! window record that cannot be read is moved into the folder, so it never stops another start. Of
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
 //! counts as told when the reader closes it, and the first Save of the document names it once more. A
@@ -93,7 +94,12 @@ fn rebuilt(root: &Path) -> LeftOut {
                 .try_exists()
                 .unwrap_or(false)
         {
-            left.documents.insert(id, Notice::Settled);
+            let notice = if inspection::is_unproved(&documents.join(&id)) {
+                Notice::Due
+            } else {
+                Notice::Settled
+            };
+            left.documents.insert(id, notice);
         }
     }
     left
@@ -396,12 +402,7 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
             || !documents.join(id).join(MANIFEST_NAME).is_file()
     });
     for (id, notice) in checked.left_out {
-        if notice == Notice::Due && checked.unclaimed.contains(&id) {
-            // Told or not, nothing has proved yet what became of its work.
-            left.documents.insert(id, notice);
-        } else {
-            left.documents.entry(id).or_insert(notice);
-        }
+        left.documents.entry(id).or_insert(notice);
     }
     for place in store.map(places).unwrap_or_default() {
         let name = listed_name(root, &place);
@@ -585,6 +586,19 @@ pub(crate) fn seen(copy: &Path) -> io::Result<()> {
     })
 }
 
+/// The reader wants to hear no more of `folder`, a document whose manifest is not there. It stays.
+pub(crate) fn settle(folder: &Path) -> io::Result<()> {
+    let (Some(root), Some(id)) = (
+        folder.parent().and_then(Path::parent),
+        folder.file_name().and_then(|name| name.to_str()),
+    ) else {
+        return Ok(());
+    };
+    change(root, |left| {
+        left.documents.insert(id.to_owned(), Notice::Settled);
+    })
+}
+
 /// The text `key` with the place of what it names.
 pub(crate) fn notice(strings: &Strings, key: &'static str, place: &Path) -> String {
     strings
@@ -648,12 +662,7 @@ fn listed(root: &Path) -> io::Result<Untold> {
                 name.ends_with(".json") && name != FILE_NAME && !left.told_windows.contains(name)
             })
             .collect(),
-        documents: left
-            .documents
-            .into_iter()
-            .filter(|(_, notice)| *notice == Notice::Due)
-            .map(|(id, _)| id)
-            .collect(),
+        documents: due(left.documents, |id| root.join(DOCUMENTS_DIR).join(id)),
         folders: due(left.folders, |name| above(root).join(name)),
         originals: due(left.originals, |name| original_place(root, name)),
     })
@@ -665,6 +674,18 @@ impl Untold {
         self.files
             .extract_if(.., |name| name.contains(CHANGES))
             .map(|name| dir(root).join(name))
+            .collect()
+    }
+
+    /// Takes out the folders of documents whose manifest is not there, which stay due until the reader
+    /// settles them.
+    pub(crate) fn take_unproved(&mut self, root: &Path) -> Vec<PathBuf> {
+        let documents = root.join(DOCUMENTS_DIR);
+        self.documents
+            .extract_if(.., |id| {
+                manifest::is_store_id(id) && inspection::is_unproved(&documents.join(id))
+            })
+            .map(|id| documents.join(id))
             .collect()
     }
 

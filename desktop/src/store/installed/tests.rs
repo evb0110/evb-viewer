@@ -823,14 +823,8 @@ fn a_directory_without_a_manifest_is_named_at_every_start_and_never_removed() {
     let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
     assert_eq!(copy.start().unwrap().0, kept);
     assert_eq!(copy.files(), before);
-    let strings = crate::shell::catalog::Strings::new(0);
-    let untold = left_out::untold(&copy.root);
-    let notices = untold.notices(&copy.root, &strings);
-    assert_eq!(notices.len(), 1, "{notices:?}");
     let place = copy.root.join("documents").join("work");
-    assert!(notices[0].contains(place.to_str().unwrap()), "{notices:?}");
-    untold.told(&copy.root).unwrap();
-    assert!(left_out::untold(&copy.root).is_empty());
+    assert_eq!(start_notices(&copy), [&*place]);
     // The next checkpoint no longer names them, and a later start still leaves them alone.
     copy.window("one", &["book"]);
     let (refused, _) = copy.start().unwrap();
@@ -838,11 +832,44 @@ fn a_directory_without_a_manifest_is_named_at_every_start_and_never_removed() {
     checkpoints(&copy, refused).remove_leftovers();
     assert!(place.join("r2.pdf").exists());
     assert!(copy.root.join("documents/bare").is_dir());
-    let untold = left_out::untold(&copy.root);
-    assert_eq!(untold.notices(&copy.root, &strings), notices);
+    assert_eq!(start_notices(&copy), [&*place]);
     // A damaged list protects every directory that it could have named.
     fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
     assert_eq!(copy.start().unwrap().0, kept);
+    assert_eq!(
+        left_out::untold(&copy.root).take_unproved(&copy.root),
+        [&*place]
+    );
+    // One that was moved away is not named, and one that came back is.
+    let elsewhere = copy.base.join("elsewhere");
+    fs::rename(&place, &elsewhere).unwrap();
+    copy.start().unwrap();
+    assert!(
+        left_out::untold(&copy.root)
+            .take_unproved(&copy.root)
+            .is_empty()
+    );
+    fs::rename(&elsewhere, &place).unwrap();
+    assert_eq!(copy.start().unwrap().0, kept);
+    assert_eq!(start_notices(&copy), [&*place]);
+    // The reader can end the notice. The folder stays all the same.
+    left_out::settle(&place).unwrap();
+    for _ in 0..2 {
+        let (refused, _) = copy.start().unwrap();
+        assert_eq!(refused, kept);
+        assert!(left_out::untold(&copy.root).is_empty());
+        checkpoints(&copy, refused).remove_leftovers();
+        assert!(place.join("r2.pdf").exists());
+    }
+}
+
+/// The documents whose notice asks the reader, of a start that then showed all of its notices.
+fn start_notices(copy: &Copy) -> Vec<PathBuf> {
+    let mut untold = left_out::untold(&copy.root);
+    let unproved = untold.take_unproved(&copy.root);
+    assert!(untold.is_empty(), "{untold:?}");
+    untold.told(&copy.root).unwrap();
+    unproved
 }
 
 /// A network or synced folder can show the files of a document before their manifest, after the reader
@@ -865,11 +892,10 @@ fn work_whose_manifest_comes_back_later_is_named_until_then_and_offered_after() 
         checkpoints.remove_leftovers();
         assert_eq!(checkpoints.unshown(&none), []);
         assert_eq!(fsio::list(&dir).unwrap(), ["r2.pdf"]);
-        let notices = told_folders(&copy);
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert!(notices[0].contains(dir.to_str().unwrap()), "{notices:?}");
-        left_out::untold(&copy.root).told(&copy.root).unwrap();
+        assert_eq!(start_notices(&copy), [&*dir]);
     }
+    // Also after the reader wanted to hear no more of it.
+    left_out::settle(&dir).unwrap();
     fs::rename(&away, &manifest).unwrap();
     let (refused, _) = copy.start().unwrap();
     assert_eq!(refused, none);
