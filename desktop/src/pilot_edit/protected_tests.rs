@@ -136,11 +136,22 @@ fn a_repair_that_may_lose_pages_protects_a_document_that_opened_whole() {
     let source = root.join("book.pdf");
     fs::write(&source, b"%PDF-1.7 source").unwrap();
     let edits = document(&store, &source, false, None);
-    let (_, refused, _) = {
+    {
         let mut slot = edits.document.directory.lock().unwrap();
-        super::keeps_incomplete_original(slot.as_mut().unwrap())
-    };
-    assert_eq!(refused.unwrap_err().code, "save-as");
+        let doc = slot.as_mut().unwrap();
+        super::keep_incomplete_original(doc, Some(&source)).unwrap();
+        let expected = doc.state().current.map(|current| current.id);
+        assert!(matches!(
+            doc.save(SaveOptions {
+                expected,
+                save_as: Some(&source),
+                ..SaveOptions::default()
+            }),
+            Err(StoreError::IncompleteOriginal)
+        ));
+        let refused = super::keep_incomplete_original(doc, None);
+        assert_eq!(refused.unwrap_err().code, "save-as");
+    }
     assert!(edits.needs_save_as() && edits.projection().pages_missing);
     assert_eq!(fs::read(&source).unwrap(), b"%PDF-1.7 source");
     edits.retire(true).unwrap();

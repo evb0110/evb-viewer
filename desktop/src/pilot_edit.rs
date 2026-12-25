@@ -2902,22 +2902,24 @@ fn try_optimize_save_as(
     Some((scratch, candidate))
 }
 
-/// The repaired bytes of a Save may lack pages the destination still holds: it stays as it is, and the
-/// document needs Save As from now on.
-fn keeps_incomplete_original(
+/// The repaired bytes of a Save may lack pages the destination still holds: from now on it stays as it
+/// is. A plain Save ends here; the store refuses a Save As that names the same file.
+fn keep_incomplete_original(
     document: &mut DocumentDirectory,
-) -> (Outcome, Result<Saved, Error>, Vec<(PathBuf, PathBuf)>) {
-    let error = match document.state().destination {
-        Some(destination) => document
+    save_as: Option<&Path>,
+) -> Result<(), Error> {
+    if let Some(destination) = document.state().destination {
+        document
             .protect_incomplete_original(Path::new(&destination))
-            .err(),
-        None => None,
-    };
-    let error = error.map_or_else(
-        || Error::new("save-as", "Choose a new file name to save a copy."),
-        store_error,
-    );
-    (Outcome::Unwritten, Err(error), Vec::new())
+            .map_err(store_error)?;
+    }
+    if save_as.is_none() {
+        return Err(Error::new(
+            "save-as",
+            "Choose a new file name to save a copy.",
+        ));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2977,12 +2979,14 @@ fn publish(
                 }
                 let repaired = match protected::repaired_copy(&input, Some(pages.len()), &|| false)
                 {
-                    Ok(repaired) if repaired.pages_missing && save_as.is_none() => {
-                        return keeps_incomplete_original(document);
-                    }
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
                 let written = write(
                     &repaired.path,
                     deletes,
@@ -3012,10 +3016,14 @@ fn publish(
             Some(pages.len()),
             &|| false,
         ) {
-            Ok(repaired) if repaired.pages_missing && save_as.is_none() => {
-                return keeps_incomplete_original(document);
+            Ok(repaired) => {
+                if repaired.pages_missing
+                    && let Err(error) = keep_incomplete_original(document, save_as)
+                {
+                    return (Outcome::Unwritten, Err(error), Vec::new());
+                }
+                (Some(repaired.scratch), Some(repaired.path))
             }
-            Ok(repaired) => (Some(repaired.scratch), Some(repaired.path)),
             Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
         }
     } else {
