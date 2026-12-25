@@ -448,7 +448,14 @@ fn startup_report_toast(
         )),
         #[cfg(target_os = "macos")]
         Some(PreviousHandoff::Mac(outcome))
-            if !matches!(outcome, evb_updater::macos::Outcome::Installed { .. }) =>
+            if !matches!(
+                outcome,
+                evb_updater::macos::Outcome::Installed { .. }
+                    | evb_updater::macos::Outcome::NotApplied {
+                        reason: evb_updater::macos::Reason::Cancelled,
+                        ..
+                    }
+            ) =>
         {
             Some(format!(
                 "previous macOS installer handoff failed: {outcome:?}"
@@ -2352,6 +2359,13 @@ mod tests {
             },
         ));
         assert!(startup_report_toast(&report, Some(&running)).is_none());
+        report.previous_handoff = Some(PreviousHandoff::Mac(
+            evb_updater::macos::Outcome::NotApplied {
+                reason: evb_updater::macos::Reason::Unavailable,
+                detail: "release service unavailable".into(),
+            },
+        ));
+        assert!(startup_report_toast(&report, Some(&running)).is_some());
     }
 
     #[test]

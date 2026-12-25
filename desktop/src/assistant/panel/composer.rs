@@ -121,7 +121,10 @@ pub(super) fn send(target: &Target, window: &mut Window, cx: &mut App) {
     else {
         return;
     };
-    let message = field.read(cx).entry().unwrap_or_default().trim().to_owned();
+    let Some(entry) = field.read(cx).entry() else {
+        return;
+    };
+    let message = entry.trim().to_owned();
     if message.is_empty() && images.is_empty() {
         return;
     }
@@ -402,7 +405,8 @@ pub(super) fn render_composer(
     let stopping = status.is_some_and(|s| matches!(s, Status::Stopping));
 
     let field_read = field.read(cx);
-    let draft_empty = field_read.entry().is_none_or(|t| t.trim().is_empty());
+    let composing = field_read.entry().is_none();
+    let draft_empty = field_read.entry().is_some_and(|t| t.trim().is_empty());
     let field_empty = field_read.text().is_empty() && !field_read.is_composing();
     let footer_padding = tokens::SPACE_3XL;
     let footer_gap = tokens::SPACE_3XL;
@@ -413,9 +417,9 @@ pub(super) fn render_composer(
     let field_focus_handle = field_read.focus_handle(cx);
 
     let provider_reason = provider_disabled_reason(owner, has_document, cx);
-    let send_disabled_reason = provider_reason
-        .clone()
-        .or_else(|| (draft_empty && pasted.is_empty()).then(|| text(cx, "assistant.emptyDraft")));
+    let send_disabled_reason = provider_reason.clone().or_else(|| {
+        (composing || (draft_empty && pasted.is_empty())).then(|| text(cx, "assistant.emptyDraft"))
+    });
 
     // While a turn runs, an empty composer stops it and a draft steers it.
     let show_stop = busy && draft_empty && pasted.is_empty();
