@@ -2872,6 +2872,57 @@ pub(super) mod tests {
         });
     }
 
+    #[gpui::test]
+    fn the_previews_of_a_protected_pdf_stay_in_memory(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("protected.pdf");
+        let working = dir.path().join("r2.pdf");
+        fs::write(&source, b"%PDF-1.4\n").unwrap();
+        fs::write(&working, b"%PDF-1.4\n").unwrap();
+        install(cx, Some(dir.path().to_owned()), None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Viewer::new(test_options(), "protected".into(), window, cx)
+        });
+        view.update_in(cx, |viewer, _, cx| {
+            let shared =
+                document::prepared(source.clone(), PilotEdit::new(source.clone(), None), cx);
+            shared.update(cx, |shared, _| shared.protected = true);
+            let readers = &cx.global::<session::Session>().readers;
+            let opened = readers.inert_pdf_pages(working.clone(), vec![PAGE; 4]);
+            viewer.set_owner(shared);
+            viewer.accept(opened, cx);
+            let doc = viewer.document.as_mut().unwrap();
+            assert!(
+                doc._preview_init_task.is_none(),
+                "no folder on the disk is opened for it"
+            );
+            assert!(doc.preview_cache.as_ref().unwrap().is_in_memory());
+
+            // A preview made while idle is kept for the page list.
+            doc.idle_preview_in_flight = Some((7, doc.idle_preview_key(1).unwrap()));
+            let (id, (width, height)) = (doc.id, doc.idle_preview_key(1).unwrap().raster);
+            let tile = crate::engine::Tile {
+                generation: 7,
+                width,
+                height,
+                reused: false,
+                pixels: vec![200; (width * height * 4) as usize],
+            };
+            viewer.reply(id, None, Ok(crate::engine::Reply::Tile(tile)), None, cx);
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |viewer, _, cx| {
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_jpegs.contains_key(&1));
+            assert_eq!(doc.preview_cache.as_ref().unwrap().disk_bytes(), 0);
+
+            // Freeing memory lets the page be made again: there is no copy on the disk.
+            viewer.free_rebuildable_caches(cx);
+            let doc = viewer.document.as_ref().unwrap();
+            assert!(doc.preview_cached_jpegs.is_empty() && doc.preview_cached_pages.is_empty());
+        });
+    }
+
     fn page_bounds(
         view: &Entity<Viewer>,
         cx: &mut gpui::VisualTestContext,
