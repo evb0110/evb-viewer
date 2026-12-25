@@ -1378,6 +1378,7 @@ export default {
         unitTerabyte: 'ТБ',
         pdfPage: 'Страница PDF {page}',
         pageRenderFailed: 'Не удалось отобразить эту страницу',
+        pageImageIncomplete: 'Изображение на этой странице повреждено. Показана только его часть.',
         pageInteractionFailed: 'Не удалось загрузить ссылки и взаимодействие с аннотациями на странице {page}.',
     },
     print: {

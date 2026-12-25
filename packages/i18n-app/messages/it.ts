@@ -1360,6 +1360,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'Pagina PDF {page}',
         pageRenderFailed: 'Impossibile visualizzare questa pagina',
+        pageImageIncomplete: 'Un’immagine di questa pagina è danneggiata. Ne viene mostrata solo una parte.',
         pageInteractionFailed: 'Impossibile caricare i collegamenti e le interazioni con le annotazioni della pagina {page}.',
     },
     print: {

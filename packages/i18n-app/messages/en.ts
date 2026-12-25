@@ -1347,6 +1347,7 @@ export default {
         unitTerabyte: 'TB',
         pdfPage: 'PDF page {page}',
         pageRenderFailed: 'Unable to render this page',
+        pageImageIncomplete: 'A picture on this page is damaged. Only part of it is shown.',
         pageInteractionFailed: 'Page {page} links and annotation interactions could not be loaded.',
     },
     print: {

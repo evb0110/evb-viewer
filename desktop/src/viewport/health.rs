@@ -56,9 +56,17 @@ pub(super) fn permanent_refusal(code: &str) -> bool {
     )
 }
 
-/// What a refused page says, and the label of its Retry. A page over a size limit or with an
-/// unreadable picture has none: asking again changes neither.
-fn refusal_notice(strings: &Strings, error: Option<&Error>) -> (String, Option<String>) {
+/// What a refused page, or a page painted without some rows of a picture, says, and the label of
+/// its Retry. A page over a size limit or with a damaged picture has none: asking again changes
+/// neither.
+fn notice_text(
+    strings: &Strings,
+    painted: bool,
+    error: Option<&Error>,
+) -> (String, Option<String>) {
+    if painted {
+        return (strings.text("common.pageImageIncomplete").to_owned(), None);
+    }
     match error {
         Some(error) if error.code == "too-large" => {
             // The renderer files pictures it can only stream alone under the same code. Only a
@@ -71,7 +79,8 @@ fn refusal_notice(strings: &Strings, error: Option<&Error>) -> (String, Option<S
             (strings.size_refusal(&error.message, otherwise), None)
         }
         Some(error) if error.code == "damaged-image" => {
-            (strings.text("common.pageRenderFailed").to_owned(), None)
+            let damaged = strings.text("scanCleanup.errors.damagedImage");
+            (damaged.to_owned(), None)
         }
         _ => (
             strings.text("common.pageRenderFailed").to_owned(),
@@ -190,14 +199,7 @@ impl Viewer {
                 .document
                 .as_ref()
                 .and_then(|document| document.tiles.refusal(page));
-            let (message, retry) = if painted {
-                (
-                    settings.strings.text("common.pageRenderFailed").to_owned(),
-                    None,
-                )
-            } else {
-                refusal_notice(&settings.strings, error)
-            };
+            let (message, retry) = notice_text(&settings.strings, painted, error);
             let mut notice = div()
                 .id(("retry-page", page as usize))
                 .debug_selector(|| "page-notice".into())
@@ -571,17 +573,31 @@ mod tests {
         ] {
             let error = Error::new("too-large", message);
             assert_eq!(
-                super::refusal_notice(&strings, Some(&error)),
+                super::notice_text(&strings, false, Some(&error)),
                 (words.to_owned(), None)
             );
         }
         let picture = Error::new("damaged-image", "The Flate picture has no readable rows");
         assert_eq!(
-            super::refusal_notice(&strings, Some(&picture)),
-            (strings.text("common.pageRenderFailed").to_owned(), None)
+            super::notice_text(&strings, false, Some(&picture)),
+            (
+                "A picture in this PDF is damaged and could not be read.".to_owned(),
+                None
+            )
+        );
+        assert_eq!(
+            super::notice_text(&strings, true, None),
+            (
+                "A picture on this page is damaged. Only part of it is shown.".to_owned(),
+                None
+            )
         );
         let damaged = Error::new("corrupt-xref", "broken");
-        assert!(super::refusal_notice(&strings, Some(&damaged)).1.is_some());
+        assert!(
+            super::notice_text(&strings, false, Some(&damaged))
+                .1
+                .is_some()
+        );
     }
 
     use super::*;
