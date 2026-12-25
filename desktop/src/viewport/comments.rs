@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     history::annotations::{Entity, Kind},
-    pilot_edit::{InventoryOmission, kinds},
+    pilot_edit::{InventoryOmission, geometry::Rect, kinds},
     shell::{
         catalog::Strings,
         settings::Settings,
@@ -399,6 +399,15 @@ fn row(entity: &Entity) -> Row {
     }
 }
 
+/// Where an annotation starts on its page: the first line of a text mark, the bounds of any other.
+fn first_line(entity: &Entity) -> Option<Rect> {
+    if entity.kind != Kind::TextMarkup {
+        return kinds::bounds(entity);
+    }
+    let lines: Vec<Rect> = serde_json::from_value(entity.fields.get("quadPoints")?.clone()).ok()?;
+    lines.into_iter().min_by(|a, b| a.top.total_cmp(&b.top))
+}
+
 /// Stable's summaries have no sortIndex. For saved annotations the key is
 /// the PDF reference as text, so e.g. "10 0 R" sorts before "4 0 R".
 fn compare_rows(a: &Row, b: &Row) -> std::cmp::Ordering {
@@ -571,7 +580,7 @@ impl Viewer {
                 printed: document.labels.label(row.page as usize),
                 start: edits
                     .and_then(|edits| edits.get(&row.id))
-                    .and_then(kinds::start),
+                    .and_then(first_line),
                 marks_text: row.marks_text,
                 note: row.text.clone(),
                 replies: row.replies.clone(),
