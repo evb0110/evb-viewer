@@ -3555,6 +3555,7 @@ mod tests {
         let (rig, mut cx) = setup_host(cx);
         let profile = rig.profile.path().to_owned();
         cx.update(|_, cx| cx.set_global(Settings::load(Some(&profile))));
+        rig.open_mcp(&mut cx);
         cx.simulate_resize(size(px(900.), px(1600.)));
         scroll_to_end(&rig, &mut cx);
         click("settings-mcp-primary", &mut cx);
