@@ -2265,8 +2265,15 @@ mod tests {
     fn rail_thumb_drag_and_page_clicks_keep_their_geometry() {
         let bar = RailBar::new(100., 400., 150.).unwrap();
         assert_eq!(
-            (bar.top, bar.length, bar.scroll_at(0., 5.), bar.scroll_at(100., 5.),
-             bar.page_delta(0.), bar.page_delta(50.), bar.page_delta(100.)),
+            (
+                bar.top,
+                bar.length,
+                bar.scroll_at(0., 5.),
+                bar.scroll_at(100., 5.),
+                bar.page_delta(0.),
+                bar.page_delta(50.),
+                bar.page_delta(100.)
+            ),
             (37.5, 25., 0., 300., -100., 0., 100.),
         );
         assert!(RailBar::new(24., 99., 0.).is_none());

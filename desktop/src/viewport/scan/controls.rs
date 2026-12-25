@@ -753,10 +753,7 @@ fn page_output_options(
     items
 }
 
-fn margin_side_grid(
-    [top, bottom, left, right]: [gpui::Div; 4],
-    gap: Pixels,
-) -> gpui::Div {
+fn margin_side_grid([top, bottom, left, right]: [gpui::Div; 4], gap: Pixels) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -3032,9 +3029,21 @@ impl Viewer {
                 .child(margin_side_grid(
                     [
                         make_side_cell(&handles.doc_margin_top, "scan-doc-margin-top", Side::Top),
-                        make_side_cell(&handles.doc_margin_bottom, "scan-doc-margin-bottom", Side::Bottom),
-                        make_side_cell(&handles.doc_margin_left, "scan-doc-margin-left", Side::Left),
-                        make_side_cell(&handles.doc_margin_right, "scan-doc-margin-right", Side::Right),
+                        make_side_cell(
+                            &handles.doc_margin_bottom,
+                            "scan-doc-margin-bottom",
+                            Side::Bottom,
+                        ),
+                        make_side_cell(
+                            &handles.doc_margin_left,
+                            "scan-doc-margin-left",
+                            Side::Left,
+                        ),
+                        make_side_cell(
+                            &handles.doc_margin_right,
+                            "scan-doc-margin-right",
+                            Side::Right,
+                        ),
                     ],
                     s(tokens::SPACE_SM),
                 ))
@@ -4057,9 +4066,21 @@ impl Viewer {
                 .child(margin_side_grid(
                     [
                         make_side_cell(&handles.page_margin_top, "scan-page-margin-top", Side::Top),
-                        make_side_cell(&handles.page_margin_bottom, "scan-page-margin-bottom", Side::Bottom),
-                        make_side_cell(&handles.page_margin_left, "scan-page-margin-left", Side::Left),
-                        make_side_cell(&handles.page_margin_right, "scan-page-margin-right", Side::Right),
+                        make_side_cell(
+                            &handles.page_margin_bottom,
+                            "scan-page-margin-bottom",
+                            Side::Bottom,
+                        ),
+                        make_side_cell(
+                            &handles.page_margin_left,
+                            "scan-page-margin-left",
+                            Side::Left,
+                        ),
+                        make_side_cell(
+                            &handles.page_margin_right,
+                            "scan-page-margin-right",
+                            Side::Right,
+                        ),
                     ],
                     s(tokens::SPACE_SM),
                 ))
