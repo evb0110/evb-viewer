@@ -536,7 +536,12 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     fs::write(root.join("occupied.pdf"), b"not approved").unwrap();
     assert!(
         output_source(&check)
-            .extract(vec![0], root.join("occupied"), &Default::default())
+            .extract(
+                vec![0],
+                root.join("occupied"),
+                &Default::default(),
+                &Default::default()
+            )
             .is_err()
     );
     assert_eq!(
@@ -549,7 +554,12 @@ fn page_one_is_index_zero_and_page_three_index_two() {
         (vec![2, 0], "both.pdf", vec!["1", "3"]),
     ] {
         let written = output_source(&check)
-            .extract(pages, root.join(name), &Default::default())
+            .extract(
+                pages,
+                root.join(name),
+                &Default::default(),
+                &Default::default(),
+            )
             .unwrap();
         assert_eq!(written.extension().unwrap(), "pdf");
         assert_eq!(numbers(&written), expected);
@@ -558,7 +568,12 @@ fn page_one_is_index_zero_and_page_three_index_two() {
     // The document itself cannot be the extraction's destination.
     assert!(
         output_source(&check)
-            .extract(vec![0], check.source.clone(), &Default::default())
+            .extract(
+                vec![0],
+                check.source.clone(),
+                &Default::default(),
+                &Default::default()
+            )
             .is_err()
     );
     assert_eq!(fs::read(&check.source).unwrap(), check.original);
@@ -3047,7 +3062,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
     doc.edits.import_metadata(initial_meta.clone());
 
     // Page edit first: rotate page 0 by 90 degrees (must end at 90, never applied twice).
-    assert_eq!(
+    assert!(matches!(
         run(
             &mut doc,
             PageOp::Rotate {
@@ -3058,8 +3073,9 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
         .unwrap(),
         Paged::Done {
             source_text_not_preserved: false,
+            ..
         }
-    );
+    ));
     let pages = boxes(&doc);
 
     // Bookmarks, page labels, and opening page in the same save.
@@ -4243,4 +4259,35 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
             }
         }
     }
+}
+
+/// A06.03: the engine of an extraction is one of the supervisor's jobs, so Quit and Cancel reach it.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_extraction_waits_its_turn_and_a_stop_leaves_no_file() {
+    use crate::jobs::{self, Stop};
+    let check = check("extract-supervised", 3);
+    let chosen = check.source.with_file_name("extract-supervised-out.pdf");
+    let supervisor = jobs::app().unwrap();
+    // A quitting supervisor admits nothing: an extraction outside it would still write.
+    assert!(supervisor.stop_all(false, std::time::Instant::now()));
+    let refused = output_source(&check).extract(
+        vec![0],
+        chosen.clone(),
+        &Stop::default(),
+        &Default::default(),
+    );
+    assert_eq!(refused.unwrap_err().code, "shutting-down");
+    assert!(!chosen.exists());
+    supervisor.reopen();
+    output_source(&check)
+        .extract(
+            vec![0],
+            chosen.clone(),
+            &Stop::default(),
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(engine::read_page_sizes(&chosen).unwrap().page_count, 1);
+    assert_eq!(supervisor.running(), 0);
 }

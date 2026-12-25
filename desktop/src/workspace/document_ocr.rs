@@ -8,8 +8,9 @@ use crate::{
     ocr::{
         chooser::Pages,
         run::{self, Event, Finish, Request},
-        session::{self as ocr_session, Outcome, Status},
+        session::{self as ocr_session, Outcome, Run, Status},
     },
+    pilot_edit::{Committed, PilotEdit},
 };
 use futures::StreamExt;
 use gpui::Context;
@@ -17,8 +18,13 @@ use serde_json::json;
 use std::sync::Arc;
 
 impl SharedDocument {
-    /// Starts OCR of `pages` with the document's chosen settings. Returns the error key on refusal.
-    pub fn start_ocr(&mut self, pages: Pages, cx: &mut Context<Self>) -> Result<(), &'static str> {
+    /// Starts OCR of `pages` with the document's chosen settings. Returns the run, or the error
+    /// key on refusal.
+    pub fn start_ocr(
+        &mut self,
+        pages: Pages,
+        cx: &mut Context<Self>,
+    ) -> Result<Arc<Run>, &'static str> {
         if self.ocr.active() {
             return Err("errors.ocr.alreadyRunning");
         }
@@ -37,7 +43,7 @@ impl SharedDocument {
         let models = ocr_session::models(cx);
         let request = Request {
             input: basis.input.clone(),
-            pages,
+            pages: pages.clone(),
             settings: self.ocr.settings.clone(),
             owner: self.key,
         };
@@ -45,10 +51,8 @@ impl SharedDocument {
         let handle = run::start(request, models, supervisor, move |event| {
             let _ = tx.unbounded_send(event);
         });
-        self.ocr.handle = Some(handle.clone());
-        self.ocr.stopping = false;
-        self.ocr.unseen = false;
-        self.ocr.status = Status::Running(run::Phase::Preparing);
+        let run = Run::new(self.ocr.settings.clone(), pages, handle.clone());
+        self.ocr.begin(run.clone());
         session::log(
             json!({"event": "ocr-started", "languages": self.ocr.settings.languages}),
             cx,
@@ -83,8 +87,32 @@ impl SharedDocument {
                 };
                 let candidate = match finish {
                     Finish::Written(candidate, outline) => (candidate, outline),
+                    Finish::Cancelled => {
+                        let _ =
+                            this.update(cx, |document, cx| document.end_ocr(Finish::Cancelled, cx));
+                        return;
+                    }
+                    // Without a copy to commit, the verdict still speaks of the admitted bytes only.
                     other => {
-                        let _ = this.update(cx, |document, cx| document.end_ocr(other, cx));
+                        let Ok(edits) = this.read_with(cx, |document, _| document.edits.clone())
+                        else {
+                            return;
+                        };
+                        let current = cx
+                            .background_executor()
+                            .spawn(
+                                async move { edits.is_some_and(|edits| edits.ocr_holds(&basis)) },
+                            )
+                            .await;
+                        let _ = this.update(cx, |document, cx| {
+                            if handle.cancelled() {
+                                document.end_ocr(Finish::Cancelled, cx);
+                            } else if current {
+                                document.end_ocr(other, cx);
+                            } else {
+                                document.finish_ocr(Outcome::Changed, cx);
+                            }
+                        });
                         return;
                     }
                 };
@@ -133,7 +161,7 @@ impl SharedDocument {
         })
         .detach();
         cx.notify();
-        Ok(())
+        Ok(run)
     }
 
     /// A25 Apply: the review's word corrections become one undoable working revision. The task
@@ -209,7 +237,13 @@ impl SharedDocument {
         outline: run::Outline,
         cx: &mut Context<Self>,
     ) {
+        let content = |document: &Self| document.edits.as_ref().map_or(0, PilotEdit::content);
+        let before = content(self);
         self.bytes_committed(adopted, cx);
+        if let Some(run) = &self.ocr.run {
+            let after = content(self);
+            let _ = run.commit.set(Committed { before, after });
+        }
         self.finish_ocr(Outcome::Applied { outline }, cx);
     }
 
@@ -240,11 +274,7 @@ impl SharedDocument {
             }
         };
         session::log(json!({"event": "ocr-finished", "outcome": event}), cx);
-        self.ocr.unseen = true;
-        self.ocr.status = Status::Finished(outcome);
-        self.ocr.handle = None;
-        self.ocr.stopping = false;
-        self.ocr.generation += 1;
+        self.ocr.end(outcome);
         ocr_session::models_changed(cx);
         cx.notify();
     }
@@ -287,8 +317,8 @@ mod tests {
             document.update(cx, |doc, cx| {
                 doc.correcting = true;
                 assert_eq!(
-                    doc.start_ocr(Pages::All { count: 1 }, cx),
-                    Err("errors.ocr.disabled"),
+                    doc.start_ocr(Pages::All { count: 1 }, cx).err(),
+                    Some("errors.ocr.disabled"),
                     "OCR must not start while a text-review Apply is writing (PR-P06)"
                 );
             });
@@ -438,6 +468,7 @@ mod tests {
         let adopted = cx.update(|cx| {
             let edits = document.read(cx).edits.clone().expect("edits");
             let basis = edits.ocr_basis().expect("ocr basis");
+            assert!(edits.ocr_holds(&basis));
             edits
                 .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
                 .expect("adopt ocr")
@@ -489,6 +520,69 @@ mod tests {
             });
         });
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A11.03 and A18.01: a verdict speaks of the bytes the run read, and a commit names its own change.
+    #[gpui::test]
+    fn an_ocr_run_knows_its_bytes_and_its_own_commit(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            ocr::run::Handle,
+            pilot_edit::{NoteDrafts, PilotEdit},
+            store::Store,
+        };
+        let root = crate::store::testing::scratch("ocr-run-receipt");
+        let pdf = root.join("book.pdf");
+        let candidate = root.join("book-ocr.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
+        std::fs::write(&candidate, b"%PDF-1.7 with-text\n%%EOF\n").unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let edits = PilotEdit::new(pdf.clone(), Some(Store::open(&root.join("store")).unwrap()));
+        let document = cx.update(|cx| {
+            cx.set_global(crate::shell::settings::Settings::load(None));
+            let options = crate::viewport::Options {
+                pilot: false,
+                file: None,
+                tile: 512,
+                log: None,
+                cycles: None,
+                script: Vec::new(),
+                pause: std::time::Duration::ZERO,
+                edits: None,
+                memory: None,
+            };
+            let recent = Recent::load(None, false).unwrap();
+            session::install(None, None, recent, options, (800., 600.), cx);
+            cx.new(|cx| SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx))
+        });
+        let edits = cx.update(|cx| document.read(cx).edits.clone().unwrap());
+
+        let basis = edits.ocr_basis().unwrap();
+        assert!(edits.ocr_holds(&basis));
+        std::fs::write(&pdf, b"%PDF-1.7 replaced by another program\n%%EOF\n").unwrap();
+        assert!(!edits.ocr_holds(&basis), "the file is another one now");
+        std::fs::write(&pdf, b"%PDF-1.7 original\n%%EOF\n").unwrap();
+
+        let basis = edits.ocr_basis().unwrap();
+        let revision = crate::engine::file_revision(&pdf).unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+            .unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let pages = Pages::All { count: 1 };
+                let run = Run::new(doc.ocr.settings.clone(), pages, Handle::default());
+                doc.ocr.begin(run.clone());
+                let before = doc.edits.as_ref().unwrap().content();
+                doc.ocr_committed(adopted, run::Outline::default(), cx);
+                let edits = doc.edits.as_ref().unwrap();
+                let after = edits.content();
+                assert_ne!(before, after);
+                assert_eq!(run.commit.get(), Some(&Committed { before, after }));
+                assert!(!edits.ocr_holds(&basis), "the document moved on");
+                assert!(matches!(run.outcome(), Some(Outcome::Applied { .. })));
+            });
+        });
         let _ = std::fs::remove_dir_all(root);
     }
 }

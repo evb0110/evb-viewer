@@ -1416,6 +1416,7 @@ export default {
     menu: {
         noRecentFiles: 'Geen recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
+        removeUnavailableRecentFiles: 'Niet-beschikbare bestanden verwijderen',
         file: 'Bestand',
         openFile: 'Bestand openen...',
         openRecent: 'Recent geopend',
@@ -1943,6 +1944,10 @@ export default {
         recentFiles: 'Recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
         removeFromRecent: 'Uit recente bestanden verwijderen',
+        removeUnavailable: 'Niet-beschikbare verwijderen',
+        removeUnavailableHint:
+            'Verwijdert bestanden die niet meer bestaan uit deze lijst. Bestanden die nu niet kunnen worden gecontroleerd, bijvoorbeeld op een losgekoppeld station, blijven staan.',
+        unavailableRemoved: 'Niet-beschikbare bestanden zijn uit recente bestanden verwijderd',
         searchRecentFiles: 'Recente bestanden zoeken',
         noRecentFiles: 'Nog geen recente bestanden',
         noSearchResults: 'Geen overeenkomende recente bestanden',
@@ -2404,6 +2409,7 @@ export default {
             clear: 'Kan recente bestanden niet wissen',
             notFoundTitle: 'Recent bestand is niet meer beschikbaar',
             notFoundDescription: '"{name}" is niet gevonden en is verwijderd uit recente bestanden',
+            restore: 'Kan recente bestanden niet herstellen',
         },
         file: {
             renderFailedDescription: 'De pagina kon niet worden weergegeven. Probeer het opnieuw.',
@@ -2512,6 +2518,11 @@ export default {
                 'Deze pdf is geopend met een wachtwoord of documentbeperkingen. Bij het opslaan wordt een onversleutelde kopie zonder wachtwoordbeveiliging gemaakt, en de afdruk-, kopieer- en wijzigingsbeperkingen van het document blijven niet behouden.',
             unencryptedDontShowAgain: 'Deze waarschuwing niet meer tonen',
             unencryptedContinue: 'Doorgaan',
+            assistantRemovedTitle: 'Opslaan zonder de verwijderde pagina’s?',
+            assistantRemovedDescription: plural({
+                one: 'De assistent heeft sinds de laatste keer opslaan {count} pagina uit dit document verwijderd. Als u nu opslaat, verdwijnt die pagina ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+                other: 'De assistent heeft sinds de laatste keer opslaan {count} pagina’s uit dit document verwijderd. Als u nu opslaat, verdwijnen die pagina’s ook uit het bestand. Als u annuleert, blijven het bestand en uw niet-opgeslagen wijzigingen zoals ze zijn.',
+            }),
         },
         export: {
             documentChanged:

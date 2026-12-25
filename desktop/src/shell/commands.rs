@@ -790,7 +790,7 @@ impl Action {
             | InsertPagesBefore
             | InsertPagesAfter => (focus.pdf, editing && !focus.saving),
             AddWhiteboardPage => (focus.pdf && focus.whiteboard, editing),
-            ExtractPages => (focus.pdf, editing),
+            ExtractPages => (focus.pdf, editing && !focus.exporting),
             // The page list's Alt+Up and Alt+Down; the menu leaves them out.
             MovePagesUp | MovePagesDown => (focus.pdf, editing && !focus.saving),
             NumberPages => (focus.pdf, editing && focus.labels),

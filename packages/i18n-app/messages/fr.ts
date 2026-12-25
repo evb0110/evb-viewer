@@ -1418,6 +1418,7 @@ export default {
     menu: {
         noRecentFiles: 'Aucun fichier récent',
         clearRecentFiles: 'Effacer les fichiers récents',
+        removeUnavailableRecentFiles: 'Retirer les fichiers indisponibles',
         file: 'Fichier',
         openFile: 'Ouvrir un fichier...',
         openRecent: 'Ouvrir un fichier récent',
@@ -1950,6 +1951,10 @@ export default {
         recentFiles: 'Fichiers récents',
         clearRecentFiles: 'Effacer les fichiers récents',
         removeFromRecent: 'Retirer des fichiers récents',
+        removeUnavailable: 'Retirer les indisponibles',
+        removeUnavailableHint:
+            'Retire de cette liste les fichiers qui n’existent plus. Ceux qui ne peuvent pas être vérifiés pour le moment, par exemple sur un disque déconnecté, sont conservés.',
+        unavailableRemoved: 'Les fichiers indisponibles ont été retirés des fichiers récents',
         searchRecentFiles: 'Rechercher dans les fichiers récents',
         noRecentFiles: 'Aucun fichier récent pour le moment',
         noSearchResults: 'Aucun fichier récent correspondant',
@@ -2420,6 +2425,7 @@ export default {
             clear: 'Échec de l’effacement des fichiers récents',
             notFoundTitle: 'Le fichier récent n’est plus disponible',
             notFoundDescription: '« {name} » est introuvable et a été retiré des fichiers récents',
+            restore: 'Impossible de restaurer les fichiers récents',
         },
         file: {
             renderFailedDescription: 'La page n’a pas pu être affichée. Réessayez.',
@@ -2529,6 +2535,11 @@ export default {
                 'Ce PDF a été ouvert avec un mot de passe ou des restrictions de document. Son enregistrement créera une copie non chiffrée sans protection par mot de passe, et les restrictions d’impression, de copie et de modification du document ne seront pas conservées.',
             unencryptedDontShowAgain: 'Ne plus afficher cet avertissement',
             unencryptedContinue: 'Continuer',
+            assistantRemovedTitle: 'Enregistrer sans les pages supprimées ?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistant a supprimé {count} page de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, cette page disparaîtra aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+                other: 'L’assistant a supprimé {count} pages de ce document depuis le dernier enregistrement. Si vous enregistrez maintenant, ces pages disparaîtront aussi du fichier. Si vous annulez, le fichier et vos modifications non enregistrées restent tels quels.',
+            }),
         },
         export: {
             documentChanged: 'Le document a changé avant l’exportation. Rien n’a été écrit. Rouvrez-le et réessayez.',

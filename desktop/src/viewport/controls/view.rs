@@ -56,7 +56,7 @@ pub(super) fn update_details(id: &'static str, detail: String, cx: &App) -> crat
 }
 
 fn recent_name(entry: &Entry, cx: &App) -> String {
-    if entry.unavailable {
+    if entry.unavailable() {
         format!(
             "{}  ·  {}",
             entry.file_name,
@@ -2782,6 +2782,9 @@ impl Viewer {
         let title = text(cx, "emptyState.recentFiles");
         let clear = text(cx, "emptyState.clearHistory");
         let clear_aria = text(cx, "emptyState.clearRecentFiles");
+        let any_gone = session::has_gone_recent(cx);
+        let remove_gone = text(cx, "emptyState.removeUnavailable");
+        let remove_gone_hint = text(cx, "emptyState.removeUnavailableHint");
         let mut search_box = crate::ui::search_field(
             &search,
             "recent-search",
@@ -2816,6 +2819,7 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_1()
+                    .when(any_gone, |row| row.flex_wrap())
                     .items_center()
                     .justify_end()
                     .gap(px(tokens::START_RECENT_CONTROLS_GAP * scale))
@@ -2826,6 +2830,30 @@ impl Viewer {
                             })
                             .child(search_box),
                     )
+                    .when(any_gone, |row| {
+                        row.child(
+                            div()
+                                .id("recent-remove-unavailable")
+                                .debug_selector(|| "recent-remove-unavailable".into())
+                                .role(Role::Button)
+                                .keyboard_control(theme)
+                                .aria_label(remove_gone.clone())
+                                .aria_description(remove_gone_hint.clone())
+                                .app_tooltip(remove_gone_hint, "")
+                                .flex_none()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .text_size(px(tokens::TEXT_SIZE_UI * scale))
+                                .text_color(theme.muted)
+                                .whitespace_nowrap()
+                                .hover(move |s| s.bg(theme.hover).text_color(theme.text))
+                                .child(remove_gone)
+                                .on_click(|_: &ClickEvent, _, cx| {
+                                    session::remove_gone_recent(cx);
+                                }),
+                        )
+                    })
                     .when(!entries.is_empty(), |row| {
                         row.child(
                             div()
@@ -3016,7 +3044,7 @@ impl Viewer {
                 let tip = entry.original_path.clone();
                 let open_path = std::path::PathBuf::from(&tip);
                 let remove_path = open_path.clone();
-                let reveal_target = recent_reveal_target(&tip, entry.unavailable);
+                let reveal_target = recent_reveal_target(&tip, entry.unavailable());
                 let file_icon =
                     file_type_icon(FileTypeKind::from_name(&entry.file_name), dark, scale);
 
@@ -3047,7 +3075,7 @@ impl Viewer {
                     .flex_1()
                     .min_w_0()
                     .child(file_name_el);
-                if entry.unavailable {
+                if entry.unavailable() {
                     name_details = name_details.child(
                         div()
                             .flex()
@@ -3150,7 +3178,7 @@ impl Viewer {
                     let location_cell = {
                         let (loc_aria, loc_tip, loc_detail) = recent_reveal_presentation(
                             &tip,
-                            entry.unavailable,
+                            entry.unavailable(),
                             &reveal_label,
                             &unavailable_label,
                         );
@@ -3216,7 +3244,7 @@ impl Viewer {
                     );
                 }
 
-                if !entry.unavailable {
+                if !entry.unavailable() {
                     let (hover, press, key) =
                         (open_path.clone(), open_path.clone(), open_path.clone());
                     row = row
@@ -3675,8 +3703,9 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
-                let clear = matches!(dialog.panel, Panel::ClearRecent);
+            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::AgentSave(_) => {
+                // Cancel and one answer that cannot be taken back.
+                let clear = !matches!(dialog.panel, Panel::ConfirmClose { .. });
                 let (title, description, rows) = match &dialog.panel {
                     Panel::ConfirmClose { scope, .. } => {
                         let (t, d) = self.confirm_close_copy(*scope, cx);
@@ -3698,6 +3727,7 @@ impl Viewer {
                             text(cx, "emptyState.clearHistoryConfirmAction"),
                         ],
                     ),
+                    Panel::AgentSave(question) => question.copy(cx),
                     _ => unreachable!(),
                 };
                 let row = |index: usize| {

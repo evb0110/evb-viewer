@@ -175,6 +175,7 @@ pub struct PagesDone {
 pub enum Paged {
     Done {
         source_text_not_preserved: bool,
+        change: super::Committed,
     },
     /// The engine found nothing to change (a crop removal on uncropped pages).
     Unchanged,
@@ -305,6 +306,7 @@ impl PilotEdit {
             .map_err(|error| Error::new("history", error))?;
         history.limit_file_bytes(&self.document.revision_bytes.lock().unwrap());
         self.unpublished = true;
+        let before = self.content();
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
@@ -315,6 +317,10 @@ impl PilotEdit {
             },
             None => Paged::Done {
                 source_text_not_preserved,
+                change: super::Committed {
+                    before,
+                    after: self.content(),
+                },
             },
         })
     }

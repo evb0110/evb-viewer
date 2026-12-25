@@ -1411,6 +1411,7 @@ export default {
     menu: {
         noRecentFiles: 'No hay archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
+        removeUnavailableRecentFiles: 'Quitar archivos no disponibles',
         file: 'Archivo',
         openFile: 'Abrir archivo...',
         openRecent: 'Abrir reciente',
@@ -1933,6 +1934,10 @@ export default {
         recentFiles: 'Archivos recientes',
         clearRecentFiles: 'Borrar archivos recientes',
         removeFromRecent: 'Quitar de recientes',
+        removeUnavailable: 'Quitar no disponibles',
+        removeUnavailableHint:
+            'Quita de esta lista los archivos que ya no existen. Los que no se pueden comprobar ahora, como los de una unidad desconectada, se conservan.',
+        unavailableRemoved: 'Los archivos no disponibles se quitaron de los archivos recientes',
         searchRecentFiles: 'Buscar archivos recientes',
         noRecentFiles: 'Aún no hay archivos recientes',
         noSearchResults: 'No hay archivos recientes coincidentes',
@@ -2393,6 +2398,7 @@ export default {
             clear: 'No se pudieron borrar los archivos recientes',
             notFoundTitle: 'El archivo reciente ya no está disponible',
             notFoundDescription: '«{name}» no se encontró y se eliminó de los archivos recientes',
+            restore: 'No se pudieron restaurar los archivos recientes',
         },
         file: {
             renderFailedDescription: 'No se pudo mostrar la página. Vuelve a intentarlo.',
@@ -2499,6 +2505,11 @@ export default {
                 'Este PDF se abrió con una contraseña o restricciones de documento. Al guardarlo se creará una copia sin cifrar ni protección con contraseña, y no se conservarán las restricciones de impresión, copia y modificación del documento.',
             unencryptedDontShowAgain: 'No volver a mostrar este aviso',
             unencryptedContinue: 'Continuar',
+            assistantRemovedTitle: '¿Guardar sin las páginas eliminadas?',
+            assistantRemovedDescription: plural({
+                one: 'El asistente eliminó {count} página de este documento desde el último guardado. Si guarda ahora, esa página también desaparecerá del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+                other: 'El asistente eliminó {count} páginas de este documento desde el último guardado. Si guarda ahora, esas páginas también desaparecerán del archivo. Si cancela, el archivo y sus cambios sin guardar quedan como están.',
+            }),
         },
         export: {
             documentChanged: 'El documento cambió antes de exportarlo. No se escribió nada. Vuelve a abrirlo e inténtalo de nuevo.',

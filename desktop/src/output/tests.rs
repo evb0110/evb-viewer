@@ -289,3 +289,20 @@ fn conversion_reports_omitted_text_and_requires_the_granted_component_versions()
     ));
     assert_eq!(fs::read(image).unwrap(), old);
 }
+
+#[test]
+fn a_stopped_extraction_writes_nothing() {
+    let root = crate::store::testing::scratch("extract-stopped");
+    let source = root.join("book.pdf");
+    let chosen = root.join("chosen.pdf");
+    fs::write(&source, b"%PDF-1.7\n%%EOF\n").unwrap();
+    fs::write(&chosen, b"older copy").unwrap();
+    let stop = Stop::default();
+    stop.stop();
+    let error = local_source(&root, source)
+        .extract(vec![0], chosen.clone(), &stop, &Default::default())
+        .unwrap_err();
+    assert_eq!(error.code, "cancelled");
+    assert_eq!(fs::read(&chosen).unwrap(), b"older copy");
+    let _ = fs::remove_dir_all(root);
+}

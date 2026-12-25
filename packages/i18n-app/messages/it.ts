@@ -1413,6 +1413,7 @@ export default {
     menu: {
         noRecentFiles: 'Nessun file recente',
         clearRecentFiles: 'Cancella file recenti',
+        removeUnavailableRecentFiles: 'Rimuovi file non disponibili',
         file: 'File',
         openFile: 'Apri file...',
         openRecent: 'Apri recenti',
@@ -1942,6 +1943,10 @@ export default {
         recentFiles: 'File recenti',
         clearRecentFiles: 'Cancella file recenti',
         removeFromRecent: 'Rimuovi dai recenti',
+        removeUnavailable: 'Rimuovi non disponibili',
+        removeUnavailableHint:
+            'Rimuove da questo elenco i file che non esistono più. Quelli che non si possono verificare ora, ad esempio su un’unità scollegata, restano.',
+        unavailableRemoved: 'I file non disponibili sono stati rimossi dai file recenti',
         searchRecentFiles: 'Cerca file recenti',
         noRecentFiles: 'Nessun file recente',
         noSearchResults: 'Nessun file recente corrispondente',
@@ -2400,6 +2405,7 @@ export default {
             clear: 'Impossibile cancellare i file recenti',
             notFoundTitle: 'Il file recente non è più disponibile',
             notFoundDescription: '«{name}» non è stato trovato ed è stato rimosso dai file recenti',
+            restore: 'Impossibile ripristinare i file recenti',
         },
         file: {
             renderFailedDescription: 'Non è stato possibile visualizzare la pagina. Riprova.',
@@ -2508,6 +2514,11 @@ export default {
                 'Questo PDF è stato aperto con una password o restrizioni del documento. Salvarlo creerà una copia non crittografata senza protezione con password, e le restrizioni di stampa, copia e modifica del documento non saranno mantenute.',
             unencryptedDontShowAgain: 'Non mostrare più questo avviso',
             unencryptedContinue: 'Continua',
+            assistantRemovedTitle: 'Salvare senza le pagine rimosse?',
+            assistantRemovedDescription: plural({
+                one: 'L’assistente ha rimosso {count} pagina da questo documento dopo l’ultimo salvataggio. Se salvi ora, la pagina sparirà anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+                other: 'L’assistente ha rimosso {count} pagine da questo documento dopo l’ultimo salvataggio. Se salvi ora, le pagine spariranno anche dal file. Se annulli, il file e le modifiche non salvate restano come sono.',
+            }),
         },
         export: {
             documentChanged: 'Il documento è stato modificato prima dell’esportazione. Non è stato scritto nulla. Riaprilo e riprova.',

@@ -1,5 +1,5 @@
 import { isRecord } from '@contracts/runtimeGuards';
-import { getErrorMessage } from '@electron/utils/error';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 
 interface IMcpToolTextContent {
     type: 'text';

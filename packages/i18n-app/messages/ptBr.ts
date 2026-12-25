@@ -1417,6 +1417,7 @@ export default {
     menu: {
         noRecentFiles: 'Sem Arquivos Recentes',
         clearRecentFiles: 'Limpar Arquivos Recentes',
+        removeUnavailableRecentFiles: 'Remover Arquivos Indisponíveis',
         file: 'Arquivo',
         openFile: 'Abrir Arquivo...',
         openRecent: 'Abrir Recente',
@@ -1942,6 +1943,10 @@ export default {
         recentFiles: 'Arquivos Recentes',
         clearRecentFiles: 'Limpar Arquivos Recentes',
         removeFromRecent: 'Remover dos Recentes',
+        removeUnavailable: 'Remover indisponíveis',
+        removeUnavailableHint:
+            'Remove desta lista os arquivos que não existem mais. Os que não podem ser verificados agora, como os de uma unidade desconectada, permanecem.',
+        unavailableRemoved: 'Os arquivos indisponíveis foram removidos dos arquivos recentes',
         searchRecentFiles: 'Pesquisar arquivos recentes',
         noRecentFiles: 'Ainda não há arquivos recentes',
         noSearchResults: 'Nenhum arquivo recente correspondente',
@@ -2407,6 +2412,7 @@ export default {
             clear: 'Falha ao limpar arquivos recentes',
             notFoundTitle: 'O arquivo recente não está mais disponível',
             notFoundDescription: '"{name}" não foi encontrado e foi removido dos arquivos recentes',
+            restore: 'Falha ao restaurar os arquivos recentes',
         },
         file: {
             renderFailedDescription: 'Não foi possível exibir a página. Tente novamente.',
@@ -2514,6 +2520,11 @@ export default {
                 'Este PDF foi aberto com uma senha ou restrições do documento. Ao salvá-lo, será criada uma cópia sem criptografia e sem proteção por senha, e as restrições de impressão, cópia e modificação do documento não serão mantidas.',
             unencryptedDontShowAgain: 'Não mostrar este aviso novamente',
             unencryptedContinue: 'Continuar',
+            assistantRemovedTitle: 'Salvar sem as páginas removidas?',
+            assistantRemovedDescription: plural({
+                one: 'O assistente removeu {count} página deste documento desde o último salvamento. Se você salvar agora, essa página também sairá do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+                other: 'O assistente removeu {count} páginas deste documento desde o último salvamento. Se você salvar agora, essas páginas também sairão do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+            }),
         },
         export: {
             documentChanged: 'O documento mudou antes da exportação. Nada foi gravado. Reabra-o e tente novamente.',

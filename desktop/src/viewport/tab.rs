@@ -3593,7 +3593,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             a.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert_eq!(
@@ -3935,7 +3935,7 @@ pub(super) mod tests {
             b.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
                 assert_eq!(targets.pages, [1]);
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert!(
@@ -4105,6 +4105,7 @@ pub(super) mod tests {
                     [
                         "delete-pages",
                         "extract-pages",
+                        "export-images",
                         "rotate-pages-cw",
                         "rotate-pages-ccw",
                         "insert-pages-before",
@@ -4496,7 +4497,7 @@ pub(super) mod tests {
             b.update(cx, |viewer, cx| {
                 let targets = viewer.page_targets();
                 assert_eq!(targets.pages, [0]);
-                viewer.delete_pages(targets, cx);
+                viewer.delete_pages(targets, None, cx);
             })
         });
         assert!(!cx.update(|_, cx| shared.read(cx).paging), "nothing starts");

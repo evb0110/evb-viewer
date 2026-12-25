@@ -250,7 +250,7 @@ fn run_cancellable_typed<R: DeserializeOwned + Send + 'static>(
         inputs,
         &scratch.0,
         &job,
-        job_budget(1),
+        run_budget(1),
         move |event| {
             let _ = sender.send(event);
         },
@@ -312,7 +312,7 @@ fn run_typed<R: DeserializeOwned + Send>(
     scratch: &Scratch,
     job: Value,
 ) -> Result<TypedOutcome<R>, Error> {
-    let request = build_run_request(inputs, &scratch.0, &job, job_budget(1))?;
+    let request = build_run_request(inputs, &scratch.0, &job, run_budget(1))?;
     let mut line = serde_json::to_vec(&request).map_err(|error| Error::new("request", error))?;
     line.push(b'\n');
     let mut engine = Engine::spawn(&engine_path()?, "run")?;
@@ -371,31 +371,41 @@ pub fn job_budget_for(
 ) -> JobBudget {
     let slots = active_jobs.max(1);
     let cores = (logical_cpus.max(1) / slots).max(1);
-    let pool_bytes = available_ram_bytes
-        .filter(|&bytes| bytes > 0)
-        .or_else(|| total_ram_bytes.filter(|&bytes| bytes > 0).map(|b| b / 2))
-        .unwrap_or(2048 * 1024 * 1024);
-    let per_job_mb = (pool_bytes / (1024 * 1024)) / (slots as u64);
+    let total = total_ram_bytes.filter(|&bytes| bytes > 0);
+    let available = available_ram_bytes.map(|bytes| total.map_or(bytes, |cap| bytes.min(cap)));
+    let pool = available
+        .or_else(|| total.map(|b| b / 2))
+        .unwrap_or(2048 << 20);
+    let share = |bytes: u64| (bytes >> 20) / (slots as u64);
+    let nominal = share(pool).max(512);
     JobBudget {
         cores,
-        memory_mb: per_job_mb.max(512),
+        // Keep the usual floor unless it promises more than the known ceiling.
+        memory_mb: total.map_or(nominal, |cap| {
+            nominal.min(share(available.unwrap_or(cap)).max(1))
+        }),
     }
 }
 
-/// Live host resource budget for one `evb-engine run` process among `active_jobs`.
+/// Memory for a persistent viewing session, not a background conversion.
 pub fn job_budget(active_jobs: usize) -> JobBudget {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    let env_mem = env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(1024 * 1024));
-    let total = env_mem.or_else(crate::ledger::host_memory);
-    let available = match (env_mem, crate::ledger::host_available_memory()) {
-        (Some(cap), Some(avail)) => Some(avail.min(cap)),
-        (Some(cap), None) => Some(cap),
-        (None, avail) => avail,
+    budget(active_jobs, false)
+}
+
+pub(crate) fn run_budget(active_jobs: usize) -> JobBudget {
+    budget(active_jobs, true)
+}
+
+fn budget(active_jobs: usize, background: bool) -> JobBudget {
+    let host = crate::ledger::resources::Resources::current();
+    let available =
+        crate::ledger::host_available_memory().or_else(crate::ledger::resources::memory_override);
+    let (cpus, free) = if background {
+        host.worker(available)
+    } else {
+        (host.cpus, available)
     };
-    job_budget_for(logical_cpus, available, total, active_jobs)
+    job_budget_for(cpus, free, host.total, active_jobs)
 }
 
 /// Builds the JSON payload sent to `evb-engine run` (always carrying `cores` and `memoryMb`).
@@ -430,7 +440,7 @@ impl RunProcess {
         job: &Value,
         events: impl FnMut(RunEvent) + Send + 'static,
     ) -> Result<Self, Error> {
-        Self::spawn_with_budget(engine, inputs, scratch, job, job_budget(1), events)
+        Self::spawn_with_budget(engine, inputs, scratch, job, run_budget(1), events)
     }
 
     /// Starts `engine` on one job with an explicit per-job resource `budget` (PR-P08).
@@ -1568,6 +1578,14 @@ mod tests {
         let reply = br#"{"type":"error","code":"ENOENT","message":"missing"}"#;
         let error = parse_reply(&reply[..], &mut |_| ()).err().unwrap();
         assert_eq!(error, Error::new("ENOENT", "missing"));
+    }
+
+    #[test]
+    fn parent_memory_ceiling_limits_the_engine_request() {
+        let budget = job_budget_for(16, Some(24 << 30), Some(2 << 30), 2);
+        assert_eq!(budget.memory_mb, 1024);
+        let tiny = job_budget_for(4, Some(1 << 30), Some(128 << 20), 1);
+        assert_eq!(tiny.memory_mb, 128);
     }
 
     #[test]

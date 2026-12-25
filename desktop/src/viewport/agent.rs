@@ -7,9 +7,12 @@ mod jobs;
 mod metadata;
 
 use super::{PilotEdit, Status, Viewer, Zoom};
-use crate::shell::{
-    catalog::Command as Reader,
-    commands::{Action, Origin},
+use crate::{
+    pilot_edit::{Commit, Committed},
+    shell::{
+        catalog::Command as Reader,
+        commands::{Action, Origin},
+    },
 };
 use gpui::{App, Context, Window};
 use serde_json::{Map, Value, json};
@@ -51,7 +54,10 @@ pub struct Wait {
 /// An action's answer: now, or once its job ends.
 pub enum Run {
     Done(Value),
+    /// The document says the same when it ends: an export, a copy, a stop.
     Wait(Wait),
+    /// It changes the document, and records there what it committed.
+    Change(Wait, Commit),
 }
 
 /// Where a job running on puts its answer, for the `Wait` that asks for it.
@@ -80,6 +86,44 @@ pub(super) fn later(timeout: Duration) -> (Answer, Wait) {
         timeout,
     };
     (answer, wait)
+}
+
+/// The answer a page operation owes an agent. Dropped unanswered, it did not complete.
+pub(super) struct PageReceipt {
+    answer: Answer,
+    payload: Value,
+    commit: Commit,
+}
+
+impl PageReceipt {
+    pub(super) fn new(payload: Value, timeout: Duration) -> (Self, Wait, Commit) {
+        let (answer, wait) = later(timeout);
+        let commit = Commit::default();
+        let receipt = Self {
+            answer,
+            payload,
+            commit: commit.clone(),
+        };
+        (receipt, wait, commit)
+    }
+
+    /// The document took the operation as `change`.
+    pub(super) fn committed(self, change: Committed) {
+        let _ = self.commit.set(change);
+        self.written();
+    }
+
+    /// The operation did what it was asked and left the document alone.
+    pub(super) fn written(mut self) {
+        self.answer.send(Ok(self.payload.take()));
+    }
+}
+
+impl Drop for PageReceipt {
+    fn drop(&mut self) {
+        self.answer
+            .finish_if_pending(Err("The page operation did not complete.".into()));
+    }
 }
 
 /// `documentBusyAgentResult`.
@@ -174,6 +218,13 @@ impl Viewer {
         true
     }
 
+    /// What the Assistant took out of the document since the last Save (`SharedDocument::agent_removals`).
+    pub fn agent_removals(&self, cx: &App) -> Vec<(u64, u32)> {
+        self.shared()
+            .map(|shared| shared.read(cx).agent_removals())
+            .unwrap_or_default()
+    }
+
     /// The Save command, as the toolbar runs it. Its outcome shows in
     /// `agent_tab`: `saving` while it runs, a new `revision` when it lands.
     pub fn agent_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,6 +297,24 @@ impl Viewer {
                 .is_some_and(|s| s.read(cx).paging || s.read(cx).ocr.active())
     }
 
+    /// What `action` would act on, when the command interpreter would run it for this view.
+    fn agent_enabled(
+        &self,
+        action: Action,
+        window: &Window,
+        cx: &App,
+    ) -> Result<Option<u64>, String> {
+        let state = action.state(self.focus_state(window, cx));
+        if !state.enabled || !crate::application::update::accepting(cx) {
+            return Err(format!(
+                "The {} command is not available for tab {} now.",
+                action.descriptor().0,
+                self.tab.id
+            ));
+        }
+        Ok(state.target)
+    }
+
     /// Runs `action` as the command interpreter would, when it is enabled for this view.
     fn agent_dispatch(
         &mut self,
@@ -253,16 +322,8 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let focus = self.focus_state(window, cx);
-        let state = action.state(focus);
-        if !state.enabled {
-            return Err(format!(
-                "The {} command is not available for tab {} now.",
-                action.descriptor().0,
-                self.tab.id
-            ));
-        }
-        self.dispatch(action, Origin::Agent, state.target, window, cx);
+        let target = self.agent_enabled(action, window, cx)?;
+        self.dispatch(action, Origin::Agent, target, window, cx);
         Ok(())
     }
 
@@ -364,6 +425,7 @@ impl Viewer {
                     return Err(format!("{name} is not currently available."));
                 }
                 let before = edits.map(PilotEdit::generation);
+                let read = self.shared().map_or(0, |shared| shared.read(cx).generation);
                 self.agent_dispatch(
                     Action::Reader(if redo { Reader::Redo } else { Reader::Undo }),
                     window,
@@ -380,18 +442,21 @@ impl Viewer {
                         "canSave": edits.is_some_and(PilotEdit::dirty),
                     }))
                 };
-                let running = |view: &Self, cx: &App| {
-                    view.shared().is_some_and(|shared| shared.read(cx).paging)
-                };
-                if !running(self, cx) {
+                let Some(shared) = self.shared().cloned() else {
                     return done(answer(self, cx)?);
+                };
+                if !shared.read(cx).paging {
+                    let answer = answer(self, cx)?;
+                    shared.update(cx, |document, _| document.changed_by_agent(read));
+                    return done(answer);
                 }
                 // The step changes the bytes: a worker does it.
                 let viewer = cx.entity();
                 Ok(Run::Wait(Wait {
                     poll: Box::new(move |cx| {
                         let view = viewer.read(cx);
-                        (!running(view, cx)).then(|| answer(view, cx))
+                        let running = view.shared().is_some_and(|s| s.read(cx).paging);
+                        (!running).then(|| answer(view, cx))
                     }),
                     timeout: crate::assistant::limits::PAGE_OP_TIMEOUT,
                 }))

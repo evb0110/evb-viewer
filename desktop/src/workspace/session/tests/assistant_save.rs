@@ -1,0 +1,297 @@
+//! A Save of the Assistant asks first when the Assistant took pages out since the last one.
+use super::*;
+use crate::{
+    assistant::{
+        bridge::{Bridge, Job},
+        http::Cancel,
+        scope::{Binding, Scopes, Turn},
+        workspace::{Command, Failure, Guard, Outcome, Workspace},
+    },
+    history::pages::PageMap,
+    pilot_edit::NoteDraft,
+    viewport::Viewer,
+};
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use gpui::{TestAppContext, VisualTestContext};
+use std::{path::PathBuf, sync::mpsc, time::Duration};
+
+const PAGE: crate::layout::PageBox = crate::layout::PageBox {
+    view_box: [0., 0., 612., 792.],
+    rotation: 0,
+    user_unit: 1.,
+};
+const QUESTION: Option<&str> = Some("assistant-save");
+
+type Answer = Result<Outcome, Failure>;
+
+struct Case<'a> {
+    root: PathBuf,
+    path: PathBuf,
+    handle: WorkspaceHandle,
+    viewer: Entity<Viewer>,
+    shared: Entity<SharedDocument>,
+    cx: &'a mut VisualTestContext,
+}
+
+/// A command under way on a server thread, as a tool call runs it.
+struct Call {
+    jobs: UnboundedReceiver<Job>,
+    answer: mpsc::Receiver<Answer>,
+}
+
+/// A window on a three-page PDF. Its Save settles without the engine.
+fn open<'a>(name: &str, cx: &'a mut TestAppContext) -> Case<'a> {
+    let root = crate::store::testing::scratch(name);
+    let path = root.join("book.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let shared = cx.update(|cx| {
+        let options = test_session(cx);
+        let opened = cx
+            .global::<Session>()
+            .readers
+            .inert_pdf_pages(path.clone(), vec![PAGE; 3]);
+        let revision = crate::engine::file_revision(&path).unwrap();
+        let mut edits = PilotEdit::new(path.clone(), None);
+        edits.set_fake_publish_for_test();
+        edits.import(vec![], &revision).unwrap();
+        let shared = cx.new(|cx| SharedDocument::new(path.clone(), revision, Some(edits), cx));
+        // Each new state of the bytes gets an inert reader before the tab opens it.
+        let mut kept = Vec::new();
+        cx.observe(&shared, move |shared, cx| {
+            let shared = shared.read(cx);
+            if shared.generation > kept.len() as u64 {
+                let readers = &cx.global::<Session>().readers;
+                kept.push(readers.inert_pdf_pages(shared.view_path(), vec![PAGE; 2]));
+            }
+        })
+        .detach();
+        let mut seed = Seed::opened(Ok(opened));
+        seed.tab.shared = Some(shared.clone());
+        window::open(options, vec![seed], None, cx);
+        shared
+    });
+    cx.run_until_parked();
+    let handle = cx.read(|cx| workspaces(cx)[0]);
+    let viewer = handle
+        .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
+        .unwrap();
+    let cx = VisualTestContext::from_window(handle.window(), cx).into_mut();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    Case {
+        root,
+        path,
+        handle,
+        viewer,
+        shared,
+        cx,
+    }
+}
+
+impl Case<'_> {
+    fn delete_pages(&mut self, by_agent: bool) {
+        self.cx.update(|_, cx| {
+            self.shared.update(cx, |document, cx| {
+                let read = document.generation;
+                document.commit_pages_for_test(PageMap::delete(3, &[1]).unwrap(), vec![], cx);
+                if by_agent {
+                    document.changed_by_agent(read);
+                }
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn call(&mut self, command: Command, turn: Turn) -> Call {
+        let (send, jobs) = unbounded();
+        let (answered, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            let ran = Bridge::new(send).run(None, command, None, &turn, &Cancel::default());
+            let _ = answered.send(ran);
+        });
+        Call { jobs, answer }
+    }
+
+    fn save(&mut self) -> Call {
+        self.call(Command::Save { tab_id: None }, Turn::default())
+    }
+
+    /// Runs the UI steps of `call` until it answers, or until the question shows.
+    fn drive(&mut self, call: &mut Call, stop_at_question: bool) -> Option<Answer> {
+        for _ in 0..1000 {
+            while let Ok(Some(job)) = call.jobs.try_next() {
+                self.cx.update(|_, cx| job(cx));
+            }
+            self.cx.run_until_parked();
+            if let Ok(answer) = call.answer.try_recv() {
+                self.cx.run_until_parked();
+                return Some(answer);
+            }
+            if stop_at_question && self.dialog() == QUESTION {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the command neither asked nor answered");
+    }
+
+    fn asked(&mut self, call: &mut Call) {
+        let early = self.drive(call, true);
+        assert!(early.is_none(), "saved without a question: {early:?}");
+    }
+
+    fn answer(&mut self, call: &mut Call) -> Answer {
+        self.drive(call, false).unwrap()
+    }
+
+    fn dialog(&mut self) -> Option<&'static str> {
+        self.cx.read(|cx| self.viewer.read(cx).dialog_kind())
+    }
+
+    fn dirty(&mut self) -> bool {
+        self.cx.read(|cx| self.shared.read(cx).dirty())
+    }
+
+    /// Nothing was written, the deletion is still an open edit, and the question is gone.
+    fn unsaved(&mut self, answer: Answer) {
+        assert!(answer.unwrap_err().message.contains("Nothing was saved"));
+        assert!(self.dirty());
+        assert_eq!(std::fs::read(&self.path).unwrap(), b"%PDF-1.4\n");
+        assert_eq!(
+            self.cx
+                .read(|cx| self.shared.read(cx).agent_removals().len()),
+            1
+        );
+        assert_ne!(self.dialog(), QUESTION);
+    }
+}
+
+impl Drop for Case<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[gpui::test]
+fn saving_the_assistants_deletion_asks_and_enter_keeps_the_file(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-no", cx);
+    case.delete_pages(true);
+    let mut save = case.save();
+    case.asked(&mut save);
+    assert!(case.dirty(), "nothing is saved while the question is open");
+    // The safe answer is the default.
+    case.cx.simulate_keystrokes("enter");
+    let answer = case.answer(&mut save);
+    case.unsaved(answer);
+}
+
+#[gpui::test]
+fn a_confirmed_save_of_the_assistants_deletion_saves_and_the_next_one_does_not_ask(
+    cx: &mut TestAppContext,
+) {
+    let mut case = open("assistant-save-yes", cx);
+    case.delete_pages(true);
+    let mut save = case.save();
+    case.asked(&mut save);
+    case.cx.simulate_keystrokes("down enter");
+    let saved = case.answer(&mut save).unwrap();
+    assert_eq!(saved.result["saved"], true);
+    assert!(!case.dirty());
+    assert_eq!(case.dialog(), None);
+    assert!(
+        case.cx
+            .read(|cx| case.shared.read(cx).agent_removals().is_empty())
+    );
+}
+
+#[gpui::test]
+fn a_repair_save_of_the_assistants_deletion_asks_too(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-repair", cx);
+    case.delete_pages(true);
+    let repair = Command::Action {
+        tab_id: None,
+        id: "file.repair_save".into(),
+        input: serde_json::json!({}),
+        dry_run: false,
+        scoped: false,
+        edits: false,
+    };
+    let mut save = case.call(repair, Turn::default());
+    case.asked(&mut save);
+    case.cx.simulate_keystrokes("escape");
+    let answer = case.answer(&mut save);
+    case.unsaved(answer);
+}
+
+#[gpui::test]
+fn an_ordinary_edit_or_the_users_own_deletion_saves_without_a_question(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-plain", cx);
+    case.cx.update(|_, cx| {
+        case.shared.update(cx, |document, cx| {
+            let mut edits = document.edits.clone().unwrap();
+            let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+            note.text = "Remark".into();
+            edits.accept_sticky(note).unwrap();
+            document.set_edits("assistant", edits, cx);
+        });
+    });
+    case.cx.run_until_parked();
+    assert!(case.dirty());
+    let mut save = case.save();
+    let saved = case.answer(&mut save).unwrap();
+    assert_eq!(saved.result["saved"], true);
+    assert!(!case.dirty());
+
+    case.delete_pages(false);
+    let mut save = case.save();
+    let saved = case.answer(&mut save).unwrap();
+    assert_eq!(saved.result["saved"], true);
+    assert!(!case.dirty());
+}
+
+#[gpui::test]
+fn a_question_ends_with_its_turn(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-turn", cx);
+    case.delete_pages(true);
+    let scopes = Scopes::default();
+    let binding = Binding {
+        session: "chat".into(),
+        turn: scopes.next_turn(),
+        window: case.handle.window_id().as_u64(),
+        guard: Guard {
+            tab_id: "tab".into(),
+            instance: None,
+            content: None,
+        },
+    };
+    scopes.bind(binding.clone());
+    let mut save = case.call(Command::Save { tab_id: None }, Turn::of(&scopes, &binding));
+    case.asked(&mut save);
+    scopes.unbind("chat", binding.turn);
+    let answer = case.answer(&mut save);
+    case.unsaved(answer);
+    assert_eq!(case.dialog(), None);
+}
+
+#[gpui::test]
+fn a_question_ends_with_its_tab(cx: &mut TestAppContext) {
+    let mut case = open("assistant-save-tab", cx);
+    case.delete_pages(true);
+    let mut save = case.save();
+    case.asked(&mut save);
+    case.cx.update(|window, cx| {
+        case.viewer.update(cx, |viewer, cx| {
+            viewer.run_action(
+                crate::shell::commands::Action::Close,
+                crate::shell::commands::Origin::Platform,
+                window,
+                cx,
+            );
+        });
+    });
+    case.cx.run_until_parked();
+    // Closing asks its own question about the open edits, in place of this one.
+    assert_eq!(case.dialog(), Some("confirm-close"));
+    let answer = case.answer(&mut save);
+    case.unsaved(answer);
+}
