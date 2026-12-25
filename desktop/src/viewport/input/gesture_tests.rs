@@ -993,17 +993,14 @@ fn a_tool_that_ends_gives_back_the_pointer_the_reader_chose(cx: &mut gpui::TestA
 /// One use of the page at a time: what the reader chooses ends what was on.
 #[gpui::test]
 fn only_one_mode_takes_the_presses_on_a_page(cx: &mut gpui::TestAppContext) {
-    use crate::shell::{
-        catalog::Command,
-        commands::{Action, Origin},
-    };
+    use crate::shell::{catalog::Command, commands::Action};
     const NOTHING: (bool, bool, bool) = (false, false, false);
     let hand = Action::Reader(Command::DragMode).descriptor().0;
     let (dir, view, cx) = editable_tab("one-mode", cx);
     toolbar(&view, cx);
     let choose = |action: Action, cx: &mut VisualTestContext| {
         view.update_in(cx, |viewer, window, cx| {
-            viewer.dispatch(action, Origin::Menu, None, window, cx);
+            viewer.platform(action, window, cx);
         });
         cx.run_until_parked();
     };
