@@ -1922,6 +1922,10 @@ export default {
         }),
         forQuery: 'para “{query}”',
         showingRange: 'Coincidencias {start}–{end}. Continúe con Siguiente o Anterior.',
+        position: '{current} de {total}',
+        positionPartial: '{current} de {total}+',
+        wrappedToFirst: 'Continúa desde el primer resultado',
+        wrappedToLast: 'Continúa desde el último resultado',
         page: 'Página {page}',
         pageWithCount: plural({
             one: 'Página {page} ({count} coincidencia)',
@@ -1973,6 +1977,7 @@ export default {
         openPopUpNote: 'Abrir nota emergente',
         copyTextToClipboard: 'Copiar texto al portapapeles',
         copySelectionToClipboard: 'Copiar selección al portapapeles',
+        searchInDocument: 'Buscar en el documento',
         markupSelection: 'Marcar selección',
         highlight: 'Resaltar',
         underline: 'Subrayar',

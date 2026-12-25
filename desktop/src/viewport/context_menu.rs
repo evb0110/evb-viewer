@@ -10,7 +10,7 @@ use crate::{
     application::update,
     history::annotations::{Entity, Kind},
     pilot_edit::NoteDraft,
-    selection::layer::LinkTarget,
+    selection::layer::{LinkTarget, Phrase},
     shell::{
         catalog::Strings,
         commands::{Action, Origin},
@@ -66,6 +66,7 @@ pub(super) enum CanvasChoice {
     },
     CopySelection,
     CopySelectionParagraphs,
+    SearchSelection(Phrase),
     MarkupSelection(Action),
     AddNoteHere {
         page: usize,
@@ -98,6 +99,7 @@ impl CanvasChoice {
             Self::DeleteAnnotation { .. } => "delete-annotation",
             Self::CopySelection => "copy-selection",
             Self::CopySelectionParagraphs => "copy-selection-paragraphs",
+            Self::SearchSelection(_) => "search-selection",
             Self::MarkupSelection(action) => action.descriptor().0,
             Self::AddNoteHere { .. } => "add-note-here",
             Self::AddNoteToSelection { .. } => "add-note-to-selection",
@@ -399,6 +401,15 @@ impl Viewer {
                 )
                 .into(),
             );
+            if let Some(phrase) = self.selected_phrase() {
+                entries.push(
+                    ui::MenuItem::new(
+                        Choice::Canvas(CanvasChoice::SearchSelection(phrase)),
+                        strings.text("contextMenu.searchInDocument"),
+                    )
+                    .into(),
+                );
+            }
             if is_pdf {
                 for (action, key) in [
                     (Action::Highlight, "contextMenu.highlight"),
@@ -653,6 +664,9 @@ impl Viewer {
             }
             CanvasChoice::CopySelectionParagraphs => {
                 self.copy_selection(true, cx);
+            }
+            CanvasChoice::SearchSelection(phrase) => {
+                self.search_phrase(phrase, window, cx);
             }
             CanvasChoice::MarkupSelection(action) => {
                 self.mark_selection(action, cx);
@@ -931,6 +945,7 @@ mod tests {
             "contextMenu.addNoteHere",
             "contextMenu.addNoteToSelection",
             "contextMenu.copyTextToClipboard",
+            "contextMenu.searchInDocument",
             "contextMenu.openPopUpNote",
             "contextMenu.insertImage",
             "contextMenu.insertImageFromFile",
@@ -1033,6 +1048,39 @@ mod tests {
                     1,
                     "AddNoteHere must land on captured page 1 even after scrolling to page 4"
                 );
+            });
+        });
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_page_menu_searches_the_selected_words(cx: &mut TestAppContext) {
+        let (dir, view, cx) = editable_tab("menu-search-selection", cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let mut text = crate::viewport::find::tests::lines(&["one", "two"]);
+                let at = point(px(22.), px(97.));
+                text.begin(at, 2);
+                viewer.document.as_mut().unwrap().text = text;
+                viewer.canvas_context_menu(at, window, cx);
+                let names = viewer.controls.choices(cx);
+                assert_eq!(
+                    names[..3],
+                    [
+                        "copy-selection",
+                        "copy-selection-paragraphs",
+                        "search-selection"
+                    ]
+                );
+                let choice = viewer
+                    .controls
+                    .menu_choice_matching(
+                        |c| matches!(c, Choice::Canvas(CanvasChoice::SearchSelection(_))),
+                        cx,
+                    )
+                    .unwrap();
+                viewer.chosen(choice, window, cx);
+                assert_eq!(viewer.found().unwrap().query.text, "two");
             });
         });
         let _ = fs::remove_dir_all(dir);
