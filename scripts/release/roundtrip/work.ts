@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as v from 'valibot';
-import type { TObservedWork } from './contract';
+import type { TObservedWork, TRole } from './contract';
 
 /** Every kind of unsaved work the native app records, as one table both writers perform and both readers must show. */
 export const workScenarioSchema = v.picklist([
@@ -14,12 +14,15 @@ export const workScenarioSchema = v.picklist([
     'draft-text-box-crash',
     'draft-text-box-reopened-crash',
     'draft-metadata-crash',
+    'draft-metadata-removed-crash',
+    'draft-bookmarks-removed-crash',
     'draft-saved-crash',
     'draft-raced-save-crash',
     'draft-saved-label-crash',
     'draft-saved-label-style-crash',
     'draft-page-change-crash',
     'draft-recognized-crash',
+    'draft-decrypted-crash',
 ]);
 export type TWorkScenario = v.InferOutput<typeof workScenarioSchema>;
 
@@ -29,6 +32,14 @@ interface IWorkAnnotation {
     readonly pageIndex: number;
     readonly author: string;
     readonly [field: string]: unknown;
+}
+
+/** What a document says beside its annotations. */
+interface IWorkMetadata {
+    readonly bookmarks: readonly unknown[];
+    readonly pageLabels: readonly unknown[];
+    /** One-based; `null` is no opening page of its own. */
+    readonly openingPage: number | null;
 }
 
 interface IWork {
@@ -47,17 +58,17 @@ interface IWork {
      * and colour, and is still open when the app dies.
      */
     readonly label?: { readonly accepted?: string; readonly text: string; readonly fontSize: number; readonly color: string };
-    readonly metadata?: {
-        readonly bookmarks: readonly unknown[];
-        readonly pageLabels: readonly unknown[];
-        /** One-based. */
-        readonly openingPage: number;
-    };
-    /** The bytes were rewritten before the work, by a page change, or under it, by a finished text recognition. */
-    readonly rewrite?: 'before' | 'recognized';
+    /** The parts the user changed; the others stay as `READ` has them and out of the draft. */
+    readonly metadata?: Partial<IWorkMetadata>;
+    /**
+     * The bytes were rewritten before the work, by a page change, or under it, by a finished text recognition, or the
+     * file has a password and the open itself made a decrypted copy.
+     */
+    readonly rewrite?: 'before' | 'recognized' | 'decrypted';
 }
 
 const author = 'Round Trip';
+const identifiedSchema = v.object({ identity: v.object({ id: v.string() }) });
 
 function savedNote(id: string, pdfRef: string, contents: string, left: number) {
     return {
@@ -101,6 +112,18 @@ export const SAVED = [
     savedNote('saved-note-two', '14 0 R', 'Saved as well', 0.8),
     SAVED_LABEL,
 ] as const;
+
+const bookmark = (title: string, pageIndex: number) =>
+    ({ title, pageIndex, namedDest: null, bold: false, italic: false, color: null, items: [] }) as const;
+/** The bookmarks, page labels and opening page the same read reports. */
+export const READ = {
+    bookmarks: [{ ...bookmark('Preface', 0), items: [bookmark('Thanks', 1)] }, bookmark('Text', 2)],
+    pageLabels: [
+        { startPage: 1, style: 'r', prefix: '', startNumber: 1 },
+        { startPage: 3, style: 'D', prefix: '', startNumber: 1 },
+    ],
+    openingPage: 2,
+} as const satisfies IWorkMetadata;
 
 const PICTURE = {
     kind: 'raster',
@@ -318,6 +341,13 @@ export const WORK = {
             openingPage: 3,
         },
     },
+    // On rewritten bytes nothing tells the app what the saved file held, so it must not take that for a change.
+    'draft-metadata-removed-crash': {
+        added: [],
+        metadata: { bookmarks: [], pageLabels: [{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }], openingPage: null },
+        rewrite: 'before',
+    },
+    'draft-bookmarks-removed-crash': { added: [], metadata: { bookmarks: [] }, rewrite: 'before' },
     'draft-saved-crash': { added: [], saved: ['Changed after the last save', null] },
     'draft-raced-save-crash': { added: [], saved: ['Changed during the save', null], raced: true },
     'draft-saved-label-crash': {
@@ -327,6 +357,7 @@ export const WORK = {
     'draft-saved-label-style-crash': { added: [], label: { text: SAVED_LABEL.text, fontSize: 19, color: '#dc2626' } },
     'draft-page-change-crash': { added: [INK, highlight('')], saved: ['Changed after the pages', null], rewrite: 'before' },
     'draft-recognized-crash': { added: [INK, highlight('')], rewrite: 'recognized' },
+    'draft-decrypted-crash': { added: [INK, highlight('')], rewrite: 'decrypted' },
 } as const satisfies Readonly<Record<TWorkScenario, IWork>>;
 
 export const workOf = (name: TWorkScenario): IWork => WORK[name];
@@ -349,31 +380,109 @@ function says(expected: unknown, actual: unknown): boolean {
     return expected === actual;
 }
 
-/** The reader's app shows every annotation once, as the user left it, with the text typed into an open editor. */
-export function checkWork(name: TWorkScenario, observed: TObservedWork | null) {
-    const { added, saved, label, metadata } = workOf(name);
-    assert.ok(observed, 'The unsaved work was not replayed');
-    assert.equal(observed.lostEditors, 0, 'Lost the text of an open editor');
-    const kept = SAVED.flatMap<IWorkAnnotation>((note, index) => {
+const textField = (kind: IWorkAnnotation['kind']) => (kind === 'text-box' ? 'text' : 'contents');
+const withText = (annotation: IWorkAnnotation, text: string) => ({ ...annotation, [textField(annotation.kind)]: text });
+
+interface IExpected {
+    /** With the text typed into its editor, if that is open. */
+    readonly shown: IWorkAnnotation;
+    /** The editor the crash left open. Its text before that was accepted, or null when there never was one. */
+    readonly editor?: { readonly accepted: string | null };
+}
+
+function expectedWork({ added, editing = 0, accepted, saved, label }: IWork): readonly IExpected[] {
+    const kept = SAVED.flatMap<IExpected>((note, index) => {
         if (note.kind === 'text-box') {
             const { kind, pageIndex, rect, rotation, text, fontSize, color } = note;
-            const shown = label ? { text: label.text, fontSize: label.fontSize, color: label.color } : { text, fontSize, color };
-            return [{ kind, pageIndex, author, rect, rotation, ...shown }];
+            const shown = { kind, pageIndex, author, rect, rotation, text, fontSize, color };
+            if (!label) {
+                return [{ shown }];
+            }
+            // The released app commits a colour or a size at once, so Cancel there takes back the text alone.
+            return [
+                {
+                    shown: { ...shown, text: label.text, fontSize: label.fontSize, color: label.color },
+                    editor: { accepted: label.accepted ?? text },
+                },
+            ];
         }
         const contents = saved ? (saved[index] ?? null) : note.contents;
         const { kind, pageIndex, position, color } = note;
-        return contents === null ? [] : [{ kind, pageIndex, author, position, color, contents }];
+        return contents === null ? [] : [{ shown: { kind, pageIndex, author, position, color, contents } }];
     });
+    const first = added.length - editing;
+    return [
+        ...kept,
+        ...added.map((shown, index) =>
+            index < first ? { shown } : { shown, editor: { accepted: (index === first ? accepted : undefined) ?? null } },
+        ),
+    ];
+}
+
+/** Whether both apps can cancel every editor the scenario leaves open. */
+export function canCancel(name: TWorkScenario) {
+    const edited = expectedWork(workOf(name)).filter(({ editor }) => editor);
+    return edited.length > 0 && edited.every(({ shown }) => shown.kind === 'text-box');
+}
+
+export interface IWorkHistory {
+    /** The apps that have replayed the work since the crash, the observing one last. */
+    readonly readers: readonly TRole[];
+    /** Every open editor was cancelled. */
+    readonly cancelled?: boolean;
+    /** The observing app is v0.1.524. It has no opening page of a document, so it cannot show that a draft changes one. */
+    readonly older?: boolean;
+}
+
+/**
+ * The reader's app shows every annotation once, as the user left it, with the text typed into an open editor. That
+ * text is still only typed: the editor is open and the accepted text is behind it. After Cancel only that is left.
+ */
+export function checkWork(
+    name: TWorkScenario,
+    observed: TObservedWork | null,
+    { readers, cancelled = false, older = false }: IWorkHistory,
+) {
+    const work = workOf(name);
+    assert.ok(observed, 'The unsaved work was not replayed');
+    assert.equal(observed.lostEditors, 0, 'Lost the text of an open editor');
+    const expected = expectedWork(work);
     const left = [...observed.annotations];
-    for (const expected of [...kept, ...added]) {
-        const found = left.findIndex((annotation) => says(expected, annotation));
-        assert.notEqual(found, -1, `Lost or changed: ${JSON.stringify(expected)} among ${JSON.stringify(left)}`.slice(0, 4000));
-        left.splice(found, 1);
+    const edited = new Map<unknown, Required<IExpected>>();
+    for (const { shown, editor } of expected) {
+        const wanted = cancelled && editor ? withText(shown, editor.accepted ?? '') : shown;
+        const found = left.findIndex((annotation) => says(wanted, annotation));
+        if (found === -1 && cancelled && editor?.accepted === null) {
+            // Cancel in the native app takes a label away that was never accepted; the released app leaves it empty.
+            continue;
+        }
+        assert.notEqual(found, -1, `Lost or changed: ${JSON.stringify(wanted)} among ${JSON.stringify(left)}`.slice(0, 4000));
+        const [annotation] = left.splice(found, 1);
+        if (editor) {
+            edited.set(v.parse(identifiedSchema, annotation).identity.id, { shown, editor });
+        }
     }
     assert.deepEqual(left, [], 'Annotations nobody made');
-    assert.deepEqual(
-        observed.metadata,
-        metadata ?? { bookmarks: null, pageLabels: null, openingPage: null },
-        'Lost or changed page labels, bookmarks or opening page',
-    );
+    // The released app has no editor for a comment on a markup and takes the typed text over as its comment. The native
+    // app has one editor in each tab, and one tab here; it takes the text of further ones over.
+    const editors = expected.filter(({ shown, editor }) => editor && !(readers.includes('legacy') && shown.kind === 'text-markup')).length;
+    const open = cancelled ? 0 : readers.includes('native') ? Math.min(editors, 1) : editors;
+    assert.equal(observed.editors.length, open, 'Text that is only typed counts as accepted, or the other way round');
+    for (const { annotationId, accepted } of observed.editors) {
+        const item = edited.get(annotationId);
+        assert.ok(item, 'An open editor of an annotation nobody was editing');
+        edited.delete(annotationId);
+        const before = withText(item.shown, item.editor.accepted ?? '');
+        assert.ok(
+            accepted === null ? item.editor.accepted === null && item.shown.kind !== 'text-markup' : says(before, accepted),
+            `Lost the accepted state behind an open editor: ${JSON.stringify(before)} is ${JSON.stringify(accepted)}`.slice(0, 4000),
+        );
+    }
+    if (!cancelled) {
+        for (const { editor } of edited.values()) {
+            assert.equal(editor.accepted, null, 'Text that is only typed replaced an accepted one');
+        }
+    }
+    const metadata = Object.entries(work.metadata ?? {}).filter(([part]) => !(older && part === 'openingPage'));
+    assert.deepEqual(observed.metadata, Object.fromEntries(metadata), 'Lost, changed or repeated page labels, bookmarks or opening page');
 }
