@@ -4765,7 +4765,8 @@ fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::Not
 }
 
 /// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
-/// on. The Save is cut at each of its points, or fails there, or ends. The next start has the last words.
+/// on and draws a mark. The Save is cut at each of its points, or fails there, or ends. The next start has the
+/// last words and the mark.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
 fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
@@ -4827,6 +4828,7 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     carry_notes(&during, &check.edits, &notes);
                     if let Some(at) = typed {
                         notes.get_mut("tab").unwrap().text = "A sentence, typed on".into();
+                        check.edits.highlight(1, pages[1], &[INK_QUAD]).unwrap();
                         let (edits, notes) = (check.edits.clone(), notes.clone());
                         testing::on(points[at], move || {
                             carry_notes(&during, &edits, &notes);
@@ -4873,6 +4875,13 @@ fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
                     if found.as_deref() != Some(&wanted) || left.len() != 1 {
                         lost.push(format!("{case}: {found:?}, wanted {wanted:?}, {left:?}"));
                         continue;
+                    }
+                    let drawn = |edits: &PilotEdit| {
+                        let marks = edits.live().filter(|mark| mark.page_index == 1);
+                        marks.count()
+                    };
+                    if drawn(&edits) != usize::from(typed.is_some()) {
+                        lost.push(format!("{case}: {} marks drawn meanwhile", drawn(&edits)));
                     }
                     // The mark of the Save is there once, in the bytes or in the drafts.
                     let bytes = edits
