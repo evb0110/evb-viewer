@@ -7,6 +7,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
 use super::{
     Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Reply, Site, answer, read_line,
@@ -88,6 +89,11 @@ pub fn relaunch(staging: &Path) -> ExitCode {
     let mut answers = Vec::new();
     // What a broken pipe leaves is judged by its last whole answer.
     let _ = input.take(RESULT_BYTES as u64).read_to_end(&mut answers);
+    // apt outlives a helper that was killed, and the app on the disk is the old
+    // one until it is done.
+    while installing(Identity::THIS_BUILD.package_name()) {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     if let Err(error) = keep_result(staging, partial, &answers) {
         eprintln!("evb-update-helper: {error}");
     }
@@ -178,13 +184,7 @@ impl Packages for System {
     }
 
     fn settle(&self) -> Result<(), String> {
-        if systemd()
-            && tool("systemctl")
-                .args(["is-active", "--quiet"])
-                .args([unit(self.package, "apt-get"), unit(self.package, "dpkg")])
-                .status()
-                .is_ok_and(|status| status.success())
-        {
+        if installing(self.package) {
             return Err("the last update is still being installed".into());
         }
         if !interrupted(Path::new(DPKG_JOURNAL)) && self.installed()?.is_none_or(|it| it.complete) {
@@ -299,6 +299,17 @@ fn run(command: &mut Command, log: &File) -> Result<bool, String> {
 
 fn systemd() -> bool {
     Path::new("/run/systemd/system").is_dir()
+}
+
+/// Whether apt or dpkg still works for an update, with or without the helper
+/// that started it. Everybody may ask that.
+fn installing(package: &str) -> bool {
+    systemd()
+        && tool("systemctl")
+            .args(["is-active", "--quiet"])
+            .args([unit(package, "apt-get"), unit(package, "dpkg")])
+            .status()
+            .is_ok_and(|status| status.success())
 }
 
 fn unit(package: &str, program: &str) -> String {

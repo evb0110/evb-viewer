@@ -508,9 +508,16 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             retry: Some(Command::Check),
         });
     }
+    // The version that was asked for runs. An answer that got lost on the way,
+    // as at a logout during the installation, says nothing against that.
+    let applied = report
+        .legacy
+        .as_ref()
+        .is_some_and(|legacy| legacy.installation_applied);
     // A release that was replaced meanwhile is no failure: the check that
     // follows offers the current one.
-    let handoff_failure = report.previous_handoff.as_ref().and_then(|previous| {
+    let previous = report.previous_handoff.as_ref().filter(|_| !applied);
+    let handoff_failure = previous.and_then(|previous| {
         let problem = previous.problem().filter(|p| *p != Problem::Changed)?;
         Some((problem, handoff_detail(previous)?))
     });
@@ -559,9 +566,7 @@ fn startup_report_toast(report: &updates::StartupReport) -> Option<UpdateToastKi
             step: UpdateStep::Install,
             occurred_at: local_time_now(),
             // The offer is gone with the last session, so look for it first.
-            retry: problem
-                .filter(|problem| *problem != Problem::RestartComputer)
-                .map(|_| Command::Check),
+            retry: (problem != Some(Problem::RestartComputer)).then_some(Command::Check),
         });
     }
     match report.candidate {
@@ -1818,7 +1823,7 @@ fn resolve_event(
                 reason: reason.clone(),
                 step: UpdateStep::Install,
                 occurred_at,
-                retry: None,
+                retry: Some(Command::Check),
             },
             close_modal: true,
             mark_download_failed: false,
@@ -2681,6 +2686,25 @@ mod tests {
             ));
         }
         let report = startup_marker_report("0.1.626", 4.0);
+        assert!(startup_report_toast(&report).is_none());
+    }
+
+    #[test]
+    fn an_update_that_runs_is_no_failure_when_its_answer_got_lost() {
+        let mut report = startup_marker_report("0.1.626", 1.0);
+        report.previous_handoff = Some(PreviousHandoff::Linux(Reply::Refused {
+            problem: Problem::Other,
+            detail: "the installer ended without an answer".into(),
+        }));
+        assert!(matches!(
+            startup_report_toast(&report),
+            Some(UpdateToastKind::Error {
+                key: "updates.installFailed",
+                retry: Some(Command::Check),
+                ..
+            })
+        ));
+        report.legacy.as_mut().unwrap().installation_applied = true;
         assert!(startup_report_toast(&report).is_none());
     }
 
@@ -3874,7 +3898,7 @@ mod tests {
                     reason: "helper exited with code 9".into(),
                     step: UpdateStep::Install,
                     occurred_at: ts(),
-                    retry: None,
+                    retry: Some(Command::Check),
                 },
                 close_modal: true,
                 mark_download_failed: false,

@@ -692,6 +692,12 @@ fn validate_page_sizes(mut sizes: PageSizes) -> Result<PageSizes, Error> {
 }
 
 pub fn engine_path() -> io::Result<PathBuf> {
+    // An earlier job can leave an engine in a reused build folder. Only the ignored
+    // tests require one, so any other test finds none, whatever lies there.
+    #[cfg(test)]
+    if !env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return Ok(env::current_exe()?.with_file_name("no-evb-engine-in-this-test"));
+    }
     Ok(env::current_exe()?.with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX)))
 }
 
@@ -1253,6 +1259,15 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_run_of_the_ignored_tests_uses_the_engine_beside_the_test_program() {
+        let asked = env::args().any(|arg| arg == "--ignored" || arg == "--include-ignored");
+        let beside = env::current_exe()
+            .unwrap()
+            .with_file_name(format!("evb-engine{}", env::consts::EXE_SUFFIX));
+        assert_eq!(engine_path().unwrap() == beside, asked);
+    }
 
     #[cfg(unix)]
     #[test]
