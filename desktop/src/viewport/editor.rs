@@ -908,8 +908,9 @@ impl Viewer {
         if self.editor.tool != Some(Tool::Draw) || self.editor.busy_non_save() {
             return false;
         }
-        let Some(doc) = &self.document else {
-            return false;
+        // Nothing could keep a stroke while a page is added or moved, so none is drawn.
+        let Some(doc) = self.document.as_ref().filter(|_| self.can_annotate()) else {
+            return true;
         };
         if let Some((number, pdf)) = doc.text.pdf_point(position) {
             let page = doc.pages[number - 1];
