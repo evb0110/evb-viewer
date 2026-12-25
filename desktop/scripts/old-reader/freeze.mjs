@@ -33,6 +33,10 @@ try {
                 export * as settings from '@electron/settings';
                 export * as recentFiles from '@electron/recentFiles';
                 export * as checkpoints from '@electron/workspaceCheckpointStore';
+                export * as keptOriginals from '@electron/file-access/keptOriginalNotices';
+                export { getAssistantInstanceConfigs } from '@electron/features/agent/assistantInstances';
+                export { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';
+                export { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
                 export { createDesktopPublication } from '@electron/file-access/documentPublication';
                 export { contentWitness } from '@document-store/contentWitness';
                 export { openDocument } from '@document-store/documentDirectory';

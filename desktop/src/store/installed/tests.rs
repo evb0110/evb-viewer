@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod way_back;
+
 const VERSION: &str = "0.0.1-nightly.20261220.2";
 const CHILD_ENV: &str = "EVB_TEST_ACTIVATION_ROOT";
 
@@ -727,6 +729,35 @@ fn activation_child() {
     pending.unwrap().ready(2).unwrap();
 }
 
+/// The start of a child process on `copy`, killed when it reaches `stage`.
+fn kill_at(copy: &Copy, stage: &str) {
+    let marker = copy.base.join("reached");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "store::installed::tests::activation_child",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ENV, &copy.base)
+        .env(hooks::PAUSE_ENV, stage)
+        .env(hooks::MARKER_ENV, &marker)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !marker.exists() {
+        assert!(child.try_wait().unwrap().is_none(), "exited before {stage}");
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("timeout at {stage}");
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    eprintln!("activation: killed child at {stage}");
+}
+
 #[test]
 fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
     for stage in [
@@ -740,31 +771,7 @@ fn activation_resumes_after_a_real_kill_at_each_durable_boundary() {
         let copy = Copy::new();
         let file = copy.document("book").join("r2.pdf");
         let before = fs::read(&file).unwrap();
-        let marker = copy.base.join("reached");
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "store::installed::tests::activation_child",
-                "--exact",
-                "--test-threads=1",
-            ])
-            .env(CHILD_ENV, &copy.base)
-            .env(hooks::PAUSE_ENV, stage)
-            .env(hooks::MARKER_ENV, &marker)
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !marker.exists() {
-            assert!(child.try_wait().unwrap().is_none(), "exited before {stage}");
-            if Instant::now() > deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("timeout at {stage}");
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        child.kill().unwrap();
-        assert!(!child.wait().unwrap().success());
-        eprintln!("activation: killed child at {stage}");
+        kill_at(&copy, stage);
         let pending = copy.open().unwrap();
         assert_eq!(pending.is_none(), stage == "profile-ready");
         if let Some(pending) = pending {
