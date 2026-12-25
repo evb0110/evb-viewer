@@ -456,7 +456,7 @@ describe('changed-area classifier', () => {
     });
 
     it('rebuilds the native desktop when the assistant model manifest it embeds changes', () => {
-        const selected = classifyChangedFiles(['electron/features/agent/t3ModelManifest.json'], COMPLETE_PR).selected;
+        const selected = classifyChangedFiles(['packages/contracts/t3ModelManifest.json'], COMPLETE_PR).selected;
         expect(selected).toContain('desktop_native');
         expect(classifyChangedFiles(['electron/features/agent/assistantService.ts'], COMPLETE_PR).selected).not.toContain('desktop_native');
     });
@@ -627,7 +627,7 @@ describe('changed-area classifier', () => {
 
     it('keeps the real Windows witnesses when edited by themselves', () => {
         const processWitness = 'tests/unit/electron/utils/nativeChildProcess.test.ts';
-        const sharingWitness = 'tests/integration/native/windowsAtomicPdfReplacement.test.ts';
+        const sharingWitness = 'tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts';
         expect(classifyChangedFiles([BOOKMARK_CONTINUATION_SPEC, processWitness], COMPLETE_PR).selected).toContain(
             'windows_atomic_pdf_replacement',
         );

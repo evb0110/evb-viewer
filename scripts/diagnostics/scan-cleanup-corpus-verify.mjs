@@ -19,10 +19,8 @@ export { resolveFixturePages } from './scan-cleanup-corpus-plan.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const tsconfig = process.env.TSX_TSCONFIG_PATH ?? join(projectRoot, 'tsconfig.scripts.json');
-const { detectFile, readVerdict, runDesktopEngine } = await tsImport('../scan.ts', {
-    parentURL: import.meta.url,
-    tsconfig,
-});
+const importTs = (specifier) => tsImport(specifier, { parentURL: import.meta.url, tsconfig });
+const [{ detectFile, readVerdict }, { runEngine }] = await Promise.all([importTs('../scan.ts'), importTs('../lib/runEngine.ts')]);
 
 const CORPUS_BINARIZATION_METHODS = new Set(['auto', 'otsu', 'sauvola', 'wolf']);
 const DETECTION_DPI = 150;
@@ -794,7 +792,7 @@ async function runEnginePreview(sourcePdfPath, detectionPath, settings, pageNumb
     const { detection = true, previewDpi, tag = detection ? 'preview' : 'final-input-analysis' } = options;
     const previewBinPath = join(fixtureDir, `.${tag}-${String(pageNumber)}.bin`);
     try {
-        const { report } = await runDesktopEngine(
+        const { report } = await runEngine(
             {
                 kind: 'scan-convert',
                 options: {
@@ -984,7 +982,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     const maskCopies = new Map();
     try {
         const combineStartedAt = performance.now();
-        const result = await runDesktopEngine(
+        const result = await runEngine(
             {
                 kind: 'scan-convert',
                 options: {
