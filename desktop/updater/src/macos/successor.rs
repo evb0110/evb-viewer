@@ -786,6 +786,7 @@ mod tests {
         let place = Successor {
             next: case.apps.join("EVB Viewer Next.app"),
             target: target.clone(),
+            shared: None,
             staging: case.staging.clone(),
             verifier: MacVerifier::new(target.clone()),
         };
