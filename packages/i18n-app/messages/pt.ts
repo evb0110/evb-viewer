@@ -2707,7 +2707,7 @@ export default {
         pageOps: {
             unchanged: 'O documento não foi alterado.',
             uncertain:
-                'O EVB Viewer não consegue saber se a última alteração às páginas ficou guardada. Para conservar o que vê, selecione todas as páginas e escolha «Extrair para Novo PDF». Depois saia do EVB Viewer, inicie-o novamente e verifique as páginas: se a alteração ficou guardada, volta a aparecer como trabalho por guardar.',
+                'O EVB Viewer não consegue saber se a última alteração às páginas ficou guardada. Para conservar o que vê, selecione todas as páginas e escolha «Extrair para um novo PDF». Depois saia do EVB Viewer, inicie-o novamente e verifique as páginas: se a alteração ficou guardada, volta a aparecer como trabalho por guardar.',
             prepare: 'Não foi possível preparar o documento com segurança para esta operação. As suas alterações continuam abertas aqui.',
             deleteAll: 'O documento tem de manter pelo menos uma página',
             changed: 'As páginas mudaram desde que foram escolhidas. Nada foi feito; escolha as páginas novamente.',

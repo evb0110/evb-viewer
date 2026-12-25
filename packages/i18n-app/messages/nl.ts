@@ -2703,7 +2703,7 @@ export default {
         pageOps: {
             unchanged: 'Het document is ongewijzigd.',
             uncertain:
-                'EVB Viewer kan niet vaststellen of de laatste wijziging van de pagina’s is opgeslagen. Selecteer alle pagina’s en kies ‘Extraheren naar nieuwe PDF’ om te bewaren wat u ziet. Sluit daarna EVB Viewer af, start het opnieuw en controleer de pagina’s: als de wijziging er is, komt die terug als niet-opgeslagen werk.',
+                'EVB Viewer kan niet vaststellen of de laatste wijziging van de pagina’s is opgeslagen. Selecteer alle pagina’s en kies ‘Naar nieuwe PDF extraheren’ om te bewaren wat u ziet. Sluit daarna EVB Viewer af, start het opnieuw en controleer de pagina’s: als de wijziging er is, komt die terug als niet-opgeslagen werk.',
             prepare: 'Het document kon niet veilig worden voorbereid voor deze bewerking. Uw wijzigingen blijven hier geopend.',
             deleteAll: "Kan niet alle pagina's uit het document verwijderen",
             changed: "De pagina's zijn gewijzigd sinds ze zijn gekozen. Er is niets gedaan; kies de pagina's opnieuw.",
