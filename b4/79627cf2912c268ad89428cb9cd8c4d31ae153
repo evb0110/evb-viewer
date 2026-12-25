@@ -1,0 +1,24 @@
+desktop/src/scan/preferences.rs
+  s_3a5732eb3de30a::t_7805b26175b879 3-5,11-16,23-27,30-41,44-54,172-186,203,461-469,475,564,638,640,673-714
+desktop/src/store/installed/inspection.rs
+  s_3a5732eb3de30a::t_be06ff783938b6 231
+  s_3a5732eb3de30a::t_7805b26175b879 176-180,228-230,232-236,238
+desktop/src/store/installed/tests.rs
+  s_3a5732eb3de30a::t_7805b26175b879 99-129,273-335
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b479627cf2912c268ad89428cb9cd8c4d31ae153",
+  "prompts": {},
+  "sessions": {
+    "s_3a5732eb3de30a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "dcd2bf85-7181-4fc0-8065-e202594716c3",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
