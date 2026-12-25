@@ -1,0 +1,11 @@
+desktop/scripts/package.test.mjs
+  ai_agent 1215
+desktop/scripts/deb/preinst.mjs
+  ai_agent 4-6,18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "539ab61a82c106837a0f7b1f2ae01edb7a386c22",
+  "prompts": {}
+}
