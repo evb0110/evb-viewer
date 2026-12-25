@@ -1723,12 +1723,19 @@ fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
                         .filter(|(_, found)| *found == directory)
                         .map(|(id, _)| id)
                         .collect::<Vec<_>>();
-                    if notes.len() == 1 && !owners.iter().any(|id| notes.contains_key(*id)) {
-                        let (_, draft) = notes.pop_first().unwrap();
-                        notes.insert(tab.tab_id.clone(), draft);
-                    }
-                    if notes.keys().any(|id| !owners.contains(&id)) {
-                        return Err("Cannot locate a tab owning an open note".into());
+                    // Of the editors whose tab is gone, one opens here and the others become edits.
+                    let strays: Vec<String> = notes
+                        .keys()
+                        .filter(|id| !owners.contains(id))
+                        .cloned()
+                        .collect();
+                    for id in strays {
+                        let draft = notes.remove(&id).expect("listed above");
+                        if notes.is_empty() {
+                            notes.insert(tab.tab_id.clone(), draft);
+                        } else {
+                            edits.defer(draft);
+                        }
                     }
                     edits.regenerate_previews(page);
                     Ok(Recovered {

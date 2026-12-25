@@ -436,13 +436,13 @@ impl DocumentHistory {
         entities: Vec<Entity>,
         changed_fields: HashMap<String, BTreeSet<String>>,
     ) {
-        for entity in entities
-            .iter()
-            .filter(|entity| entity.deleted && entity.persisted_revision >= 0)
-        {
+        for entity in entities.iter().filter(|entity| {
+            entity.deleted && (entity.persisted_revision >= 0 || entity.identity.pdf_ref.is_some())
+        }) {
             let saved = Entity {
                 deleted: false,
-                revision: entity.persisted_revision,
+                revision: entity.persisted_revision.max(0),
+                persisted_revision: entity.persisted_revision.max(0),
                 ..entity.clone()
             };
             self.annotations.import(saved, false);
