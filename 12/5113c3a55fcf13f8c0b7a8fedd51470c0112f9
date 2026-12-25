@@ -1,0 +1,93 @@
+desktop/updater/src/successor.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 50-53
+packages/i18n-app/messages/de.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2466-2467
+desktop/src/updates.rs
+  s_fb7e263c258a8e::t_30214c7bbe2505 769-771,774,777,779-783,803-807,816
+  s_fb7e263c258a8e::t_aae94ea5121d16 165-167
+  s_fb7e263c258a8e::t_78526668bf6ead 261-265,379-380,420,565,759,762,772,815,817-836,993-996,1152,1181-1183,1263-1268
+packages/i18n-app/messages/ptBr.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2450-2451
+desktop/ARCHITECTURE.md
+  s_fb7e263c258a8e::t_3b90d0f545039a 65,98
+desktop/updater/src/macos.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 54
+desktop/src/workspace/session/tests.rs
+  ai_agent 4539-4541
+  s_fb7e263c258a8e::t_38650f0eacede1 4511-4538,4542-4552
+packages/i18n-app/messages/pt.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2455-2456
+desktop/src/store/installed/next.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 65
+desktop/updater/tests/health.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 181-182,184-187,198
+desktop/src/viewport.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 4473-4474
+desktop/updater/src/macos/handoff.rs
+  s_fb7e263c258a8e::t_aae94ea5121d16 480
+desktop/src/updates/macos.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 77,89-101
+desktop/src/workspace/window.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 2339,5548-5557
+desktop/updater/tests/macos_handoff.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 240,411-413
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_72f1633e55c53a 770-771
+  s_fb7e263c258a8e::t_38650f0eacede1 348-350,649,749-769,2538
+  s_fb7e263c258a8e::t_78526668bf6ead 1006,1010,1013-1015,1289,1317-1322,1336,1407,1532,1571,1651-1655,1739-1744,3146-3173
+desktop/updater/tests/selector.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 412,653,680-687,690,975-979,992
+desktop/src/updates/successor.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 100-103
+desktop/updater/src/selector.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 608-610
+desktop/src/updates/tests.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 6,26-30,636,741,1604,1653-1655,1840-1847,1858-1888,1893-1926
+  s_fb7e263c258a8e::t_30214c7bbe2505 1889-1891
+  s_fb7e263c258a8e::t_38650f0eacede1 2425-2461
+packages/i18n-app/messages/ru.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2506-2507
+packages/i18n-app/messages/es.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2436-2437
+packages/i18n-app/messages/nl.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2447-2448
+docs/release-channels.md
+  s_fb7e263c258a8e::t_78526668bf6ead 132-134
+  s_fb7e263c258a8e::t_e968f8aec71a0e 208-220
+packages/i18n-app/messages/it.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2443-2444
+desktop/src/viewport/controls/protected.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 231
+desktop/updater/src/macos/successor.rs
+  s_fb7e263c258a8e::t_38650f0eacede1 321,323-325,327,407-410,807-842
+  s_fb7e263c258a8e::t_78526668bf6ead 201-207,756,759-760,765
+desktop/updater/src/macos/install.rs
+  s_fb7e263c258a8e::t_2a971948f72f0e 4,18-19
+  s_fb7e263c258a8e::t_38650f0eacede1 432,533,584,589-596,792,839-852,1237-1238,1293-1299
+  s_fb7e263c258a8e::t_aae94ea5121d16 1208
+packages/i18n-app/messages/fr.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2457-2458
+packages/i18n-app/messages/en.ts
+  s_fb7e263c258a8e::t_78526668bf6ead 2411-2412
+desktop/src/viewport/controls/view.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 2739-2740
+desktop/updater/src/health.rs
+  s_fb7e263c258a8e::t_78526668bf6ead 19-22,53-55,344-348,694-722
+  s_fb7e263c258a8e::t_38650f0eacede1 398-399,402-403,405,407-410
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "125113c3a55fcf13f8c0b7a8fedd51470c0112f9",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
