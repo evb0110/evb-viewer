@@ -68,7 +68,7 @@ mod page_process_tests;
 #[cfg(test)]
 mod protected_process_tests;
 #[cfg(test)]
-mod protected_tests;
+pub(crate) mod protected_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
 mod tests;
@@ -199,6 +199,8 @@ struct Slot {
     disproved: AtomicBool,
     /// Whether a private copy was tried since the directory was made; one try is enough.
     copied: AtomicBool,
+    /// What `DocumentDirectory::uncertain` last answered, for the UI thread while a worker holds `directory`.
+    uncertain: AtomicBool,
     /// The file is a result in the old app's own folder that the store could not take over. The reader
     /// never chose that place, so it is unsaved and only Save As writes it.
     unplaced: AtomicBool,
@@ -589,7 +591,7 @@ fn content(file: &mut File) -> std::io::Result<String> {
 }
 
 fn changed() -> Error {
-    Error::new("revision", "The source changed. Your edits are still open.")
+    Error::new("revision", "The source changed.")
 }
 
 /// Some volumes renumber files, so the size and time decide where only the file id differs.
@@ -1246,6 +1248,7 @@ impl PilotEdit {
                 replaced: Default::default(),
                 disproved: Default::default(),
                 copied: Default::default(),
+                uncertain: Default::default(),
                 unplaced: Default::default(),
                 opened: opened.map(Mutex::new),
                 originals: Default::default(),
@@ -2279,6 +2282,17 @@ impl PilotEdit {
         self.unpublished || !self.late.is_empty() || self.unplaced() || self.history.dirty()
     }
 
+    /// Whether the disk did not confirm the last change, so that nobody can call the document saved. It is
+    /// not `dirty`: there is nothing a Save could write.
+    pub fn uncertain(&self) -> bool {
+        let known = &self.document.uncertain;
+        if let Ok(slot) = self.document.directory.try_lock() {
+            let uncertain = slot.as_ref().is_some_and(DocumentDirectory::uncertain);
+            known.store(uncertain, Ordering::Relaxed);
+        }
+        known.load(Ordering::Relaxed)
+    }
+
     /// Whether the document waits in the old app's own folder for a place of its own.
     pub fn unplaced(&self) -> bool {
         self.document.unplaced.load(Ordering::Relaxed)
@@ -2587,16 +2601,36 @@ impl PilotEdit {
         }
     }
 
+    /// A change that adds `bytes` to the document and whose commit the disk does not confirm, as a page
+    /// operation can end: the history does not follow it. See `lose_change` for `landed` and the answer.
+    #[cfg(test)]
+    pub fn lose_change_for_test(
+        &self,
+        bytes: &[u8],
+        revision: &str,
+        landed: bool,
+    ) -> impl FnOnce() + use<> {
+        use crate::store::drill::testing;
+        let mut slot = self.document.directory.lock().unwrap();
+        let directory =
+            ensure_directory(&mut slot, &self.document, &self.source, revision).unwrap();
+        let access = testing::lose_change(directory.path("manifest.json"), landed);
+        let expected = directory.state().current.map(|current| current.id);
+        let lost = directory.mutate(expected, Mutation::new(Change::Append(bytes)));
+        testing::clear();
+        assert!(matches!(lost, Err(StoreError::Uncertain(_))), "{lost:?}");
+        access
+    }
+
     /// Removes the document's directory when its last view closes: always after the reader discarded the
     /// unsaved work, otherwise only when the store holds nothing unsettled (an unacknowledged publish stays
-    /// for the next start to settle). Answers the versions an unfinished Save left beside their files.
+    /// for the next start to settle, and so does a change the disk did not confirm). Answers the versions an unfinished Save left beside their files.
     pub fn retire(&self, discarded: bool) -> Result<Vec<KeptOriginal>, Error> {
         let mut slot = self.document.directory.lock().unwrap();
-        if slot.as_ref().is_some_and(|document| {
-            let manifest = document.snapshot();
-            // An open's own decrypted or repaired copy the reader did not edit keeps nothing (M18).
-            discarded || !manifest.needs_publication() || manifest.is_unedited_prepared_open()
-        }) && let Some(document) = slot.take()
+        if slot
+            .as_mut()
+            .is_some_and(|document| document.may_go(discarded))
+            && let Some(document) = slot.take()
         {
             self.document.copied.store(false, Ordering::Relaxed);
             return document.remove().map_err(store_error);
@@ -3392,10 +3426,10 @@ fn publish(
                     "conflict",
                     match kept_original {
                         Some(kept) => format!(
-                            "The file changed in another program; its version was kept as {}. Your edits are still open: use Save As.",
+                            "The file changed in another program; its version was kept as {}. Use Save As.",
                             kept.file_name().unwrap_or_default().to_string_lossy()
                         ),
-                        None => "The file changed in another program. Your edits are still open: use Save As.".to_owned(),
+                        None => "The file changed in another program. Use Save As.".to_owned(),
                     },
                 )),
                 kept_originals,
@@ -3403,10 +3437,7 @@ fn publish(
         }
         Ok(SaveResult::Stale { .. }) => (
             unsaved(bindings),
-            Err(Error::new(
-                "revision",
-                "The document changed. Your edits are still open.",
-            )),
+            Err(Error::new("revision", "The document changed.")),
             kept_originals,
         ),
         Ok(SaveResult::NeedsSaveAs) => (
@@ -3757,15 +3788,15 @@ fn store_error(error: StoreError) -> Error {
     match error {
         StoreError::SignedOriginal => Error::new(
             "signed-original",
-            "That file is a signed original. Choose another name; your edits are still open.",
+            "That file is a signed original. Choose another name.",
         ),
         StoreError::IncompleteOriginal => Error::new(
             "incomplete-original",
-            "The damaged original may hold more pages. Choose another name; your edits are still open.",
+            "The damaged original may hold more pages. Choose another name.",
         ),
         StoreError::ReservedTarget(_) => Error::new(
             "reserved-target",
-            "The file cannot be saved there. Choose another folder; your edits are still open.",
+            "The file cannot be saved there. Choose another folder.",
         ),
         StoreError::Publication(failure) => match failure.external_write_committed {
             Some(false) => Error::new(
@@ -3773,21 +3804,18 @@ fn store_error(error: StoreError) -> Error {
                     StoreError::Io(error) => write_error_code(error),
                     _ => "publication",
                 },
-                format!(
-                    "Nothing was written. Your edits are still open. {}",
-                    failure.cause
-                ),
+                format!("Nothing was written. {}", failure.cause),
             ),
             _ => Error::new(
                 "publication",
-                format!(
-                    "The save may not have completed. Your edits are still open. {}",
-                    failure.cause
-                ),
+                format!("The save may not have completed. {}", failure.cause),
             )
             .with_reason(crate::engine::UserReason::PublicationUncertain),
         },
-        other => Error::new("store", format!("{other}. Your edits are still open.")),
+        StoreError::Uncertain(reason) => {
+            Error::new("store", reason).with_reason(crate::engine::UserReason::ChangeUncertain)
+        }
+        other => Error::new("store", other),
     }
 }
 

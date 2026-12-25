@@ -229,6 +229,8 @@ pub(super) struct AssistantSettingsState {
     /// The scroll of the whole page: the list stays in view beside a long form.
     pub(super) page_scroll: ScrollHandle,
     pub(super) guide_focus: FocusHandle,
+    /// The External MCP section is unfolded.
+    pub(super) mcp_open: bool,
     pub(super) split: Rc<Cell<Split>>,
     next_row: usize,
     _subscriptions: Vec<Subscription>,
@@ -312,6 +314,7 @@ impl AssistantSettingsState {
                 modal: None,
                 page_scroll,
                 guide_focus: cx.focus_handle(),
+                mcp_open: cx.global::<Settings>().active.agent_mcp,
                 split: Rc::default(),
                 next_row: 0,
                 _subscriptions: subscriptions,
