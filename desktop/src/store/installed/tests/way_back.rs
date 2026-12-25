@@ -402,12 +402,8 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         assert_eq!(report["settingsNotice"], Value::Null);
         assert_eq!(report["scanRepaired"], false);
         // Without a name both apps take the one of the account.
-        let named = |fields: &[&str]| {
-            let mut fields = fields.to_vec();
-            fields.extend((!odd).then_some("authorName"));
-            fields
-        };
-        assert_eq!(lost(&report, "read", "settings.json"), named(&[]));
+        let name = (!odd).then_some("authorName");
+        assert_eq!(lost(&report, "read", "settings.json"), Vec::from_iter(name));
         for file in ["scan-cleanup-settings.json", "assistant/providers.json"] {
             assert_eq!(lost(&report, "read", file), [""; 0], "{file}");
         }
@@ -419,7 +415,7 @@ fn every_profile_file_is_read_field_by_field(cx: &mut gpui::TestAppContext) {
         assert_eq!(report["tokenKept"], true);
         assert_eq!(
             lost(&report, "rewritten", "settings.json"),
-            named(&["theme"])
+            Vec::from_iter(["theme"].into_iter().chain(name))
         );
         assert_eq!(
             lost(&report, "rewritten", "scan-cleanup-settings.json"),
