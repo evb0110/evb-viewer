@@ -1,8 +1,12 @@
 //! What a takeover could not bring over. It stays on disk in `<store>/left-out`, no later cleanup
 //! takes it, and the reader is told once.
 //!
-//! `left-out.json` names documents whose directory has no manifest, which stay where they are. A
-//! window record that cannot be read is moved into the folder, so it never stops another start. Of
+//! `left-out.json` names documents whose directory has no manifest. The old app deletes such a
+//! directory at its next start, so one that holds anything moves from `documents/<id>` to
+//! `left-out/documents/<id>`, a folder the old app does not know. Its id in the list and that path say
+//! where it came from. What cannot be moved stays, and the next start tries again.
+//!
+//! A window record that cannot be read is moved into the folder, so it never stops another start. Of
 //! unsaved changes read only in part, a copy goes there before the next edit replaces them. Its notice
 //! counts as told when the reader closes it, and the first Save of the document names it once more.
 //!
@@ -62,6 +66,21 @@ struct LeftOut {
 
 fn dir(root: &Path) -> PathBuf {
     root.join(DIR)
+}
+
+/// Where a document without a manifest is kept from the old app.
+fn away(root: &Path) -> PathBuf {
+    dir(root).join(DOCUMENTS_DIR)
+}
+
+/// Where the document `id` of the list is now.
+fn document_place(root: &Path, id: &str) -> PathBuf {
+    let place = root.join(DOCUMENTS_DIR).join(id);
+    if place.symlink_metadata().is_ok() {
+        place
+    } else {
+        away(root).join(id)
+    }
 }
 
 fn load(root: &Path) -> io::Result<LeftOut> {
@@ -193,6 +212,7 @@ fn windows_without_work(root: &Path) -> io::Result<Option<Vec<(String, Stored)>>
                     }
                     clean
                 }
+                DIR if entry == DOCUMENTS_DIR => fsio::list(&place)?.is_empty(),
                 DIR => {
                     entry == FILE_NAME || inspection::interrupted_write(&entry) == Some(FILE_NAME)
                 }
@@ -322,11 +342,11 @@ fn renew_protection(root: &Path, id: &str, original: &Path, kept: &Path) -> io::
 }
 
 /// Sets the folder of the list aside, and names its place in the new list.
-fn set_list_aside(root: &Path, left: &mut LeftOut) -> io::Result<()> {
+fn set_list_aside(root: &Path, left: &mut LeftOut) -> io::Result<PathBuf> {
     let target = unread_name(&dir(root));
     set_aside(&dir(root), &target)?;
     left.folders.insert(listed_name(root, &target), Notice::Due);
-    Ok(())
+    Ok(target)
 }
 
 /// Writes the list. When its folder takes no file, a new folder does.
@@ -334,8 +354,78 @@ fn record(root: &Path, left: &mut LeftOut) -> io::Result<()> {
     let Err(error) = save(root, left) else {
         return Ok(());
     };
-    set_list_aside(root, left).map_err(|_| error)?;
-    save(root, left)
+    let aside = set_list_aside(root, left).map_err(|_| error)?;
+    save(root, left).inspect_err(|_| {
+        // A full disk takes no list anywhere. The earlier one goes back, because it still protects.
+        let _ = std::fs::remove_dir(dir(root));
+        if let Err(error) = std::fs::rename(&aside, dir(root)) {
+            stderr_line!("evb-viewer-next: the earlier list stays set aside: {error}");
+        }
+    })
+}
+
+/// Whether the old app would delete `documents/<id>` and something in it with it. In doubt it stays.
+fn is_exposed(root: &Path, id: &str) -> bool {
+    let place = root.join(DOCUMENTS_DIR).join(id);
+    let manifest = place.join(MANIFEST_NAME).symlink_metadata();
+    manifest::is_store_id(id)
+        && place.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        && manifest.is_err_and(|error| fsio::is_missing(&error))
+        && fsio::list(&place).is_ok_and(|names| {
+            names
+                .iter()
+                .any(|name| inspection::interrupted_write(name) != Some(MANIFEST_NAME))
+        })
+}
+
+fn put_away(root: &Path, id: &str) -> io::Result<()> {
+    let target = away(root).join(id);
+    fsio::assert_no_symlink(&target)?;
+    fsio::ensure_dir(&away(root))?;
+    // A rename would replace an empty folder.
+    if target.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    set_aside(&root.join(DOCUMENTS_DIR).join(id), &target)?;
+    drill::point("left-out-moved")?;
+    fsio::sync_parent(&target);
+    fsio::sync_dir(&root.join(DOCUMENTS_DIR))
+}
+
+/// Moves what the old app would delete. The list on disk names each document, so a cut leaves it named
+/// and in one of its two places. `known` is the list of the earlier starts.
+fn put_documents_away(root: &Path, left: &mut LeftOut, known: &LeftOut) -> io::Result<()> {
+    let mut exposed: Vec<String> = left.documents.keys().cloned().collect();
+    exposed.retain(|id| is_exposed(root, id));
+    // The reader may know the old place, which is about to be wrong.
+    let mut again = BTreeSet::new();
+    for id in &exposed {
+        if known.documents.get(id) == Some(&Notice::Settled)
+            && inspection::notice_for(&root.join(DOCUMENTS_DIR).join(id)) == Notice::Due
+        {
+            left.documents.insert(id.clone(), Notice::Due);
+            again.insert(id.clone());
+        }
+    }
+    if !again.is_empty() {
+        save(root, left)?;
+    }
+    drill::point("left-out-listed")?;
+    let told = left.clone();
+    for id in &exposed {
+        if let Err(error) = put_away(root, id) {
+            stderr_line!("evb-viewer-next: document {id} without a manifest: {error}");
+            if is_exposed(root, id) && again.contains(id) {
+                left.documents.insert(id.clone(), Notice::Settled);
+            }
+        }
+    }
+    // Only an empty folder goes.
+    let _ = std::fs::remove_dir(away(root));
+    if *left != told {
+        save(root, left)?;
+    }
+    Ok(())
 }
 
 /// Records what was left out, sets unreadable folders and records aside, and returns every document
@@ -451,6 +541,9 @@ pub(super) fn keep(root: &Path, mut checked: Checked) -> BTreeSet<String> {
         {
             stderr_line!("evb-viewer-next: window record {name} cannot be set aside: {error}");
         }
+    }
+    if let Err(error) = put_documents_away(root, &mut left, &known) {
+        stderr_line!("evb-viewer-next: documents without a manifest stay: {error}");
     }
     refused
 }
@@ -613,12 +706,7 @@ fn listed(root: &Path) -> io::Result<Untold> {
                 name.ends_with(".json") && name != FILE_NAME && !left.told_windows.contains(name)
             })
             .collect(),
-        documents: left
-            .documents
-            .into_iter()
-            .filter(|(_, notice)| *notice == Notice::Due)
-            .map(|(id, _)| id)
-            .collect(),
+        documents: due(left.documents, |id| document_place(root, id)),
         folders: due(left.folders, |name| above(root).join(name)),
         originals: due(left.originals, |name| original_place(root, name)),
     })
@@ -642,12 +730,10 @@ impl Untold {
 
     pub(crate) fn notices(&self, root: &Path, strings: &Strings) -> Vec<String> {
         let text = |key, path: PathBuf| notice(strings, key, &path);
-        let documents = self.documents.iter().map(|id| {
-            text(
-                "errors.workspace.documentLeftOut",
-                root.join(DOCUMENTS_DIR).join(id),
-            )
-        });
+        let documents = self
+            .documents
+            .iter()
+            .map(|id| text("errors.workspace.documentLeftOut", document_place(root, id)));
         let files = self.files.iter().map(|name| {
             let key = if name.contains(CHANGES) {
                 "errors.workspace.changesLeftOut"

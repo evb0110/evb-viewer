@@ -472,15 +472,13 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     }
     fs::write(copy.root.join("documents/work/r2.pdf"), b"private bytes").unwrap();
     copy.window("one", &["work", "bare", "book"]);
-    let before = copy.files();
     let kept = BTreeSet::from(["bare".to_owned(), "work".to_owned()]);
     assert_eq!(copy.start().unwrap().0, kept);
-    assert_eq!(copy.files(), before);
     let strings = crate::shell::catalog::Strings::new(0);
     let untold = left_out::untold(&copy.root);
     let notices = untold.notices(&copy.root, &strings);
     assert_eq!(notices.len(), 1, "{notices:?}");
-    let place = copy.root.join("documents").join("work");
+    let place = copy.root.join("left-out/documents/work");
     assert!(notices[0].contains(place.to_str().unwrap()), "{notices:?}");
     untold.told(&copy.root).unwrap();
     assert!(left_out::untold(&copy.root).is_empty());
@@ -492,9 +490,12 @@ fn a_named_directory_without_a_manifest_is_told_once_and_never_removed() {
     assert!(place.join("r2.pdf").exists());
     assert!(copy.root.join("documents/bare").is_dir());
     assert!(left_out::untold(&copy.root).is_empty());
-    // A damaged list protects every directory that it could have named.
+    // A damaged list goes aside with all of its folder, and what it could have named stays protected.
     fs::write(copy.root.join("left-out/left-out.json"), b"{").unwrap();
-    assert_eq!(copy.start().unwrap().0, kept);
+    assert_eq!(copy.start().unwrap().0, BTreeSet::from(["bare".to_owned()]));
+    let places = way_back::told(&copy);
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert!(places[0].join("documents/work/r2.pdf").exists());
 }
 
 #[test]

@@ -127,6 +127,15 @@ fn holds_work(dir: &Path) -> io::Result<bool> {
     }))
 }
 
+/// The notice of a directory without a manifest that stays out of the session.
+pub(super) fn notice_for(dir: &Path) -> Notice {
+    if holds_work(dir).unwrap_or(true) {
+        Notice::Due
+    } else {
+        Notice::Settled
+    }
+}
+
 /// Whether a document directory holds nothing that its file lacks. One that cannot be read is an error.
 pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     if !dir.symlink_metadata()?.is_dir() {
@@ -377,6 +386,9 @@ pub(super) fn inspect(root: &Path) -> Checked {
         if dir.join(MANIFEST_NAME).try_exists().unwrap_or(true) {
             ids.insert(id);
         } else {
+            if checked.refused.contains(&id) {
+                checked.left_out.insert(id.clone(), notice_for(&dir));
+            }
             checked.unclaimed.insert(id);
         }
     }
@@ -435,13 +447,10 @@ pub(super) fn inspect(root: &Path) -> Checked {
                 stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
                 continue;
             }
-            stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
-            let notice = if holds_work(&documents.join(id)).unwrap_or(true) {
-                Notice::Due
-            } else {
-                Notice::Settled
-            };
-            checked.left_out.insert(id.clone(), notice);
+            stderr_line!("evb-viewer-next: document {id} has no manifest and does not open");
+            checked
+                .left_out
+                .insert(id.clone(), notice_for(&documents.join(id)));
         }
         checked.checkpoints += 1;
         checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);

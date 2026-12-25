@@ -1,7 +1,8 @@
 //! The saved scan cleanup choices, `<profile>/scan-cleanup-settings.json` (schema 2): only the
 //! reader's document-wide preferences. Per-document choices stay in memory while a file is open and
 //! are never saved to disk. The old app's `documentOverrides`, and any other block or setting this
-//! app does not know, are not used and stay in the file unchanged on every write. A file that cannot
+//! app does not know, are not used and stay in the file unchanged on every write. Without a
+//! `documentOverrides` object the old app drops the whole file, so one is always written. A file that cannot
 //! be read is moved aside as `<file>.<ms>.corrupt` and the defaults are used, as at BASE.
 use super::settings::{
     Alignment, Binarization, Despeckle, Half, MARGIN_MAX_MM, Margins, Options, PageLayout,
@@ -19,6 +20,7 @@ pub const FILE_NAME: &str = "scan-cleanup-settings.json";
 const SCHEMA: u64 = 2;
 /// Schema 1 predates the `ink` alignment: a stored `top-center` was that era's default.
 const PRE_INK_SCHEMA: u64 = 1;
+const DOCUMENTS: &str = "documentOverrides";
 
 /// Values this app does not know, as the exact text the file holds.
 type Unknown = BTreeMap<String, Box<RawValue>>;
@@ -472,6 +474,12 @@ impl Saved {
 
 /// Writes the file in one replacement.
 pub fn save(profile: &Path, saved: &Saved) -> std::io::Result<()> {
+    let mut saved = saved.clone();
+    let documents = saved.other_blocks.get(DOCUMENTS);
+    if !documents.is_some_and(|block| block.get().starts_with('{')) {
+        let empty = RawValue::from_string("{}".to_owned())?;
+        saved.other_blocks.insert(DOCUMENTS.to_owned(), empty);
+    }
     let mut bytes = serde_json::to_vec_pretty(&saved.file())?;
     bytes.push(b'\n');
     fsio::write_atomic(&path(profile), &bytes)
@@ -553,7 +561,26 @@ mod tests {
         assert!(saved.preferences.page_override_defaults.is_default());
 
         let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
-        assert!(raw.get("documentOverrides").is_none());
+        assert_eq!(raw["documentOverrides"], json!({}));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_document_block_the_old_app_refuses_becomes_an_empty_one() {
+        let dir = scratch("no-object");
+        for block in ["null", "[1]", "7"] {
+            let text =
+                format!(r#"{{"schemaVersion":2,"settings":{{}},"documentOverrides":{block}}}"#);
+            std::fs::write(path(&dir), text).unwrap();
+            let patch = GeneralPatch {
+                crop: Some(false),
+                ..Default::default()
+            };
+            update_patch(&dir, &patch, 1.0).unwrap();
+            let raw: Value = serde_json::from_slice(&std::fs::read(path(&dir)).unwrap()).unwrap();
+            assert_eq!(raw["documentOverrides"], json!({}));
+            assert_eq!(raw["settings"]["crop"], false);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

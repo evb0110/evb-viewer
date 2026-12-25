@@ -61,7 +61,7 @@ fn unfinished(copy: &Copy, id: &str, files: &[&str]) {
 }
 
 /// The places the reader is told now. Reading them counts as told.
-fn told(copy: &Copy) -> Vec<PathBuf> {
+pub(super) fn told(copy: &Copy) -> Vec<PathBuf> {
     let untold = left_out::untold(&copy.root);
     let notices = untold.notices(&copy.root, &Strings::new(0));
     untold.told(&copy.root).unwrap();
