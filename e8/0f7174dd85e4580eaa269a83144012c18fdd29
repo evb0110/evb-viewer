@@ -1,0 +1,34 @@
+native/pdf-search/Cargo.toml
+  s_c29b48bae10cc0::t_d1a2f3c47ad846 34
+native/Cargo.lock
+  ai_agent 591,626,647,892
+native/evb-engine/tests/view.rs
+  s_c29b48bae10cc0::t_7ee8ef116cbff8 940
+  s_c29b48bae10cc0::t_8feb56c32de16f 936-939,941-1003
+native/evb-engine/Cargo.toml
+  s_c29b48bae10cc0::t_d1a2f3c47ad846 21-22
+native/evb-native-support/Cargo.toml
+  s_c29b48bae10cc0::t_d1a2f3c47ad846 12
+native/pdf-page-ops/fuzz/Cargo.lock
+  ai_agent 412,433,454,663
+native/pdf-page-ops/Cargo.toml
+  s_c29b48bae10cc0::t_d1a2f3c47ad846 22,47,52
+native/scan-job/Cargo.toml
+  s_c29b48bae10cc0::t_d1a2f3c47ad846 19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e80f7174dd85e4580eaa269a83144012c18fdd29",
+  "prompts": {},
+  "sessions": {
+    "s_c29b48bae10cc0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "53deb938-0bee-4237-b557-2606d2268b7a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
