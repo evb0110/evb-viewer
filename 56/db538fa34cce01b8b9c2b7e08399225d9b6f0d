@@ -1,0 +1,32 @@
+desktop/updater/src/mcp_proxy.rs
+  s_fb7e263c258a8e::t_efec7bb0afa9a4 1-26
+desktop/updater/src/lib.rs
+  s_fb7e263c258a8e::t_efec7bb0afa9a4 21
+desktop/updater/src/macos/process.rs
+  s_fb7e263c258a8e::t_efec7bb0afa9a4 3,86-93,141-198,296-316
+desktop/updater/src/macos/install.rs
+  s_fb7e263c258a8e::t_625b7caab22931 437-438,540,644-646
+  s_fb7e263c258a8e::t_efec7bb0afa9a4 16,213,236,637-643,647
+desktop/updater/tests/macos_handoff.rs
+  s_fb7e263c258a8e::t_efec7bb0afa9a4 311-323,430-506
+desktop/src/assistant/proxy.rs
+  s_fb7e263c258a8e::t_efec7bb0afa9a4 22-26,42
+desktop/updater/src/bin/evb-update-helper.rs
+  s_fb7e263c258a8e::t_efec7bb0afa9a4 114-122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "56db538fa34cce01b8b9c2b7e08399225d9b6f0d",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
