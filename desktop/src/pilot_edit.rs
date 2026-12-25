@@ -2972,7 +2972,15 @@ fn publish(
                     Ok(repaired) => repaired,
                     Err(error) => return (Outcome::Unwritten, Err(error), Vec::new()),
                 };
-                let written = write(&repaired.1, deletes, written, metadata, pages, Some(slot));
+                let written = write(
+                    &repaired.1,
+                    deletes,
+                    written,
+                    metadata,
+                    pages,
+                    Some(slot),
+                    None,
+                );
                 rebuilt = Some(repaired);
                 match written {
                     Ok((scratch, output, bindings)) => Some((Some(scratch), output, bindings)),

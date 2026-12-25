@@ -10162,6 +10162,7 @@ fn the_last_check_of_a_quit_and_the_close_leave_no_room_for_an_edit(cx: &mut gpu
         answers: Confirmations::default(),
         allow_unpreserved,
         preserving: true,
+        windowless: false,
         ended: false,
     };
 

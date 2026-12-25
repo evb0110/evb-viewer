@@ -257,7 +257,7 @@ fn a_stopped_output_does_not_write_the_edits_into_its_copy() {
     let output = edits.output_edits([page()].into());
     let stop = crate::jobs::Stop::default();
     stop.stop();
-    let error = output.apply(Path::new("source.pdf"), &stop).unwrap_err();
+    let error = output.apply(Path::new("source.pdf"), &stop).err().unwrap();
     assert_eq!(error.code, "cancelled");
     assert!(edits.dirty());
 }

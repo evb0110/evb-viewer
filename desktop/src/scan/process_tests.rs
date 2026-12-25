@@ -1270,7 +1270,7 @@ fn original_quality_cleanup_applies_an_unsaved_note_deletion() {
     edit.accept_sticky(note).unwrap();
     let (_scratch, seeded) = edit
         .output_edits([page].into())
-        .apply(&basis.input)
+        .apply(&basis.input, &crate::jobs::Stop::default())
         .unwrap();
     let original = std::fs::read(seeded).unwrap();
     std::fs::write(&basis.input, &original).unwrap();
