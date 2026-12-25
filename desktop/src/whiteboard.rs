@@ -205,6 +205,14 @@ pub fn is_whiteboard_path(path: &Path) -> bool {
     parent_name == WHITEBOARD_DIRECTORY_NAME && matches_whiteboard_file_name(file_name)
 }
 
+/// True while the whiteboard at `path` still holds exactly the blank page it was made with.
+pub fn is_untouched(path: &Path) -> bool {
+    let blank = build_blank_pdf(1);
+    is_whiteboard_path(path)
+        && fs::metadata(path).is_ok_and(|file| file.len() == blank.len() as u64)
+        && fs::read(path).is_ok_and(|bytes| bytes == blank)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
