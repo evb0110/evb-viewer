@@ -829,6 +829,23 @@ pub(super) mod tests {
         cx.simulate_keystrokes("shift-enter");
         assert_eq!(state(&view, cx), ("Row".into(), Some(2), 3));
 
+        // The Edit menu offers a step exactly when F3 makes one, also while a window is being fetched.
+        for searching in [true, false] {
+            view.update(cx, |viewer, _| {
+                viewer.found_mut().unwrap().searching = searching;
+            });
+            let before = state(&view, cx).1;
+            let offered = cx.update(|window, cx| {
+                let focus = view.read(cx).menu_focus(window, cx).0;
+                view.update(cx, |viewer, cx| viewer.step_match(true, cx));
+                focus.can_step_match
+            });
+            assert_eq!(offered, !searching);
+            assert_eq!(state(&view, cx).1 != before, offered);
+        }
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.step_match(false, cx)));
+        assert_eq!(state(&view, cx).1, Some(2));
+
         // Typed but not submitted: every way of stepping runs the new query.
         for (typed, keys) in [("s", "enter"), ("t", "shift-enter")] {
             cx.simulate_input(typed);
@@ -838,6 +855,45 @@ pub(super) mod tests {
             assert_eq!((current, held), (None, 0));
             three_matches(&view, cx, false);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Find Next and Find Previous in the Edit menu step like F3, and wait for a match to step to.
+    #[gpui::test]
+    fn the_edit_menu_steps_through_the_matches(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = super::super::tab::tests::editable_tab("search-menu", cx);
+        // Stand in for the index thread: the fixture is no real PDF.
+        let _requests = cx.update(|window, cx| {
+            let shared = view.read(cx).shared().expect("shared").clone();
+            let revision = view.read(cx).document.as_ref().unwrap().revision.clone();
+            let requests = shared.update(cx, |doc, _| doc.search.observe_requests(&revision));
+            view.update(cx, |viewer, cx| viewer.focus_search(window, cx));
+            requests
+        });
+        cx.run_until_parked();
+        let choose = |item: &str, cx: &mut gpui::VisualTestContext| {
+            let shortcut = view.update_in(cx, |viewer, window, cx| {
+                viewer.choose_app_menu_label("Edit", item, window, cx)
+            });
+            if shortcut.is_none() {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.run_until_parked();
+            shortcut
+        };
+        assert_eq!(choose("Find Next", cx), None, "nothing to step to yet");
+
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.run_search("Row", cx)));
+        three_matches(&view, cx, false);
+        assert_eq!(choose("Find Next", cx).as_deref(), Some("F3"));
+        assert_eq!(state(&view, cx).1, Some(1));
+        let back = if cfg!(target_os = "macos") {
+            "⇧F3"
+        } else {
+            "Shift+F3"
+        };
+        assert_eq!(choose("Find Previous", cx).as_deref(), Some(back));
+        assert_eq!(state(&view, cx).1, Some(0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1688,14 +1744,26 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether Next and Previous Match can step now: one answer for F3 and for the Edit menu.
+    pub(super) fn can_step_match(&self, cx: &gpui::App) -> bool {
+        self.document.is_some()
+            && !self.keeping_start_while_opening(cx)
+            && !self.scan_open()
+            && self.controls.dialog_kind().is_none()
+            && !self.converting()
+            && self
+                .found()
+                .is_some_and(|found| !found.searching && !found.results.is_empty())
+    }
+
     /// Next or Previous match, across result windows.
     pub(super) fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.can_step_match(cx) {
+            return;
+        }
         let Some(found) = self.found() else {
             return;
         };
-        if found.searching || found.results.is_empty() {
-            return;
-        }
         let next = match (found.current, forward) {
             (Some(index), true) => index.checked_add(1),
             (None, true) => Some(0),

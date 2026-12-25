@@ -1531,6 +1531,8 @@ export default {
         redo: 'Wiederholen',
         selectAll: 'Alles auswählen',
         find: 'Suchen...',
+        findNext: 'Weitersuchen',
+        findPrevious: 'Rückwärts suchen',
         copy: 'Kopieren',
         cut: 'Ausschneiden',
         paste: 'Einfügen',
@@ -1569,6 +1571,14 @@ export default {
         showLog: 'Protokoll anzeigen',
         saveLog: 'Protokoll speichern…',
         logFileName: 'EVB Viewer Next Protokoll',
+        guide: 'EVB Viewer-Handbuch',
+        reportProblem: 'Problem melden…',
+        troubleshooting: 'Fehlerbehebung',
+        services: 'Dienste',
+        hideApp: 'EVB Viewer Next ausblenden',
+        hideOthers: 'Andere ausblenden',
+        showAll: 'Alle einblenden',
+        zoomWindow: 'Zoomen',
         export: 'Export',
     },
     dialogs: {
@@ -2115,11 +2125,11 @@ export default {
         lettersUpper: 'Buchstaben (A, B)',
         prefixOnly: 'Nur Präfix',
         rangeError: 'Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
-        targetUnavailableRange: 'Ziel nicht verfügbar: Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
+        targetUnavailableRange: 'Geben Sie eine Seite (7) oder einen Bereich (7-14) ein.',
         targetPages: 'Ziel: Seiten {range}.',
         targetSelectedPages: 'Ziel: ausgewählte Seiten {range}.',
         targetAllPages: 'Ziel: alle Seiten ({count}).',
-        targetUnavailableNonContiguous: 'Ziel nicht verfügbar: Auswahl ist nicht zusammenhängend.',
+        targetUnavailableNonContiguous: 'Wählen Sie aufeinanderfolgende Seiten ohne Lücken aus.',
         targetNone: 'Ziel: keines. Geben Sie einen Bereich ein oder wählen Sie zusammenhängende Miniaturansichten.',
         pageWord: plural({
             one: 'Seite',
@@ -2286,6 +2296,8 @@ export default {
         authorDescription: 'Wird als Autor bei Haftnotizen und Kommentaren angezeigt.',
         suppressUnencryptedSaveNotice: 'Vor dem Entfernen des PDF-Passwortschutzes nicht warnen',
         suppressUnencryptedSaveNoticeDescription: 'Das gespeicherte PDF benötigt das ursprüngliche Passwort nicht.',
+        warnBeforeUnprotectedSave: 'Vor dem Speichern eines PDFs ohne sein Passwort warnen',
+        warnBeforeUnprotectedSaveDescription: 'Die App kann den Passwortschutz beim Speichern nicht beibehalten.',
         penTablet: 'Grafiktablett',
         penPressure: 'Stiftdruck',
         penPressureOff: 'Aus',
@@ -2310,17 +2322,17 @@ export default {
         viewerDefaults: 'Standardansicht',
         rememberDocumentView: 'Dokumente an der zuletzt gelesenen Stelle wieder öffnen',
         defaultZoom: 'Standard-Zoom',
-        defaultViewMode: 'Standard-Ansichtsmodus',
+        defaultViewMode: 'Standard-Seitenlayout',
         defaultScrollMode: 'Standard-Scrollmodus',
         scrollContinuous: 'Fortlaufend scrollen',
         scrollPageByPage: 'Seite für Seite',
-        tabMemoryPolicy: 'Tab-Speicheroptimierung',
-        tabMemoryConservative: 'Konservativ',
-        tabMemoryAggressive: 'Aggressiv',
-        pdfSaveAs: 'PDF speichern unter',
-        optimizePdfOnSaveAs: 'Gespeicherte PDFs optimieren',
-        optimizePdfOnSaveAsDescription:
-            'Führt beim Speichern unter eine verlustfreie Neuschreibung aus und behält sie nur, wenn das PDF gültig bleibt und kleiner wird.',
+        tabMemoryPolicy: 'Tabs im Hintergrund',
+        tabMemoryPolicyDescription: 'Freigegebene Tabs brauchen einen Moment, bis sie wieder angezeigt werden.',
+        tabMemoryConservative: 'Bereithalten (empfohlen)',
+        tabMemoryAggressive: 'Speicher sofort freigeben',
+        pdfSaveAs: 'Speichern',
+        optimizePdfOnSaveAs: 'Dateien bei „Speichern unter“ verkleinern',
+        optimizePdfOnSaveAsDescription: 'Bilder behalten ihre Qualität. Das Speichern dauert länger.',
         defaultAnnotationColor: 'Standard-Anmerkungsfarbe',
         annotationColorLabel: 'Standard-Anmerkungsfarbe auf {color} festlegen',
         shortcuts: 'Tastenkürzel',
@@ -2331,11 +2343,12 @@ export default {
         updates: 'Updates',
         checkForUpdates: 'Nach Updates suchen',
         assistantPanel: 'EVB Assistant',
-        assistantPanelDescription: 'Aktivieren Sie die in der App integrierte Assistenten-Seitenleiste für Fragen zum Dokument.',
-        assistantPanelToggle: 'Assistent aktivieren',
+        assistantPanelDescription:
+            'Stellen Sie Fragen zum geöffneten Dokument. Benötigt Codex, Claude oder Pi auf diesem Computer und Ihr eigenes Konto, über das die Nutzung bezahlt wird. Für eine Antwort benötigte Seiten werden an diesen Anbieter gesendet. Alles andere in EVB Viewer funktioniert auch ohne ihn.',
+        assistantPanelToggle: 'Assistenten anzeigen',
         assistantPanelStatusEnabled: 'Assistenten-Bereich ist verfügbar',
         assistantPanelStatusDisabled: 'Assistenten-Bereich ist ausgeblendet',
-        agentMcp: 'Externer MCP-Server',
+        agentMcp: 'Anderen KI-Apps die Nutzung von EVB Viewer erlauben (MCP)',
         agentMcpDescription:
             'Lässt externe Agenten auf diesem Computer, etwa Codex, Claude Code oder Cursor, Werkzeuge von EVB Viewer verwenden.',
         agentMcpEnable: 'Aktivieren',
@@ -2531,7 +2544,7 @@ export default {
         },
         recent: {
             load: 'Zuletzt verwendete Dateien konnten nicht geladen werden',
-            remove: 'Datei konnte nicht entfernt werden',
+            remove: 'Datei konnte nicht aus der Liste entfernt werden',
             clear: 'Zuletzt verwendete Dateien konnten nicht gelöscht werden',
             notFoundTitle: 'Zuletzt verwendete Datei ist nicht mehr verfügbar',
             notFoundDescription: '„{name}“ wurde nicht gefunden und aus den zuletzt verwendeten Dateien entfernt',
@@ -2539,10 +2552,11 @@ export default {
         },
         file: {
             renderFailedDescription: 'Die Seite konnte nicht dargestellt werden. Versuchen Sie es erneut.',
-            renderMemoryTiles: 'Wegen der Speichergrenze konnten Bildkacheln nicht bereitgestellt werden ({count}).',
-            renderUndrawnTiles: 'Einige Bildkacheln konnten nicht dargestellt werden ({count}).',
-            renderEngineSilent: 'Die Dokument-Engine hat nicht geantwortet.',
-            renderIncomplete: 'Die Seite wurde nicht vollständig dargestellt.',
+            renderMemoryTiles:
+                'Der Speicher reicht nicht aus, um diese Seite anzuzeigen. Schließen Sie andere Tabs und versuchen Sie es erneut.',
+            renderUndrawnTiles: 'Teile dieser Seite konnten nicht dargestellt werden. Versuchen Sie es erneut.',
+            renderEngineSilent: 'Diese Seite braucht sehr lange. Warten Sie einen Moment und versuchen Sie es dann erneut.',
+            renderIncomplete: 'Diese Seite wurde nicht vollständig angezeigt. Versuchen Sie es erneut.',
             open: 'Datei konnte nicht geöffnet werden',
             openDescription: 'Die Datei konnte nicht geöffnet werden. „Details kopieren“ enthält den technischen Grund.',
             unsupportedFileType: 'Nicht unterstützter Dateityp. EVB Viewer öffnet PDF-, DjVu- und Bilddateien.',
@@ -2592,6 +2606,10 @@ export default {
                 'Ein anderes Programm hat dieses PDF geändert, nachdem EVB Viewer mit dem Speichern begonnen hatte, währenddessen oder später; daher wurde die Fassung von direkt vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
             failedSaveKeptOriginal:
                 'Das Speichern dieses PDFs ist fehlgeschlagen, nachdem die Datei bereits ersetzt worden war; daher wurde die Fassung von vor dem Speichern daneben als {path} aufbewahrt. Vergleichen Sie die beiden Dateien und behalten Sie die gewünschte: Ist dieses PDF richtig, löschen Sie {path}. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            earlierVersionKept:
+                'Eine frühere Fassung dieses PDFs wurde daneben als {path} aufbewahrt. Ist dieses PDF richtig, können Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen dieses PDFs erneut, bis Sie ihn schließen.',
+            unclearVersionKept:
+                'Eine frühere Fassung dieses PDFs oder eines PDFs, dessen Name sich nur in der Groß- und Kleinschreibung unterscheidet, wurde als {path} aufbewahrt. Vergleichen Sie die Dateien, bevor Sie {path} löschen. Dieser Hinweis erscheint bei jedem Öffnen eines der beiden PDFs erneut, bis Sie ihn schließen.',
             browserStorageTitle: 'Browserspeicher ist nicht verfügbar',
             browserStorageDescription: '„{name}“ ist im Arbeitsspeicher geöffnet, erscheint nach dem Neuladen aber nicht wieder.',
             xfaFormUnsupportedTitle: 'XFA-Formular nicht unterstützt',
@@ -2601,20 +2619,19 @@ export default {
                 'Dieses PDF enthält dynamische XFA-Formularfunktionen, die EVB Viewer nicht anzeigen kann. Standard-Formularfelder bleiben sichtbar, aber dynamisches XFA-Verhalten ist nicht verfügbar.',
         },
         save: {
+            editsOpen: 'Ihre Änderungen sind weiterhin geöffnet.',
             publicationUncertain:
-                'Der Speichervorgang wurde möglicherweise nicht abgeschlossen. Ihre Änderungen sind weiterhin geöffnet. Prüfen Sie die Datei, bevor Sie es erneut versuchen.',
-            publicationNotWritten: 'Es wurde nichts geschrieben. Ihre Änderungen sind weiterhin geöffnet.',
+                'Der Speichervorgang wurde möglicherweise nicht abgeschlossen. Prüfen Sie die Datei, bevor Sie es erneut versuchen.',
+            publicationNotWritten: 'Es wurde nichts geschrieben.',
             readingAnnotations: 'Warten Sie, bis die Anmerkungen eingelesen wurden, bevor Sie speichern.',
             applyingOperation: 'Änderungen werden noch angewendet. Versuchen Sie in einem Moment erneut zu speichern.',
-            signedOriginal:
-                'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
+            signedOriginal: 'Diese Datei ist ein signiertes Original. Wählen Sie einen anderen Dateinamen.',
             incompleteOriginal:
-                'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen. Ihre Änderungen sind weiterhin geöffnet.',
-            reservedTarget:
-                'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner. Ihre Änderungen sind weiterhin geöffnet.',
+                'Diese Datei ist beschädigt und enthält möglicherweise noch Seiten, die hier fehlen. Wählen Sie einen anderen Dateinamen.',
+            reservedTarget: 'Die Datei kann dort nicht gespeichert werden. Wählen Sie einen anderen Ordner.',
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
-            reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden.',
             savedWithoutRecovered:
                 'Gespeichert, außer wiederhergestellten Änderungen an Lesezeichen, Seitenlabels oder der Startseite. Diese PDF konnte nicht vollständig gelesen werden. Die Änderungen bleiben erhalten, beim nächsten Start folgt ein neuer Versuch.',
             savedWithoutLeftOut:
@@ -2649,22 +2666,29 @@ export default {
                 'Der Datenträger ist voll. Geben Sie Speicherplatz frei oder verwenden Sie „Speichern unter“ auf einem anderen Datenträger.',
             writeFailed:
                 'Die Datei konnte nicht geschrieben werden. Prüfen Sie Schreibberechtigungen und freien Speicherplatz oder speichern Sie die Datei an einem anderen Ort.',
+            tooLarge: 'Diese PDF ist zu groß, als dass EVB Viewer sie schreiben könnte.',
+            fileChanged:
+                'Die Datei auf dem Datenträger wurde seit dem Öffnen geändert. Verwenden Sie „Speichern unter“, um beide Versionen zu behalten.',
+            workingCopyGone:
+                'Die temporäre Kopie des Dokuments wurde entfernt, daher kann es nicht gespeichert werden. Öffnen Sie die Datei erneut.',
+            otherFailure: 'Speichern war nicht möglich. Versuchen Sie „Speichern unter“ in einem anderen Ordner.',
             annotationIdentityTooLong:
                 'Die Kennung einer importierten Anmerkung überschreitet das UTF-8-Limit von {limit} Byte. Entfernen Sie die Anmerkung oder erstellen Sie sie in einem anderen PDF-Editor neu. Öffnen Sie das PDF danach erneut. Ihre Änderungen bleiben hier geöffnet.',
             nativeFailure: 'Ihre Änderungen konnten nicht in das PDF geschrieben werden. Sie bleiben hier geöffnet.',
             tooLargeForEdit:
                 'Diese PDF ist zu groß, als dass EVB Viewer diese Änderung hinzufügen könnte. Ihre Änderungen sind hier weiterhin geöffnet, aber „Speichern unter“ und „PDF reparieren und speichern“ stoßen an dieselbe Grenze, daher kann kein Speicherweg sie in diese Datei schreiben.',
-            unencryptedTitle: 'Ohne Passwortschutz speichern?',
+            unencryptedTitle: 'Ohne das Passwort speichern?',
             unencryptedDescription:
-                'Dieses PDF wurde mit einem Passwort oder Dokumentbeschränkungen geöffnet. Beim Speichern wird eine unverschlüsselte Kopie ohne Passwortschutz erstellt, und die Druck-, Kopier- und Bearbeitungsbeschränkungen des Dokuments werden nicht beibehalten.',
-            unencryptedDontShowAgain: 'Diese Warnung nicht mehr anzeigen',
-            unencryptedContinue: 'Fortfahren',
+                'Dieses PDF ist geschützt. Die App kann diesen Schutz nicht beibehalten. Jeder kann die gespeicherte Datei öffnen, drucken und kopieren.',
+            unencryptedDontShowAgain: 'Nicht mehr fragen',
+            unencryptedContinue: 'Ohne Passwort speichern',
+            unencryptedSaveCopy: 'Kopie speichern…',
         },
         export: {
             documentChanged:
                 'Das Dokument wurde vor dem Export geändert. Es wurde nichts geschrieben. Öffnen Sie es erneut und versuchen Sie es noch einmal.',
-            images: 'Bilderexport fehlgeschlagen',
-            multiPageTiff: 'TIFF-Export fehlgeschlagen',
+            images: 'Bilder konnten nicht exportiert werden',
+            multiPageTiff: 'TIFF konnte nicht exportiert werden',
             alreadyRunning: 'Ein Export läuft bereits',
             permissionDenied:
                 'EVB Viewer durfte in diesem Ordner nicht schreiben. Wählen Sie einen anderen Ordner oder prüfen Sie dessen Berechtigungen.',
@@ -2711,14 +2735,14 @@ export default {
             noLanguages: 'Wählen Sie eine OCR-Sprache aus',
             noValidPages: 'Keine gültigen Seiten ausgewählt',
             timeout: 'OCR-Vorgang nach 30 Minuten abgelaufen',
-            start: 'OCR-Vorgang konnte nicht gestartet werden',
+            start: 'OCR konnte nicht gestartet werden',
             noPdfData: 'Keine PDF-Daten oder kein Pfad in der Antwort',
             createSearchablePdf: 'Durchsuchbares PDF konnte nicht erstellt werden',
             changedReload:
                 'OCR-Ergebnisse wurden nicht angewendet, weil das Dokument geändert wurde. Laden Sie die Datei neu und führen Sie OCR erneut aus.',
             noText: 'Kein OCR-Text gefunden. Führen Sie zuerst OCR aus.',
-            exportDocx: 'DOCX-Export fehlgeschlagen',
-            cancel: 'Fehler beim Abbrechen der OCR',
+            exportDocx: 'DOCX konnte nicht exportiert werden',
+            cancel: 'OCR konnte nicht abgebrochen werden',
             alreadyRunning: 'OCR wird bereits ausgeführt',
             disabled: 'OCR ist derzeit nicht verfügbar',
             noDocument: 'Kein für OCR geeignetes PDF geöffnet',
@@ -2726,7 +2750,7 @@ export default {
             errorCode: {
                 invalidPayload: 'Die OCR-Anfrage ist ungültig',
                 internal: 'OCR ist unerwartet fehlgeschlagen',
-                queueBackpressure: 'Die OCR-Warteschlange ist voll',
+                queueBackpressure: 'Eine andere Texterkennung wartet bereits. Starten Sie diese, wenn sie fertig ist.',
                 workerUnavailable: 'Der OCR-Worker ist nicht verfügbar',
                 workerMessageError: 'Der OCR-Worker konnte kein Ergebnis liefern',
                 toolsValidationFailed: 'Die OCR-Tools sind nicht bereit',
@@ -2740,6 +2764,9 @@ export default {
             },
         },
         pageOps: {
+            unchanged: 'Das Dokument ist unverändert.',
+            uncertain:
+                'EVB Viewer kann nicht feststellen, ob die letzte Änderung an den Seiten gespeichert wurde. Um zu behalten, was Sie sehen, wählen Sie alle Seiten aus und dann „In neue PDF extrahieren“. Beenden Sie danach EVB Viewer, starten Sie es erneut und prüfen Sie die Seiten: Ist die Änderung erhalten, erscheint sie wieder als nicht gespeicherte Arbeit.',
             prepare: 'Das Dokument konnte nicht sicher für diesen Vorgang vorbereitet werden. Ihre Änderungen bleiben hier geöffnet.',
             deleteAll: 'Mindestens eine Seite muss im Dokument bleiben',
             changed: 'Die Seiten haben sich seit der Auswahl geändert. Es wurde nichts ausgeführt. Wählen Sie die Seiten erneut aus.',
@@ -2749,7 +2776,7 @@ export default {
             insert: 'Seiten konnten nicht eingefügt werden',
             insertFile: 'Seiten aus Datei konnten nicht eingefügt werden',
             dropCancelled: 'Das Ablegen wurde abgebrochen, weil sich die Seiten geändert haben. Sie können die Dateien erneut ablegen.',
-            reorder: 'Seiten konnten nicht neu angeordnet werden',
+            reorder: 'Seiten konnten nicht verschoben werden',
             crop: 'Seiten konnten nicht zugeschnitten werden',
             removeCrop: 'Zuschnitt konnte nicht entfernt werden',
             equalizeSizes: 'Seitengröße konnte nicht angepasst werden',
@@ -2819,6 +2846,7 @@ export default {
             }),
             sessionRestoreDescription:
                 'Die Tabs Ihrer letzten Sitzung konnten nicht erneut geöffnet werden. Die Wiederherstellungsdaten wurden aufbewahrt.',
+            hearNoMore: 'Nicht mehr darauf hinweisen',
             documentLeftOut:
                 'Ein Dokument aus einer früheren Sitzung konnte nicht übernommen werden. Seine Dateien liegen weiterhin in {path}.',
             changesLeftOut:
@@ -2828,6 +2856,10 @@ export default {
                 'Ein Teil der Arbeit aus einer früheren Sitzung liegt in einem anderen Ordner. Die App hat ihn nicht geöffnet. Er bleibt erhalten in {path}.',
             folderLeftOut:
                 'Einige Wiederherstellungsdaten aus früheren Sitzungen konnten nicht gelesen werden. Sie liegen weiterhin in {path}.',
+            keptOriginalsLeftOut:
+                'Die Liste früherer PDF-Fassungen, die neben Ihren Dateien aufbewahrt wurden, war beschädigt. Die darin genannten Fassungen können noch vorhanden sein. Die beschädigte Liste liegt in {path}.',
+            versionLeftBehind:
+                'Ein Speichervorgang wurde in einer früheren Sitzung unterbrochen. Die Fassung der Datei von davor kann noch im Ordner {path} liegen, in einer versteckten Datei mit .evb-replaced, .bak oder .tmp im Namen. Die App konnte nicht feststellen, zu welcher Datei sie gehört.',
             protectionLeftOut:
                 'Der Eintrag, der eine signierte Datei schützt, war beschädigt. Beim Speichern dieses Dokuments fragt EVB Viewer nach einer neuen Datei. Der Eintrag liegt in {path}.',
             secretsNotCarried:

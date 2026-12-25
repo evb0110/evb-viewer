@@ -108,6 +108,29 @@ pub mod testing {
         HOOKS.with(|hooks| hooks.borrow_mut().insert(name.into(), Box::new(hook)));
     }
 
+    /// The next change of the bytes gets its name at `manifest`, and then the disk shows neither it nor the
+    /// folder, until `clear` and the returned call: access is back, to the change when it `landed`, else to
+    /// the manifest from before.
+    pub fn lose_change(manifest: std::path::PathBuf, landed: bool) -> impl FnOnce() {
+        use crate::store::manifest::decode_bytes;
+        let revision = |bytes: &[u8]| decode_bytes(bytes).unwrap().current.map_or(1, |it| it.id);
+        let mut before = std::fs::read(&manifest).unwrap();
+        let from = revision(&before);
+        let away = manifest.with_extension("away");
+        let (path, hidden) = (manifest.clone(), away.clone());
+        on("atomic-directory-sync", move || {
+            let now = std::fs::read(&path)?;
+            if revision(&now) == from {
+                before = now;
+                return Ok(());
+            }
+            std::fs::write(&hidden, if landed { &now } else { &before })?;
+            std::fs::remove_file(&path)?;
+            Err(io::Error::other(super::Forced))
+        });
+        move || std::fs::rename(away, manifest).unwrap()
+    }
+
     /// What a share answers that knows no full sync, and a disk that cannot write.
     #[cfg(unix)]
     pub const ENOTSUP: i32 = if cfg!(target_vendor = "apple") {

@@ -225,7 +225,7 @@ impl SaveAsReceipt {
         Self(Some(answer))
     }
 
-    fn finish(mut self, result: Result<serde_json::Value, String>) {
+    pub(super) fn finish(mut self, result: Result<serde_json::Value, String>) {
         if let Some(answer) = self.0.take() {
             answer.send(result);
         }
@@ -378,7 +378,14 @@ impl Editor {
     pub(super) fn feedback_key_with_detail(&mut self, key: &'static str, detail: String) {
         self.feedback_notice(NoticeText::Key(key), Some(detail), false);
     }
+    /// A page operation that failed: the document is as it was before it.
+    pub(super) fn feedback_unchanged(&mut self, key: &'static str, detail: Option<String>) {
+        self.feedback_notice(NoticeText::Unchanged(key), detail, false);
+    }
     pub(super) fn feedback_error(&mut self, fallback: &'static str, error: &Error) {
+        self.feedback_refused(NoticeText::from_error(error, fallback), error);
+    }
+    fn feedback_refused(&mut self, notice: NoticeText, error: &Error) {
         let detail = format!("[{}] {}", error.code, error.message);
         crate::app_log::error(&detail);
         let persistent_warning = matches!(
@@ -389,13 +396,10 @@ impl Editor {
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
                     | crate::engine::UserReason::PictureLost(_)
+                    | crate::engine::UserReason::ChangeUncertain
             )
         );
-        self.feedback_notice(
-            NoticeText::from_error(error, fallback),
-            Some(detail),
-            persistent_warning,
-        );
+        self.feedback_notice(notice, Some(detail), persistent_warning);
     }
     fn feedback_notice(
         &mut self,
@@ -1793,13 +1797,28 @@ impl Viewer {
             "unchanged" => "errors.save.noPendingEdits",
             "unprotected" => "errors.save.unencryptedDescription",
             "busy" => "errors.save.applyingOperation",
-            _ => "errors.file.save",
+            _ => "errors.save.otherFailure",
         };
-        self.editor.feedback_error(key, &error);
+        let notice = NoticeText::from_error(&error, key).for_save(self.has_open_edits(cx));
+        self.editor.feedback_refused(notice, &error);
     }
 
-    /// The `save-as` command: a destination from the picker, which proposes the current name, or another
-    /// one beside a damaged original that must stay.
+    /// Whether this document has work, in this view or another one, that its file lacks.
+    fn has_open_edits(&self, cx: &gpui::App) -> bool {
+        self.unsaved(cx)
+            || self
+                .shared()
+                .is_some_and(|shared| shared.read(cx).unsaved())
+    }
+
+    /// The bytes a Save wrote could not be read again.
+    pub(super) fn reopen_failed(&mut self, detail: String, cx: &gpui::App) {
+        let notice = NoticeText::Key("errors.save.reopenFailed").for_save(self.has_open_edits(cx));
+        self.editor.feedback_notice(notice, Some(detail), false);
+    }
+
+    /// The `save-as` command: a destination from the picker, which proposes the current name, a copy's
+    /// name for a protected PDF, or another one beside a damaged original that must stay.
     pub(super) fn save_as(&mut self, cx: &mut Context<Self>) {
         self.save_as_with_receipt(None, cx);
     }
@@ -1968,6 +1987,12 @@ impl Viewer {
                 // Another view's Save runs: this close does not wait on it.
                 self.settle_close(false, cx);
                 self.editor.feedback_key("");
+                cx.notify();
+                return;
+            }
+            // The file picked for a copy is the protected original: the reader answers for that too.
+            Some(Err(error)) if error.code == "unprotected" && save_as => {
+                self.ask_unprotected(intent, receipt.take(), cx);
                 cx.notify();
                 return;
             }

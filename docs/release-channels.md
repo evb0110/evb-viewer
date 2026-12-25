@@ -145,6 +145,10 @@ inputs. The Store edition stays on Electron.
   closes sooner, the native app comes back. From then on Electron updates itself.
   A native version is confirmed at its first drawn page or Start page. The
   previous app goes only after the new one has passed its signature check again.
+  Electron tells one kept original of a PDF. The native list cannot tell whether
+  Electron dismissed that notice or wrote another one over it. So after a stay in
+  Electron, the native app may name a kept version once more that the person has
+  already dismissed there. A dismissal in the native app is final.
 - Unsigned packages of a topic branch, for layout and Windows or Linux tests:
   `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
   An installed macOS app refuses unsigned updates.
