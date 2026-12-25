@@ -728,6 +728,50 @@ fn recovery_removes_the_commit_mark_only_after_the_disk_has_lost_the_plan() {
     assert!(!folder.exists(), "the next start removes the rest");
 }
 
+#[test]
+fn a_plan_that_cannot_be_read_stays_with_the_original_it_hides() {
+    // The first file is installed and nothing is committed, so the plan has to bring the old one back.
+    let (b, _files, folder) = abandoned();
+    testing::on("export-plan", || Err(io::Error::other(drill::Forced)));
+    let recovered = recover([b.store.as_path()]);
+    testing::clear();
+    assert_eq!(recovered.problems.len(), 1);
+    assert!(folder.join(PLAN).is_file());
+    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"first");
+
+    // The same for something else in its place.
+    let aside = b.dir.path().join("plan");
+    fs::rename(folder.join(PLAN), &aside).unwrap();
+    fs::create_dir(folder.join(PLAN)).unwrap();
+    assert_eq!(recover([b.store.as_path()]).problems.len(), 1);
+    assert!(folder.join(PLAN).is_dir());
+    fs::remove_dir(folder.join(PLAN)).unwrap();
+    fs::rename(&aside, folder.join(PLAN)).unwrap();
+
+    assert!(settled(&b.store).is_empty());
+    assert_eq!(fs::read(b.path("one.png")).unwrap(), b"old one.png");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_commit_mark_that_cannot_be_read_undoes_nothing() {
+    let b = Batch::new();
+    let (journal, files) = b.prepare();
+    for file in &files {
+        file.install().unwrap();
+    }
+    fs::create_dir(journal.path().join(COMMIT)).unwrap();
+    let targets: Vec<_> = files.iter().map(|file| file.target.clone()).collect();
+    match finish(&files, journal.path(), Ok(())) {
+        Err(Failure::Recovery(_, pending)) => assert_eq!(pending, targets),
+        other => panic!("{other:?}"),
+    }
+    for file in &files {
+        assert!(file.is_export(&file.target).unwrap());
+        assert!(file.backup.exists() || file.temp.exists());
+    }
+}
+
 const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
 const CHILD_STORE: &str = "EVB_TEST_EXPORT_STORE";
 

@@ -716,8 +716,29 @@ fn close(journal: OwnedScratch) {
     }
 }
 
+/// Whether the record in `folder` has its commit mark. One that cannot be read says nothing: taken for a missing
+/// one, it would undo the export.
+fn is_committed(folder: &Path) -> io::Result<bool> {
+    let mut marker = match File::open(folder.join(COMMIT)) {
+        Err(error) if fsio::is_missing(&error) => return Ok(false),
+        marker => marker?,
+    };
+    let mut mark = [0; 2];
+    if marker.read(&mut mark)? != 1 || mark[0] != b'1' {
+        return Err(fsio::invalid("Invalid export commit record"));
+    }
+    Ok(true)
+}
+
 fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<PathBuf>, Failure> {
-    let committed = folder.join(COMMIT).is_file();
+    let committed = match is_committed(folder) {
+        Ok(committed) => committed,
+        // The next start reads it again.
+        Err(error) => {
+            let targets = files.iter().map(|file| file.target.clone()).collect();
+            return Err(Failure::Recovery(result.err().unwrap_or(error), targets));
+        }
+    };
     let mut kept = Vec::new();
     let mut pending = Vec::new();
     // Another program has put its own file where an export was.
@@ -1009,17 +1030,22 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
     for path in [&owner, &plan, &folder.join(COMMIT)] {
         fsio::assert_no_symlink(path)?;
     }
-    if !owner.is_file() {
+    // Only what is surely not there counts as missing. Anything else at that place stays and is reported.
+    let is_there = |path: &Path| match fs::symlink_metadata(path) {
+        Err(error) if fsio::is_missing(&error) => Ok(false),
+        meta => meta.map(|_| true),
+    };
+    if !is_there(&owner)? {
         return Ok(());
     }
     let Some(lock) = scratch::lock_owner(folder)? else {
         return Ok(());
     };
     // Without a plan it was cut before anything was exported, or after all of it was settled.
-    let settled = if plan.is_file() {
-        settle_record(store, folder, kept)
-    } else {
-        Ok(())
+    let settled = match drill::point("export-plan").and_then(|()| is_there(&plan)) {
+        Ok(true) => settle_record(store, folder, kept),
+        Ok(false) => Ok(()),
+        Err(error) => Err(error.into()),
     };
     if settled.is_err() {
         // A record that waits has no owner either.
@@ -1089,17 +1115,7 @@ fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<()
             }
         }
     }
-    let committed = match File::open(folder.join(COMMIT)) {
-        Ok(mut marker) => {
-            let mut mark = [0; 2];
-            if marker.read(&mut mark)? != 1 || mark[0] != b'1' {
-                return Err(fsio::invalid("Invalid export commit record").into());
-            }
-            true
-        }
-        Err(error) if fsio::is_missing(&error) => false,
-        Err(error) => return Err(error.into()),
-    };
+    let committed = is_committed(folder)?;
     let waits = |error: io::Error| Problem {
         is_told,
         hidden: files.iter().filter_map(Entry::hidden_original).collect(),
