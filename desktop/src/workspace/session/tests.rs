@@ -8366,6 +8366,54 @@ fn r17_1_cached_inactive_pane_repaints_for_external_changes(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn reopen_closed_tab_keeps_a_temporarily_unavailable_path(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) =
+        window_of("reopen-temporary-directory", &["alpha.pdf", "beta.pdf"], cx);
+    let beta_id = handle
+        .update(&mut view, |w, _, _| w.agent_tabs().1[1].0.clone())
+        .unwrap();
+    handle
+        .update(&mut view, |w, window, cx| w.close_tab(&beta_id, window, cx))
+        .unwrap();
+    view.run_until_parked();
+    let path = root.join("beta.pdf");
+    let saved = root.join("temporarily-moved.pdf");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    assert!(view.read(has_closed_tabs));
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap(),
+        1
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    let _beta = view.update(|_, cx| {
+        cx.global::<Session>().readers.inert_pdf_pages(
+            path.clone(),
+            vec![crate::layout::PageBox {
+                view_box: [0., 0., 612., 792.],
+                rotation: 0,
+                user_unit: 1.,
+            }],
+        )
+    });
+    view.dispatch_action(crate::shell::commands::ReopenClosedTab);
+    view.run_until_parked();
+    assert!(!view.read(has_closed_tabs));
+    assert_eq!(
+        handle
+            .update(&mut view, |w, _, _| w.agent_tabs().1.len())
+            .unwrap(),
+        2
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn reopen_closed_tab_restores_page_and_zoom_skips_missing_files_and_updates_menu(
     cx: &mut gpui::TestAppContext,
 ) {
