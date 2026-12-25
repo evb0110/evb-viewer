@@ -351,7 +351,13 @@ impl Owner {
     fn summary(&self) -> StateSummary {
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
-            Source::Live(updates) => StateSummary::from(updates.state()),
+            // Nothing can be cancelled any more, though the installer still works.
+            Source::Live(updates) => match updates.state() {
+                State::Rechecking(tag) if !updates.can_cancel() => StateSummary::Exiting {
+                    version: tag.version().to_owned(),
+                },
+                state => StateSummary::from(state),
+            },
             #[cfg(test)]
             Source::Mock(mock) => mock.state.clone(),
         }
@@ -1597,7 +1603,9 @@ fn event_failure_info(
             };
             Some((UpdateStep::Install, version, reason))
         }
-        Event::InstallFailed(reason) => Some((UpdateStep::Install, offered(), reason.clone())),
+        Event::InstallFailed(reason) | Event::Unsettled(reason) => {
+            Some((UpdateStep::Install, offered(), reason.clone()))
+        }
         Event::Occupied => Some((UpdateStep::Install, offered(), OCCUPIED.to_owned())),
         Event::InstallBlocked(problem, reason) => Some((
             UpdateStep::Install,
@@ -1663,6 +1671,21 @@ fn resolve_event(
                 mark_up_to_date: None,
             }
         }
+        // The installed EVB Viewer may not start any more, so this is told even if
+        // nobody asked.
+        Event::Unsettled(reason) => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.installFailed",
+                version: None,
+                reason: reason.clone(),
+                step: UpdateStep::Install,
+                occurred_at,
+                retry: Some(Command::Check),
+            },
+            close_modal: origin == Origin::Manual,
+            mark_download_failed: false,
+            mark_up_to_date: None,
+        },
         _ if origin == Origin::Auto => EventResolution::Ignore,
         Event::UpToDate(latest) => {
             let status = UpToDateStatus::from_latest(latest.as_ref(), APP_VERSION);
@@ -2083,8 +2106,8 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
                 owner.download_failed = false;
                 owner.last_error = None;
                 owner.clear_toast();
+                session::clear_update_restart(cx);
             }
-            session::clear_update_restart(cx);
         }
     }
     cx.refresh_windows();
@@ -2246,6 +2269,16 @@ fn finish_preservation(ticket: updates::PreservationTicket, written: bool, cx: &
         }
         InstallStep::Recheck(job) => {
             cx.global_mut::<Owner>().check_origin = Origin::Manual;
+            let (tx, mut rx) = mpsc::unbounded();
+            job.when_cancel_changes(move || {
+                let _ = tx.unbounded_send(());
+            });
+            cx.spawn(async move |cx| {
+                while rx.next().await.is_some() {
+                    cx.update(|cx| cx.refresh_windows());
+                }
+            })
+            .detach();
             run(job, cx);
         }
     }
@@ -2922,6 +2955,42 @@ mod tests {
             text(Identity::Stable, "0.1.700"),
         ] {
             assert!(ordinary.contains("0.1.700") && ordinary != successor);
+        }
+    }
+
+    #[test]
+    fn a_move_that_cannot_be_settled_is_told_with_the_kept_app() {
+        let reason = "version 0.1.637 is kept at /Users/tester/Library/Caches/swap.app";
+        for origin in [Origin::Auto, Origin::Manual] {
+            let resolution = resolve_event(
+                &Event::Unsettled(reason.into()),
+                &StateSummary::Idle,
+                origin,
+                false,
+                false,
+                false,
+                None,
+                String::new(),
+            );
+            let EventResolution::ShowToast {
+                toast,
+                mark_up_to_date: None,
+                ..
+            } = resolution
+            else {
+                panic!("the user is not told: {resolution:?}")
+            };
+            let UpdateToastKind::Error {
+                reason: told,
+                step,
+                retry,
+                ..
+            } = toast
+            else {
+                panic!("not an error: {toast:?}")
+            };
+            assert_eq!(retry, Some(Command::Check));
+            assert!(format_error_details(&told, None, step, "").contains(reason));
         }
     }
 
