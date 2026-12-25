@@ -439,7 +439,7 @@ jobs:
           path: .devkit/roundtrip/report.json
           include-hidden-files: true
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 2
 
       - name: Release build
         run: cargo build --locked --offline --release --target "$TARGET"
