@@ -264,13 +264,13 @@ fn tight_lines_at_the_gutter_end_keep_all_their_words() {
             line(&[second]),
             line(&[
                 ("Alpha", row(100., 260., 300.), 90.),
-                ("Beta", row(600., 760., 300.), 90.),
+                ("Correspondence", row(600., 760., 300.), 90.),
             ]),
         ]
     };
-    let right = || vec![line(&[("Beta", row(600., 760., 300.), 95.)])];
+    let right = || vec![line(&[("Correspondence", row(600., 760., 300.), 95.)])];
     let alpha = || line(&[("Alpha", row(100., 260., 300.), 95.)]);
-    let all = ["First", "Second", "Alpha", "Beta"];
+    let all = ["First", "Second", "Alpha", "Correspondence"];
     // The columns read the second line again, or miss it.
     let again = vec![line(&[second]), alpha()];
     assert_eq!(replaced(full(second), again, right()), all);
@@ -281,14 +281,14 @@ fn tight_lines_at_the_gutter_end_keep_all_their_words() {
         line(&[lower]),
         line(&[
             ("Alpha", row(100., 260., 300.), 90.),
-            ("Beta", row(600., 760., 300.), 90.),
+            ("Correspondence", row(600., 760., 300.), 90.),
         ]),
     ];
     // Both stand above the gutter now, and only the columns read the third.
     let again = vec![line(&[("Third", tall(100., 260., 202.), 95.)]), alpha()];
     assert_eq!(
         replaced(full, again, right()),
-        ["First", "Second", "Third", "Alpha", "Beta"]
+        ["First", "Second", "Third", "Alpha", "Correspondence"]
     );
 }
 
