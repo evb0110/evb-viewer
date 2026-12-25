@@ -233,7 +233,6 @@ impl WorkspaceHandle {
         self.0.window_id()
     }
 
-    #[cfg(test)]
     pub fn window(&self) -> AnyWindowHandle {
         self.0.into()
     }
