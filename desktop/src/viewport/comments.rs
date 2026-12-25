@@ -306,7 +306,24 @@ fn shape_style(entity: &Entity, text: &str) -> Option<ShapeStyle> {
     })
 }
 
-fn row(entity: &Entity) -> Row {
+/// The status a review reply sets. One this app does not know is shown as the file has it.
+fn reply_status<'a>(reply: &'a Value, strings: &'a Strings) -> &'a str {
+    let part = |key: &str| reply[key].as_str().unwrap_or_default().trim();
+    let state = part("state");
+    let key = match (part("stateModel"), state) {
+        ("Review", "Accepted") => "annotations.replyStatus.accepted",
+        ("Review", "Rejected") => "annotations.replyStatus.rejected",
+        ("Review", "Cancelled") => "annotations.replyStatus.cancelled",
+        ("Review", "Completed") => "annotations.replyStatus.completed",
+        ("Review", "None") => "annotations.replyStatus.none",
+        ("Marked", "Marked") => "annotations.replyStatus.marked",
+        ("Marked", "Unmarked") => "annotations.replyStatus.unmarked",
+        _ => return state,
+    };
+    strings.text(key)
+}
+
+fn row(entity: &Entity, strings: &Strings) -> Row {
     let field_text = |key: &str| {
         entity
             .fields
@@ -326,18 +343,19 @@ fn row(entity: &Entity) -> Row {
         .map(|replies| {
             replies
                 .iter()
-                .map(|reply| {
-                    let part = |key: &str| {
-                        reply
-                            .get(key)
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .trim()
-                            .to_owned()
+                .filter_map(|reply| {
+                    let part = |key: &str| reply[key].as_str().unwrap_or_default().trim();
+                    let text = [reply_status(reply, strings), part("contents")]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let author = match part("author") {
+                        "" => strings.text("annotations.unknownAuthor"),
+                        author => author,
                     };
-                    (part("author"), part("contents"))
+                    (!text.is_empty()).then(|| (author.to_owned(), text))
                 })
-                .filter(|(_, contents)| !contents.is_empty())
                 .collect()
         })
         .unwrap_or_default();
@@ -471,8 +489,8 @@ impl Viewer {
         }
         let mut rows: Vec<Row> = edits
             .live()
-            .map(row)
-            .chain(live_draft.as_ref().map(|(_, entity)| row(entity)))
+            .map(|entity| row(entity, strings))
+            .chain(live_draft.as_ref().map(|(_, entity)| row(entity, strings)))
             .filter(|row| matches(row, query, strings.text(row.kind), strings))
             .collect();
         rows.sort_by(compare_rows);
@@ -1460,12 +1478,10 @@ mod tests {
 
     #[test]
     fn annotation_card_labels_inline_text_and_decorates_markup() {
-        let textbox = row(&entity(
-            "text",
-            0,
-            Kind::TextBox,
-            json!({"text": "Example"}),
-        ));
+        let textbox = row(
+            &entity("text", 0, Kind::TextBox, json!({"text": "Example"})),
+            &Strings::default(),
+        );
         assert_eq!(Strings::default().text(textbox.kind), "Text");
         let color: gpui::Hsla = gpui::rgb(0xab1234).into();
         for (subtype, highlight, underline, strikeout) in [
@@ -1474,14 +1490,17 @@ mod tests {
             ("Squiggly", None, Some(true), None),
             ("StrikeOut", None, None, Some(color)),
         ] {
-            let markup = row(&entity(
-                "mark",
-                0,
-                Kind::TextMarkup,
-                json!({
-                    "subtype": subtype, "contents": "Example", "color": "#ab1234"
-                }),
-            ));
+            let markup = row(
+                &entity(
+                    "mark",
+                    0,
+                    Kind::TextMarkup,
+                    json!({
+                        "subtype": subtype, "contents": "Example", "color": "#ab1234"
+                    }),
+                ),
+                &Strings::default(),
+            );
             let mut style = TextStyleRefinement::default();
             markup.decorate_preview(&mut style, gpui::rgb(0).into());
             assert_eq!(
@@ -1557,7 +1576,11 @@ mod tests {
                 "position": {"left":0.2,"top":0.2,"width":0.05,"height":0.05}
             }),
         );
-        let expected = time_label(row(&note).display_ms, &Strings::default()).unwrap();
+        let expected = time_label(
+            row(&note, &Strings::default()).display_ms,
+            &Strings::default(),
+        )
+        .unwrap();
         let draft = crate::pilot_edit::NoteDraft::editing(&note).unwrap();
         cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.edit_draft(draft, window, cx)));
         cx.run_until_parked();
@@ -1979,16 +2002,21 @@ mod tests {
                 "replies": [{"author": "Editor", "contents": "Done", "state": "Accepted"},
                     {"author": "Nobody", "contents": "  "}]}),
         );
-        let found = row(&highlight);
+        let found = row(&highlight, &Strings::default());
         assert_eq!(found.kind, "annotations.highlightLabel");
         assert_eq!(found.page, 3);
         assert_eq!(found.color, Some([0xff, 0xd4, 0x00]));
         assert_eq!(found.display_ms, Some(1775986200000));
         let label = time_label(found.display_ms, &strings).unwrap();
-        assert_eq!(found.replies, vec![("Editor".into(), "Done".into())]);
+        assert_eq!(
+            found.replies,
+            vec![("Editor".into(), "Accepted\nDone".into())]
+        );
         assert_eq!(
             found.accessible_name("Page 3 · Highlight", &label),
-            format!("Page 3 · Highlight · Check this · Reviewer · {label} · Editor · Done")
+            format!(
+                "Page 3 · Highlight · Check this · Reviewer · {label} · Editor · Accepted\nDone"
+            )
         );
         assert!(found.selected(Some("a")) && found.deletable);
         for query in [
@@ -2011,14 +2039,17 @@ mod tests {
             },
             ..highlight
         };
-        assert!(row(&restored).replies.is_empty(), "no object, no replies");
+        assert!(
+            row(&restored, &Strings::default()).replies.is_empty(),
+            "no object, no replies"
+        );
         let ink = entity(
             "b",
             2,
             Kind::Shape,
             json!({"tool": "draw", "strokeColor": "#e11d48", "strokeWidth": 2.5, "fill": "#fde047", "readOnly": true}),
         );
-        let found = row(&ink);
+        let found = row(&ink, &Strings::default());
         assert_eq!(found.kind, "annotations.freehandLineLabel");
         assert!(!found.deletable && !found.selected(None));
         let style = found.shape_style.as_ref().expect("shape style preview");
@@ -2032,7 +2063,7 @@ mod tests {
         let saved = |id, page, reference: &str, fields| {
             let mut annotation = entity(id, page, Kind::Note, fields);
             annotation.identity.pdf_ref = Some(reference.into());
-            row(&annotation)
+            row(&annotation, &Strings::default())
         };
         let mut rows = [
             saved(
@@ -2093,7 +2124,7 @@ mod tests {
     fn annotation_highlights_follow_the_filter_for_final_sigma_and_expanded_letters() {
         let text = "İXabcX · ΟΔΟΣ · İİ";
         let note = entity("note", 0, Kind::Note, json!({"contents": text}));
-        let found = row(&note);
+        let found = row(&note, &Strings::default());
         for (query, expected) in [
             ("οδος", vec!["ΟΔΟΣ"]),
             ("x", vec!["X", "X"]),

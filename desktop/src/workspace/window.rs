@@ -651,6 +651,8 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::app_log::log_graphics_adapter(window);
+        // Before the first frame, so it already has its final size.
+        Settings::follow_display(window.scale_factor(), cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| workspace.try_close(window, cx))
@@ -3853,13 +3855,16 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn record_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_front = window.is_window_active()
+            || session::front(cx)
+                .is_some_and(|w| w.window_id() == window.window_handle().window_id());
+        if in_front {
+            Settings::follow_display(window.scale_factor(), cx);
+        }
         let Some(placement) = Placement::capture(window, &self.placement, cx) else {
             return;
         };
-        if window.is_window_active()
-            || session::front(cx)
-                .is_some_and(|w| w.window_id() == window.window_handle().window_id())
-        {
+        if in_front {
             Settings::remember_placement(&placement, cx);
         }
         if self.placement != placement {
