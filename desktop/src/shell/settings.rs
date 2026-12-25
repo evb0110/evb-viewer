@@ -1,7 +1,10 @@
 //! A single settings writer for every window. The reader projects only the
 //! preferences it implements, retaining the rest of the Electron object intact.
 use super::catalog::{LANGUAGES, Strings, language};
-use crate::store::fsio;
+use crate::{
+    crash_report::{self, Consent},
+    store::fsio,
+};
 use evb_updater::ReleaseTag;
 use futures::channel::oneshot;
 use gpui::{App, Global};
@@ -532,6 +535,8 @@ pub struct Preferences {
     pub suppress_unencrypted_save_notice: bool,
     /// `usageCountEnabled`: the anonymous daily count of `assistant::usage`, on by default.
     pub usage_count: bool,
+    /// `clientDiagnosticsPreference`: what the user answered about `crash_report`.
+    pub error_reports: Consent,
     /// `suppressDefaultViewerPrompt`: never ask again to set EVB Viewer Next as default.
     pub suppress_default_viewer_prompt: bool,
     /// `defaultViewerPrompt`: start count plus dismissal count and timestamp for the default-app offer.
@@ -633,6 +638,7 @@ impl Preferences {
             agent_mcp: data["agentMcpEnabled"] == true,
             suppress_unencrypted_save_notice: data["suppressUnencryptedSaveNotice"] == true,
             usage_count: crate::assistant::usage::State::from_settings(data).enabled,
+            error_reports: Consent::from_settings(data),
             suppress_default_viewer_prompt: data["suppressDefaultViewerPrompt"] == true,
             default_viewer_prompt: DefaultViewerPromptState::from_json(
                 &data["defaultViewerPrompt"],
@@ -794,6 +800,7 @@ pub enum PreferenceEdit {
     AssistantPanelEnabled(bool),
     SuppressUnencryptedSaveNotice(bool),
     UsageCount(bool),
+    ErrorReports(Consent),
     SuppressDefaultViewerPrompt(bool),
     DefaultViewerPrompt(DefaultViewerPromptState),
     PenTabletMode(bool),
@@ -996,6 +1003,7 @@ impl Settings {
         for waiter in waiters {
             let _ = waiter.send(ok);
         }
+        crash_report::obey(reloaded.active.error_reports);
         cx.set_global(reloaded);
         if language_changed {
             super::menus(cx);
@@ -1231,6 +1239,11 @@ impl Settings {
             PreferenceEdit::UsageCount(enabled) => {
                 store.active.usage_count = enabled;
                 store.data["usageCountEnabled"] = enabled.into();
+            }
+            PreferenceEdit::ErrorReports(consent) => {
+                store.active.error_reports = consent;
+                store.data["clientDiagnosticsPreference"] = consent.as_str().into();
+                crash_report::obey(consent);
             }
             PreferenceEdit::SuppressDefaultViewerPrompt(suppress) => {
                 store.active.suppress_default_viewer_prompt = suppress;
@@ -1729,6 +1742,15 @@ mod tests {
             assert_eq!(reloaded.active.usage_count, enabled);
             assert_eq!(reloaded.data["usageCountEnabled"], enabled);
         }
+
+        assert_eq!(reloaded.active.error_reports, Consent::Denied);
+        cx.update(|cx| {
+            Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Granted), cx);
+        });
+        cx.run_until_parked();
+        let reloaded = Settings::load(Some(dir.path()));
+        assert_eq!(reloaded.active.error_reports, Consent::Granted);
+        assert_eq!(reloaded.data["clientDiagnosticsPreference"], "granted");
 
         // Invalid annotation color falls back to DEFAULT_ANNOTATION_COLOR.
         assert_eq!(

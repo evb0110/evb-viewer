@@ -37,6 +37,7 @@ mod app_log;
 mod application;
 mod assistant;
 mod bounded_json;
+mod crash_report;
 mod default_app;
 mod djvu;
 mod djvu_check;
@@ -294,6 +295,7 @@ fn main() {
             return;
         }
         application::record_panic();
+        crash_report::record_panic(info.location());
         app_log::record_panic(info);
         default_hook(info);
         std::process::exit(70);

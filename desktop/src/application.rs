@@ -615,6 +615,8 @@ pub fn run(
         .as_deref()
         .map(crate::stable_import::run_sync_default);
     let settings = Settings::load(profile.as_deref());
+    crate::crash_report::obey(settings.active.error_reports);
+    let crash_reports = profile.as_deref().and_then(crate::crash_report::start);
     crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
@@ -740,6 +742,9 @@ pub fn run(
                 panic!("panic-after-start");
             }
             cx.update(|cx| {
+                if let Some(waiting) = crash_reports {
+                    crate::crash_report::watch(waiting, cx);
+                }
                 cx.global_mut::<Workspace>().presenting = false;
                 pump(cx);
             });
