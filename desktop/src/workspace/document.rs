@@ -21,7 +21,7 @@ use crate::{
     },
     scan::{
         preferences::FileId,
-        review::{OnDisk, Review},
+        review::{Carried, OnDisk, Review},
     },
     store::lease::ReadLease,
 };
@@ -115,8 +115,9 @@ pub struct SharedDocument {
     pub scan: Review,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
-    /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
-    moves: Vec<(u64, std::sync::Arc<PageMap>)>,
+    /// The page maps of the latest changes of the bytes, by the generation each made current (M18), and
+    /// what Scan Cleanup choices that arrive later need to follow them.
+    moves: Vec<(u64, std::sync::Arc<PageMap>, Carried)>,
     /// The newest generation whose page map is no longer kept: pages chosen before it cannot be followed.
     forgotten: u64,
     /// A protected PDF opened decrypted (M18), and whether this session's saves may drop the protection.

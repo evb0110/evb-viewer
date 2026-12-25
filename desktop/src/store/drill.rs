@@ -86,6 +86,18 @@ pub mod testing {
         static SEEN: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
     }
 
+    /// A volume that answers a swap with success, but renames the staged file over `target`.
+    #[cfg(unix)]
+    pub fn swap_renames_over(target: &std::path::Path) {
+        let target = target.to_owned();
+        on("s4-swap", move || {
+            let staged = std::fs::read_dir(target.parent().unwrap())?
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .find(|path| path.extension().is_some_and(|kind| kind == "tmp"));
+            std::fs::rename(staged.unwrap(), &target)
+        });
+    }
+
     /// Runs `hook` each time this thread reaches `name`, until `clear`.
     pub fn on(name: &str, hook: impl FnMut() -> io::Result<()> + 'static) {
         HOOKS.with(|hooks| hooks.borrow_mut().insert(name.into(), Box::new(hook)));

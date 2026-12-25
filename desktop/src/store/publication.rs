@@ -330,11 +330,12 @@ fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
     settle_displaced(destination, None, None, None, None)
 }
 
-/// Whether the staging name holds nothing of anyone else's: missing, no witness staged yet, or the staged copy.
-fn holds_only_staged(temp: &Path, staged: Option<&str>) -> bool {
+/// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
+/// gets the metadata fact of the file there.
+fn holds_only_staged(temp: &Path, is_staged: impl FnOnce(&str) -> bool) -> bool {
     match witness::path_fact(temp) {
         Ok(None) => true,
-        Ok(Some(found)) => staged.is_none_or(|staged| witness::same(Some(&found), Some(staged))),
+        Ok(Some(found)) => is_staged(&found),
         Err(_) => false,
     }
 }
@@ -356,7 +357,7 @@ pub struct Settled {
 /// a Save that failed or never finished, even where the new bytes are installed, so it is never removed.
 pub fn settle(
     record: &PendingPublish,
-    expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
+    mut expected: Option<(u64, &mut dyn FnMut() -> io::Result<String>)>,
 ) -> io::Result<Settled> {
     let destination = Path::new(&record.destination);
     let _lock = lease::lock_destination(destination);
@@ -377,7 +378,17 @@ pub fn settle(
                 .file_name()
                 .is_some_and(|name| replace::is_sibling_temp_name(&name.to_string_lossy()));
         if ours {
-            if holds_only_staged(temp, published) {
+            // Its content decides where that is known: it can have changed with its size and time as they were.
+            let is_staged = |found: &str| match &mut expected {
+                _ if published.is_none() => true,
+                None => witness::same(Some(found), published),
+                Some((length, expected)) => {
+                    witness::same_version(Some(found), published)
+                        && witness::content_of_path(temp, *length)
+                            .is_ok_and(|content| expected().is_ok_and(|known| known == content))
+                }
+            };
+            if holds_only_staged(temp, is_staged) {
                 // Another program may still hold it: that must not keep the original under its hidden name.
                 staging_removed = fsio::remove(temp);
             } else {
@@ -400,7 +411,7 @@ pub fn settle(
     let after = witness::path_fact(destination)?;
     let mut installed_content = None;
     if let (Some(found), Some((length, expected))) = (&after, expected)
-        && (witness::same(Some(found), published) || witness::renumbered(Some(found), published))
+        && witness::same_version(Some(found), published)
     {
         let content = witness::content_of_path(destination, length)?;
         if expected().is_ok_and(|expected| expected == content)
@@ -580,7 +591,13 @@ pub fn publish(
     }
     // What is left at the staging name, a displaced version or a copy that cannot be removed now, stays for
     // `settle`: the caller keeps its record while there is something.
-    if holds_only_staged(&temp, staged.as_deref()) {
+    let is_staged = |found: &str| {
+        staged.as_deref().is_none_or(|staged| {
+            found == staged
+                && witness::same_bytes(source.path, &temp, source.length).unwrap_or(false)
+        })
+    };
+    if holds_only_staged(&temp, is_staged) {
         let _ = drill::point("staged-removal").and_then(|()| fsio::remove(&temp));
     }
     result

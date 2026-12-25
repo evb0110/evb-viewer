@@ -304,7 +304,7 @@ pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Option
     merged
 }
 
-fn merge_page_override(
+pub(super) fn merge_page_override(
     base: &PageOverride,
     loaded: &PageOverride,
     edited: &PageOverride,
@@ -571,10 +571,10 @@ pub struct DocumentWrite {
 }
 
 /// The file at `path` and its SHA-256, or `None` when it no longer has the content that was opened, or
-/// published, as `file`. `known` is that content's hash. It answers at once for a file that is proven
-/// unchanged, and otherwise decides for one whose size and time are the same: something may have changed
-/// only its access rights, a volume may not tell its last change, and a publication's witness never does.
-/// Without `known`, a file that still answers the opened version is taken for the opened one.
+/// published, as `file`. `known` is that content's hash. It answers at once for an untouched file, and
+/// decides for one whose size and time are the same but which something changed: perhaps only its access
+/// rights. A published file is never taken for untouched, because its witness cannot tell. Where the system
+/// does not tell the last change, the content decides too, and before it is known the file is accepted.
 pub fn hash_unchanged(
     path: &Path,
     file: &FileId,
@@ -584,16 +584,16 @@ pub fn hash_unchanged(
     if !file.is_same_file(&now) {
         return None;
     }
-    let is_same_version = now == *file;
-    let is_proven = now
-        .version
-        .as_deref()
-        .zip(file.version.as_deref())
-        .is_some_and(|(now, then)| witness::proves_unchanged(now, then));
-    if let Some(known) = known.filter(|_| is_same_version && is_proven) {
+    let same_version = now == *file;
+    let is_proven = same_version
+        && now
+            .version
+            .as_deref()
+            .is_some_and(|version| witness::proves_unchanged(version, version));
+    if let Some(known) = known.filter(|_| is_proven) {
         return Some((now, known.clone()));
     }
-    if !is_same_version && known.is_none() {
+    if !same_version && known.is_none() {
         return None;
     }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
@@ -1346,33 +1346,6 @@ mod tests {
         assert_eq!(merged.page(3).layout_override, PageLayout::Spread);
     }
 
-    /// FAT, exFAT and some shares tell no last change, so equal versions prove nothing there.
-    #[test]
-    fn a_rewrite_is_noticed_where_no_change_time_is_told() {
-        use crate::store::drill::testing;
-        let dir = scratch("untold");
-        let file = dir.join("book.pdf");
-        std::fs::write(&file, b"book").unwrap();
-        testing::on(
-            "change-time",
-            || Err(std::io::ErrorKind::Unsupported.into()),
-        );
-        let opened = FileId::of(&file).unwrap();
-        let (_, sha256) = hash_unchanged(&file, &opened, None).unwrap();
-        assert_eq!(
-            hash_unchanged(&file, &opened, Some(&sha256)),
-            Some((opened.clone(), sha256.clone()))
-        );
-        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
-        std::fs::write(&file, b"look").unwrap();
-        let rewritten = std::fs::File::options().write(true).open(&file).unwrap();
-        rewritten.set_modified(time).unwrap();
-        drop(rewritten);
-        assert_eq!(FileId::of(&file).unwrap(), opened);
-        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
-        testing::clear();
-    }
-
     #[test]
     fn a_file_rewritten_in_place_with_its_old_time_is_not_the_one_that_was_opened() {
         let dir = scratch("rewritten");
@@ -1422,6 +1395,34 @@ mod tests {
             ..FileId::of(&file).unwrap()
         };
         assert_eq!(hash_unchanged(&file, &unknown, Some(&sha256)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_whose_last_change_is_not_told_is_known_by_its_content() {
+        use crate::store::drill::testing as hooks;
+        let dir = scratch("change-not-told");
+        let file = dir.join("book.pdf");
+        std::fs::write(&file, b"book").unwrap();
+        hooks::on("change-time", || Err(std::io::Error::other("not told")));
+        let opened = FileId::of(&file).unwrap();
+        let (_, sha256) = hash_unchanged(&file, &opened, None).expect("choices can be stored here");
+        assert_eq!(
+            hash_unchanged(&file, &opened, Some(&sha256)),
+            Some((opened.clone(), sha256.clone()))
+        );
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, b"look").unwrap();
+        let written = std::fs::File::options().write(true).open(&file).unwrap();
+        written.set_modified(time).unwrap();
+        drop(written);
+        assert_eq!(
+            FileId::of(&file).unwrap(),
+            opened,
+            "nothing tells the change"
+        );
+        assert_eq!(hash_unchanged(&file, &opened, Some(&sha256)), None);
+        hooks::clear();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

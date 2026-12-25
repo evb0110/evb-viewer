@@ -1494,9 +1494,71 @@ fn exchange_supported() -> bool {
     let (left, right) = (dir.join("left"), dir.join("right"));
     fs::write(&left, b"l").unwrap();
     fs::write(&right, b"r").unwrap();
-    let supported = replace::exchange(&left, &right);
+    let supported = replace::exchange(&left, &right) == replace::Exchange::Swapped;
     fs::remove_dir_all(&dir).unwrap();
     supported
+}
+
+/// The new bytes are in place, so the Save is done, and it names no copy, as there is none.
+#[cfg(unix)]
+#[test]
+fn a_save_whose_swap_lost_the_replaced_file_is_done() {
+    let fixture = Fixture::new("lost-by-swap");
+    let book = fixture.file("Book.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&book);
+    append(&mut doc, EDIT_A);
+    hooks::swap_renames_over(&book);
+    let result = save(&mut doc);
+    hooks::clear();
+    let SaveResult::Saved { kept_original, .. } = result else {
+        panic!("the Save was refused: {result:?}");
+    };
+    assert_eq!(kept_original, None);
+    assert!(!doc.state().dirty);
+    assert_eq!(fs::read(&book).unwrap(), concat(&[ORIGINAL, EDIT_A]));
+}
+
+/// macOS 15 answers a swap on FAT32 with success, but renames over the file and loses it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_replacement_on_a_fat_volume_keeps_the_replaced_file() {
+    let run = |arguments: &[&std::ffi::OsStr]| {
+        let done = std::process::Command::new("/usr/bin/hdiutil")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let folder = testing::scratch("fat-volume");
+    let (image, volume) = (folder.join("fat.dmg"), folder.join("volume"));
+    fs::create_dir(&volume).unwrap();
+    let create = "create -quiet -size 40m -fs FAT32 -volname EVBTEST";
+    let mut create: Vec<_> = create.split(' ').map(std::ffi::OsStr::new).collect();
+    create.push(image.as_os_str());
+    run(&create);
+    let attach = "attach -quiet -nobrowse -mountpoint";
+    let mut attach: Vec<_> = attach.split(' ').map(std::ffi::OsStr::new).collect();
+    attach.extend([volume.as_os_str(), image.as_os_str()]);
+    run(&attach);
+
+    let (temp, book) = (volume.join("staged.tmp"), volume.join("Book.pdf"));
+    let backup = volume.join("backup.tmp");
+    fs::write(&temp, b"new").unwrap();
+    fs::write(&book, b"old").unwrap();
+    let target = replace::Target::BackUp(&backup);
+    let replaced = replace::atomic_replace(&temp, &book, target, &mut || Ok(()));
+    let found = (fs::read(&book), fs::read(&backup), temp.exists());
+
+    run(&["detach", "-quiet", "-force"]
+        .map(std::ffi::OsStr::new)
+        .into_iter()
+        .chain([volume.as_os_str()])
+        .collect::<Vec<_>>());
+    fs::remove_dir_all(&folder).unwrap();
+    replaced.unwrap();
+    assert_eq!(found.0.unwrap(), b"new");
+    assert_eq!(found.1.unwrap(), b"old");
+    assert!(!found.2);
 }
 
 /// OneDrive marks each folder it syncs with a reparse point that leads nowhere else. Those tags are its own,

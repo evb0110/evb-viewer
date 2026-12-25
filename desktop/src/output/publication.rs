@@ -21,7 +21,7 @@ const MAX_PLAN_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(super) struct Destination {
     path: PathBuf,
-    /// The `witness::approval` of the file the export may replace.
+    /// The `witness::choice` of the file the export may replace.
     before: Option<String>,
 }
 
@@ -104,7 +104,7 @@ impl Destination {
         }) {
             return Err(fsio::invalid("The output cannot replace its source"));
         }
-        let before = witness::approval(&path)?;
+        let before = witness::choice(&path)?;
         Ok(Self { path, before })
     }
 
@@ -244,9 +244,10 @@ struct Entry {
     approved: Option<String>,
 }
 
-/// Whether a file with the fact `found` can be the one with the fact `fact` after a move.
+/// Whether a file with the fact `found` can be the one with the fact `fact` after a move, or after its volume
+/// was connected again: both can give it another number.
 fn is_moved(found: Option<&str>, fact: Option<&str>) -> bool {
-    found == fact || witness::renumbered(found, fact)
+    found == fact || witness::same_version(found, fact)
 }
 
 /// Reads the whole file. One that cannot be read holds something else.
@@ -272,14 +273,18 @@ impl Entry {
         let backup = replace::sibling_temp(&target.path);
         let file = File::create_new(&temp)?;
         let stat = witness::stat(&file)?;
-        let before = target.before.as_deref().and_then(witness::approved_fact);
+        let chosen = target.before.as_deref();
         Ok(Self {
-            before: before.map(str::to_owned),
-            // Here, before the export is made, as this can read the whole file.
-            approved: target.before.as_deref().and_then(|approved| {
-                witness::approved_content(&target.path, approved)
+            // The metadata fact leads each kind of version.
+            before: chosen
+                .and_then(|chosen| chosen.split(' ').next())
+                .map(str::to_owned),
+            // Read here where the choice did not, before the export is made, as it can take long.
+            approved: chosen.and_then(|chosen| match witness::content_fact(chosen) {
+                Some(content) => Some(content.to_owned()),
+                None => witness::approved_content(&target.path, chosen)
                     .ok()
-                    .flatten()
+                    .flatten(),
             }),
             target: target.path,
             temp,
@@ -292,12 +297,7 @@ impl Entry {
     }
 
     fn owns(&self, stat: &witness::Stat) -> bool {
-        self.device == stat.dev
-            && self.inode == stat.ino
-            && self
-                .staged
-                .as_ref()
-                .is_none_or(|value| *value == stat.fact())
+        self.device == stat.dev && self.inode == stat.ino
     }
 
     /// Whether the file at `path` is the staged one, also after a move.
@@ -328,21 +328,36 @@ impl Entry {
 
     fn write(&mut self, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
         fsio::assert_no_symlink(&self.temp)?;
-        let mut file = OpenOptions::new().write(true).open(&self.temp)?;
+        let mut file = OpenOptions::new().read(true).write(true).open(&self.temp)?;
         let initial = witness::stat(&file)?;
-        if !self.owns(&initial) || initial.size != 0 || initial.nlink != 1 {
+        if initial.dev != self.device || initial.size != 0 || initial.nlink != 1 {
             return Err(replace::changed());
         }
-        write(&mut file)?;
-        fsio::sync_file(&file)?;
+        let content = write(&mut file)
+            .and_then(|()| fsio::sync_file(&file))
+            .and_then(|()| witness::stat(&file))
+            .and_then(|stat| witness::content_of_file(&mut file, stat.size));
+        let written = witness::stat(&file)?;
+        let is_ours = |stat: &witness::Stat| stat.dev == written.dev && stat.nlink == 1;
+        let named = witness::path_stat(&self.temp)?;
+        if !named.is_some_and(|stat| is_ours(&stat) && stat.ino == written.ino) {
+            return Err(replace::changed());
+        }
         // Windows can defer the final write timestamp until the write handle closes.
         drop(file);
-        let staged = witness::path_stat(&self.temp)?.ok_or_else(replace::changed)?;
-        if !self.owns(&staged) || staged.nlink != 1 {
+        let staged = witness::path_stat(&self.temp)?
+            .filter(is_ours)
+            .ok_or_else(replace::changed)?;
+        // FAT on macOS numbers a file anew with its first bytes, for some versions when it is closed.
+        self.inode = staged.ino;
+        let content = content?;
+        if staged.size != written.size
+            || (staged.ino != written.ino && !holds(&self.temp, Some(&content)))
+        {
             return Err(replace::changed());
         }
         self.staged = Some(staged.fact());
-        self.exported = Some(witness::content_of_path(&self.temp, staged.size)?);
+        self.exported = Some(content);
         Ok(())
     }
 
@@ -373,29 +388,40 @@ impl Entry {
             fsio::move_to_missing(&self.temp, &self.target, false)?;
             fsio::sync_parent(&self.target);
         }
-        for (path, fact) in [(&self.target, &self.staged), (&self.backup, &self.before)] {
-            if !is_moved(witness::path_fact(path)?.as_deref(), fact.as_deref()) {
-                return Err(replace::changed());
-            }
+        // A volume that lost the replaced file left no backup. The export is all there is.
+        let backup = witness::path_fact(&self.backup)?;
+        if !is_moved(
+            witness::path_fact(&self.target)?.as_deref(),
+            self.staged.as_deref(),
+        ) || (backup.is_some() && !is_moved(backup.as_deref(), self.before.as_deref()))
+        {
+            return Err(replace::changed());
         }
         Ok(())
     }
 
-    fn settle(&self, committed: bool, kept: &mut Vec<Kept>) -> io::Result<()> {
+    /// Answers whether the export is at its target.
+    fn settle(&self, committed: bool, kept: &mut Vec<Kept>) -> io::Result<bool> {
         for path in [&self.temp, &self.target, &self.backup] {
             fsio::assert_no_symlink(path)?;
         }
         // A crash during exchange can leave the displaced original at the staging name.
         if let Some(stat) = witness::path_stat(&self.temp)? {
-            if self.owns(&stat)
-                || fsio::same_file(&self.temp, &self.backup)
-                || self.is_export(&self.temp)?
-            {
+            let is_staged = if self.staged.is_some() {
+                self.is_export(&self.temp)?
+            } else {
+                self.owns(&stat)
+            };
+            if is_staged || fsio::same_file(&self.temp, &self.backup) {
                 fs::remove_file(&self.temp)?;
-            } else if self.staged.is_some()
-                && self.before.is_some()
+            } else if self.staged.is_none() {
+                // Nothing was replaced yet. The file is not proven to be the export's, so it stays.
+                return Ok(false);
+            } else if self.before.is_some()
                 && !self.backup.try_exists()?
-                && (self.before.as_ref() == Some(&stat.fact()) || self.is_export(&self.target)?)
+                && (self.before.as_ref() == Some(&stat.fact())
+                    || holds(&self.temp, self.approved.as_deref())
+                    || self.is_export(&self.target)?)
             {
                 fsio::move_to_missing(&self.temp, &self.backup, false)?;
             } else {
@@ -403,10 +429,12 @@ impl Entry {
             }
         }
         if self.staged.is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let installed = self.is_export(&self.target)?;
-        if !committed && installed {
+        // Without the replaced file there is nothing to go back to: the export stays.
+        let can_undo = self.before.is_none() || self.backup.try_exists()?;
+        if !committed && installed && can_undo {
             // Verify again after taking the name away, so even a replacement racing this
             // rollback survives. An intervening writer keeps the destination.
             fsio::move_to_missing(&self.target, &self.temp, false)?;
@@ -425,7 +453,8 @@ impl Entry {
             }
         }
         fsio::sync_parent(&self.target);
-        Ok(())
+        // Another time alone is no other file.
+        Ok(installed || (committed && holds(&self.target, self.exported.as_deref())))
     }
 }
 
@@ -470,9 +499,12 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
     let committed = folder.join(COMMIT).is_file();
     let mut kept = Vec::new();
     let mut pending = Vec::new();
+    // Another program has put its own file where an export was.
+    let mut is_replaced = false;
     for file in files.iter().rev() {
-        if file.settle(committed, &mut kept).is_err() {
-            pending.push(file.target.clone());
+        match file.settle(committed, &mut kept) {
+            Ok(installed) => is_replaced |= committed && !installed,
+            Err(_) => pending.push(file.target.clone()),
         }
     }
     if !pending.is_empty() {
@@ -487,6 +519,9 @@ fn finish(files: &[Entry], folder: &Path, result: io::Result<()>) -> Result<Vec<
             result.err().unwrap_or_else(replace::changed),
             kept,
         ));
+    }
+    if is_replaced {
+        return Err(Failure::Failed(replace::changed()));
     }
     if !committed {
         result?;
