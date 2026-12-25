@@ -1084,6 +1084,7 @@ impl Viewer {
         if !visible {
             self.pause_task_manager_sampling();
             self.scan_clear_compare_original();
+            self.scan.clear_caches();
         }
         if visible && !self.rested {
             // Reset the stall clock when a hidden tab returns to screen so time

@@ -39,9 +39,6 @@ pub(super) const NARROW_PREVIEW_HEIGHT: f32 = 256.;
 pub(super) const SETTLE: Duration = Duration::from_millis(200);
 /// Zoomed high-DPI detail tile debounce over the retained base preview (PR-S12).
 pub(super) const DETAIL_SETTLE: Duration = Duration::from_millis(250);
-/// Bounded preview cache capacities (PR-S13).
-pub(super) const RAW_CACHE_LIMIT: usize = 32;
-pub(super) const PREVIEW_CACHE_LIMIT: usize = 24;
 /// Preview zoom bounds shared with the main reader (`layout::ZOOM_MIN`..=`layout::ZOOM_MAX`).
 pub(super) const PREVIEW_ZOOM_MIN: f32 = crate::layout::ZOOM_MIN as f32;
 pub(super) const PREVIEW_ZOOM_FIT: f32 = 1.0;
@@ -380,20 +377,43 @@ pub(super) fn image_of(mut rgba: image::RgbaImage, rotation: u16) -> Arc<RenderI
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))
 }
 
+/// `image` turned clockwise; an unturned page is the same picture, not a copy.
+fn turned_image(image: &Arc<RenderImage>, rotation: u16) -> Arc<RenderImage> {
+    let size = image.size(0);
+    let Some(pixels) = image.as_bytes(0).and_then(|bytes| {
+        image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(
+            size.width.0 as u32,
+            size.height.0 as u32,
+            bytes,
+        )
+    }) else {
+        return image.clone();
+    };
+    let turned = match rotation {
+        90 => image::imageops::rotate90(&pixels),
+        180 => image::imageops::rotate180(&pixels),
+        270 => image::imageops::rotate270(&pixels),
+        _ => return image.clone(),
+    };
+    Arc::new(RenderImage::new([image::Frame::new(turned)]))
+}
+
+pub(super) fn image_bytes(image: &RenderImage) -> u64 {
+    image.as_bytes(0).map_or(0, |bytes| bytes.len() as u64)
+}
+
 impl Rendered {
     pub(super) fn from_parts(
         key: Key,
-        original: &image::RgbaImage,
+        original: &Arc<RenderImage>,
         page_metadata: &Value,
         outputs: Vec<job::PreviewOutput>,
         detected: bool,
     ) -> Self {
         let rotation = page_metadata["rotationDegrees"].as_u64().unwrap_or(0) as u16 % 360;
-        let turned = if rotation % 180 == 90 {
-            (original.height(), original.width())
-        } else {
-            (original.width(), original.height())
-        };
+        let original = turned_image(original, rotation);
+        let size = original.size(0);
+        let turned = (size.width.0 as u32, size.height.0 as u32);
         let old_options =
             serde_json::from_str::<crate::scan::settings::Options>(&key.settings).ok();
         let old_margins = old_options
@@ -438,7 +458,7 @@ impl Rendered {
             .collect();
         Self {
             key,
-            original: image_of(original.clone(), rotation),
+            original,
             turned,
             rotation,
             outputs,
@@ -950,7 +970,7 @@ impl Viewer {
                     };
                     let raw = match cached_raw {
                         Some(raw) => raw,
-                        None => Arc::new(job::preview_raw(&supervisor, owner, &request, &run)?),
+                        None => image_of(job::preview_raw(&supervisor, owner, &request, &run)?, 0),
                     };
                     let cleaned = job::preview_cleaned(&supervisor, owner, &request, &run)?;
                     drop(lease);
@@ -962,11 +982,12 @@ impl Viewer {
                 let page = key.page;
                 match rendered {
                     Ok((raw, cleaned)) => {
-                        let edition_changed = viewer.scan.raw_cache.entries.iter().any(|(k, _)| {
-                            k.generation == generation
-                                && (k.input != raw_key.input
-                                    || k.file_revision != raw_key.file_revision)
-                        });
+                        let edition_changed =
+                            viewer.scan.raw_cache.entries.iter().any(|(k, ..)| {
+                                k.generation == generation
+                                    && (k.input != raw_key.input
+                                        || k.file_revision != raw_key.file_revision)
+                            });
                         if edition_changed {
                             viewer.scan.raw_cache.retain(|k| {
                                 k.generation == generation
@@ -978,7 +999,14 @@ impl Viewer {
                                 .preview_cache
                                 .retain(|k| k.generation != generation);
                         }
-                        viewer.scan.raw_cache.insert(raw_key, raw.clone());
+                        // Originals and finished previews each get half of what
+                        // this host may spend on page tiles in main memory.
+                        let limit = viewer.ledger.policy().cpu_bytes / 2;
+                        let raw_bytes = image_bytes(&raw);
+                        viewer
+                            .scan
+                            .raw_cache
+                            .insert(raw_key, raw.clone(), raw_bytes, limit);
                         if let Some(size_review) = cleaned.matched_size_review {
                             shared_map.update(cx, |document, cx| {
                                 if document.scan.record_matched_size_review(
@@ -1004,12 +1032,17 @@ impl Viewer {
                             "reusedRaw": reused_raw}));
                         let built = Arc::new(Rendered::from_parts(
                             key.clone(),
-                            raw.as_ref(),
+                            &raw,
                             &cleaned.page_metadata,
                             cleaned.outputs,
                             cleaned.detected,
                         ));
-                        viewer.scan.preview_cache.insert(key.clone(), built.clone());
+                        viewer.scan.preview_cache.insert(
+                            key.clone(),
+                            built.clone(),
+                            built.bytes(),
+                            limit,
+                        );
                         viewer.scan.clear_detail();
                         Some(ScanPreview {
                             rendered: Some(built),
