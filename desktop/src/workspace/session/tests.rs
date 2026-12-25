@@ -4556,6 +4556,34 @@ fn r02_3_quit_with_unsaved_whiteboard_saves_and_finishes_quitting(cx: &mut gpui:
         .update(cx, |w, _, _| w.agent_tabs().1[0].3.clone())
         .unwrap();
 
+    // A running OCR ends with the document, so the whiteboard asks like any other one.
+    use crate::ocr::{run::Phase, session::Status};
+    let mut view = gpui::VisualTestContext::from_window(handle.window(), cx);
+    let read_text = |status, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            shared.update(cx, |doc, cx| {
+                doc.ocr.status = status;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    };
+    let reading = Phase::Processing { done: 1, total: 5 };
+    read_text(Status::Running(reading), &mut view);
+    view.update(|_, cx| quit(cx));
+    view.run_until_parked();
+    assert_eq!(
+        view.read(|cx| viewer.read(cx).dialog_kind()),
+        Some("confirm-close"),
+        "a whiteboard with a running job must ask"
+    );
+    assert!(!view.read(|cx| shared.read(cx).saving));
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    assert!(!view.read(is_quitting));
+    assert!(view.read(|cx| shared.read(cx).dirty()));
+    read_text(Status::Idle, &mut view);
+
     // Start Quit while the whiteboard has unsaved edits: must auto-save without
     // showing ConfirmClose and keep Session.quitting armed until save settles.
     cx.update(quit);
