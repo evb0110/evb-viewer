@@ -673,6 +673,7 @@ struct MacWindowState {
     cursor_visible: Arc<AtomicBool>,
     frame_source: FrameSource,
     renderer: renderer::Renderer,
+    min_size: Option<Size<Pixels>>,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
@@ -919,6 +920,25 @@ impl MacWindowState {
             FrameSource::DisplayLink(Some(frame_source)) => frame_source.stop(),
             FrameSource::DisplayLink(None) => {}
         }
+    }
+
+    /// The smallest size the app asked for, or the free part of the window's screen when that is
+    /// less. A larger minimum would keep a part of the window out of reach.
+    fn limit_min_size(&self) {
+        let Some(min_size) = self.min_size else {
+            return;
+        };
+        let window = self.native_window();
+        let mut content = NSSize {
+            width: min_size.width.to_f64(),
+            height: min_size.height.to_f64(),
+        };
+        if let Some(screen) = window.screen() {
+            let free = window.contentRectForFrameRect(screen.visibleFrame()).size;
+            content.width = content.width.min(free.width);
+            content.height = content.height.min(free.height);
+        }
+        window.setContentMinSize(content);
     }
 
     /// Fills the free part of its screen. One of that size that was dragged aside does not.
@@ -1182,6 +1202,7 @@ impl MacWindow {
                     cursor_visible,
                     frame_source,
                     renderer,
+                    min_size: window_min_size,
                     request_frame_callback: None,
                     event_callback: None,
                     activate_callback: None,
@@ -1252,12 +1273,7 @@ impl MacWindow {
 
             let _: () = msg_send![native_window, setMovable: is_movable.to_objc()];
 
-            if let Some(window_min_size) = window_min_size {
-                let _: () = msg_send![native_window, setContentMinSize: NSSize {
-                    width: window_min_size.width.to_f64(),
-                    height: window_min_size.height.to_f64(),
-                }];
-            }
+            window.0.lock().limit_min_size();
 
             if titlebar.is_none_or(|titlebar| titlebar.appears_transparent) {
                 let _: () = msg_send![native_window, setTitlebarAppearsTransparent: Bool::YES];
@@ -1425,6 +1441,19 @@ impl MacWindow {
             }
 
             window_handles
+        }
+    }
+
+    /// After the resolution, the scale or the Dock changed.
+    pub fn limit_min_sizes(marker: MainThreadMarker) {
+        for window in NSApplication::sharedApplication(marker).windows() {
+            let window: &AnyObject = window.as_ref();
+            // SAFETY: a window of GPUI's classes carries its window state.
+            unsafe {
+                if is_gpui_window(ptr::from_ref(window).cast_mut()) {
+                    get_window_state(window).lock().limit_min_size();
+                }
+            }
         }
     }
 
@@ -3590,6 +3619,7 @@ extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObje
     if matches!(lock.frame_source, FrameSource::DisplayLink(_)) {
         lock.start_display_link();
     }
+    lock.limit_min_size();
     drop(lock);
     update_window_scale_factor(&window_state);
     report_display_change(&window_state);
