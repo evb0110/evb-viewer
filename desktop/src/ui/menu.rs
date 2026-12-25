@@ -2345,7 +2345,7 @@ impl<T: Clone + 'static> Menu<T> {
     /// Mark the first enabled row in an open menu (for keyboard opens such as
     /// `F10`, bare `Alt`, or `Alt+<letter>` so `Right` / `Enter` work immediately
     /// without pressing `Down` first).
-    pub fn select_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn select_first(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             return;
         };
@@ -3760,7 +3760,7 @@ mod tests {
                     window,
                     cx,
                 );
-                menu.select_first(window, cx);
+                menu.select_first(cx);
             });
         });
         cx.run_until_parked();

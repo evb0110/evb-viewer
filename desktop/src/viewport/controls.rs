@@ -1194,9 +1194,9 @@ impl Viewer {
         self.controls.menu_open(cx)
     }
 
-    fn select_first_menu_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_first_menu_row(&mut self, cx: &mut Context<Self>) {
         if let Some((menu, _)) = &self.controls.menu {
-            menu.update(cx, |menu, cx| menu.select_first(window, cx));
+            menu.update(cx, |menu, cx| menu.select_first(cx));
         }
     }
 
@@ -1213,7 +1213,7 @@ impl Viewer {
             self.close_menu(window, cx);
         } else {
             self.app_menu_from(button, window, cx);
-            self.select_first_menu_row(window, cx);
+            self.select_first_menu_row(cx);
         }
     }
 
@@ -1257,7 +1257,7 @@ impl Viewer {
             window,
             cx,
         );
-        self.select_first_menu_row(window, cx);
+        self.select_first_menu_row(cx);
         true
     }
 
