@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use super::bundle::{self, BundleInfo};
 use super::process::run_tool;
-use super::{Error, HELPER_EXECUTABLE, HELPER_IDENTIFIER, Reason};
-use crate::{PublisherPolicy, PublisherVerifier};
+use super::{Error, HELPER_EXECUTABLE, Reason};
+use crate::{Arch, Os, PublisherPolicy, PublisherVerifier, ReleaseTag, Target};
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const SPCTL: &str = "/usr/sbin/spctl";
@@ -81,7 +81,14 @@ impl Trust {
     }
 
     pub(crate) fn helper_requirement(self) -> String {
-        self.identified(HELPER_IDENTIFIER)
+        match self {
+            // `Identity::helper_id` of the product whose bundle this is.
+            Self::DeveloperId { bundle_id, .. } => {
+                self.identified(&format!("{bundle_id}.update-helper"))
+            }
+            #[cfg(feature = "fixture")]
+            Self::Fixture { .. } => self.identified(super::HELPER_IDENTIFIER),
+        }
     }
 
     /// Every other piece of Mach-O code in the bundle.
@@ -260,12 +267,22 @@ impl PublisherVerifier for MacVerifier {
         let info = self
             .verify_bundle(&staged, trust, &installed)
             .map_err(|error| error.to_string())?;
-        let expected = format!("EVB-Viewer-Next-{}-arm64.zip", info.version);
+        let expected = archive_name(&info.version).ok_or("the bundle version is not a release")?;
         if artifact.file_name() != Some(OsStr::new(&expected)) {
             return Err("bundle version does not match the authenticated ZIP name".into());
         }
         Ok(trust.subject())
     }
+}
+
+/// The update ZIP that carries `version`. Each product line names its own.
+pub(super) fn archive_name(version: &str) -> Option<String> {
+    let target = Target {
+        os: Os::MacOs,
+        arch: Arch::Arm64,
+    };
+    let tag = ReleaseTag::parse_version(version)?;
+    Some(target.feed(&tag).ok()?.artifact)
 }
 
 /// `codesign --verify --strict [--deep] [-R=requirement]`. Returns codesign's
@@ -402,14 +419,35 @@ mod tests {
         );
         assert!(app.contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists"));
         assert!(app.ends_with("certificate leaf[subject.OU] = \"ABCDE12345\""));
-        assert!(trust.helper_requirement().starts_with(&format!(
-            "identifier \"{HELPER_IDENTIFIER}\" and anchor apple generic"
-        )));
+        assert!(trust.helper_requirement().starts_with(
+            "identifier \"com.evb.viewer.next.update-helper\" and anchor apple generic"
+        ));
+        for identity in [crate::Identity::Next, crate::Identity::Stable] {
+            let trust = Trust::DeveloperId {
+                team: "ABCDE12345",
+                bundle_id: identity.bundle_id(),
+            };
+            let helper = format!("identifier \"{}\" and ", identity.helper_id());
+            assert!(trust.helper_requirement().starts_with(&helper));
+        }
         assert_eq!(
             trust.nested_requirement().as_deref(),
             Some(developer_id("ABCDE12345").as_str())
         );
         assert!(trust.assesses());
+    }
+
+    #[test]
+    fn each_product_line_names_its_own_archive() {
+        assert_eq!(
+            archive_name("0.1.638").as_deref(),
+            Some("EVB-Viewer-0.1.638-arm64.zip")
+        );
+        assert_eq!(
+            archive_name("0.1.638-nightly.20261225.1").as_deref(),
+            Some("EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip")
+        );
+        assert_eq!(archive_name("0.1"), None);
     }
 
     #[test]

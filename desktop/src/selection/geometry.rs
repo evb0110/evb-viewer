@@ -214,6 +214,20 @@ impl Run {
         self.clusters.capacity() * size_of::<Cluster>()
     }
 
+    /// The middle of each cluster in PDF units, with the text it stands for.
+    pub fn centres(&self) -> impl Iterator<Item = (Range<usize>, [f64; 2])> + '_ {
+        let [a, b, c, d, x, y] = self.matrix;
+        let mut start = 0.0;
+        self.clusters.iter().map(move |cluster| {
+            let middle = (start + cluster.end) / 2.0;
+            start = cluster.end;
+            (
+                cluster.bytes.clone(),
+                [a * middle + c / 2.0 + x, b * middle + d / 2.0 + y],
+            )
+        })
+    }
+
     pub fn hit(&self, point: [f64; 2]) -> Option<(usize, bool)> {
         let [u, v] = inverse(self.matrix, point);
         if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
