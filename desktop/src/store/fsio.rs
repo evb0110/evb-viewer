@@ -296,7 +296,8 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
 /// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
-/// that far can finish or be undone.
+/// that far can finish or be undone. Only on that last way can it replace a file that another process creates
+/// between the check and the rename.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
