@@ -21,7 +21,7 @@ use gpui::{
 };
 use std::{
     io::{self, BufRead as _, Write as _},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread,
@@ -424,8 +424,8 @@ mod tests {
     use super::*;
     use crate::shell::catalog::{LANGUAGES, Strings};
     use std::{
+        path::Path,
         sync::{Arc, mpsc::channel},
-        time::Instant,
     };
 
     const SOON: Duration = Duration::from_millis(50);
@@ -476,6 +476,9 @@ mod tests {
         });
         start.end();
     }
+
+    #[cfg(unix)]
+    use std::time::Instant;
 
     #[cfg(unix)]
     #[test]
