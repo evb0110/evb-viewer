@@ -1,0 +1,59 @@
+desktop/updater/tests/selector/server.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 117-123,156-159
+desktop/src/field.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 2154-2158,2784-2788,2924-2925,2939-2945,2948,2955,2962
+desktop/src/updates/windows.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 12-27,31,50-55,122,159
+desktop/src/store/installed/inspection.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 238-246,299-300,311
+desktop/src/viewport/scan/handles.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 89-90,106,250-252,311-327,376-381
+desktop/src/workspace/window/focus_redraw.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 1-123
+desktop/updater/src/health.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 432-437
+desktop/src/viewport/controls/output.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 664-675
+desktop/updater/src/macos/swap.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 59,97-112,122-123,130-131
+desktop/src/workspace/window/first_frame.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 22,207,209,219,274,356,363,367,431
+desktop/src/workspace/window.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 15-16,486-487,815-816,818,1100-1110,5393
+desktop/updater/src/windows/successor.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 67-84,87-90,92-93,100-116,120-140,179,238,286-412
+desktop/updater/tests/windows_handoff.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 68,405,454,469,929,964,1031-1106,1118,1153,1367,1412,1606
+desktop/updater/src/macos/own_copy.rs
+  s_1f15482e47b125::t_7c355b114eec40 14,121-122,125
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 1704-1706,1776-1790,3272-3304
+desktop/src/pilot_edit/page_process_tests.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 4606-4760
+desktop/updater/src/windows.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 101-102,252,254,286,295,310,444-447,494-498,501,510,518,569,574,675,795-797,850,857,904,931,937
+desktop/src/store/installed/tests.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 572-640
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 978,1041,1060,1683-1684,1728-1731,2117,2121-2129,2133-2154,2192-2206,2219,2227-2272
+desktop/src/viewport/scan/mod.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 4195,4212,4216-4233,4238-4242,4392-4448
+desktop/src/viewport/controls.rs
+  s_1f15482e47b125::t_df8f5ddb466d50 1866
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "795251e0479611c796290264de3840ad88f6b578",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
