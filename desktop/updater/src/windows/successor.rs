@@ -18,8 +18,8 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use super::shipped;
 use super::sys::{WindowsPlatform, is_running};
 use super::{
-    AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, NEXT_KEY, Platform, STABLE_KEY,
-    Scope, Timeouts, rights, setup_problem,
+    AuthenticodeVerifier, InstallerExit, LAUNCHER_EXECUTABLE, Platform, Scope, Timeouts, rights,
+    setup_problem,
 };
 use crate::successor::{NEXT_CACHES, Native, NextApp, Open, Place};
 use crate::{
@@ -60,6 +60,9 @@ fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {
     let text = registry_value(root, key, value).ok()??;
     (!text.is_empty()).then_some(text)
 }
+
+const STABLE_KEY: &str = Identity::Stable.windows_setup_key();
+const NEXT_KEY: &str = Identity::Next.windows_setup_key();
 
 /// The EVB Viewer that the setup recorded in `root`, if it is still there.
 fn installed(root: HKEY) -> io::Result<Option<PathBuf>> {
