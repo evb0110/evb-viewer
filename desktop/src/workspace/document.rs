@@ -15,6 +15,7 @@ use crate::{
         AnnotationInventory, DocumentProjection, NoteDraft, NoteDrafts, PilotEdit, SaveDone,
         SaveTicket,
     },
+    scan::review::{OnDisk, Review},
     store::lease::ReadLease,
 };
 use gpui::{App, AppContext, Context, Entity};
@@ -96,7 +97,7 @@ pub struct SharedDocument {
     /// A review's corrections are being written.
     pub correcting: bool,
     /// The scan cleanup review and its detection (M21).
-    pub scan: crate::scan::review::Review,
+    pub scan: Review,
     /// A page operation runs (M18): editing, Save and OCR wait.
     pub paging: bool,
     /// The page maps of the latest changes of the bytes, by the generation each made current (M18).
@@ -144,6 +145,12 @@ impl SharedDocument {
             },
             PilotEdit::projection,
         );
+        // Without a working copy the views read the file itself.
+        let on_disk = (projection.working.is_none() && !revision.is_empty()).then(|| OnDisk {
+            generation: 0,
+            revision: revision.clone(),
+            sha256: None,
+        });
         Self {
             key: session::next_key(cx),
             grant: None,
@@ -175,7 +182,10 @@ impl SharedDocument {
             search: Default::default(),
             review: Default::default(),
             correcting: false,
-            scan: Default::default(),
+            scan: Review {
+                on_disk,
+                ..Default::default()
+            },
             paging: false,
             moves: Vec::new(),
             forgotten: 0,

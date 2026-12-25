@@ -187,12 +187,12 @@ impl EditDelta {
         self.document.is_some() || !self.pages.is_empty()
     }
 
-    fn rebase_on_loaded(&mut self, loaded: &Options) {
+    fn rebase_on_loaded(&mut self, base: &Options, loaded: &Options) {
         if let Some((before, after)) = &mut self.document {
             let mut loaded_doc = loaded.clone();
             loaded_doc.page_overrides.clear();
-            *before = preferences::merge_edits(&loaded_doc, before);
-            *after = preferences::merge_edits(&loaded_doc, after);
+            *before = preferences::merge_edits(base, &loaded_doc, before);
+            *after = preferences::merge_edits(base, &loaded_doc, after);
         }
         for (page, prev, next) in &mut self.pages {
             let loaded_page = loaded.page_overrides.get(page).cloned();
@@ -205,7 +205,7 @@ impl EditDelta {
                             page_overrides: BTreeMap::from([(*page, e.clone())]),
                             ..Options::default()
                         };
-                        tmp = preferences::merge_edits(loaded, &tmp);
+                        tmp = preferences::merge_edits(&Options::default(), loaded, &tmp);
                         tmp.page_overrides.get(page).cloned()
                     }
                 }
@@ -284,9 +284,9 @@ pub struct Review {
     pub on_disk: Option<OnDisk>,
     /// This document's own choices changed since they were last written.
     pub document_dirty: bool,
-    /// A flush read the general preferences before the first load brought this document's own
-    /// choices, so that load still has to add them.
-    pub choices_due: bool,
+    /// The general preferences a flush read before the first load brought this document's own
+    /// choices: that load still has to add them, below what was edited since.
+    pub choices_due: Option<Options>,
     /// Bumped by each edit; only the newest schedules a debounced write of the saved choices.
     pub saves: u64,
     /// Monotonic edit generation awaiting persistence; compared with `prefs_saved`.
@@ -453,16 +453,16 @@ impl Review {
         dropped
     }
 
-    /// Merges the stored choices that finished loading with any edits made meanwhile, and
+    /// Merges the stored choices that finished loading with any edits made to `base` meanwhile, and
     /// rebases the in-memory undo/redo deltas so Undo returns to the loaded choices instead of
     /// defaults.
-    pub fn apply_loaded(&mut self, loaded: Options) {
-        self.options = preferences::merge_edits(&loaded, &self.options);
+    pub fn apply_loaded(&mut self, base: &Options, loaded: Options) {
+        self.options = preferences::merge_edits(base, &loaded, &self.options);
         for delta in &mut self.undo {
-            delta.rebase_on_loaded(&loaded);
+            delta.rebase_on_loaded(base, &loaded);
         }
         for delta in &mut self.redo {
-            delta.rebase_on_loaded(&loaded);
+            delta.rebase_on_loaded(base, &loaded);
         }
         self.rebuild_size_warnings();
     }
@@ -658,7 +658,7 @@ impl Review {
     /// Whether choices saved for this document may still arrive. A cleanup started now would not
     /// know them. A failed load ends the wait.
     pub fn loading(&self) -> bool {
-        self.load_state == LoadState::Loading || self.choices_due
+        self.load_state == LoadState::Loading || self.choices_due.is_some()
     }
 
     pub fn has_queued_run(&self) -> bool {

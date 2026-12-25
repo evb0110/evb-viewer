@@ -229,10 +229,9 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     }
 }
 
-/// Merges edits made before `loaded` arrived (compared against `Options::default()`) on top of
-/// `loaded`, keeping stored preferences for every field the user did not touch while loading.
-pub fn merge_edits(loaded: &Options, edited: &Options) -> Options {
-    let base = Options::default();
+/// Puts the edits made before `loaded` arrived on top of it: whatever `edited` holds that `base`,
+/// the choices the edits began with, does not.
+pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Options {
     let mut merged = loaded.clone();
     if edited.preserve_original_quality != base.preserve_original_quality {
         merged.preserve_original_quality = edited.preserve_original_quality;
@@ -490,23 +489,45 @@ pub struct DocumentWrite {
     pub revision: String,
     /// The file's SHA-256, when it is known already.
     pub sha256: Option<String>,
+    /// The choices, by the pages of the file.
     pub options: Options,
+    /// The choices the edits began with, when the stored ones had not arrived yet: they stay below
+    /// the edits.
+    pub edits_since: Option<Options>,
+    /// Pages of the file whose choices are not known, because they are deleted or turned in the open
+    /// document: what is stored for them stays.
+    pub unknown_pages: Vec<u32>,
 }
 
 impl DocumentWrite {
-    /// The file's SHA-256, or `None` when it is no longer the file the choices were made for.
-    fn hash(&self) -> Option<String> {
-        let same =
-            || crate::engine::file_revision(&self.path).ok().as_ref() == Some(&self.revision);
-        if !same() {
-            return None;
+    /// The choices to store in place of `stored`.
+    fn over(&self, stored: Option<Options>) -> Options {
+        let mut options = match (&self.edits_since, &stored) {
+            (Some(base), Some(stored)) => merge_edits(base, stored, &self.options),
+            _ => self.options.clone(),
+        };
+        for page in &self.unknown_pages {
+            match stored.as_ref().and_then(|s| s.page_overrides.get(page)) {
+                Some(choice) => options.page_overrides.insert(*page, choice.clone()),
+                None => options.page_overrides.remove(page),
+            };
         }
-        if self.sha256.is_some() {
-            return self.sha256.clone();
-        }
-        let sha256 = crate::preview_cache::hash_file(&self.path).ok()?;
-        same().then_some(sha256)
+        options
     }
+}
+
+/// The SHA-256 of the file at `path`, `known` if it was needed before, or `None` when it is no longer
+/// as it was at `revision`.
+pub fn hash_unchanged(path: &Path, revision: &str, known: Option<&String>) -> Option<String> {
+    let same = || crate::engine::file_revision(path).is_ok_and(|now| now == revision);
+    if !same() {
+        return None;
+    }
+    if known.is_some() {
+        return known.cloned();
+    }
+    let sha256 = crate::preview_cache::hash_file(path).ok()?;
+    same().then_some(sha256)
 }
 
 /// Whether two sets of choices differ in what belongs to one document.
@@ -766,7 +787,8 @@ pub fn write_document(
 ) -> std::io::Result<Option<String>> {
     // Hashing can take long. Other documents may write meanwhile, and so may a newer write of
     // this one.
-    let Some(sha256) = document.hash() else {
+    let hash = hash_unchanged(&document.path, &document.revision, document.sha256.as_ref());
+    let Some(sha256) = hash else {
         return Ok(None);
     };
     let mut newest = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -776,7 +798,8 @@ pub fn write_document(
         .is_none_or(|&serial| serial < document.serial)
     {
         let mut saved = load(profile, now_ms)?;
-        saved.record_document(&sha256, &document.options, now_ms);
+        let options = document.over(saved.document_options(&sha256, now_ms));
+        saved.record_document(&sha256, &options, now_ms);
         save(profile, &saved)?;
         newest.insert(key, document.serial);
     }
@@ -910,7 +933,7 @@ mod tests {
             page.output_mode_override = Some(OutputMode::Color)
         });
 
-        let merged = merge_edits(&loaded, &edited);
+        let merged = merge_edits(&Options::default(), &loaded, &edited);
         assert_eq!(merged.binarization, Binarization::Wolf);
         assert_eq!(merged.margins_mm, Margins::all(8.0));
         assert!(!merged.crop);
@@ -1123,6 +1146,8 @@ mod tests {
             path: file,
             sha256: None,
             options: options.clone(),
+            edits_since: None,
+            unknown_pages: Vec::new(),
         };
         assert_eq!(
             write_document(&dir, &document, 10.0).unwrap(),
