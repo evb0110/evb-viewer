@@ -2318,12 +2318,13 @@ fn validate_inflated_rows(
     }
     Ok(())
 }
+/// The most compressed data an image may have. Valid files can be larger than their pixels: noise
+/// packed by a common writer by 0.2 %, a narrow scan stored one row per block by a tenth. The data
+/// is held beside the pixels, so it may take as much memory as they do, twice over.
 fn max_png_compressed_length(uncompressed: usize) -> Result<usize, RasterError> {
     uncompressed
-        .checked_add(uncompressed >> 12)
-        .and_then(|value| value.checked_add(uncompressed >> 14))
-        .and_then(|value| value.checked_add(uncompressed >> 25))
-        .and_then(|value| value.checked_add(64))
+        .checked_mul(2)
+        .and_then(|value| value.checked_add(64 * 1024))
         .ok_or_else(|| RasterError::invalid("Invalid PNG compressed image data limit"))
 }
 fn read_phys_density(data: &[u8; 9]) -> Option<PngDensity> {
@@ -2539,15 +2540,6 @@ mod tests {
         };
         // Only pass 1 has samples (1 filter byte + 3 RGB bytes); empty passes emit no filter byte.
         assert_eq!(header.expected_data_len().unwrap(), 4);
-    }
-
-    #[test]
-    fn max_png_compressed_length_uses_exact_shift_allowances() {
-        assert_eq!(max_png_compressed_length(2).unwrap(), 66);
-        assert_eq!(
-            max_png_compressed_length(1 << 14).unwrap(),
-            (1 << 14) + 4 + 1 + 64
-        );
     }
 
     #[test]
