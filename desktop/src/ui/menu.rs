@@ -2781,6 +2781,14 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
     use std::{cell::RefCell, rc::Rc};
 
+    #[test]
+    fn menu_rgb_is_strict_with_supported_shorthand() {
+        assert_eq!(parse_hex_rgb("#+12345"), None);
+        assert_eq!(parse_hex_rgb(" #aBc "), Some(0xaabbcc));
+        assert_eq!(parse_hex_rgb("#0123Ab"), Some(0x0123ab));
+        assert_eq!(parse_hex_rgb("#fffffff"), None);
+    }
+
     struct Host {
         menu: Entity<Menu<&'static str>>,
         focus: FocusHandle,
