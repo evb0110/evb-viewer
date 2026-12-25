@@ -631,17 +631,20 @@ pub(super) mod tests {
             let shared = view.read(cx).shared().expect("shared").clone();
             let pages = view.read(cx).pages().len();
             shared.update(cx, |doc, cx| {
-                doc.commit_moved(PageMap::touch(pages as u32, &[0]).unwrap(), cx);
+                doc.commit_moved(
+                    crate::history::pages::PageMap::touch(pages as u32, &[0]).unwrap(),
+                    cx,
+                );
             });
         });
         cx.update(|_, cx| {
             view.update(cx, |viewer, cx| {
-                assert!(viewer.tab.reopening);
+                assert!(viewer.reopening());
                 meanwhile(viewer, cx);
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| assert!(!view.read(cx).tab.reopening));
+        cx.update(|_, cx| assert!(!view.read(cx).reopening()));
     }
 
     #[gpui::test]
