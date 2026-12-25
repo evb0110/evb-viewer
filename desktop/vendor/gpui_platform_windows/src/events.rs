@@ -606,7 +606,7 @@ impl WindowsWindowInner {
             self.state.callbacks.input.set(Some(func));
         }
         if msg == WM_POINTERLEAVE {
-            self.handle_mouse_leave_msg();
+            self.pointer_left();
         }
         // DefWindowProc would promote the same pen contact to a mouse event.
         Some(0)
@@ -667,6 +667,23 @@ impl WindowsWindowInner {
         {
             return Some(0);
         }
+        self.pointer_left();
+        if let Some(mut func) = self.state.callbacks.input.take() {
+            func(PlatformInput::MouseExited(MouseExitEvent {
+                position: self.state.mouse_position.get(),
+                pressed_button: None,
+                modifiers: current_modifiers(),
+            }));
+            self.state.callbacks.input.set(Some(func));
+        }
+
+        Some(0)
+    }
+
+    /// Clears the hover state. A pen that is lifted leaves too, with the cursor still over the
+    /// window, and `handle_pen_msg` sends its `MouseExited` itself.
+    fn pointer_left(&self) {
+        self.state.mouse_tracking.set(false);
         self.state.hovered.set(false);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
@@ -678,16 +695,6 @@ impl WindowsWindowInner {
                 .hovered_status_change
                 .set(Some(callback));
         }
-        if let Some(mut func) = self.state.callbacks.input.take() {
-            func(PlatformInput::MouseExited(MouseExitEvent {
-                position: self.state.mouse_position.get(),
-                pressed_button: None,
-                modifiers: current_modifiers(),
-            }));
-            self.state.callbacks.input.set(Some(func));
-        }
-
-        Some(0)
     }
 
     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {

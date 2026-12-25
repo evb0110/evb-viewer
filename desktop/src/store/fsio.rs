@@ -358,8 +358,8 @@ fn is_allowed_system_link(segment: &Path) -> bool {
 
 /// `assertNoSymlinkPathSegments`: refuses a path any existing segment of which, the file itself included,
 /// is a symbolic link (on Windows also a junction, but not the other reparse points, such as a OneDrive
-/// folder), apart from the two macOS system links. Missing segments are skipped. A destination enters the store resolved (`resolve_destination`), so this refuses only a
-/// link swapped in after that.
+/// folder), apart from the two macOS system links. Missing segments are skipped. A destination enters the
+/// store resolved (`resolve_destination`), so this refuses only a link swapped in after that.
 pub fn assert_no_symlink(path: &Path) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     if let Some(segment) = link_segment(&path)? {
