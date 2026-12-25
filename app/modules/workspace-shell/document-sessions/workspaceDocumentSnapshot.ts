@@ -30,7 +30,6 @@ export interface IWorkspaceDocumentFile {
     revisionInfo: IDocumentRevisionInfo | null;
     isDjvu: boolean;
     /** The working copy's SHA-256 at this revision, once Scan Cleanup has read it. */
-    sourceSha256: string | null;
 }
 
 export interface IWorkspaceDocumentIdentity {

@@ -1,8 +1,7 @@
 import type { TDocumentRef } from '@contracts/documentRef';
-import type { TDocumentCommitReceipt } from '@contracts/documentRevision';
 import type { IDebugLogEntry } from '@contracts/electronApiCommon';
 import type { TOcrProgressPhase } from '@contracts/electronApiOcr';
-import { isLatinScriptOcrLanguage, OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection } from '@contracts/ocrLanguages';
+import { isLatinScriptOcrLanguage, OCR_MAX_LANGUAGES_PER_PAGE } from '@contracts/ocrLanguages';
 import type { TTranslationKey } from '@i18n-app';
 import { useClipboard, useTimeoutFn } from '@vueuse/core';
 import type { MaybeRefOrGetter } from 'vue';
@@ -10,10 +9,7 @@ import { useOcrPopupEditor } from '@app/modules/ocr-panel/runtime/useOcrPopupEdi
 import { findOcrCustomRangeProblem } from '@app/utils/ocr/parsePageRange';
 import { useOcr } from '@app/composables/useOcr';
 import { useTypedI18n } from '@app/composables/useTypedI18n';
-import { parseAgentOcrRunOptions, type IAgentOcrRunOptions } from '@contracts/agentOcr';
-import type { IAgentOcrRunAdmission } from '@app/types/ocrPopupAgentExpose';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { getErrorMessage } from '@app/utils/error';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
 import type { IOcrRunReport, IOcrSearchablePdfResult, IOcrSettings } from '@app/utils/ocr/ocrTypes';
 import { resolveOcrExportLanguages } from '@app/utils/ocr/resolveOcrExportLanguages';
@@ -27,9 +23,6 @@ import {
     type TOcrLanguageModelDisplayState,
 } from '@app/modules/ocr-panel/runtime/ocrPopupLanguagePicker';
 import {
-    applyAgentOcrOptionsToSettings,
-    findAgentOcrRunProblem,
-    cloneOcrSettingsSnapshot,
     normalizeSelectedOcrLanguages,
 } from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
 
@@ -66,7 +59,7 @@ interface IOcrPopupPresenterContext {
 export interface IOcrPopupPresenterOptions {
     context: IOcrPopupPresenterContext;
     /** Applies a finished run to the document. */
-    applyResult: (payload: IOcrPopupCompletePayload, onCommitted?: TDocumentCommitReceipt) => Promise<boolean>;
+    applyResult: (payload: IOcrPopupCompletePayload) => Promise<boolean>;
 }
 
 const OCR_COPY_LOGS_FEEDBACK_MS = 2500;
@@ -86,21 +79,6 @@ function formatLanguagesForDiagnostics(languages: readonly string[]) {
 }
 
 /** The finished run's report for the assistant: its outcome, counts and bounded errors and diagnostics. */
-function cloneRunReport(report: IOcrRunReport | null) {
-    return report
-        ? {
-              requestId: report.requestId,
-              success: report.success,
-              outcome: report.outcome,
-              errorCode: report.errorCode,
-              processedCount: report.processedCount,
-              totalPages: report.totalPages,
-              errors: [...report.errors],
-              diagnostics: report.diagnostics.map((diagnostic) => ({ ...diagnostic })),
-              omittedCount: report.omittedCount,
-          }
-        : null;
-}
 
 function formatDebugLogEntry(entry: IDebugLogEntry) {
     return `[${entry.timestamp}] [${entry.source}] ${entry.message}`;
@@ -154,8 +132,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     const suppressResultsInDialog = ref(false);
     const unseenOutcome = shallowRef<IOcrUnseenOutcome | null>(null);
     let isUiRunActive = false;
-    let activeOcrCommitReceipt: TDocumentCommitReceipt | undefined;
-    let activeAgentApplyCapture: ((promise: Promise<boolean>) => void) | undefined;
 
     const { start: startCopyLogsStateReset, stop: stopCopyLogsStateReset } = useTimeoutFn(
         () => {
@@ -297,39 +273,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     }
 
     watch([availableLanguages, () => settings.value.selectedLanguages], normalizeDraftSelectedLanguages, { immediate: true });
-    function createAgentOcrSnapshot() {
-        const activeSettingsSnapshot = cloneOcrSettingsSnapshot(activeRunSettings.value);
-        const draftSettingsSnapshot = cloneOcrSettingsSnapshot(settings.value);
-        const completedSettingsSnapshot = cloneOcrSettingsSnapshot(lastCompletedRunSettings.value);
-
-        return {
-            isRunning: progress.value.isRunning,
-            phase: progress.value.phase,
-            phaseLabel: progressStatusText.value,
-            currentPage: currentPage.value,
-            totalPages: totalPages.value,
-            processedCount: progress.value.processedCount,
-            progressCurrentPage: progress.value.currentPage,
-            progressTotalPages: progress.value.totalPages,
-            draftSettings: draftSettingsSnapshot,
-            activeRunSettings: activeSettingsSnapshot,
-            lastCompletedRunSettings: completedSettingsSnapshot,
-            selectedLanguages: [...settings.value.selectedLanguages],
-            pageRange: settings.value.pageRange,
-            customRange: settings.value.customRange,
-            qualityProfile: settings.value.qualityProfile,
-            preprocessingMode: settings.value.preprocessingMode,
-            pageSegmentationMode: settings.value.pageSegmentationMode,
-            supersessionPolicy: settings.value.supersessionPolicy,
-            hasWorkingCopy: Boolean(workingCopyPath.value),
-            error: error.value,
-            modelDownload: progress.value.modelDownload ? { ...progress.value.modelDownload } : null,
-            outcome: lastRunReport.value?.outcome ?? null,
-            lastRun: cloneRunReport(lastRunReport.value),
-            hasResults: hasResults.value,
-        };
-    }
-
     function scheduleCopyLogsStateReset() {
         stopCopyLogsStateReset();
         startCopyLogsStateReset();
@@ -418,8 +361,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         if (!canRunOcr.value || !workingCopyPath.value) {
             return false;
         }
-        activeOcrCommitReceipt = undefined;
-        activeAgentApplyCapture = undefined;
         activeOcrSourcePath = workingCopyPath.value;
         activeOcrSourcePage = currentPage.value;
         void runOcr(currentPage.value, totalPages.value, workingCopyPath.value);
@@ -451,125 +392,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         { flush: 'sync' },
     );
 
-    function refuseAgentRun(error: string) {
-        return {
-            ok: false,
-            error,
-            ocr: createAgentOcrSnapshot(),
-        };
-    }
-
-    async function runOcrForAgent(requestedOptions: IAgentOcrRunOptions = {}, admission?: IAgentOcrRunAdmission) {
-        // Refused options leave the draft settings as they were.
-        let options: IAgentOcrRunOptions;
-        try {
-            options = parseAgentOcrRunOptions(requestedOptions);
-        } catch (parseError) {
-            return refuseAgentRun(getErrorMessage(parseError));
-        }
-        if (progress.value.isRunning) {
-            return refuseAgentRun(t('errors.ocr.alreadyRunning'));
-        }
-
-        await loadLanguages();
-        // The command may have been aborted, its document replaced, or a
-        // document operation started while the languages loaded.
-        admission?.signal.throwIfAborted();
-        admission?.assertCurrentDocument();
-        if (toValue(context.busy)) {
-            return refuseAgentRun(t('errors.ocr.disabled'));
-        }
-        if (!workingCopyPath.value) {
-            return refuseAgentRun(t('errors.ocr.noDocument'));
-        }
-        const candidateSettings = applyAgentOcrOptionsToSettings(settings.value, options);
-        const languageValidation = validateOcrLanguageSelection(candidateSettings.selectedLanguages);
-        if (!languageValidation.ok) {
-            return refuseAgentRun(languageValidation.problem);
-        }
-        if (!languageValidation.languages.every((code) => availableLanguageCodes.value.has(code))) {
-            return refuseAgentRun(t('errors.ocr.noLanguages'));
-        }
-        const runProblem = findAgentOcrRunProblem(candidateSettings, options.replaceAllAcknowledged, totalPages.value);
-        if (runProblem !== null) {
-            return refuseAgentRun(runProblem);
-        }
-        if (!isRunSettingsLocked.value) {
-            settings.value = candidateSettings;
-        }
-
-        if (!canRunOcr.value) {
-            return refuseAgentRun(t('errors.ocr.start'));
-        }
-
-        activeOcrSourcePath = workingCopyPath.value;
-        activeOcrSourcePage = currentPage.value;
-        isUiRunActive = false;
-        unseenOutcome.value = null;
-        suppressResultsInDialog.value = false;
-        const commitReceipt = admission?.recordDocumentCommit;
-        activeOcrCommitReceipt = commitReceipt;
-        let capturedApplyPromise: Promise<boolean> | null = null;
-        const applyCapture = (promise: Promise<boolean>) => {
-            if (capturedApplyPromise === null) {
-                capturedApplyPromise = promise;
-            }
-        };
-        activeAgentApplyCapture = applyCapture;
-        const cancelWithCommand = () => void cancelOcr();
-        admission?.signal.addEventListener('abort', cancelWithCommand, { once: true });
-        let appliedSearchablePdf = false;
-        try {
-            try {
-                await runOcr(currentPage.value, totalPages.value, workingCopyPath.value);
-            } finally {
-                admission?.signal.removeEventListener('abort', cancelWithCommand);
-            }
-            await nextTick();
-            if (capturedApplyPromise !== null) {
-                const applied = await capturedApplyPromise;
-                await nextTick();
-                if (!applied) {
-                    return {
-                        ok: false,
-                        error: error.value ?? t('errors.ocr.createSearchablePdf'),
-                        ocr: createAgentOcrSnapshot(),
-                    };
-                }
-                appliedSearchablePdf = true;
-            }
-        } finally {
-            if (activeOcrCommitReceipt === commitReceipt) {
-                activeOcrCommitReceipt = undefined;
-            }
-            if (activeAgentApplyCapture === applyCapture) {
-                activeAgentApplyCapture = undefined;
-            }
-        }
-
-        const agentSnapshot = createAgentOcrSnapshot();
-        if (lastRunReport.value?.outcome === 'no-pages-to-process') {
-            return {
-                ok: true,
-                warning: t('ocr.noPagesToProcess'),
-                ocr: agentSnapshot,
-            };
-        }
-        if (appliedSearchablePdf || hasResults.value) {
-            return {
-                ok: true,
-                ...(error.value ? { warning: error.value } : {}),
-                ocr: agentSnapshot,
-            };
-        }
-
-        return {
-            ok: false,
-            error: error.value ?? t('errors.ocr.incomplete'),
-            ocr: agentSnapshot,
-        };
-    }
-
     function clearActiveOcrSource() {
         activeOcrSourcePath = null;
         activeOcrSourcePage = null;
@@ -585,19 +407,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         if (!unseenOutcome.value && error.value && !isDialogPresented.value) {
             recordHiddenFailureOutcome(error.value);
         }
-    }
-
-    async function cancelOcrForAgent() {
-        const cancelResult = await cancelOcr();
-        if (cancelResult.canceled || cancelResult.reason !== 'failed') {
-            clearActiveOcrSource();
-        }
-        return {
-            ok: cancelResult.canceled,
-            cancel: cancelResult,
-            ...(cancelResult.canceled ? {} : { error: cancelResult.error ?? t('errors.ocr.cancel') }),
-            ocr: createAgentOcrSnapshot(),
-        };
     }
 
     function resetCompletedOcrState() {
@@ -721,7 +530,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             const sourcePageToRestore = activeOcrSourcePage ?? currentPage.value;
             if (searchablePdfResult && sourceWorkingCopyPath) {
                 pendingAppliedOcrRequestId.value = searchablePdfResult.requestId;
-                const commitReceipt = activeOcrCommitReceipt;
                 const runHasWarnings = error.value !== null;
                 const wasUiRun = isUiRunActive;
                 isUiRunActive = false;
@@ -732,7 +540,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                         sourcePageToRestore,
                         ...(runHasWarnings ? { hasWarnings: true } : {}),
                     },
-                    ...(commitReceipt ? [commitReceipt] : []),
                 );
                 clearActiveOcrSource();
                 const settledApply = (async () => {
@@ -780,7 +587,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                         }
                     }
                 })();
-                activeAgentApplyCapture?.(settledApply);
                 await settledApply;
             }
         },
@@ -804,9 +610,6 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         /** Cancels the recognition; applying has no cancel. */
         cancel: handleCancel,
         createViewState,
-        runOcrForAgent,
-        cancelOcrForAgent,
-        getAgentOcrSnapshot: createAgentOcrSnapshot,
         applyResult,
     };
 };

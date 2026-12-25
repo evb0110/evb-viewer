@@ -1,4 +1,3 @@
-import { createRequestId, type TRequestId } from '@contracts/shared';
 import type {
     IScanCleanupMarginsMm,
     IScanCleanupPageOverride,
@@ -9,36 +8,22 @@ import type {
 import {
     cloneScanCleanupPreferenceValue,
     mergeScanCleanupDocumentPreferencePatches,
-    createDefaultScanCleanupSettingsFile,
     isScanCleanupSourceSha256,
     type IScanCleanupDocumentPreferencePatch,
     type IScanCleanupGlobalPreferences,
     type IScanCleanupGlobalPreferencePatch,
-    type IScanCleanupSettingsFile,
-    type IScanCleanupSettingsReadRequest,
-    type IScanCleanupSettingsUpdateRequest,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
 import type { EffectScope } from 'vue';
 import { isEqual } from 'es-toolkit/predicate';
 import {
     adoptScanCleanupDocumentKey,
-    clearScanCleanupLegacyStorage,
-    exportScanCleanupLegacyStorage,
-    hasScanCleanupLegacyDocumentEntry,
     loadScanCleanupDocumentEntry,
     loadScanCleanupPreferences,
     saveScanCleanupDocumentPreferences,
     saveScanCleanupPreferencesPatch,
     SCAN_CLEANUP_PREFERENCES_PERSISTENCE_DEBOUNCE_MS,
 } from '@app/utils/browserScanCleanupPreferences';
-import { isDesktopPlatformActive } from '@app/utils/platform';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
-
-interface IScanCleanupPreferencesStoreOptions {
-    sourceSha256?: string | null;
-    legacyDocumentKey?: string | null;
-}
 
 export interface IScanCleanupDocumentSettingsSnapshot {
     overrides: TScanCleanupPageOverrides;
@@ -53,33 +38,11 @@ let persistenceScope: EffectScope | null = null;
 let persistenceTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPreferences: IScanCleanupGlobalPreferences | null = null;
 let lifecycleListenersRegistered = false;
-let desktopStore = false;
-let preferencesHydrated = false;
-let preferencesHydrationPromise: Promise<void> | null = null;
-let remoteSettingsFile: IScanCleanupSettingsFile | null = null;
-let remoteWriteQueue = Promise.resolve();
-interface IPendingGlobalWrite {
-    request: IScanCleanupSettingsUpdateRequest;
-    promise: Promise<void>;
-}
-let pendingRemoteGlobalWrite: IPendingGlobalWrite | null = null;
 let persistenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let persistenceRetryAttempt = 0;
-let migrationContext: IScanCleanupPreferencesStoreOptions = {};
-let applyingRemotePreferences = false;
-let acknowledgedPreferences: IScanCleanupGlobalPreferences | null = null;
 let observedPreferences: IScanCleanupGlobalPreferences | null = null;
-let unsubscribeCommittedGlobalPreferences: (() => void) | null = null;
 
 const pendingGlobalFields = new Map<keyof IScanCleanupGlobalPreferences, unknown>();
-interface IPendingDocumentUpdate {
-    request: IScanCleanupSettingsUpdateRequest;
-    token: IScanCleanupDocumentPersistenceToken;
-    version: number;
-    queued: boolean;
-    writePromise?: Promise<void>;
-}
-const pendingDocumentUpdates = new Map<string, IPendingDocumentUpdate>();
 // The store is the one owner of a document's settings in this renderer: every
 // mounted view of that document hears when an edit to it has been saved.
 type TDocumentSettingsCommitListener = (document: { sourceSha256: string | null; legacyDocumentKey: string | null }) => void;
@@ -105,45 +68,15 @@ export function onScanCleanupDocumentSettingsCommitted(listener: TDocumentSettin
     documentSettingsCommitListeners.add(listener);
     return () => documentSettingsCommitListeners.delete(listener);
 }
-interface IPendingLegacyDocumentUpdate {
+interface IPendingDocumentUpdate {
     sourceSha256: string | null | undefined;
     legacyDocumentKey: string | null | undefined;
     patch: IScanCleanupDocumentPreferencePatch;
     token: IScanCleanupDocumentPersistenceToken;
 }
-const pendingLegacyDocumentUpdates = new Map<string, IPendingLegacyDocumentUpdate>();
-let nextDocumentUpdateVersion = 0;
+const pendingDocumentUpdates = new Map<string, IPendingDocumentUpdate>();
 let documentPersistenceTimer: ReturnType<typeof setTimeout> | null = null;
 
-function documentUpdateKey(request: IScanCleanupSettingsUpdateRequest) {
-    if ('settingsPatch' in request) {
-        return null;
-    }
-    return request.document === undefined
-        ? null
-        : `${request.document.sourceSha256.toLowerCase()}\0${request.document.legacyDocumentKey ?? ''}`;
-}
-
-function unresolvedDocumentUpdateKey(legacyDocumentKey: string | null | undefined) {
-    return `\0${legacyDocumentKey ?? ''}`;
-}
-
-function promoteUnresolvedDocumentUpdate(sourceSha256: string | null | undefined, legacyDocumentKey: string | null | undefined) {
-    if (!desktopStore || !isScanCleanupSourceSha256(sourceSha256)) {
-        return;
-    }
-    const key = unresolvedDocumentUpdateKey(legacyDocumentKey);
-    const pending = pendingLegacyDocumentUpdates.get(key);
-    if (!pending) {
-        return;
-    }
-    if (!isScanCleanupDocumentPersistenceTokenCurrent(pending.token)) {
-        pendingLegacyDocumentUpdates.delete(key);
-        return;
-    }
-    pendingLegacyDocumentUpdates.delete(key);
-    void scheduleScanCleanupDocumentPreferencesInStore(sourceSha256, legacyDocumentKey, pending.patch).catch(() => undefined);
-}
 const documentPersistenceEpochs = new Map<string, number>();
 const PERSISTENCE_RETRY_BASE_DELAY_MS = 1_000;
 const PERSISTENCE_RETRY_MAX_DELAY_MS = 30_000;
@@ -215,7 +148,7 @@ export function extractPendingScanCleanupDocumentDefaultsPatch(
             defaultsPatch = mergeScanCleanupDocumentPreferencePatches(defaultsPatch, next);
         }
     };
-    for (const pending of pendingLegacyDocumentUpdates.values()) {
+    for (const pending of pendingDocumentUpdates.values()) {
         if (!isScanCleanupDocumentPersistenceTokenCurrent(pending.token)) {
             continue;
         }
@@ -226,20 +159,6 @@ export function extractPendingScanCleanupDocumentDefaultsPatch(
             collectDefaults(pending.patch);
         }
     }
-    for (const pending of pendingDocumentUpdates.values()) {
-        if (!isScanCleanupDocumentPersistenceTokenCurrent(pending.token)) {
-            continue;
-        }
-        const doc = pending.request.document;
-        if (!doc) {
-            continue;
-        }
-        const matchesSha = normalizedSha256 !== null && doc.sourceSha256.toLowerCase() === normalizedSha256;
-        const matchesLegacy = legacyDocumentKey !== undefined && legacyDocumentKey !== null && doc.legacyDocumentKey === legacyDocumentKey;
-        if (matchesSha || matchesLegacy) {
-            collectDefaults(doc.patch);
-        }
-    }
     return defaultsPatch;
 }
 
@@ -247,9 +166,6 @@ export function invalidateScanCleanupDocumentPersistence(
     sourceSha256: string | null | undefined,
     legacyDocumentKey: string | null | undefined,
 ) {
-    if (desktopStore && legacyDocumentKey !== undefined && legacyDocumentKey !== null) {
-        pendingLegacyDocumentUpdates.delete(unresolvedDocumentUpdateKey(legacyDocumentKey));
-    }
     for (const key of [documentPersistenceEpochKey('sha256', sourceSha256), documentPersistenceEpochKey('legacy', legacyDocumentKey)]) {
         if (key !== null) {
             documentPersistenceEpochs.set(key, readDocumentPersistenceEpoch(key) + 1);
@@ -257,59 +173,10 @@ export function invalidateScanCleanupDocumentPersistence(
     }
 }
 
-function currentScanCleanupCapability() {
-    const capability = getScanCleanupCapability();
-    if (!capability) {
-        throw new Error('Scan Cleanup platform capability is unavailable');
-    }
-    return capability;
-}
-
-async function readRemoteSettings(request: IScanCleanupSettingsReadRequest) {
-    const getSettings = currentScanCleanupCapability().getSettings;
-    if (!getSettings) {
-        throw new Error('File-backed scan-cleanup settings are unavailable');
-    }
-    return getSettings(request);
-}
-
-function updateMigrationContext(options: IScanCleanupPreferencesStoreOptions | undefined) {
-    if (!options) {
-        return;
-    }
-    migrationContext = {
-        ...(options.sourceSha256 === undefined ? {} : { sourceSha256: options.sourceSha256 }),
-        ...(options.legacyDocumentKey === undefined ? {} : { legacyDocumentKey: options.legacyDocumentKey }),
-    };
-}
-
-function warnMissingDocumentSourceHash(action: 'load' | 'persist', legacyDocumentKey: string | null | undefined) {
-    BrowserLogger.warn('scan-cleanup', 'Cannot access document preferences without the authoritative source SHA-256', () => ({
-        action,
-        reason: 'missing-authoritative-source-sha256',
-        hasLegacyDocumentKey: Boolean(legacyDocumentKey),
-    }));
-}
-
-function createSettingsReadRequest(
-    sourceSha256: string | null | undefined,
-    legacyDocumentKey: string | null | undefined,
-    includeLegacyStorage = false,
-): IScanCleanupSettingsReadRequest {
-    return {
-        ...(includeLegacyStorage ? { legacyStorage: exportScanCleanupLegacyStorage() } : {}),
-        ...(sourceSha256 === undefined ? {} : { sourceSha256 }),
-        ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
-    };
-}
-
 function schedulePersistenceRetry() {
     if (
         persistenceRetryTimer !== null ||
-        (pendingDocumentUpdates.size === 0 &&
-            pendingLegacyDocumentUpdates.size === 0 &&
-            pendingRemoteGlobalWrite === null &&
-            pendingPreferences === null)
+        (pendingDocumentUpdates.size === 0 && pendingPreferences === null)
     ) {
         return;
     }
@@ -324,33 +191,17 @@ function schedulePersistenceRetry() {
     persistenceRetryAttempt += 1;
     persistenceRetryTimer = setTimeout(() => {
         persistenceRetryTimer = null;
-        for (const [key, write] of pendingLegacyDocumentUpdates) {
+        for (const [key, write] of pendingDocumentUpdates) {
             if (!isScanCleanupDocumentPersistenceTokenCurrent(write.token)) {
-                pendingLegacyDocumentUpdates.delete(key);
-                continue;
-            }
-            if (desktopStore && !isScanCleanupSourceSha256(write.sourceSha256)) {
+                pendingDocumentUpdates.delete(key);
                 continue;
             }
             void Promise.resolve()
                 .then(() => saveScanCleanupDocumentPreferencesInStore(write.sourceSha256, write.legacyDocumentKey, write.patch))
                 .then(
-                    () => pendingLegacyDocumentUpdates.delete(key),
+                    () => pendingDocumentUpdates.delete(key),
                     () => undefined,
                 );
-        }
-        for (const pending of pendingDocumentUpdates.values()) {
-            if (pending.queued) {
-                continue;
-            }
-            if (!isScanCleanupDocumentPersistenceTokenCurrent(pending.token)) {
-                const key = documentUpdateKey(pending.request);
-                if (key !== null) {
-                    pendingDocumentUpdates.delete(key);
-                }
-                continue;
-            }
-            void queueRemoteUpdate(pending.request, pending.token, pending.version).catch(() => undefined);
         }
         if (pendingPreferences) {
             void flushScanCleanupPreferencesStore().catch(() => undefined);
@@ -358,180 +209,11 @@ function schedulePersistenceRetry() {
     }, delayMs);
 }
 
-// Both IPC paths acknowledge the same durable intent; only the stream projects remote state.
-function acknowledgeGlobalPreferences(settings: IScanCleanupGlobalPreferences, requestId?: TRequestId) {
-    if (requestId !== undefined && requestId === pendingRemoteGlobalWrite?.request.requestId) {
-        for (const [key, intent] of pendingGlobalFields) {
-            if (isEqual(intent, pendingRemoteGlobalWrite.request.settingsPatch?.[key]) || isEqual(intent, settings[key])) {
-                pendingGlobalFields.delete(key);
-            }
-        }
-        pendingPreferences = pendingGlobalFields.size === 0 ? null : pendingPreferences;
-    }
-}
-
-function copyGlobalPreferenceField<TKey extends keyof IScanCleanupGlobalPreferences>(
-    target: IScanCleanupGlobalPreferences,
-    source: IScanCleanupGlobalPreferences,
-    key: TKey,
-) {
-    target[key] = cloneScanCleanupPreferenceValue(source[key]);
-}
-
-function applyCommittedGlobalPreferences(settings: IScanCleanupGlobalPreferences, requestId?: TRequestId) {
-    acknowledgeGlobalPreferences(settings, requestId);
-    acknowledgedPreferences = cloneScanCleanupPreferenceValue(settings);
-    if (!preferences) {
-        return;
-    }
-    applyingRemotePreferences = true;
-    for (const key of Object.keys(settings) as Array<keyof IScanCleanupGlobalPreferences>) {
-        if (!pendingGlobalFields.has(key)) {
-            copyGlobalPreferenceField(preferences, settings, key);
-        }
-    }
-    applyingRemotePreferences = false;
-    observedPreferences = cloneScanCleanupPreferenceValue(preferences);
-}
-
-function queueRemoteUpdate(
-    request: IScanCleanupSettingsUpdateRequest,
-    documentToken?: IScanCleanupDocumentPersistenceToken,
-    documentVersion?: number,
-): Promise<void> {
-    const isGlobalPreferencesWrite = 'settingsPatch' in request;
-    const documentKey = isGlobalPreferencesWrite ? null : documentUpdateKey(request);
-    if (documentKey !== null && documentToken && documentVersion !== undefined) {
-        pendingDocumentUpdates.set(documentKey, {
-            request,
-            token: documentToken,
-            version: documentVersion,
-            queued: true,
-        });
-    }
-    const queuedRequest = request;
-    let committed = false;
-    const queuedWrite = remoteWriteQueue.then(async () => {
-        const updateSettings = currentScanCleanupCapability().updateSettings;
-        if (!updateSettings) {
-            throw new Error('File-backed scan-cleanup settings are unavailable');
-        }
-        if (documentToken && !isScanCleanupDocumentPersistenceTokenCurrent(documentToken)) {
-            committed = true;
-            return;
-        }
-        const result = await updateSettings(request);
-        remoteSettingsFile = result;
-        if (isGlobalPreferencesWrite) {
-            acknowledgeGlobalPreferences(result.settings, request.requestId);
-        }
-        committed = true;
-    });
-    remoteWriteQueue = queuedWrite.then(
-        () => undefined,
-        () => undefined,
-    );
-    const observedWrite = queuedWrite.catch((error) => {
-        if (documentKey !== null) {
-            const pending = pendingDocumentUpdates.get(documentKey);
-            if (pending?.request === queuedRequest && pending.version === documentVersion) {
-                pending.queued = false;
-            }
-        }
-        BrowserLogger.error('scan-cleanup', 'Failed to persist file-backed settings', error, {
-            code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED',
-        });
-        if (pendingRemoteGlobalWrite?.request === queuedRequest) {
-            pendingRemoteGlobalWrite = null;
-        }
-        schedulePersistenceRetry();
-        throw error;
-    });
-    if (isGlobalPreferencesWrite) {
-        pendingRemoteGlobalWrite = {
-            request,
-            promise: observedWrite,
-        };
-    } else if (documentKey !== null) {
-        const pending = pendingDocumentUpdates.get(documentKey);
-        if (pending?.request === queuedRequest && pending.version === documentVersion) {
-            pending.writePromise = observedWrite;
-        }
-    }
-    void observedWrite.then(
-        () => {
-            if (!committed) {
-                return;
-            }
-            if (pendingDocumentUpdates.size === 0 && pendingLegacyDocumentUpdates.size === 0) {
-                persistenceRetryAttempt = 0;
-            }
-            if (isGlobalPreferencesWrite) {
-                if (pendingRemoteGlobalWrite?.promise === observedWrite) {
-                    pendingRemoteGlobalWrite = null;
-                }
-                return;
-            }
-            if (documentKey !== null) {
-                const pending = pendingDocumentUpdates.get(documentKey);
-                if (pending?.request === queuedRequest && pending.version === documentVersion) {
-                    pendingDocumentUpdates.delete(documentKey);
-                }
-                if (pendingDocumentUpdates.size === 0 && pendingLegacyDocumentUpdates.size === 0) {
-                    persistenceRetryAttempt = 0;
-                }
-                announceDocumentSettingsCommit(queuedRequest.document?.sourceSha256, queuedRequest.document?.legacyDocumentKey);
-            }
-        },
-        () => undefined,
-    );
-    return observedWrite;
-}
-
-async function hydratePreferences() {
-    if (!desktopStore || !preferences) {
-        preferencesHydrated = true;
-        return;
-    }
-    // Another surface can replace the migration context while this read is in
-    // flight; what main adopted is decided by the context this request sent.
-    const requestContext = { ...migrationContext };
-    try {
-        const result = await readRemoteSettings(
-            createSettingsReadRequest(requestContext.sourceSha256, requestContext.legacyDocumentKey, true),
-        );
-        remoteSettingsFile = result;
-        // The initial read seeds the projection only until the owner stream arrives.
-        applyCommittedGlobalPreferences(acknowledgedPreferences ?? result.settings);
-        const hydratedSourceSha256 = isScanCleanupSourceSha256(requestContext.sourceSha256)
-            ? requestContext.sourceSha256.toLowerCase()
-            : null;
-        await clearScanCleanupLegacyStorage((legacyDocumentKey) => {
-            const adoptedSha256 = isScanCleanupSourceSha256(legacyDocumentKey)
-                ? legacyDocumentKey.toLowerCase()
-                : legacyDocumentKey === requestContext.legacyDocumentKey
-                  ? hydratedSourceSha256
-                  : null;
-            return adoptedSha256 !== null && result.documentOverrides[adoptedSha256] !== undefined;
-        });
-        preferencesHydrated = true;
-        pendingPreferences = pendingGlobalFields.size === 0 ? null : cloneScanCleanupPreferenceValue(preferences);
-        if (pendingGlobalFields.size > 0) {
-            void flushScanCleanupPreferencesStore().catch(() => undefined);
-        }
-    } catch (error) {
-        BrowserLogger.error('scan-cleanup', 'Failed to load file-backed settings', error, {
-            code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED',
-        });
-        throw error;
-    }
-}
-
 function scheduleScanCleanupPreferencesPersistence(value: IScanCleanupGlobalPreferences) {
     // The coordinator is also imported by SSR and unit-test runners. There is
     // no durable browser store in those environments, so retaining a retry
     // timer would turn an intentional no-op into an endless error loop.
-    if (applyingRemotePreferences || typeof window === 'undefined') {
+    if (typeof window === 'undefined') {
         return;
     }
     const previous = observedPreferences ?? cloneScanCleanupPreferenceValue(value);
@@ -543,9 +225,6 @@ function scheduleScanCleanupPreferencesPersistence(value: IScanCleanupGlobalPref
     }
     observedPreferences = cloneScanCleanupPreferenceValue(value);
     pendingPreferences = cloneScanCleanupPreferenceValue(value);
-    if (!preferencesHydrated) {
-        return;
-    }
     if (persistenceTimer !== null) {
         clearTimeout(persistenceTimer);
     }
@@ -559,67 +238,33 @@ export async function flushScanCleanupPreferencesStore(): Promise<void> {
         clearTimeout(persistenceTimer);
         persistenceTimer = null;
     }
-    if (!desktopStore) {
-        const pending = pendingPreferences;
-        if (!pending || !preferencesHydrated) {
-            return;
-        }
-        const settingsPatch = Object.fromEntries(pendingGlobalFields) as IScanCleanupGlobalPreferencePatch;
-        if (Object.keys(settingsPatch).length === 0) {
-            pendingPreferences = null;
-            persistenceRetryAttempt = 0;
-            return;
-        }
-        try {
-            const committed = await saveScanCleanupPreferencesPatch(settingsPatch);
-            for (const [key, intent] of pendingGlobalFields) {
-                if (isEqual(intent, settingsPatch[key]) || isEqual(intent, committed[key])) {
-                    pendingGlobalFields.delete(key);
-                }
-            }
-            if (pendingPreferences === pending) {
-                pendingPreferences = null;
-            }
-            persistenceRetryAttempt = 0;
-        } catch (error) {
-            BrowserLogger.error('scan-cleanup', 'Failed to persist browser settings', error, {
-                code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED',
-            });
-            schedulePersistenceRetry();
-            return Promise.reject(error);
-        }
+    const pending = pendingPreferences;
+    if (!pending) {
         return;
     }
-
-    while (preferences) {
-        const pending = pendingPreferences;
-        if (!preferencesHydrated) {
-            await whenScanCleanupPreferencesReady();
-            continue;
-        }
-        if (!pending || !remoteSettingsFile) {
-            const queued = remoteWriteQueue;
-            await queued;
-            if (pendingPreferences === null || queued === remoteWriteQueue) {
-                return;
+    const settingsPatch = Object.fromEntries(pendingGlobalFields) as IScanCleanupGlobalPreferencePatch;
+    if (Object.keys(settingsPatch).length === 0) {
+        pendingPreferences = null;
+        persistenceRetryAttempt = 0;
+        return;
+    }
+    try {
+        const committed = await saveScanCleanupPreferencesPatch(settingsPatch);
+        for (const [key, intent] of pendingGlobalFields) {
+            if (isEqual(intent, settingsPatch[key]) || isEqual(intent, committed[key])) {
+                pendingGlobalFields.delete(key);
             }
-            continue;
         }
-        const settingsPatch = Object.fromEntries(
-            [...pendingGlobalFields].map(([key, intent]) => [key, intent]),
-        ) as IScanCleanupGlobalPreferencePatch;
-        if (Object.keys(settingsPatch).length === 0) {
+        if (pendingPreferences === pending) {
             pendingPreferences = null;
-            return;
         }
-        if (pendingRemoteGlobalWrite !== null) {
-            await pendingRemoteGlobalWrite.promise;
-        } else {
-            await queueRemoteUpdate({
-                settingsPatch,
-                requestId: createRequestId('scan-cleanup-settings'),
-            });
-        }
+        persistenceRetryAttempt = 0;
+    } catch (error) {
+        BrowserLogger.error('scan-cleanup', 'Failed to persist browser settings', error, {
+            code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED',
+        });
+        schedulePersistenceRetry();
+        return Promise.reject(error);
     }
 }
 
@@ -644,20 +289,14 @@ function unregisterLifecycleListeners() {
 }
 
 /** Renderer-wide global preferences shared by every mounted scan-cleanup surface. */
-export function getScanCleanupPreferencesStore(options?: IScanCleanupPreferencesStoreOptions) {
-    updateMigrationContext(options);
+export function getScanCleanupPreferencesStore() {
     if (preferences) {
         return preferences;
     }
-    desktopStore = isDesktopPlatformActive();
-    const initialPreferences = desktopStore
-        ? cloneScanCleanupPreferenceValue(createDefaultScanCleanupSettingsFile().settings)
-        : loadScanCleanupPreferences();
+    const initialPreferences = loadScanCleanupPreferences();
     const sharedPreferences = reactive(initialPreferences);
     preferences = sharedPreferences;
     observedPreferences = cloneScanCleanupPreferenceValue(initialPreferences);
-    preferencesHydrated = !desktopStore;
-    preferencesHydrationPromise = desktopStore ? hydratePreferences() : Promise.resolve();
     persistenceScope = effectScope(true);
     persistenceScope.run(() => {
         watch(
@@ -672,85 +311,19 @@ export function getScanCleanupPreferencesStore(options?: IScanCleanupPreferences
         );
     });
     registerLifecycleListeners();
-    if (desktopStore) {
-        unsubscribeCommittedGlobalPreferences = currentScanCleanupCapability().onSettingsChanged((change) => {
-            applyCommittedGlobalPreferences(change.settings, change.requestId);
-        });
-    }
     return preferences;
-}
-
-export function whenScanCleanupPreferencesReady(): Promise<void> {
-    return preferencesHydrationPromise ?? Promise.resolve();
-}
-
-export function retryScanCleanupPreferences(): Promise<void> {
-    if (!desktopStore || !preferences) {
-        return Promise.resolve();
-    }
-    const retry = preferencesHydrated ? Promise.resolve() : (preferencesHydrationPromise = hydratePreferences());
-    return retry.then(async () => {
-        if (persistenceRetryTimer !== null) {
-            clearTimeout(persistenceRetryTimer);
-            persistenceRetryTimer = null;
-        }
-        await flushScanCleanupDocumentPreferencesStore();
-        await flushScanCleanupPreferencesStore();
-    });
 }
 
 export function loadScanCleanupDocumentSettings(
     sourceSha256: string | null | undefined,
     legacyDocumentKey: string | null | undefined,
-): IScanCleanupDocumentSettingsSnapshot | Promise<IScanCleanupDocumentSettingsSnapshot> {
-    if (!desktopStore) {
-        return adoptScanCleanupDocumentKey(sourceSha256, legacyDocumentKey).then((browserDocumentKey) => {
-            const entry = loadScanCleanupDocumentEntry(browserDocumentKey);
-            return {
-                overrides: entry?.overrides ?? {},
-                pageOverrideDefaults: entry?.pageOverrideDefaults ?? null,
-                marginsMm: entry?.marginsMm ?? null,
-                layoutMode: entry?.layoutMode ?? 'auto',
-                outputMode: entry?.outputMode ?? 'auto',
-            };
-        });
-    }
-    promoteUnresolvedDocumentUpdate(sourceSha256, legacyDocumentKey);
-    return whenScanCleanupPreferencesReady().then(async () => {
-        if (!isScanCleanupSourceSha256(sourceSha256)) {
-            warnMissingDocumentSourceHash('load', legacyDocumentKey);
-            return {
-                overrides: {},
-                pageOverrideDefaults: null,
-                marginsMm: null,
-                layoutMode: 'auto' as const,
-                outputMode: 'auto' as const,
-            };
-        }
-        const normalizedSourceSha256 = sourceSha256.toLowerCase();
-        // A legacy entry saved under this document's path is adopted on the
-        // first read that knows the document's hash.
-        const legacyEntryPending = Boolean(legacyDocumentKey) && hasScanCleanupLegacyDocumentEntry(legacyDocumentKey!);
-        try {
-            await flushScanCleanupDocumentPreferencesStore();
-            remoteSettingsFile = await readRemoteSettings(
-                createSettingsReadRequest(normalizedSourceSha256, legacyDocumentKey, legacyEntryPending),
-            );
-        } catch (error) {
-            BrowserLogger.error('scan-cleanup', 'Failed to load document settings', error, {
-                code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED',
-            });
-            throw error;
-        }
-        if (legacyEntryPending && remoteSettingsFile.documentOverrides[normalizedSourceSha256] !== undefined) {
-            await clearScanCleanupLegacyStorage((key) => key === legacyDocumentKey);
-        }
-        const entry = remoteSettingsFile?.documentOverrides[normalizedSourceSha256];
+): Promise<IScanCleanupDocumentSettingsSnapshot> {
+    return adoptScanCleanupDocumentKey(sourceSha256, legacyDocumentKey).then((browserDocumentKey) => {
+        const entry = loadScanCleanupDocumentEntry(browserDocumentKey);
         return {
-            overrides: cloneScanCleanupPreferenceValue(entry?.overrides ?? {}),
-            pageOverrideDefaults:
-                entry?.pageOverrideDefaults === undefined ? null : cloneScanCleanupPreferenceValue(entry.pageOverrideDefaults),
-            marginsMm: entry?.marginsMm === undefined ? null : cloneScanCleanupPreferenceValue(entry.marginsMm),
+            overrides: entry?.overrides ?? {},
+            pageOverrideDefaults: entry?.pageOverrideDefaults ?? null,
+            marginsMm: entry?.marginsMm ?? null,
             layoutMode: entry?.layoutMode ?? 'auto',
             outputMode: entry?.outputMode ?? 'auto',
         };
@@ -762,44 +335,9 @@ export function saveScanCleanupDocumentPreferencesInStore(
     legacyDocumentKey: string | null | undefined,
     patch: IScanCleanupDocumentPreferencePatch,
 ) {
-    if (!desktopStore) {
-        return adoptScanCleanupDocumentKey(sourceSha256, legacyDocumentKey)
-            .then((documentKey) => saveScanCleanupDocumentPreferences(documentKey, patch))
-            .then(() => announceDocumentSettingsCommit(sourceSha256, legacyDocumentKey));
-    }
-    if (!isScanCleanupSourceSha256(sourceSha256)) {
-        warnMissingDocumentSourceHash('persist', legacyDocumentKey);
-        return Promise.resolve();
-    }
-    const request: IScanCleanupSettingsUpdateRequest = {
-        document: {
-            sourceSha256: sourceSha256.toLowerCase(),
-            ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
-            patch: cloneScanCleanupPreferenceValue(patch),
-        },
-    };
-    const key = documentUpdateKey(request);
-    if (key === null) {
-        return Promise.resolve();
-    }
-    const previous = pendingDocumentUpdates.get(key);
-    const usablePrevious =
-        previous && !previous.queued && isScanCleanupDocumentPersistenceTokenCurrent(previous.token) ? previous : undefined;
-    const previousDocument = usablePrevious?.request.document;
-    const requestDocument = request.document;
-    if (requestDocument === undefined) {
-        return Promise.resolve();
-    }
-    const mergedPatch = mergeScanCleanupDocumentPreferencePatches(previousDocument?.patch, requestDocument.patch);
-    const version = ++nextDocumentUpdateVersion;
-    const token = captureScanCleanupDocumentPersistenceToken(sourceSha256, legacyDocumentKey);
-    const mergedRequest: IScanCleanupSettingsUpdateRequest = {
-        document: {
-            ...requestDocument,
-            patch: mergedPatch,
-        },
-    };
-    return queueRemoteUpdate(mergedRequest, token, version);
+    return adoptScanCleanupDocumentKey(sourceSha256, legacyDocumentKey)
+        .then((documentKey) => saveScanCleanupDocumentPreferences(documentKey, patch))
+        .then(() => announceDocumentSettingsCommit(sourceSha256, legacyDocumentKey));
 }
 
 export function scheduleScanCleanupDocumentPreferencesInStore(
@@ -807,66 +345,23 @@ export function scheduleScanCleanupDocumentPreferencesInStore(
     legacyDocumentKey: string | null | undefined,
     patch: IScanCleanupDocumentPreferencePatch,
 ) {
-    if (!desktopStore || !isScanCleanupSourceSha256(sourceSha256)) {
-        const key = desktopStore ? unresolvedDocumentUpdateKey(legacyDocumentKey) : `${sourceSha256 ?? ''}\0${legacyDocumentKey ?? ''}`;
-        const previous = pendingLegacyDocumentUpdates.get(key);
-        const token = captureScanCleanupDocumentPersistenceToken(sourceSha256, legacyDocumentKey);
-        const usablePrevious = previous && isScanCleanupDocumentPersistenceTokenCurrent(previous.token) ? previous : undefined;
-        pendingLegacyDocumentUpdates.set(key, {
-            sourceSha256,
-            legacyDocumentKey,
-            patch: mergeScanCleanupDocumentPreferencePatches(usablePrevious?.patch, cloneScanCleanupPreferenceValue(patch)),
-            token,
-        });
-        if (documentPersistenceTimer !== null) {
-            clearTimeout(documentPersistenceTimer);
-        }
-        // The flush keeps a patch whose write fails and retries it.
-        documentPersistenceTimer = setTimeout(() => {
-            documentPersistenceTimer = null;
-            void flushScanCleanupDocumentPreferencesStore().catch(() => undefined);
-        }, SCAN_CLEANUP_PREFERENCES_PERSISTENCE_DEBOUNCE_MS);
-        return Promise.resolve();
-    }
-    promoteUnresolvedDocumentUpdate(sourceSha256, legacyDocumentKey);
-    const request: IScanCleanupSettingsUpdateRequest = {
-        document: {
-            sourceSha256: sourceSha256.toLowerCase(),
-            ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
-            patch: cloneScanCleanupPreferenceValue(patch),
-        },
-    };
-    const requestDocument = request.document;
-    if (requestDocument === undefined) {
-        return Promise.resolve();
-    }
-    const key = documentUpdateKey(request)!;
+    const key = `${sourceSha256 ?? ''}\0${legacyDocumentKey ?? ''}`;
     const previous = pendingDocumentUpdates.get(key);
-    const usablePrevious =
-        previous && !previous.queued && isScanCleanupDocumentPersistenceTokenCurrent(previous.token) ? previous : undefined;
-    const version = ++nextDocumentUpdateVersion;
     const token = captureScanCleanupDocumentPersistenceToken(sourceSha256, legacyDocumentKey);
+    const usablePrevious = previous && isScanCleanupDocumentPersistenceTokenCurrent(previous.token) ? previous : undefined;
     pendingDocumentUpdates.set(key, {
-        request: {
-            document: {
-                ...requestDocument,
-                patch: mergeScanCleanupDocumentPreferencePatches(usablePrevious?.request.document?.patch, requestDocument.patch),
-            },
-        },
+        sourceSha256,
+        legacyDocumentKey,
+        patch: mergeScanCleanupDocumentPreferencePatches(usablePrevious?.patch, cloneScanCleanupPreferenceValue(patch)),
         token,
-        version,
-        queued: false,
     });
     if (documentPersistenceTimer !== null) {
         clearTimeout(documentPersistenceTimer);
     }
+    // The flush keeps a patch whose write fails and retries it.
     documentPersistenceTimer = setTimeout(() => {
         documentPersistenceTimer = null;
-        for (const pending of pendingDocumentUpdates.values()) {
-            if (!pending.queued) {
-                void queueRemoteUpdate(pending.request, pending.token, pending.version).catch(() => undefined);
-            }
-        }
+        void flushScanCleanupDocumentPreferencesStore().catch(() => undefined);
     }, SCAN_CLEANUP_PREFERENCES_PERSISTENCE_DEBOUNCE_MS);
     return Promise.resolve();
 }
@@ -876,15 +371,11 @@ export async function flushScanCleanupDocumentPreferencesStore() {
         clearTimeout(documentPersistenceTimer);
         documentPersistenceTimer = null;
     }
-    const writes = [...pendingLegacyDocumentUpdates.values()];
-    pendingLegacyDocumentUpdates.clear();
+    const writes = [...pendingDocumentUpdates.values()];
+    pendingDocumentUpdates.clear();
     let firstError: unknown = null;
     for (const write of writes) {
         if (!isScanCleanupDocumentPersistenceTokenCurrent(write.token)) {
-            continue;
-        }
-        if (desktopStore && !isScanCleanupSourceSha256(write.sourceSha256)) {
-            pendingLegacyDocumentUpdates.set(unresolvedDocumentUpdateKey(write.legacyDocumentKey), write);
             continue;
         }
         try {
@@ -892,28 +383,13 @@ export async function flushScanCleanupDocumentPreferencesStore() {
         } catch (error) {
             const key = `${write.sourceSha256 ?? ''}\0${write.legacyDocumentKey ?? ''}`;
             if (isScanCleanupDocumentPersistenceTokenCurrent(write.token)) {
-                const newer = pendingLegacyDocumentUpdates.get(key);
-                pendingLegacyDocumentUpdates.set(key, {
+                const newer = pendingDocumentUpdates.get(key);
+                pendingDocumentUpdates.set(key, {
                     ...write,
                     patch: mergeScanCleanupDocumentPreferencePatches(write.patch, newer?.patch ?? {}),
                 });
             }
             firstError ??= error;
-        }
-    }
-    for (const pending of pendingDocumentUpdates.values()) {
-        if (!pending.queued) {
-            try {
-                await queueRemoteUpdate(pending.request, pending.token, pending.version);
-            } catch (error) {
-                firstError ??= error;
-            }
-        } else if (pending.writePromise) {
-            try {
-                await pending.writePromise;
-            } catch (error) {
-                firstError ??= error;
-            }
         }
     }
     if (firstError !== null) {
@@ -932,31 +408,18 @@ export function resetScanCleanupPreferencesStore() {
     persistenceScope?.stop();
     persistenceScope = null;
     unregisterLifecycleListeners();
-    unsubscribeCommittedGlobalPreferences?.();
-    unsubscribeCommittedGlobalPreferences = null;
     preferences = null;
-    preferencesHydrated = false;
-    preferencesHydrationPromise = null;
-    remoteSettingsFile = null;
-    remoteWriteQueue = Promise.resolve();
     pendingDocumentUpdates.clear();
-    pendingLegacyDocumentUpdates.clear();
     pendingGlobalFields.clear();
-    pendingRemoteGlobalWrite = null;
     persistenceRetryAttempt = 0;
     if (persistenceRetryTimer !== null) {
         clearTimeout(persistenceRetryTimer);
         persistenceRetryTimer = null;
     }
-    acknowledgedPreferences = null;
     observedPreferences = null;
-    nextDocumentUpdateVersion = 0;
     if (documentPersistenceTimer !== null) {
         clearTimeout(documentPersistenceTimer);
         documentPersistenceTimer = null;
     }
-    migrationContext = {};
-    desktopStore = false;
-    applyingRemotePreferences = false;
     documentPersistenceEpochs.clear();
 }

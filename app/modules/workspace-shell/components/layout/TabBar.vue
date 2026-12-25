@@ -370,9 +370,6 @@ const menuSections = computed(() => {
     if (fileActions.value.length > 0) {
         sections.push({ actions: fileActions.value });
     }
-    if (windowActions.value.length > 0) {
-        sections.push({ actions: windowActions.value });
-    }
     return sections;
 });
 

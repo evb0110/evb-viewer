@@ -150,7 +150,6 @@
                         @press-recent="emit('press-recent', $event)"
                         @open-recent="(file, pressed, follow) => emit('open-recent', file, pressed, follow)"
                         @remove-recent="emit('remove-recent', $event)"
-                        @reveal-recent="emit('reveal-recent', $event)"
                         @clear-recent="emit('clear-recent')"
                         @retry-recent="emit('retry-recent')"
                     />
@@ -408,7 +407,6 @@ const emit = defineEmits<{
     'press-recent': [file: IRecentFile];
     'open-recent': [file: IRecentFile, pressed: boolean, follow: (opening: Promise<unknown>) => void];
     'remove-recent': [file: IRecentFile];
-    'reveal-recent': [file: IRecentFile];
     'clear-recent': [];
     'retry-recent': [];
 }>();

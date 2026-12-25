@@ -59,7 +59,6 @@
                 @press-recent="pressRecentFile"
                 @open-recent="openRecentFile"
                 @remove-recent="removeRecentFile"
-                @reveal-recent="revealRecentFile"
                 @clear-recent="clearRecentFiles"
                 @retry-recent="retryRecentFiles"
             />
@@ -412,22 +411,6 @@ function openInWorkspace(request: IWorkspaceOpenRequest, open: (workspace: IWork
         .finished.then(() => opened);
 }
 
-async function revealRecentFile(file: IRecentFile) {
-    try {
-        if (!(await getDocumentWindowCapability().showItemInFolder(file.originalPath))) {
-            throw new Error('File manager did not reveal the file');
-        }
-    } catch (error) {
-        BrowserLogger.warn('workspace', 'Recent-file reveal failed', error);
-        presentFailureToast({
-            ...captureFailureForPresentation({
-                code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                local: { source: 'workspace', message: 'Recent-file reveal failed', cause: error },
-            }),
-            title: t('errors.workspace.revealInFolderFailed'),
-        });
-    }
-}
 
 // A crash inside one tab's workspace is isolated to that tab: the tab offers a
 // retry or close in place of the workspace, the toast reports it, and the

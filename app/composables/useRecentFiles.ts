@@ -23,7 +23,6 @@ export const useRecentFiles = () => {
         error,
         load: loadRecentFilesState,
         retryNow: retryRecentFilesState,
-        clearRetryTimer,
     } = usePlatformHydratedState<IRecentFile[]>({
         key: 'recentFiles',
         initialValue: () => take(initialSnapshot.recentFiles, RECENT_FILES_LIMIT),
@@ -106,7 +105,6 @@ export const useRecentFiles = () => {
             recentFiles.value = [];
             error.value = null;
             isResolved.value = true;
-            clearRetryTimer();
         } catch (e) {
             reportEditFailure(t('errors.recent.clear'), e);
         }

@@ -1,14 +1,10 @@
 import type { TBrowserHeavyWorkerPriority } from '@app/platform/browser-api/browserWorkerAdmission';
 import { resolveInteractiveWorkerPoolSize } from '@app/platform/browser-api/browserWorkerClient';
-import { rendererHeavyWorkClient } from '@app/platform/browser-api/rendererHeavyWork';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { requirePageNumber } from '@contracts/pageNumbers';
 import type { IDjvuPagePreviewOptions } from '@contracts/electronApiDjvu';
-import type { IDocumentsFileIoCapability } from '@contracts/electronApiDocuments';
 import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import {
     createBrowserDjvuWorker,
-    isDjvuWorkerReclaimedError,
     type IDjvuComponentDirectory,
     type IDjvuComponentRequest,
     type IDjvuOutlineRawItem,
@@ -22,7 +18,6 @@ import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import { djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry } from '@djvu-core/djvuSearchGeometry';
 import {
     getDjvuWorkerPageSizes,
-    isIndirectDjvuHeader,
     parseDjvuPageHead,
     readBrowserDjvuSourceLayout,
     setDjvuWorkerPageSizes,
@@ -35,7 +30,6 @@ import {
     readValidatedDjvuComponentDirectory,
 } from '@app/platform/browser-api/browserDjvuComponents';
 import type { IPagePreviewOutlineItem } from '@app/modules/document-viewer/public';
-import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import {
     SEARCH_EXCERPT_CONTEXT_CHARS,
@@ -54,7 +48,6 @@ import {
 } from '@pdf-core/pdfSearchCore';
 import { matchBrowserSearchPageWindow } from '@app/platform/browser-api/matchBrowserSearchPageWindow';
 import { createRequestId, parseRequestId, type IOcrWord, type TRequestId } from '@contracts/shared';
-import { createNativeDjvuTextSearchBridge } from '@app/platform/browser-api/createNativeDjvuTextSearchBridge';
 import {
     resolveDjvuEffectivePreviewDimensions,
     resolveDjvuPreviewCaps,
@@ -63,7 +56,6 @@ import {
 import { renderDjvuPagePreviewBlob } from '@app/platform/browser-api/browserDjvuRasterizer';
 import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
 import {
-    DESKTOP_DJVUJS_PREVIEW_MAX_PAGES,
     DJVU_PREVIEW_MAX_OUTPUT_PIXELS,
     DJVU_OUTLINE_MAX_DEPTH,
     DJVU_OUTLINE_MAX_NODES,
@@ -72,52 +64,16 @@ import {
     DJVU_SEARCH_MAX_PAGE_ZONES,
 } from '@contracts/djvuResourceLimits';
 
-const DJVU_DESKTOP_DJVUJS_PREVIEW_MAX_BYTES = 96 * 1024 * 1024;
 // DIRM component flags: the low six bits mark a page.
 const DJVU_DIRM_PAGE_FLAG = 1;
 const DJVU_DIRM_TYPE_MASK = 0x3f;
 const DJVU_PAGE_TABLE_CACHE_ENTRIES = 8;
-
-interface IDjvuDocumentWitness {
-    readonly size: number;
-    readonly modifiedAt?: number | undefined;
-    readonly bytesDigest: string;
-}
-
-class DjvuDocumentRevisionMismatchError extends Error {
-    public readonly code = 'DJVU_DOCUMENT_CHANGED' as const;
-
-    public constructor(message = 'DjVu document changed on disk since it was opened') {
-        super(message);
-        this.name = 'DjvuDocumentRevisionMismatchError';
-    }
-}
-
-function digestDjvuBytes(bytes: Uint8Array): string {
-    // Two independent 32-bit rolling hashes over all bytes (zero allocation,
-    // synchronous) so even same-size, same-mtime replacements are detected.
-    let h1 = 0x811c9dc5;
-    let h2 = 0x9e3779b1;
-    for (let index = 0; index < bytes.length; index += 1) {
-        const value = bytes[index]!;
-        h1 = Math.imul(h1 ^ value, 0x01000193);
-        h2 = Math.imul(h2 ^ ((value + index) & 0xff), 0x85ebca6b);
-        h2 = (h2 << 13) | (h2 >>> 19);
-    }
-    return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
-}
 
 interface IDjvuWorkerReadOptions {
     onIndirectComponents?: (components: Array<{ id: string; file: File }>) => void;
     signal?: AbortSignal;
     /** Conversion and export run as `batch`; viewing stays `interactive`. */
     priority?: TBrowserHeavyWorkerPriority;
-    /** Called when global memory pressure reclaims an idle desktop decoder worker. */
-    onReclaimed?: () => void;
-    /** Expected desktop document witness when reopening an evicted worker. */
-    expectedWitness?: IDjvuDocumentWitness;
-    /** Captures the initial desktop document witness for later reopen verification. */
-    onWitness?: (witness: IDjvuDocumentWitness) => void;
 }
 
 type TBrowserDjvuWorker = Awaited<ReturnType<typeof createDjvuWorkerFromPath>>;
@@ -139,13 +95,11 @@ interface ISharedBrowserDjvuWorker {
 
 const sharedViewingWorkers = new Map<TDocumentRef, ISharedBrowserDjvuWorker>();
 
-type TDjvuDocumentFileReader = Pick<IDocumentsFileIoCapability, 'statFile' | 'readFile' | 'readFileRange'>;
-
-function nativeDjvuCapabilityError(operation: string, message: string, cause?: unknown) {
-    return new PdfCombineCapabilityError('native-unavailable', message, {
-        operation,
-        ...(cause === undefined ? {} : { cause }),
-    });
+/** Only browser documents have a reader here, so any other path is refused before a worker starts. */
+function assertBrowserDjvuPath(path: TDocumentRef, operation: 'djvu-read' | 'djvu-preview') {
+    if (!isBrowserDocumentRef(path)) {
+        throw new PdfCombineCapabilityError('native-unavailable', `DjVu decoding is unavailable for path: ${path}`, { operation });
+    }
 }
 
 interface IDjvuRenderedPageObjectUrl {
@@ -157,8 +111,8 @@ interface IDjvuRenderedPageObjectUrl {
 
 interface IDjvuSourceReader {
     fileSize: number;
-    /** Set for a browser document: when the stored snapshot was written. */
-    modifiedAt?: number;
+    /** When the stored snapshot was written. */
+    modifiedAt: number;
     /** Identifies this version of the file, so its page table can be reused. */
     versionKey: string;
     readRange: TDjvuRangeReader;
@@ -178,94 +132,6 @@ async function openBrowserDjvuSourceReader(path: TDocumentRef): Promise<IDjvuSou
             return bytes;
         },
     };
-}
-
-async function openDesktopDjvuSourceReader(path: TDocumentRef): Promise<IDjvuSourceReader> {
-    const documents = getDesktopDocumentsCapability(path);
-    const { size, modifiedAt } = await documents.statFile(path);
-    return {
-        fileSize: size,
-        ...(modifiedAt === undefined ? {} : { modifiedAt }),
-        // Desktop previews are short-lived; their page table is not reused.
-        versionKey: '',
-        readRange: async (offset, length) => {
-            const bytes = await documents.readFileRange(path, offset, length);
-            if (bytes.byteLength !== length) {
-                throw new Error(`DjVu source returned ${bytes.byteLength} bytes for requested ${length} byte range`);
-            }
-            return bytes;
-        },
-    };
-}
-
-function getDesktopDocumentsCapability(path: TDocumentRef) {
-    const platform = getRawElectronPlatformApi();
-    if (!platform) {
-        throw nativeDjvuCapabilityError('djvu-read', `Native DjVu document file capability is unavailable for desktop path: ${path}`);
-    }
-
-    return platform.documentFiles satisfies TDjvuDocumentFileReader;
-}
-
-function getDesktopDjvuPreviewCapability(path: TDocumentRef) {
-    if (isBrowserDocumentRef(path)) {
-        return null;
-    }
-
-    const platform = getRawElectronPlatformApi();
-    if (!platform) {
-        throw nativeDjvuCapabilityError('djvu-preview', `Native DjVu preview capability is unavailable for desktop path: ${path}`);
-    }
-    const djvu = platform.djvu;
-    if (
-        typeof djvu.getInfo !== 'function' ||
-        typeof djvu.getPageSourceInfo !== 'function' ||
-        typeof djvu.getPageSizes !== 'function' ||
-        typeof djvu.renderPagePreview !== 'function' ||
-        typeof djvu.cancelPagePreview !== 'function'
-    ) {
-        throw nativeDjvuCapabilityError('djvu-preview', `Native DjVu preview capability is unavailable for desktop path: ${path}`);
-    }
-    return djvu;
-}
-
-async function shouldUseNativeDesktopDjvuPreview(path: TDocumentRef, signal?: AbortSignal) {
-    throwIfCanceled(signal);
-    const nativeDjvu = getDesktopDjvuPreviewCapability(path);
-    if (!nativeDjvu) {
-        return null;
-    }
-
-    try {
-        const documents = getDesktopDocumentsCapability(path);
-
-        const { size } = await documents.statFile(path);
-        throwIfCanceled(signal);
-        if (
-            size > DJVU_DESKTOP_DJVUJS_PREVIEW_MAX_BYTES ||
-            (size >= 25 && isIndirectDjvuHeader(await documents.readFileRange(path, 0, 25)))
-        ) {
-            throwIfCanceled(signal);
-            return nativeDjvu;
-        }
-        throwIfCanceled(signal);
-
-        // File size is not a safe proxy for DjVu complexity. A tiny bundled
-        // document may still have more pages than the browser renderer can
-        // represent, so obtain the scalar native page count before allowing
-        // the compatibility decoder to load the source bytes.
-        const info = await nativeDjvu.getInfo(path);
-        throwIfCanceled(signal);
-        return info.pageCount > DESKTOP_DJVUJS_PREVIEW_MAX_PAGES ? nativeDjvu : null;
-    } catch (error) {
-        if (signal?.aborted) {
-            throw new Error('DjVu conversion canceled', { cause: error });
-        }
-        if (error instanceof PdfCombineCapabilityError) {
-            throw error;
-        }
-        return nativeDjvu;
-    }
 }
 
 function throwIfCanceled(signal?: AbortSignal) {
@@ -326,9 +192,6 @@ async function readDjvuPageTable(
 
 function readCachedDjvuPageTable(versionKey: string, read: (signal?: AbortSignal) => Promise<IDjvuPageSize[]>, signal?: AbortSignal) {
     throwIfCanceled(signal);
-    if (!versionKey) {
-        return read(signal);
-    }
     let entry = pageTableCache.get(versionKey);
     if (entry) {
         pageTableCache.delete(versionKey);
@@ -649,73 +512,32 @@ export function getBrowserDjvuWorkerSource(worker: IDjvuWorker) {
 
 export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: IDjvuWorkerReadOptions = {}) {
     throwIfCanceled(options.signal);
-    const isBrowserRef = isBrowserDocumentRef(djvuPath);
-    // A native document ref must never reach the browser decoder when the
-    // desktop file bridge is absent. Check the bridge before loading DjVu.js,
-    // so the caller gets the typed capability error without creating a worker
-    // or attempting a weaker source read.
-    if (!isBrowserRef) {
-        getDesktopDocumentsCapability(djvuPath);
-    }
-    throwIfCanceled(options.signal);
-    const desktopHold = !isBrowserRef
-        ? await rendererHeavyWorkClient.acquire('djvu-decode', {
-              signal: options.signal,
-              createAbortError: () => new Error('DjVu conversion canceled'),
-          })
-        : null;
+    assertBrowserDjvuPath(djvuPath, 'djvu-read');
     let worker: IDjvuWorker | null = null;
-    const components = isBrowserRef ? createBrowserDjvuComponentSession(djvuPath) : null;
+    const components = createBrowserDjvuComponentSession(djvuPath);
     let abortHandler: (() => void) | null = null;
 
     try {
         throwIfCanceled(options.signal);
-        const source = isBrowserRef ? await openBrowserDjvuSourceReader(djvuPath) : await openDesktopDjvuSourceReader(djvuPath);
+        const source = await openBrowserDjvuSourceReader(djvuPath);
         throwIfCanceled(options.signal);
-        if (!isBrowserRef && options.expectedWitness !== undefined) {
-            if (
-                source.fileSize !== options.expectedWitness.size ||
-                (options.expectedWitness.modifiedAt !== undefined && source.modifiedAt !== options.expectedWitness.modifiedAt)
-            ) {
-                throw new DjvuDocumentRevisionMismatchError();
-            }
-        }
         const layout = await readBrowserDjvuSourceLayout({
             fileSize: source.fileSize,
             readRange: source.readRange,
-            componentFiles: components?.componentFiles ?? null,
+            componentFiles: components.componentFiles,
             signal: options.signal,
         });
         throwIfCanceled(options.signal);
-        if (!isBrowserRef && (options.expectedWitness !== undefined || options.onWitness !== undefined)) {
-            const witness: IDjvuDocumentWitness = {
-                size: source.fileSize,
-                ...(source.modifiedAt === undefined ? {} : { modifiedAt: source.modifiedAt }),
-                bytesDigest: digestDjvuBytes(layout.documentBytes),
-            };
-            if (options.expectedWitness !== undefined && witness.bytesDigest !== options.expectedWitness.bytesDigest) {
-                throw new DjvuDocumentRevisionMismatchError();
-            }
-            options.onWitness?.(witness);
-        }
-        if (components && layout.isIndirect) {
+        if (layout.isIndirect) {
             await components.hydrate(layout.documentBytes, options.signal);
             throwIfCanceled(options.signal);
         }
         const reader = createDjvuComponentReader(layout);
         const openedWorker = createBrowserDjvuWorker(layout.hasComponents ? reader.readComponent : undefined, {
             priority: options.priority,
-            ...(isBrowserRef
-                ? {
-                      desktopLease: null,
-                      reopen: () => ({ initBytes: layout.documentBytes.slice().buffer, hasComponents: layout.hasComponents }),
-                  }
-                : {
-                      desktopLease: rendererHeavyWorkClient,
-                      ...(options.onReclaimed ? { onReclaimed: options.onReclaimed } : {}),
-                  }),
+            reopen: () => ({ initBytes: layout.documentBytes.slice().buffer, hasComponents: layout.hasComponents }),
         });
-        components?.attachToWorker(openedWorker);
+        components.attachToWorker(openedWorker);
         worker = openedWorker;
         if (options.signal) {
             abortHandler = () => {
@@ -726,30 +548,28 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         await openedWorker.open(layout.documentBytes.slice().buffer, layout.hasComponents);
         throwIfCanceled(options.signal);
         const directory = layout.hasComponents
-            ? await readValidatedDjvuComponentDirectory(openedWorker, isBrowserRef && layout.isIndirect)
+            ? await readValidatedDjvuComponentDirectory(openedWorker, layout.isIndirect)
             : null;
         reader.setDirectory(directory);
-        if (components && layout.isIndirect && directory) {
+        if (layout.isIndirect && directory) {
             options.onIndirectComponents?.(components.engineInputs(directory));
         }
         throwIfCanceled(options.signal);
         const pageTable = await readCachedDjvuPageTable(
-            components ? components.versionKey(source.versionKey) : source.versionKey,
+            components.versionKey(source.versionKey),
             (sharedSignal) => readDjvuPageTable(layout, directory, sharedSignal),
             options.signal,
         );
         throwIfCanceled(options.signal);
         setDjvuWorkerPageSizes(openedWorker, pageTable);
-        if (source.modifiedAt !== undefined) {
-            workerSources.set(openedWorker, {
-                size: source.fileSize,
-                modifiedAt: source.modifiedAt,
-            });
-        }
+        workerSources.set(openedWorker, {
+            size: source.fileSize,
+            modifiedAt: source.modifiedAt,
+        });
         return openedWorker;
     } catch (error) {
         worker?.terminate();
-        components?.release();
+        components.release();
         throw error;
     } finally {
         // The store entry stays loaded: it holds the file snapshot every later
@@ -757,7 +577,6 @@ export async function createDjvuWorkerFromPath(djvuPath: TDocumentRef, options: 
         if (options.signal && abortHandler) {
             options.signal.removeEventListener('abort', abortHandler);
         }
-        await desktopHold?.release();
     }
 }
 
@@ -795,14 +614,9 @@ export function releaseBrowserDjvuViewingWorker(path: TDocumentRef) {
     void entry.worker.then((worker) => worker.terminate()).catch(() => undefined);
 }
 
-function createPngObjectUrl(bytes: Uint8Array) {
-    return URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
-}
-
 /**
  * The width a preview renders at: the requested device width, or the native
- * width divided by the subsample, within the output budget desktop previews
- * also apply.
+ * width divided by the subsample, within the preview output budget.
  */
 export function resolveDjvuPreviewTargetWidth(
     pageSize: {
@@ -831,127 +645,11 @@ export function resolveDjvuPreviewTargetWidth(
 
 export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef, openOptions?: { signal?: AbortSignal }) {
     throwIfCanceled(openOptions?.signal);
-    const nativeDjvu = await shouldUseNativeDesktopDjvuPreview(djvuPath, openOptions?.signal);
-    throwIfCanceled(openOptions?.signal);
-    const nativeTextSearch = createNativeDjvuTextSearchBridge(djvuPath);
-    if (nativeDjvu) {
-        const { getOutline: getNativeOutline, getPageText: getNativePageText } = nativeDjvu;
-        let terminated = false;
-        let nextPreviewRequestId = 0;
-        const activePreviewRequestIds = new Set<TRequestId>();
-        const activePreviewRequestIdsByPage = new Map<number, Set<TRequestId>>();
-        const canceledPreviewRequestIds = new Set<TRequestId>();
-        const cancelPreviewRequest = (requestId: TRequestId) => {
-            void nativeDjvu.cancelPagePreview(requestId).catch(() => undefined);
-        };
-        const createPreviewRequestId = (pageNumber: number, options: IDjvuPagePreviewOptions | undefined) => {
-            const requestId = options?.previewRequestId;
-            if (requestId) {
-                return requestId;
-            }
-            nextPreviewRequestId += 1;
-            return createRequestId(`native-preview-${pageNumber}-${nextPreviewRequestId}`);
-        };
-        return {
-            cancelPagePreview(pageNumber: number, requestId?: string) {
-                const pageRequestIds = activePreviewRequestIdsByPage.get(pageNumber);
-                const parsedRequestId = requestId === undefined ? null : parseRequestId(requestId);
-                const requestIds = parsedRequestId ? [parsedRequestId] : [...(pageRequestIds ?? [])];
-                for (const activeRequestId of requestIds) {
-                    if (!activePreviewRequestIds.has(activeRequestId) || canceledPreviewRequestIds.has(activeRequestId)) {
-                        continue;
-                    }
-                    canceledPreviewRequestIds.add(activeRequestId);
-                    cancelPreviewRequest(activeRequestId);
-                }
-            },
-            getPageSizes: () => nativeDjvu.getPageSizes(djvuPath),
-            getPageSize: async (pageNumber: number) =>
-                (await nativeDjvu.getPageSourceInfo(djvuPath, requirePageNumber(pageNumber))).pageSize,
-            getPageSourceInfo: (pageNumber: number) => nativeDjvu.getPageSourceInfo(djvuPath, requirePageNumber(pageNumber)),
-            ...(nativeTextSearch ? { searchText: nativeTextSearch.searchText } : {}),
-            // The sidebar's bookmarks and the text layer read these, as from djvu.js.
-            ...(getNativeOutline ? { getOutline: () => getNativeOutline(djvuPath) } : {}),
-            ...(getNativePageText
-                ? { getPageText: (pageNumber: number) => getNativePageText(djvuPath, requirePageNumber(pageNumber)) }
-                : {}),
-            async renderPageObjectUrl(
-                pageNumber: number,
-                options?: IDjvuPagePreviewOptions & { signal?: AbortSignal },
-            ): Promise<IDjvuRenderedPageObjectUrl> {
-                if (terminated || options?.signal?.aborted) {
-                    throw new Error('DjVu conversion canceled');
-                }
-                const { signal: requestSignal, ...ipcOptions } = options ?? {};
-                const previewRequestId = createPreviewRequestId(pageNumber, ipcOptions);
-                activePreviewRequestIds.add(previewRequestId);
-                const pageRequestIds = activePreviewRequestIdsByPage.get(pageNumber) ?? new Set<TRequestId>();
-                pageRequestIds.add(previewRequestId);
-                activePreviewRequestIdsByPage.set(pageNumber, pageRequestIds);
-                const onRequestAbort = () => {
-                    if (activePreviewRequestIds.has(previewRequestId) && !canceledPreviewRequestIds.has(previewRequestId)) {
-                        canceledPreviewRequestIds.add(previewRequestId);
-                        cancelPreviewRequest(previewRequestId);
-                    }
-                };
-                requestSignal?.addEventListener('abort', onRequestAbort, { once: true });
-                const renderOptions: IDjvuPagePreviewOptions = {
-                    ...ipcOptions,
-                    previewRequestId,
-                };
-                let preview;
-                try {
-                    preview = await nativeDjvu.renderPagePreview(djvuPath, requirePageNumber(pageNumber), renderOptions);
-                    if (terminated.valueOf() || requestSignal?.aborted || canceledPreviewRequestIds.has(previewRequestId)) {
-                        throw new Error('DjVu conversion canceled');
-                    }
-                } catch (error) {
-                    if (error instanceof Error && error.message.endsWith('DjVu preview request superseded')) {
-                        throw new DOMException(error.message, 'AbortError');
-                    }
-                    throw error;
-                } finally {
-                    requestSignal?.removeEventListener('abort', onRequestAbort);
-                    activePreviewRequestIds.delete(previewRequestId);
-                    canceledPreviewRequestIds.delete(previewRequestId);
-                    pageRequestIds.delete(previewRequestId);
-                    if (pageRequestIds.size === 0) {
-                        activePreviewRequestIdsByPage.delete(pageNumber);
-                    }
-                }
-                return {
-                    objectUrl: createPngObjectUrl(preview.bytes),
-                    renderedPx: preview.width,
-                    renderedHeightPx: preview.height,
-                    encodedBytes: preview.bytes.byteLength,
-                };
-            },
-            revokeObjectURL: (url: string) => URL.revokeObjectURL(url),
-            terminate() {
-                terminated = true;
-                for (const requestId of activePreviewRequestIds) {
-                    if (!canceledPreviewRequestIds.has(requestId)) {
-                        canceledPreviewRequestIds.add(requestId);
-                        cancelPreviewRequest(requestId);
-                    }
-                }
-                activePreviewRequestIds.clear();
-                activePreviewRequestIdsByPage.clear();
-                canceledPreviewRequestIds.clear();
-                nativeTextSearch?.dispose();
-            },
-        };
-    }
+    assertBrowserDjvuPath(djvuPath, 'djvu-preview');
 
-    const isSharedBrowserWorker = isBrowserDocumentRef(djvuPath);
     let terminated = false;
-    let invalidatedError: Error | null = null;
-    let initialWitness: IDjvuDocumentWitness | undefined;
-    let currentWorker: TBrowserDjvuWorker | null = null;
-    let reopenWorkerPromise: Promise<TBrowserDjvuWorker> | null = null;
-
     let nextPreviewRequestId = 0;
-    const maxRenderWorkers = isSharedBrowserWorker && typeof Worker === 'function' ? resolveInteractiveWorkerPoolSize(3) : 1;
+    const maxRenderWorkers = typeof Worker === 'function' ? resolveInteractiveWorkerPoolSize(3) : 1;
     const auxiliaryRenderWorkers: TBrowserDjvuWorker[] = [];
     const auxiliaryWorkerOpens = new Set<Promise<TBrowserDjvuWorker | null>>();
     const busyRenderWorkers = new Set<TBrowserDjvuWorker>();
@@ -977,7 +675,6 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
             return;
         }
         terminated = true;
-        nativeTextSearch?.dispose();
         while (pendingRenderWaiters.length > 0) {
             const waiter = pendingRenderWaiters.pop();
             if (!waiter) {
@@ -1008,117 +705,19 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
             void pendingOpen.then((opened) => opened?.terminate()).catch(() => undefined);
         }
         auxiliaryWorkerOpens.clear();
-        if (isSharedBrowserWorker) {
-            currentWorker = null;
-            releaseBrowserDjvuViewingWorker(djvuPath);
-        } else {
-            const workerToClose = currentWorker;
-            currentWorker = null;
-            workerToClose?.terminate();
-            if (reopenWorkerPromise !== null) {
-                void reopenWorkerPromise.then((reopened) => reopened.terminate()).catch(() => undefined);
-            }
-        }
+        releaseBrowserDjvuViewingWorker(djvuPath);
     };
 
-    const openDesktopWorker = async (signal?: AbortSignal): Promise<TBrowserDjvuWorker> => {
-        let opened: TBrowserDjvuWorker | null = null;
-        let reclaimedDuringOpen = false;
-        let created: TBrowserDjvuWorker;
-        try {
-            created = await createDjvuWorkerFromPath(djvuPath, {
-                ...(signal ? { signal } : {}),
-                ...(initialWitness !== undefined
-                    ? { expectedWitness: initialWitness }
-                    : {
-                          onWitness: (witness) => {
-                              initialWitness = witness;
-                          },
-                      }),
-                onReclaimed: () => {
-                    reclaimedDuringOpen = true;
-                    if (opened !== null && currentWorker === opened) {
-                        currentWorker = null;
-                    }
-                },
-            });
-        } catch (error) {
-            if (error instanceof DjvuDocumentRevisionMismatchError) {
-                invalidatedError = error;
-                terminateFallbackSource();
-            }
-            throw error;
-        }
-        opened = created;
-        if (terminated) {
-            created.terminate();
-            throw invalidatedError ?? new Error('DjVu conversion canceled');
-        }
-        if (!reclaimedDuringOpen) {
-            currentWorker = created;
-        }
-        return created;
-    };
+    const viewingWorker = await retainBrowserDjvuViewingWorker(djvuPath);
 
-    const initialWorker = isSharedBrowserWorker
-        ? await retainBrowserDjvuViewingWorker(djvuPath)
-        : await openDesktopWorker(openOptions?.signal);
-    if (isSharedBrowserWorker) {
-        currentWorker = initialWorker;
-    }
-
-    const ensureActiveWorker = async (signal?: AbortSignal): Promise<TBrowserDjvuWorker> => {
-        if (invalidatedError !== null) {
-            throw invalidatedError;
-        }
-        if (terminated || signal?.aborted) {
-            throw new Error('DjVu conversion canceled');
-        }
-        if (currentWorker !== null) {
-            return currentWorker;
-        }
-        if (isSharedBrowserWorker) {
-            throw new Error('DjVu conversion canceled');
-        }
-        reopenWorkerPromise ??= openDesktopWorker().finally(() => {
-            reopenWorkerPromise = null;
-        });
-        return signal ? awaitWithAbort(reopenWorkerPromise, signal) : reopenWorkerPromise;
-    };
-
-    const runWithActiveWorker = async <T>(
+    const runWithViewingWorker = async <T>(
         signal: AbortSignal | undefined,
         work: (activeWorker: TBrowserDjvuWorker) => Promise<T>,
     ): Promise<T> => {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            const activeWorker = await ensureActiveWorker(signal);
-            try {
-                return await work(activeWorker);
-            } catch (error) {
-                if (attempt === 0 && !isSharedBrowserWorker && !terminated && !signal?.aborted && isDjvuWorkerReclaimedError(error)) {
-                    if (currentWorker === activeWorker) {
-                        currentWorker = null;
-                    }
-                    continue;
-                }
-                throw error;
-            }
+        if (terminated || signal?.aborted) {
+            throw new Error('DjVu conversion canceled');
         }
-        throw new Error('DjVu conversion canceled');
-    };
-
-    const runWithDesktopLease = <T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> => {
-        if (isSharedBrowserWorker) {
-            return work();
-        }
-        return rendererHeavyWorkClient.run(
-            'djvu-decode',
-            {
-                signal,
-                createAbortError: () => new Error('DjVu conversion canceled'),
-            },
-            work,
-        );
+        return work(viewingWorker);
     };
 
     const registerFallbackWindowObjectUrl = (url: string) => {
@@ -1173,7 +772,6 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
     const maybeSpawnAuxiliaryRenderWorker = () => {
         if (
             terminated ||
-            !isSharedBrowserWorker ||
             pendingRenderWaiters.length === 0 ||
             1 + auxiliaryRenderWorkers.length + auxiliaryWorkerOpens.size >= maxRenderWorkers
         ) {
@@ -1327,7 +925,7 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
         return result;
     };
 
-    const pageSizesPromise = getDjvuWorkerPageSizes(initialWorker);
+    const pageSizesPromise = getDjvuWorkerPageSizes(viewingWorker);
     // The load starts eagerly, so a stale transition can terminate the preview
     // before any accessor awaits it. Attach a detached handler to keep a
     // rejection from surfacing as an unhandled rejection; real consumers still
@@ -1347,11 +945,8 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
                 }
             }
         },
-        getPageSizes: (): Promise<IDjvuPageSize[]> => (invalidatedError !== null ? Promise.reject(invalidatedError) : pageSizesPromise),
+        getPageSizes: (): Promise<IDjvuPageSize[]> => pageSizesPromise,
         async getPageSize(pageNumber: number) {
-            if (invalidatedError !== null) {
-                throw invalidatedError;
-            }
             const sizes = await pageSizesPromise;
             const pageSize = sizes[pageNumber - 1];
             if (!pageSize) {
@@ -1360,9 +955,6 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
             return pageSize;
         },
         async getPageSourceInfo(pageNumber: number) {
-            if (invalidatedError !== null) {
-                throw invalidatedError;
-            }
             const sizes = await pageSizesPromise;
             const pageSize = sizes[pageNumber - 1];
             if (!pageSize) {
@@ -1375,29 +967,18 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
             };
         },
         getPageText: (pageNumber: number, signal?: AbortSignal) =>
-            runWithDesktopLease(signal, () =>
-                runWithActiveWorker(
-                    signal,
-                    async (activeWorker) => (await activeWorker.getPageText(pageNumber, { includeZones: false })).text,
-                ),
+            runWithViewingWorker(
+                signal,
+                async (activeWorker) => (await activeWorker.getPageText(pageNumber, { includeZones: false })).text,
             ),
-        searchText:
-            nativeTextSearch?.searchText ??
-            ((request: IDjvuWorkerTextSearchOptions) =>
-                runWithDesktopLease(request.signal, () =>
-                    runWithActiveWorker(request.signal, (activeWorker) => searchDjvuWorkerText(activeWorker, request)),
-                )),
+        searchText: (request: IDjvuWorkerTextSearchOptions) =>
+            runWithViewingWorker(request.signal, (activeWorker) => searchDjvuWorkerText(activeWorker, request)),
         getOutline: (signal?: AbortSignal) =>
-            runWithDesktopLease(signal, () =>
-                runWithActiveWorker(signal, async (activeWorker) => mapOutline(activeWorker, await activeWorker.getOutline(), signal)),
-            ),
+            runWithViewingWorker(signal, async (activeWorker) => mapOutline(activeWorker, await activeWorker.getOutline(), signal)),
         async renderPageObjectUrl(
             pageNumber: number,
             options?: IDjvuPagePreviewOptions & { signal?: AbortSignal },
         ): Promise<IDjvuRenderedPageObjectUrl> {
-            if (invalidatedError !== null) {
-                throw invalidatedError;
-            }
             if (terminated || options?.signal?.aborted) {
                 throw new Error('DjVu conversion canceled');
             }
@@ -1424,20 +1005,15 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
                 const previewPriority =
                     typeof options?.previewPriority === 'number' && Number.isFinite(options.previewPriority) ? options.previewPriority : 0;
                 const preview = await enqueueFallbackRender(requestController.signal, previewPriority, (assignedWorker) =>
-                    runWithDesktopLease(requestController.signal, () => {
-                        const renderWithWorker = (activeWorker: TBrowserDjvuWorker) => {
+                    runWithViewingWorker(requestController.signal, (primaryWorker) => {
                             throwIfFallbackRenderCanceled(pageNumber, previewRequestId);
                             return renderDjvuPagePreviewBlob(
-                                activeWorker,
+                                assignedWorker ?? primaryWorker,
                                 pageNumber,
                                 resolveDjvuPreviewTargetWidth(pageSize, options),
                                 requestController.signal,
                                 options?.targetHeightPx,
                             );
-                        };
-                        return assignedWorker !== null
-                            ? renderWithWorker(assignedWorker)
-                            : runWithActiveWorker(requestController.signal, renderWithWorker);
                     }),
                 );
                 throwIfFallbackRenderCanceled(pageNumber, previewRequestId);

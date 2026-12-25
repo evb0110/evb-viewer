@@ -279,13 +279,12 @@
 import { useDocumentVisibility, useEventListener, useIntervalFn, useMounted } from '@vueuse/core';
 import type { IRecentFile } from '@contracts/shared';
 import { formatRelativeTime } from '@app/utils/formatters';
-import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 
 // Start's Recent Files list: search, rows and the clear-history confirmation.
-// Opening, removing and revealing go to the host through Start.
+// Opening and removing go to the host through Start.
 const {
     recentFiles,
     recentFilesResolved = true,
@@ -305,12 +304,11 @@ const emit = defineEmits<{
     /** `follow` takes the open the host started, which ends the row's pending state. */
     'open-recent': [file: IRecentFile, pressed: boolean, follow: (opening: Promise<unknown>) => void];
     'remove-recent': [file: IRecentFile];
-    'reveal-recent': [file: IRecentFile];
     'clear-recent': [];
     'retry-recent': [];
 }>();
 const { t } = useTypedI18n();
-// Placeholder rows shown while Electron reads its Recent Files list from main.
+// Placeholder rows shown while the Recent Files list loads.
 const recentSkeletonRows = 5;
 const RECENT_FILE_TAIL_LENGTH = 24;
 
@@ -399,17 +397,6 @@ function formatRelativeTimeLocalized(timestamp: number, at: number) {
     );
 }
 
-function getParentFolder(filePath: string) {
-    const parts = filePath.split(/[\\/]/);
-    parts.pop();
-    const folderParts = parts.slice(-2);
-    return folderParts.join('/');
-}
-
-function canRevealInFolder(file: IRecentFile) {
-    return !isBrowserDocumentRef(file.originalPath);
-}
-
 function getFileKind(file: IRecentFile): ReturnType<typeof getDocumentKindFromPath> {
     return getDocumentKindFromPath(file.fileName);
 }
@@ -424,8 +411,6 @@ interface IRenderedRecentFile {
     fileKind: ReturnType<typeof getDocumentKindFromPath>;
     namePrefix: string;
     nameSuffix: string;
-    canReveal: boolean;
-    parentFolder: string;
     relativeTime: string;
 }
 
@@ -434,7 +419,6 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
         // The host predicate owns transaction conflicts, not a disabled-command gate.
         const ready = isRecentOpenReady(file);
         const nameParts = displayRecentFileName(file.fileName);
-        const canReveal = canRevealInFolder(file);
         return {
             file,
             key: file.originalPath,
@@ -445,8 +429,6 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
             fileKind: getFileKind(file),
             namePrefix: nameParts.prefix,
             nameSuffix: nameParts.suffix,
-            canReveal,
-            parentFolder: canReveal ? getParentFolder(file.originalPath) : '',
             relativeTime: formatRelativeTimeLocalized(file.timestamp, now.value),
         };
     }),
@@ -456,8 +438,7 @@ let pendingRecentOpenPath: string | null = null;
 
 // A click opens on release; the press lets the host start work for that open
 // sooner. A keyboard activation has no press, and its click's detail is 0.
-// The row's other buttons reveal or remove the file, so their presses open
-// nothing.
+// The row's remove button opens nothing, so its press starts no work.
 function pressRecent(file: IRecentFile, event: PointerEvent) {
     const button = event.target instanceof Element ? event.target.closest('button') : null;
     if (event.button === 0 && isRecentOpenReady(file) && (!button || button.classList.contains('recent-open'))) {
@@ -488,10 +469,6 @@ function openRecentFromRow(file: IRecentFile, event: MouseEvent) {
     }
 }
 
-function revealRecent(file: IRecentFile) {
-    emit('reveal-recent', file);
-}
-
 function removeRecent(file: IRecentFile) {
     emit('remove-recent', file);
 }
@@ -516,11 +493,8 @@ function confirmClearRecent() {
     --app-start-row-action-hover-bg: color-mix(in oklab, var(--app-bg) 86%, var(--app-text) 14%);
     --app-start-row-remove-hover-bg: color-mix(in oklab, var(--app-bg) 78%, var(--app-text) 22%);
     --app-start-row-padding: var(--app-space-8xl) 0 var(--app-space-8xl) var(--app-space-13xl);
-    --app-start-location-margin: calc(var(--app-space-2xl) * -1);
-    --app-start-location-padding: var(--app-space-xs) var(--app-space-2xl);
     --app-start-empty-min-height: 14rem;
     --app-start-skeleton-name-width: min(25rem, 78%);
-    --app-start-skeleton-location-width: 7.5rem;
     --app-start-skeleton-time-width: 5.75rem;
 }
 
@@ -605,7 +579,7 @@ html.dark .start-recent {
     --recent-actions-width: calc(var(--app-action-size-sm) + var(--app-space-8xl));
 
     display: grid;
-    grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
+    grid-template-columns: minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
     column-gap: var(--app-space-12xl);
     grid-auto-rows: min-content;
     align-content: start;
@@ -614,10 +588,6 @@ html.dark .start-recent {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-}
-
-.recent-table--compact {
-    grid-template-columns: minmax(0, 1fr) var(--app-start-table-time-width) var(--recent-actions-width);
 }
 
 .recent-row {
@@ -715,71 +685,6 @@ html.dark .start-recent {
 
 .recent-open:disabled {
     cursor: default;
-}
-
-.recent-col--location {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-}
-
-.recent-row--data .recent-col--location {
-    color: var(--app-text-muted);
-    font-size: var(--app-text-size-secondary);
-}
-
-.recent-location {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--app-space-2xl);
-    min-width: 0;
-    max-width: 100%;
-    margin-left: var(--app-start-location-margin);
-    padding: var(--app-start-location-padding);
-    border: 0;
-    border-radius: var(--app-control-radius);
-    background: transparent;
-    color: var(--app-text-muted);
-}
-
-.recent-location--reveal {
-    cursor: pointer;
-    transition:
-        background-color var(--app-transition-quick),
-        color var(--app-transition-quick);
-}
-
-@media (hover: hover) {
-    .recent-location--reveal:hover {
-        background: var(--app-start-row-action-hover-bg);
-        color: var(--app-text);
-    }
-}
-
-.recent-location--reveal:focus-visible {
-    outline: 2px solid var(--app-toolbar-focus-ring);
-    outline-offset: 1px;
-}
-
-.recent-location-icon {
-    width: var(--app-icon-size-md);
-    height: var(--app-icon-size-md);
-    flex: 0 0 auto;
-    color: currentcolor;
-}
-
-.recent-location-path {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-/* Clip the beginning, not the folder that distinguishes two locations.
-   The isolated path inside keeps its own reading order. */
-.recent-location-path--folder {
-    direction: rtl;
-    text-align: left;
 }
 
 .recent-col--time {
@@ -910,10 +815,6 @@ html[data-shell-layout='compact'] .recent-file-details {
 
 .recent-skeleton-line--name {
     width: var(--app-start-skeleton-name-width);
-}
-
-.recent-skeleton-line--location {
-    width: var(--app-start-skeleton-location-width);
 }
 
 .recent-skeleton-line--time {

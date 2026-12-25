@@ -32,7 +32,6 @@ import {
     isScanCleanupDocumentPersistenceTokenCurrent,
     onScanCleanupDocumentSettingsCommitted,
     loadScanCleanupDocumentSettings,
-    retryScanCleanupPreferences,
     saveScanCleanupDocumentPreferencesInStore,
     scheduleScanCleanupDocumentPreferencesInStore,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
@@ -42,8 +41,6 @@ import {
     scanCleanupMarginsUniform,
     type TScanCleanupMarginTarget,
 } from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
-import { isDesktopPlatformActive } from '@app/utils/platform';
-import { scanCleanupSourceIdentityKey } from '@app/modules/scan-cleanup/composables/useScanCleanupSourceSha256';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
@@ -105,12 +102,8 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
     const sourceSha256 = options.sourceSha256 ?? computed(() => null);
     const legacyDocumentKey = options.legacyDocumentKey ?? options.preferenceDocumentKey ?? computed(() => null);
     const documentRevision = options.documentRevision ?? options.documentLifecycleKey;
-    const sourceIdentity = inject(scanCleanupSourceIdentityKey, null);
     const commandSink = inject(workspaceCommandSinkKey, undefined);
-    const preferences = getScanCleanupPreferencesStore({
-        sourceSha256: sourceSha256.value,
-        legacyDocumentKey: legacyDocumentKey.value,
-    });
+    const preferences = getScanCleanupPreferencesStore();
     const loadingDocument = ref(false);
     let documentLoadGeneration = 0;
     const documentSettingsReady = ref(false);
@@ -128,7 +121,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         documentSha256 = sourceSha256.value,
         documentKey = legacyDocumentKey.value,
     ) {
-        if (!documentSettingsReady.value || (isDesktopPlatformActive() && !isScanCleanupSourceSha256(documentSha256))) {
+        if (!documentSettingsReady.value) {
             return;
         }
         const generation = documentLoadGeneration;
@@ -486,33 +479,11 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         documentSettingsReady.value = false;
         documentSettingsLoadFailure.value = null;
         void flushPersistence().catch(() => undefined);
-        const identityState = sourceIdentity?.state.value;
-        if (
-            isDesktopPlatformActive() &&
-            !isScanCleanupSourceSha256(currentSourceSha256) &&
-            (identityState === 'pending' || identityState === 'failed')
-        ) {
-            // Desktop document settings are keyed by the source hash, so until
-            // it is known there is nothing to load and defaults must not pass
-            // for loaded settings. Edits made meanwhile are kept as intents and
-            // merged when the hash arrives and this load runs again.
-            loadingDocument.value = identityState === 'pending';
-            if (identityState === 'failed') {
-                presentLoadFailure('Failed to identify the document for its settings', undefined, () => sourceIdentity?.retry());
-            }
-            return;
-        }
         loadingDocument.value = true;
         const persistenceToken = captureScanCleanupDocumentPersistenceToken(currentSourceSha256, currentLegacyDocumentKey);
-        const snapshot = retry
-            ? retryScanCleanupPreferences().then(() => loadScanCleanupDocumentSettings(currentSourceSha256, currentLegacyDocumentKey))
-            : loadScanCleanupDocumentSettings(currentSourceSha256, currentLegacyDocumentKey);
+        const snapshot = loadScanCleanupDocumentSettings(currentSourceSha256, currentLegacyDocumentKey);
         const apply = (loaded: IScanCleanupDocumentSettingsSnapshot) =>
             applyDocumentSettings(generation, persistenceToken, lifecycleKey, currentSourceSha256, currentLegacyDocumentKey, loaded);
-        if (!(snapshot instanceof Promise)) {
-            apply(snapshot);
-            return;
-        }
         void snapshot.then(apply).catch((error) => {
             if (generation === documentLoadGeneration) {
                 documentSettingsReady.value = false;
@@ -532,7 +503,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         }
         const generation = documentLoadGeneration;
         const persistenceToken = captureScanCleanupDocumentPersistenceToken(sourceSha256.value, legacyDocumentKey.value);
-        void Promise.resolve(loadScanCleanupDocumentSettings(sourceSha256.value, legacyDocumentKey.value))
+        void loadScanCleanupDocumentSettings(sourceSha256.value, legacyDocumentKey.value)
             .then((snapshot) => {
                 const previous = lastStored;
                 if (
@@ -588,17 +559,14 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         }
     });
     tryOnScopeDispose(stopCommitListener);
-    // One transition: a new lifecycle key is a new document or its hash arriving
-    // (the load tells them apart); a waiting or failed identity retries keeping
-    // pending edits; coming on screen merges what other views stored.
+    // A new lifecycle key is a new document; coming on screen merges what other
+    // views stored.
     watch(
-        () => [options.documentLifecycleKey.value, sourceIdentity?.state.value, options.active?.() ?? false] as const,
-        ([lifecycleKey, identityState, active], previous) => {
+        () => [options.documentLifecycleKey.value, options.active?.() ?? false] as const,
+        ([lifecycleKey, active], previous) => {
             if (previous === undefined || lifecycleKey !== previous[0]) {
                 loadDocumentSettingsForCurrentSource();
-            } else if (identityState !== previous[1] && (identityState === 'pending' || identityState === 'failed')) {
-                loadDocumentSettingsForCurrentSource(true);
-            } else if (active && !previous[2]) {
+            } else if (active && !previous[1]) {
                 rereadStoredSettings();
             }
         },

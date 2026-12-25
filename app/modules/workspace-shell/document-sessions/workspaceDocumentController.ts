@@ -179,7 +179,6 @@ const EMPTY_FILE: TReadonlyWorkspaceDocumentFile = {
     workingCopyPath: null,
     revisionInfo: null,
     isDjvu: false,
-    sourceSha256: null,
 };
 
 function createEmptyIdentity(): IWorkspaceDocumentIdentity {
@@ -589,13 +588,6 @@ export function createWorkspaceDocumentController(options: {
             held.documentRef === committed.revisionInfo.documentRef
         ) {
             committed.revisionInfo = held;
-        }
-        // The source hash belongs to the bytes it was read from.
-        if (
-            !('sourceSha256' in patch) &&
-            (committed.workingCopyPath !== file.value.workingCopyPath || committed.revisionInfo?.token !== held?.token)
-        ) {
-            committed.sourceSha256 = null;
         }
         // Only the open in progress, passing its own id, commits another document, even at the same record.
         const opensDocument =

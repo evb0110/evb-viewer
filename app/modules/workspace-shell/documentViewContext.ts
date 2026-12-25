@@ -9,7 +9,6 @@ import { usePageAnnotationActions } from '@app/modules/workspace-shell/composabl
 import { useAnnotationContextMenu } from '@app/modules/workspace-shell/composables/useAnnotationContextMenu';
 import { useViewAnnotationTool } from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
 import { useDocumentWorkspaceScanCleanupSurface } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceScanCleanupSurface';
-import { scanCleanupSourceIdentityKey } from '@app/modules/scan-cleanup/public/sourceIdentity';
 import { useDjvuProjectionActions } from '@app/modules/workspace-shell/composables/useDjvuProjectionActions';
 import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import { useWorkspaceSearchSidebar } from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
@@ -97,7 +96,6 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         isActive,
     });
     // The document holds its source hash, which outlives this view.
-    provide(scanCleanupSourceIdentityKey, document.scanCleanupSource.identity);
     // The sidebar this view renders and the tabs its format offers: the PDF
     // sidebar's format predicates or the page source's providers. The rendered
     // sidebar and the search commands read these same tabs.
@@ -738,7 +736,6 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         annotationTool,
         annotationToolState,
         scanCleanup,
-        scanCleanupSourceSha256: document.scanCleanupSource.sha256,
         annotationActions,
         // The annotations this view's viewer has selected.
         selectedAnnotations: computed(() => pdfViewerRef.value?.selectedAnnotations ?? []),
