@@ -551,7 +551,7 @@ impl Opened {
             return;
         };
         let count = self.pages.len();
-        let page = crate::workspace::recent::Recent::view(recent, &self.path)
+        let page = crate::workspace::recent::Recent::view(recent, &self.path, &self.grant.fact())
             .filter(|view| view.fits(count))
             .map(|view| view.current_page)
             .or_else(|| self.reader.catalog.as_ref()?.opening_page(count))
@@ -1377,13 +1377,13 @@ impl Viewer {
             json!({"event": "opened", "document": id, "name": name, "pages": pages.len(),
             "pid": session.process_id(), "edits": self.options.edits.is_some()}),
         );
-        let search_path = path.clone();
+        let search_path = path;
         let edits = (matches!(source, Source::Pdf(_))
             && self.options.edits.is_none()
             && self.options.script.is_empty())
         .then(|| {
-            PilotEdit::new(
-                path,
+            PilotEdit::of_grant(
+                &grant,
                 cx.global::<crate::workspace::session::Session>()
                     .store
                     .clone(),

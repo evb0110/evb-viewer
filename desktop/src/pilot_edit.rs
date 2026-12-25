@@ -181,7 +181,7 @@ struct Slot {
     directory: Mutex<Option<DocumentDirectory>>,
     /// The file as it opened, held open: when its name leaves the folder before the first edit, the
     /// directory is made from these bytes and the edits stay savable (with Save As).
-    opened: Option<Mutex<File>>,
+    opened: Option<Arc<Mutex<File>>>,
     originals: std::sync::OnceLock<original_labels::Originals>,
     /// The metadata of `opened` at that moment, and its content witness once a worker has read it. None
     /// after a crash when the file is not proven to be the version the edits are on.
@@ -1335,23 +1335,46 @@ fn ensure_directory<'a>(
     Ok(slot.as_mut().unwrap())
 }
 
+/// A file as it opened, and what was seen of it at that moment.
+struct FirstLook {
+    file: Arc<Mutex<File>>,
+    fact: Option<String>,
+    seen: Option<Version>,
+}
+
 impl PilotEdit {
     pub fn new(source: PathBuf, store: Option<Store>) -> Self {
-        let opened = File::open(&source).ok();
+        let opened = File::open(&source).ok().map(|file| {
+            let stat = store::witness::stat(&file).ok();
+            FirstLook {
+                fact: stat.as_ref().map(store::witness::Stat::fact),
+                seen: stat.map(|stat| Version::of(&file, &stat)),
+                file: Arc::new(Mutex::new(file)),
+            }
+        });
         Self::with_opened(source, store, opened)
     }
 
-    fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<File>) -> Self {
+    /// The edits of the file a reader opened, on its own handle and first look. The path is not asked
+    /// again: another file may be there by now, and a slow disk would hold up the window.
+    pub fn of_grant(grant: &Grant, store: Option<Store>) -> Self {
+        let opened = FirstLook {
+            file: grant.bytes(),
+            fact: Some(grant.fact()),
+            seen: Some(grant.seen().clone()),
+        };
+        Self::with_opened(grant.path.clone(), store, Some(opened))
+    }
+
+    fn with_opened(source: PathBuf, store: Option<Store>, opened: Option<FirstLook>) -> Self {
+        let (opened, fact, seen) = opened.map_or((None, None, None), |look| {
+            (Some(look.file), look.fact, look.seen)
+        });
         Self {
             source,
             document: Arc::new(Slot {
-                seen: opened.as_ref().and_then(|file| {
-                    let stat = store::witness::stat(file).ok()?;
-                    Some(Version::of(file, &stat))
-                }),
-                fact: opened
-                    .as_ref()
-                    .and_then(|file| store::witness::metadata_fact(file).ok()),
+                seen,
+                fact,
                 content_is_opened: Default::default(),
                 content: Default::default(),
                 revision_bytes: Default::default(),
@@ -1361,7 +1384,7 @@ impl PilotEdit {
                 disproved: Default::default(),
                 copied: Default::default(),
                 unplaced: Default::default(),
-                opened: opened.map(Mutex::new),
+                opened,
                 originals: Default::default(),
                 store,
                 directory: Mutex::new(None),

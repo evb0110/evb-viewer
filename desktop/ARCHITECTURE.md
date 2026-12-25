@@ -25,7 +25,7 @@ A save can change the bytes both panes read while the user continues editing.
 | Open commit | `Viewer::commit_open` alone turns `Presenting` into `Open`: it dismisses Start and records Recent Files. Until then `keeping_start_while_opening` holds the window's names, menus and toolbar on Start; chrome asks `shown_title`, not `title`. A view off screen commits once its document is read. |
 | Cold tab | `Viewer::release_cold` saves a `ColdTab` and releases the reader. `resume_if_cold` opens again. A changed file gets a new document on attach. |
 | Warm tab never shown | Once the tab in front shows its page, `WorkspaceWindow::reconcile_tab_lifecycle` calls `Viewer::draw_behind`, which plans the first view as read-ahead. |
-| Working document | `workspace::document::SharedDocument` owns the grant, working read lease, generation, edits, drafts and page moves. Use `view_path` for readable bytes and `moves_since` for page correspondence. |
+| Working document | `workspace::document::SharedDocument` owns the grant, working read lease, generation, edits, drafts and page moves. `PilotEdit::of_grant` takes the opened file and its first look from the grant, so that attaching a view asks the path nothing. Use `view_path` for readable bytes and `moves_since` for page correspondence. |
 | One open view | `viewport::Document` holds a revision projection, page sizes, text, tiles, search and edit snapshots. `Viewer::shared_changed` observes the owner and `reopen` replaces the projection. |
 | Close | `Viewer::may_close` reports a `workspace::close::Decision`. The session and window coordinate `Confirmations` across surviving views. `application::shutdown::Owner` ends the process via `jobs::shutdown::Coordinator`. |
 

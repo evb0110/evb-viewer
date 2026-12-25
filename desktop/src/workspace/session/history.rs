@@ -398,8 +398,9 @@ pub fn recent_load_failed(cx: &App) -> bool {
         .is_some_and(|session| session.recent.load_failed)
 }
 
-pub fn reading_view(path: &Path, cx: &App) -> Option<ReadingView> {
-    Recent::view(&reading_views(cx)?, path)
+/// Where the reader left the version of `path` that `witness` names.
+pub fn reading_view(path: &Path, witness: &str, cx: &App) -> Option<ReadingView> {
+    Recent::view(&reading_views(cx)?, path, witness)
 }
 
 /// The entries whose reading positions an open returns to, if the user wants that.
