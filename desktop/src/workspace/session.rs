@@ -1193,14 +1193,12 @@ pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
 }
 
 /// Surfaces a dismissible kept-original notice in the front workspace window (ED-24).
-pub fn add_kept_notice(original: PathBuf, kept: PathBuf, cx: &mut App) {
+pub fn add_kept_notice(notice: crate::store::kept_notices::KeptOriginal, cx: &mut App) {
     if !cx.has_global::<Session>() {
         return;
     }
     if let Some(handle) = front(cx) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.add_kept_notice(original, &kept, cx)
-        });
+        let _ = handle.update(cx, |workspace, _, cx| workspace.add_kept_notice(notice, cx));
     }
 }
 
@@ -1695,7 +1693,7 @@ struct Restore {
     claim: Claim,
     recovered: BTreeMap<String, Result<Recovered, Unrecovered>>,
     /// Kept-original copies produced while settling interrupted publishes at startup (ED-24).
-    kept_originals: Vec<(PathBuf, PathBuf)>,
+    kept_originals: Vec<crate::store::kept_notices::KeptOriginal>,
 }
 
 fn claim(checkpoints: &Checkpoints) -> std::io::Result<Restore> {
@@ -2006,14 +2004,13 @@ pub async fn start(
     if !startup_notices.is_empty() || !kept_originals.is_empty() {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
-            for (original, kept) in &kept_originals {
+            for notice in &kept_originals {
                 if let Some(profile) = &profile
-                    && let Err(error) =
-                        crate::store::kept_notices::remember(profile, original, kept)
+                    && let Err(error) = crate::store::kept_notices::remember(profile, notice)
                 {
                     stderr_line!(
                         "evb-viewer-next: could not persist kept-original notice for {}: {error}",
-                        original.display()
+                        notice.original.display()
                     );
                 }
             }
@@ -2023,8 +2020,8 @@ pub async fn start(
                         if !startup_notices.is_empty() {
                             workspace.add_persistent_notices(startup_notices, cx);
                         }
-                        for (original, kept) in kept_originals {
-                            workspace.add_kept_notice(original, &kept, cx);
+                        for notice in kept_originals {
+                            workspace.add_kept_notice(notice, cx);
                         }
                     })
                     .is_ok()
