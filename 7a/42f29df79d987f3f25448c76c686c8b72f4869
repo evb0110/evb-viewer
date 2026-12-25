@@ -1,0 +1,61 @@
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 27,37,40,56,67-68,83,315,324-329,398-399
+packages/i18n-app/messages/ptBr.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2433-2434
+desktop/src/application.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 736-740
+packages/i18n-app/messages/de.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2449-2450
+packages/i18n-app/messages/es.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2419-2420
+desktop/src/updates/tests/linux.rs
+  s_1f15482e47b125::t_34718e58b95455 50,367
+  s_1f15482e47b125::t_ee6ed3264a812b 352,365-366,368-379,381-385,388,404,425-426
+packages/i18n-app/messages/en.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2394-2395
+desktop/src/updates.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 69-75,77-78,110,116,130-132,271-274,443,448,541-543,763,1262,1270,1277
+packages/i18n-app/messages/fr.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2440-2441
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 178
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 426,431-434,610
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 474-475,504,532-536,565,580-593
+packages/i18n-app/messages/ru.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2489-2490
+packages/i18n-app/messages/nl.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2430-2431
+packages/i18n-app/messages/pt.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2438-2439
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 48,82-84,89,148-154,162-164,191-193,195-220,325,373,454-457,474,481-487,523,527,532,534-535,538-539,546-548,552,563-574,640,643,645-646,648-681,687-692
+desktop/src/application/startup.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 263-270
+packages/i18n-app/messages/it.ts
+  s_1f15482e47b125::t_ee6ed3264a812b 2426-2427
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 349-351
+  s_1f15482e47b125::t_34718e58b95455 45
+desktop/updater/src/bin/evb-update-helper.rs
+  s_1f15482e47b125::t_ee6ed3264a812b 88,99
+docs/gpui-migration.md
+  s_1f15482e47b125::t_ee6ed3264a812b 109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7a42f29df79d987f3f25448c76c686c8b72f4869",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "unknown"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
