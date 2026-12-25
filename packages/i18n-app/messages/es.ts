@@ -1333,7 +1333,11 @@ export default {
     },
     djvu: {
         sourceTextOmitted:
-            'No se ha incluido el texto de origen. El PDF convertido solo contiene imágenes de las páginas. Ejecute OCR para añadir texto que permita buscar y copiar.',
+            'No se ha podido conservar parte del texto de origen. Ejecute OCR para añadir texto que permita buscar y copiar.',
+        textLostPages: plural({
+            one: 'No se ha conservado el texto de {count} página: {pages}.',
+            other: 'No se ha conservado el texto de {count} páginas: {pages}.',
+        }),
         bannerHint: 'Este archivo DjVu es de solo lectura — conviértalo a PDF para editarlo',
         convertToPdf: 'Convertir a PDF...',
         overlayConverting: 'Convirtiendo DjVu a PDF...',

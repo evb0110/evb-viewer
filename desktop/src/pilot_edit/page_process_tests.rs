@@ -3071,10 +3071,7 @@ fn save_batches_mixed_families_with_page_edit_bookmarks_and_labels() {
             },
         )
         .unwrap(),
-        Paged::Done {
-            source_text_not_preserved: false,
-            ..
-        }
+        Paged::Done { text_lost, .. } if text_lost.is_empty()
     ));
     let pages = boxes(&doc);
 

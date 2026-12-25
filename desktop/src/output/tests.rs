@@ -130,9 +130,11 @@ fn export(source: &Source, path: &Path, format: Format, pages: &[u32]) -> Outcom
     )
 }
 
-fn saved(result: Outcome) -> (Vec<PathBuf>, bool) {
+fn saved(result: Outcome) -> (Vec<PathBuf>, Vec<u32>) {
     match result {
-        Outcome::Saved { paths, omitted, .. } => (paths, omitted),
+        Outcome::Saved {
+            paths, text_lost, ..
+        } => (paths, text_lost),
         Outcome::Cancelled => panic!("unexpected cancellation"),
         Outcome::Warning(message) => panic!("{}", message.diagnostic_text()),
     }
@@ -247,13 +249,29 @@ fn first_unsaved_note_is_in_the_image_without_saving_the_pdf() {
 
 #[test]
 #[ignore = "requires evb-engine beside the test executable"]
-fn conversion_reports_omitted_text_and_requires_the_granted_component_versions() {
+fn conversion_keeps_the_text_and_requires_the_granted_component_versions() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let searchable = fixture_source(&root, "djvu/sources/searchable-mixed-dpi.djvu");
     let out = root.join("text.pdf");
-    let (paths, omitted) = saved(export(&searchable, &out, Format::Pdf, &[1, 2]));
-    assert!(omitted);
+    let (paths, text_lost) = saved(export(&searchable, &out, Format::Pdf, &[1, 2]));
+    // The second page has no text, which is nothing lost.
+    assert!(text_lost.is_empty());
+    match crate::ocr::catalog::read_page(&out, 1).unwrap() {
+        crate::ocr::catalog::Read::Page(page) => assert_eq!(page.text.trim(), "djvuwin"),
+        _ => panic!("the converted page has no text"),
+    }
+    let marked = fixture_source(&root, "djvu/sources/search-marker.djvu").destination;
+    let mut bytes = fs::read(&marked).unwrap();
+    let at = bytes.windows(4).position(|id| id == b"TXTz").unwrap();
+    // Read as plain text, the packed bytes claim far more than they hold.
+    bytes[at + 3] = b'a';
+    fs::write(&marked, bytes).unwrap();
+    let mut damaged = local_source(&root, marked);
+    damaged.total = 1;
+    let lost = root.join("lost.pdf");
+    let (_, text_lost) = saved(export(&damaged, &lost, Format::Pdf, &[1]));
+    assert_eq!(text_lost, [1]);
     assert_eq!(paths, std::slice::from_ref(&out));
     assert_eq!(engine::read_page_sizes(&out).unwrap().page_count, 2);
     let mut indirect = fixture_source(&root, "djvu/sources/indirect/index.djvu");

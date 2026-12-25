@@ -343,13 +343,10 @@ impl Viewer {
     ) {
         match result {
             // The selection follows its pages when this view reads the new bytes.
-            Ok(Paged::Done {
-                source_text_not_preserved,
-                ..
-            }) => {
+            Ok(Paged::Done { text_lost, .. }) => {
                 self.editor.feedback_key("");
-                if source_text_not_preserved {
-                    cx.emit(super::TabEvent::DjvuSourceTextOmitted);
+                if !text_lost.is_empty() {
+                    cx.emit(super::TabEvent::DjvuTextLost(text_lost));
                 }
                 self.record(json!({"event": "page-operation-done", "operation": name}));
             }
@@ -992,7 +989,7 @@ mod tests {
         let seen = emitted.clone();
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, event, _| {
-                if matches!(event, super::super::TabEvent::DjvuSourceTextOmitted) {
+                if matches!(event, super::super::TabEvent::DjvuTextLost(_)) {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -1005,7 +1002,7 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        source_text_not_preserved: false,
+                        text_lost: Vec::new(),
                         change: crate::pilot_edit::Committed {
                             before: 0,
                             after: 1,
@@ -1032,7 +1029,10 @@ mod tests {
                 viewer.finish_page_op(
                     "insert",
                     Ok(Paged::Done {
-                        source_text_not_preserved: true,
+                        text_lost: vec![crate::pilot_edit::combine::LostText {
+                            file: "book.djvu".into(),
+                            pages: vec![1],
+                        }],
                         change: crate::pilot_edit::Committed {
                             before: 1,
                             after: 2,
