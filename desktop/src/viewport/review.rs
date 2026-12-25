@@ -113,8 +113,9 @@ pub(super) struct Review {
     open: bool,
     /// User-chosen panel width before pane-width clamping; preserved across toggle/reopen.
     width: Option<f32>,
-    /// Effective panel width last applied to `Field`s so resize reflow runs only on change.
-    laid_out_width: f32,
+    /// The panel width and interface scale the `Field`s are laid out for. The page is read without a
+    /// window, so its fields can start with the scale of another one; drawing them corrects that.
+    laid_out: (f32, f32),
     /// Background-loaded page text, keyed by `(page, document generation, view path)`.
     content: ui::Kept<ReviewKey, Content>,
     focus: Option<FocusHandle>,
@@ -142,7 +143,7 @@ impl Default for Review {
         Self {
             open: false,
             width: None,
-            laid_out_width: 0.0,
+            laid_out: (0.0, 0.0),
             content: ui::Kept::new(),
             focus: None,
             tool: 0,
@@ -829,7 +830,8 @@ impl Viewer {
     fn sync_review_field_widths(&mut self, cx: &mut Context<Self>) {
         let effective = self.review_effective_width(cx);
         let scale = cx.global::<Settings>().active.scale();
-        if (self.review.laid_out_width - effective).abs() < 0.5 {
+        let (width, laid_out_scale) = self.review.laid_out;
+        if (width - effective).abs() < 0.5 && laid_out_scale == scale {
             return;
         }
         let Some(Content::Ready { page, fields }) = self.review.content.shown() else {
@@ -839,7 +841,7 @@ impl Viewer {
         let fields = fields.clone();
         let draft = self.review_draft(&page, cx);
         let widths = paragraph_field_widths(&draft, effective);
-        self.review.laid_out_width = effective;
+        self.review.laid_out = (effective, scale);
         for (idx, (field, width)) in fields.iter().zip(widths).enumerate() {
             let (font_size, line_height) = review_paragraph_typography(&draft, idx, scale);
             field.update(cx, |f, _cx| {
@@ -855,7 +857,7 @@ impl Viewer {
         let effective = self.review_effective_width(cx);
         let scale = cx.global::<Settings>().active.scale();
         let widths = paragraph_field_widths(&draft, effective);
-        self.review.laid_out_width = effective;
+        self.review.laid_out = (effective, scale);
         let applying = self.review.applying;
         self.review._changes.clear();
         let strings = cx.global::<Settings>().active.strings.clone();

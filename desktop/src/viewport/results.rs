@@ -497,6 +497,7 @@ impl Viewer {
         let Some(sidebar) = self.tab.sidebar.as_ref() else {
             return div().into_any_element();
         };
+        sidebar.focuses.rows_scale.set(scale);
         let handle = sidebar.focuses.scroll.clone();
         let list_focus = sidebar.focuses.list.clone();
         let (rows, total) = rows(&found.results, &found.folded);
@@ -777,7 +778,7 @@ impl Viewer {
             found.header = Some(page);
         }
         if !fold {
-            self.reveal_rows(cx, |row, results| match row {
+            self.reveal_rows(|row, results| match row {
                 Row::Page { page: p, .. } => p == page,
                 Row::Hit(index) => results[index].page_number == page,
             });
@@ -787,11 +788,11 @@ impl Viewer {
 
     /// Scrolls the list the least that shows the rows `wanted` picks, or their
     /// start when they are taller than the list.
-    pub(super) fn reveal_rows(&self, cx: &gpui::App, wanted: impl Fn(Row, &[Hit]) -> bool) {
+    pub(super) fn reveal_rows(&self, wanted: impl Fn(Row, &[Hit]) -> bool) {
         let (Some(found), Some(sidebar)) = (self.found(), self.tab.sidebar.as_ref()) else {
             return;
         };
-        let scale = cx.global::<Settings>().active.scale();
+        let scale = sidebar.focuses.rows_scale.get();
         let (rows, _) = rows(&found.results, &found.folded);
         let mut span = rows.iter().filter(|(row, _)| wanted(*row, &found.results));
         let Some(&(first, start)) = span.next() else {
