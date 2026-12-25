@@ -19,7 +19,7 @@ export default {
                 normalizeIllumination: 'Iluminação: {value}',
                 readingOrder: 'Ordem de leitura: {value}',
                 thickness: 'Limiar P&B: {value}',
-                crop: 'Corte: {value}',
+                crop: 'Recorte: {value}',
                 matchPageSize: 'Ajustar tamanho: {value}',
                 pageAlignment: 'Alinhamento: {value}',
                 marginsMm: 'Margens: E {left} / T {top} / D {right} / B {bottom} mm',
@@ -1077,7 +1077,7 @@ export default {
         highlight: 'Destaque',
         underline: 'Sublinhado',
         strikethrough: 'Tachado',
-        squiggly: 'Serrilhado',
+        squiggly: 'Ondulado',
         rectangle: 'Ret.',
         circle: 'Círculo',
         line: 'Linha',
@@ -1880,7 +1880,7 @@ export default {
         dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
         chooseFiles: 'Escolher Arquivos',
         addMore: 'Adicionar Mais',
-        listTitle: 'Ordem de Saída',
+        listTitle: 'Ordem no PDF',
         fileCount: plural({
             one: '{count} arquivo',
             other: '{count} arquivos',
@@ -2066,7 +2066,7 @@ export default {
         highlight: 'Destaque',
         underline: 'Sublinhado',
         strikethrough: 'Tachado',
-        squiggly: 'Serrilhado',
+        squiggly: 'Ondulado',
         insertImage: 'Inserir imagem',
         insertImageFromFile: 'Inserir imagem do arquivo…',
         pasteImageFromClipboard: 'Colar imagem da área de transferência',
@@ -2420,7 +2420,7 @@ export default {
         noNewerVersionDescription: 'Não há nenhuma versão mais recente disponível.',
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na atualização',
-        errorDescription: 'Não foi possível verificar atualizações: {message}',
+        errorDescription: 'Não foi possível concluir a atualização: {message}',
         checkFailed: 'A busca por atualizações falhou, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         checkTimedOut: 'O tempo de espera da busca por atualizações acabou. Tente novamente mais tarde.',
         networkUnavailable:
@@ -2430,7 +2430,8 @@ export default {
             'Não foi possível baixar a atualização, mas sua versão atual continua funcionando: tente novamente em alguns minutos.',
         downloadStorageFailed:
             'Não foi possível salvar a atualização, mas sua versão atual continua funcionando: libere espaço em disco e tente novamente.',
-        installFailed: 'Não foi possível instalar a atualização. Baixe a versão manualmente.',
+        installFailed:
+            'Não foi possível instalar a atualização, mas sua versão atual continua funcionando. Busque atualizações e tente novamente. Se falhar outra vez, instale você mesmo a versão do site.',
         installNotConfirmed:
             'Depois de solicitar a atualização, uma versão diferente foi iniciada. A instalação não foi confirmada. Tente atualizar novamente ou baixe a versão manualmente.',
         installPermissionDenied:
@@ -2440,6 +2441,10 @@ export default {
             'A atualização não foi instalada porque a senha não foi aceita ou a janela dela foi fechada. Sua versão atual continua funcionando: tente novamente ou baixe a versão e instale-a manualmente.',
         noPasswordDialog:
             'Este sistema não tem uma janela que possa pedir a senha de administrador, mas sua versão atual continua funcionando: baixe a nova versão e instale-a manualmente.',
+        stillInstalling:
+            'A última atualização não terminou: seu sistema ainda a está instalando. Aguarde alguns minutos e abra o aplicativo novamente. Se não terminar, reinicie o computador.',
+        installIncomplete:
+            'A atualização parou no meio, então o aplicativo pode não abrir mais. Se o disco estiver cheio, libere espaço. Depois abra um terminal e execute “sudo dpkg --configure -a”. Se o aplicativo ainda não abrir, instale-o novamente pelo site.',
         packagesBusy:
             'Outro programa está instalando software neste momento, mas sua versão atual continua funcionando: tente novamente em alguns minutos ou baixe a versão e instale-a manualmente.',
         dependenciesMissing:
@@ -2658,6 +2663,11 @@ export default {
             unencryptedDontShowAgain: 'Não perguntar novamente',
             unencryptedContinue: 'Salvar sem senha',
             unencryptedSaveCopy: 'Salvar uma cópia…',
+            assistantRemovedTitle: 'Salvar sem as páginas removidas?',
+            assistantRemovedDescription: plural({
+                one: 'O assistente removeu {count} página deste documento desde o último salvamento. Se você salvar agora, essa página também sairá do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+                other: 'O assistente removeu {count} páginas deste documento desde o último salvamento. Se você salvar agora, essas páginas também sairão do arquivo. Se cancelar, o arquivo e suas alterações não salvas ficam como estão.',
+            }),
         },
         export: {
             documentChanged: 'O documento mudou antes da exportação. Nada foi gravado. Reabra-o e tente novamente.',
@@ -2850,6 +2860,10 @@ export default {
         settings: {
             load: 'Não foi possível carregar as configurações',
             save: 'Não foi possível salvar as configurações. Tente novamente.',
+            refusalNotKeptTitle: 'Uma escolha de privacidade não foi salva',
+            refusalNotKept:
+                'Você desativou os relatórios de erros ou a contagem de uso, mas não foi possível salvar essa escolha. Na próxima inicialização, isso pode estar ativado de novo. Verifique as permissões de gravação e o espaço livre em disco e tente novamente.',
+            quitAnyway: 'Sair mesmo assim',
             storageFull: 'O armazenamento está cheio. Libere espaço e tente novamente.',
             storageUnavailable: 'O acesso ao armazenamento está bloqueado. Permita o acesso e tente novamente.',
             recovered:

@@ -259,6 +259,7 @@ impl Viewer {
                 };
                 let retry = retry_field.is_some();
                 self.record(json!({"event": "password-needed", "incorrect": retry}));
+                cx.emit(TabEvent::PasswordQuestion);
                 if let Some(field) = retry_field {
                     if let Some(dialog) = &mut self.controls.dialog {
                         dialog.selected = FIELD;
@@ -503,6 +504,7 @@ impl Viewer {
                 });
                 window.focus(&dialog_focus, cx);
                 self.status = Status::Opening;
+                cx.emit(TabEvent::PasswordQuestion);
                 self.attempt(path, Some(secret), window, cx);
             }
             _ => {}
@@ -655,8 +657,14 @@ impl Viewer {
             let shared = shared.read(cx);
             !matches!(saving, Saving::Save) || shared.dirty() || shared.save_failed()
         });
-        // The question before a close can have said already that this run stops.
-        if writes && self.save_stops_unnamed_ocr(cx) {
+        // The question before a close can have said already that this run stops. Where a file is picked,
+        // `publish_with_receipt` asks once it is chosen, so a cancelled picker leaves the run alone.
+        let picks = match saving {
+            Saving::Save => self.save_picks_a_file(cx),
+            Saving::SaveAs | Saving::Picked(_) => true,
+            Saving::Repair => false,
+        };
+        if writes && !picks && self.save_stops_unnamed_ocr(cx) {
             self.controls.after_ocr = Some(AfterOcr::Save(saving, receipt));
             return self.show_stop_ocr(window, cx);
         }
