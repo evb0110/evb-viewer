@@ -13,6 +13,10 @@ pub(in crate::viewport) enum AfterOcr {
     /// A page operation and the generation its pages were chosen on.
     Pages(PageOp, u64),
     WhiteboardPage,
+    /// Undo or Redo of a change of the bytes.
+    Step {
+        redo: bool,
+    },
     Equalize,
     Optimize,
     Save(Saving, Option<SaveAsReceipt>),
@@ -29,9 +33,10 @@ impl StopOcrDialog {
     pub(super) fn reason(&self) -> &'static str {
         match self.after {
             AfterOcr::Save(..) | AfterOcr::Optimize => "ocr.stillRunning.save",
-            AfterOcr::Pages(..) | AfterOcr::WhiteboardPage | AfterOcr::Equalize => {
-                "ocr.stillRunning.pages"
-            }
+            AfterOcr::Pages(..)
+            | AfterOcr::WhiteboardPage
+            | AfterOcr::Step { .. }
+            | AfterOcr::Equalize => "ocr.stillRunning.pages",
         }
     }
 
@@ -83,6 +88,7 @@ impl Viewer {
         match after {
             AfterOcr::Pages(op, generation) => self.run_page_op(op, generation, cx),
             AfterOcr::WhiteboardPage => self.add_whiteboard_page(cx),
+            AfterOcr::Step { redo } => self.history(redo, cx),
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -207,6 +213,73 @@ mod tests {
         });
         assert!(!asking(&view, cx), "one answer is enough");
         cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The document holds a change of its bytes with a highlight on top of it.
+    fn change_bytes(dir: &std::path::Path, view: &Entity<Viewer>, cx: &mut VisualTestContext) {
+        use crate::{pilot_edit::NoteDrafts, store::Store, viewport::PilotEdit};
+        let source = dir.join("sample.pdf");
+        let revision = crate::engine::file_revision(&source).unwrap();
+        let store = Store::open(&dir.join("store")).unwrap();
+        let mut edits = PilotEdit::new(source, Some(store));
+        edits.import(Vec::new(), &revision).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = dir.join("candidate.pdf");
+        std::fs::write(&candidate, b"%PDF-1.4\n% changed\n").unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+            .unwrap();
+        edits.ocr_adopted(adopted);
+        view.update_in(cx, |viewer, _, cx| viewer.commit_edits(edits, cx));
+        cx.run_until_parked();
+        highlight(view, cx);
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_of_a_byte_change_ask_during_ocr(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-undo", cx);
+        change_bytes(&dir, &view, cx);
+        let step = |redo, cx: &mut VisualTestContext| {
+            view.update_in(cx, |viewer, _, cx| viewer.history(redo, cx));
+            // The workspace answers `TabEvent::StopOcr` with this.
+            view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
+            cx.run_until_parked();
+        };
+        let steps = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let shared = view.read(cx).shared().unwrap().read(cx);
+                let edits = shared.edits.as_ref().unwrap();
+                (edits.can_undo(), edits.can_redo())
+            })
+        };
+        read_text(&view, cx);
+        step(false, cx);
+        assert!(!asking(&view, cx), "OCR does not depend on a highlight");
+        assert!(untouched(&view, cx));
+        assert_eq!(steps(cx), (true, true));
+
+        step(false, cx);
+        assert!(asking(&view, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(untouched(&view, cx));
+        assert_eq!(steps(cx), (true, true), "nothing was undone");
+
+        step(false, cx);
+        click("dialog-button-1", cx);
+        cx.run_until_parked();
+        assert!(!asking(&view, cx), "one answer is enough");
+        assert!(!cx.read(|cx| view.read(cx).ocr_reading(cx)));
+        assert_eq!(steps(cx), (false, true), "the change was undone");
+
+        read_text(&view, cx);
+        step(true, cx);
+        assert!(asking(&view, cx));
+        click("dialog-button-1", cx);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| view.read(cx).ocr_reading(cx)));
+        assert_eq!(steps(cx), (true, true), "the change is back");
         let _ = std::fs::remove_dir_all(dir);
     }
 
