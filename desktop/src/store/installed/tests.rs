@@ -260,12 +260,106 @@ fn a_store_that_holds_only_window_records_is_not_left_out() {
 }
 
 #[cfg(unix)]
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Starts, expects the store `opened`, and returns whether the start names `left`, and only that.
+#[cfg(unix)]
+fn opens_and_names(copy: &Copy, spelled: &Path, opened: &Path, left: &Path) -> bool {
+    let root = copy.prepare(Some(spelled.to_owned())).unwrap().root;
+    assert_eq!(root, opened);
+    let untold = left_out::untold(&root);
+    let notices = untold.notices(&root, &crate::shell::catalog::Strings::new(0));
+    untold.told(&root).unwrap();
+    match &notices[..] {
+        [] => false,
+        [notice] => {
+            let place = format!("\u{2068}{}\u{2069}", left.display());
+            assert!(notice.contains(&place), "{notice}");
+            true
+        }
+        _ => panic!("{notices:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_whose_folder_or_owner_record_is_refused_does_not_stop_the_start() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let resolved = copy.root.clone();
+    copy.document("old");
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    copy.root = electron.clone();
+    copy.document("new");
+    let folder = electron.parent().unwrap();
+    let marker = folder.join(OWNER);
+    let label = folder.file_name().unwrap().to_str().unwrap();
+    let owner = json!({"namespace": label.strip_prefix("evb-viewer-").unwrap(),
+        "userDataPath": spelled.to_str().unwrap()});
+    fs::write(&marker, owner.to_string()).unwrap();
+    mode(&marker, 0o000);
+    if fs::read(&marker).is_ok() {
+        return; // Root reads everything.
+    }
+    mode(&marker, 0o600);
+    let before = copy.files();
+    let start = || copy.prepare(Some(spelled.clone())).unwrap().root;
+    let named = || opens_and_names(&copy, &spelled, &resolved, &electron);
+    // The last one can be entered, and its folders be read, but not be listed.
+    for (place, refused, open) in [
+        (folder, 0o000, 0o700),
+        (&marker, 0o000, 0o600),
+        (&electron, 0o311, 0o700),
+    ] {
+        assert_eq!(start(), electron);
+        mode(place, refused);
+        assert!(named() && named(), "{place:?}");
+        mode(place, open);
+        assert_eq!(copy.files(), before);
+    }
+    // Without any other work the app starts as well.
+    fs::remove_dir_all(resolved.parent().unwrap()).unwrap();
+    mode(folder, 0o000);
+    assert!(named() && named());
+    mode(folder, 0o700);
+    assert_eq!(start(), electron);
+    assert_eq!(copy.files(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_store_that_an_earlier_start_set_aside_is_named_by_its_own_place() {
+    let (mut copy, spelled) = Copy::behind_a_link();
+    let resolved = copy.root.clone();
+    let electron = resolve(&spelled, &copy.state).unwrap();
+    copy.root = electron.clone();
+    copy.document("new");
+    mode(&electron, 0o000);
+    if fs::read_dir(&electron).is_ok() {
+        return; // Root reads everything.
+    }
+    let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
+    assert_eq!(start(&copy), electron);
+    let aside = left_out::stores_aside(&electron).unwrap().remove(0);
+    copy.root = resolved.clone();
+    let newer = copy.document("newer").join("manifest.json");
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    fs::File::open(newer).unwrap().set_modified(later).unwrap();
+    let named = || opens_and_names(&copy, &spelled, &resolved, &aside);
+    // First with the empty store that took its place, then without one.
+    assert!(named());
+    fs::remove_dir_all(&electron).unwrap();
+    assert!(named());
+    mode(&aside, 0o755);
+    assert!(named() && !named());
+    assert!(aside.join("documents/new/manifest.json").exists());
+}
+
+#[cfg(unix)]
 #[test]
 fn of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start() {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = |path: &Path, mode| {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
     let (mut copy, spelled) = Copy::behind_a_link();
     let start = |copy: &Copy| copy.prepare(Some(spelled.clone())).unwrap().root;
     let resolved = copy.root.clone();
@@ -279,17 +373,7 @@ fn of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start() {
         return; // Root reads everything.
     }
     let strings = crate::shell::catalog::Strings::new(0);
-    let named = || {
-        assert_eq!(start(&copy), resolved);
-        let untold = left_out::untold(&resolved);
-        let notices = untold.notices(&resolved, &strings);
-        untold.told(&resolved).unwrap();
-        match &notices[..] {
-            [] => false,
-            [notice] => notice.contains(electron.to_str().unwrap()),
-            _ => panic!("{notices:?}"),
-        }
-    };
+    let named = || opens_and_names(&copy, &spelled, &resolved, &electron);
     // The other one opens, and this one is named at every start.
     assert!(named() && named());
     // Its work is newer than the last start could know: it opens as soon as it can be read.
@@ -328,7 +412,7 @@ fn of_two_stores_the_one_that_cannot_be_read_does_not_stop_the_start() {
     assert_eq!(start(&copy), electron);
     let notices = left_out::untold(&electron).notices(&electron, &strings);
     assert_eq!(notices.len(), 2, "{notices:?}");
-    for aside in left_out::unread_folders(&electron) {
+    for aside in left_out::stores_aside(&electron).unwrap() {
         mode(&aside, 0o755);
     }
 }

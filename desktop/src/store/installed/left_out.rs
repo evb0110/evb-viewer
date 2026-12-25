@@ -146,28 +146,24 @@ fn set_aside(folder: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Stores an earlier start could not read, beside `root`.
-fn stores_aside(root: &Path) -> Vec<PathBuf> {
+pub(super) fn stores_aside(root: &Path) -> io::Result<Vec<PathBuf>> {
     let name = root.file_name().unwrap_or_default().to_string_lossy();
     let prefix = format!("{name}{UNREAD}");
-    fsio::list(above(root))
-        .unwrap_or_default()
+    let mut names = fsio::list(above(root))?;
+    names.retain(|name| name.starts_with(&prefix));
+    Ok(names
         .into_iter()
-        .filter(|name| name.starts_with(&prefix))
         .map(|name| above(root).join(name))
-        .collect()
+        .collect())
 }
 
-/// What an earlier start could not read and moved aside, in the store or beside it.
-pub(super) fn unread_folders(root: &Path) -> Vec<PathBuf> {
-    let mut folders = stores_aside(root);
-    let names = fsio::list(root).unwrap_or_default();
-    folders.extend(
-        names
-            .iter()
-            .filter(|name| name.contains(UNREAD))
-            .map(|name| root.join(name)),
-    );
-    folders
+/// The folders that hold the work of another store: what an earlier start moved aside, and the store.
+fn places(store: &Path) -> Vec<PathBuf> {
+    let mut places = stores_aside(store).unwrap_or_default();
+    if !matches!(super::work_inside(store), Ok(None)) {
+        places.push(store.to_owned());
+    }
+    places
 }
 
 /// The windows of a store without unsaved work, by the names of their records, or `None` when it holds
@@ -249,6 +245,7 @@ fn carry_windows(store: &Path, windows: Vec<(String, Stored)>) -> (Vec<PathBuf>,
 pub(super) fn take_back_store(root: &Path) -> io::Result<()> {
     // Something in it can still be unreadable. Its own folders come back by themselves.
     let aside = stores_aside(root)
+        .unwrap_or_default()
         .into_iter()
         .filter(|store| fsio::assert_no_symlink(store).is_ok() && fsio::list(store).is_ok());
     let modified = |store: &PathBuf| store.metadata().and_then(|meta| meta.modified()).ok();
@@ -390,9 +387,9 @@ pub(super) fn keep(root: &Path, mut checked: Checked, store: Option<&Path>) -> B
     for (id, notice) in checked.left_out {
         left.documents.entry(id).or_insert(notice);
     }
-    if let Some(store) = store {
-        let name = listed_name(root, store);
-        if super::last_work(store).is_err() {
+    for place in store.map(places).unwrap_or_default() {
+        let name = listed_name(root, &place);
+        if super::last_work(&place).is_err() {
             left.folders.insert(name, Notice::Due);
         } else {
             left.folders.entry(name).or_insert(Notice::Due);
@@ -533,7 +530,7 @@ pub(crate) fn untold(root: &Path) -> Untold {
             ..Untold::default()
         }
     });
-    for store in stores_aside(root) {
+    for store in stores_aside(root).unwrap_or_default() {
         untold.folders.push(listed_name(root, &store));
     }
     untold

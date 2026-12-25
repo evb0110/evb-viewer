@@ -72,7 +72,7 @@ fn electron_spelling(profile: &Path, spelled: Option<PathBuf>) -> PathBuf {
         .unwrap_or_else(|| profile.to_owned())
 }
 
-/// The store root for `profile`, and a second store with work which this session does not open.
+/// The store root for `profile`, and a second store which this session does not open and has to name.
 ///
 /// Earlier native builds named the store after the resolved profile, so
 /// a profile behind a link can have one store under each name.
@@ -82,37 +82,56 @@ fn choose(
     state: &Path,
 ) -> io::Result<(PathBuf, Option<PathBuf>)> {
     let spelled = electron_spelling(profile, spelled);
-    let root = resolve(&spelled, state)?;
     if spelled == profile {
-        return Ok((root, None));
+        return Ok((resolve(profile, state)?, None));
     }
-    let other = store_dir(profile, state)?.0.join(STORE);
+    let root = store_root(&spelled, state)?;
+    let other = store_root(profile, state)?;
     let mut patience = inspection::Patience::default();
-    let work = match resolve(profile, state).and_then(|other| patience.read(|| last_work(&other))) {
-        Ok(None) => return Ok((root, None)),
-        Ok(Some(work)) => work,
-        Err(error) => {
-            stderr_line!("evb-viewer-next: a second document store is left alone: {error}");
-            return Ok((root, Some(other)));
+    let mut work = |root: &Path| {
+        let work = patience.read(|| last_work(root));
+        if let Err(error) = &work {
+            stderr_line!("evb-viewer-next: one of two document stores cannot be used: {error}");
         }
+        work
     };
-    Ok(match patience.read(|| last_work(&root)) {
-        Ok(None) => (other, None),
-        Ok(Some(own)) if own >= work => (root, Some(other)),
-        Ok(Some(_)) => (other, Some(root)),
-        Err(error) => {
-            stderr_line!("evb-viewer-next: the document store is left alone: {error}");
-            (other, Some(root))
-        }
-    })
+    let (own, others) = (work(&root), work(&other));
+    let open_other = match (&own, &others) {
+        (Ok(own), Ok(work)) => own < work,
+        (Ok(_), Err(_)) => false,
+        (Err(_), Ok(Some(_))) => true,
+        // With no work to open, a store of this profile that cannot be read is set aside in its place.
+        (Err(_), _) => admit(&root).is_err() && admit(&other).is_ok(),
+    };
+    let (opened, left, work) = if open_other {
+        (other, root, own)
+    } else {
+        (root, other, others)
+    };
+    admit(&opened)?;
+    Ok((opened, (!matches!(work, Ok(None))).then_some(left)))
+}
+
+/// When the store at `root` was last used, or `None` without work in it. An error means that this
+/// session may not open it, or cannot read it.
+fn last_work(root: &Path) -> io::Result<Option<SystemTime>> {
+    admit(root)?;
+    let mut last = work_inside(root)?;
+    // An earlier start can have moved the whole store aside because it could not be read.
+    for store in left_out::stores_aside(root)? {
+        last = last.max(Some(store.symlink_metadata()?.modified()?));
+    }
+    Ok(last)
 }
 
 /// When a store that holds documents, or windows that show some, was last used.
-fn last_work(root: &Path) -> io::Result<Option<SystemTime>> {
+fn work_inside(root: &Path) -> io::Result<Option<SystemTime>> {
     let documents = root.join(DOCUMENTS_DIR);
     let windows = root.join(WORKSPACES_DIR);
     fsio::assert_no_symlink(&documents)?;
     fsio::assert_no_symlink(&windows)?;
+    // The names inside can be known while the folder itself cannot be listed.
+    let names = fsio::list(root)?;
     let mut last = None;
     for id in fsio::list(&documents)? {
         let dir = documents.join(&id);
@@ -136,39 +155,48 @@ fn last_work(root: &Path) -> io::Result<Option<SystemTime>> {
             last = last.max(Some(windows.join(name).symlink_metadata()?.modified()?));
         }
     }
-    // An earlier start can have moved the work aside because it could not be read.
-    for folder in left_out::unread_folders(root) {
-        last = last.max(Some(folder.symlink_metadata()?.modified()?));
+    // An earlier start can have moved a folder aside because it could not be read.
+    for name in names.iter().filter(|name| name.contains(left_out::UNREAD)) {
+        last = last.max(Some(root.join(name).symlink_metadata()?.modified()?));
     }
     Ok(last)
 }
 
-/// The folder of the store for one spelling of a profile, and its namespace.
-fn store_dir(profile: &Path, state: &Path) -> io::Result<(PathBuf, String)> {
+fn folder_name(namespace: &str) -> String {
+    format!("evb-viewer-{namespace}")
+}
+
+/// The store root for one spelling of a profile.
+fn store_root(profile: &Path, state: &Path) -> io::Result<PathBuf> {
     let profile = profile
         .to_str()
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| fsio::invalid("invalid installed profile path"))?;
     let namespace = namespace(profile, &user_id(), cfg!(windows));
-    Ok((state.join(format!("evb-viewer-{namespace}")), namespace))
+    Ok(state.join(folder_name(&namespace)).join(STORE))
 }
 
 fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
-    let (dir, namespace) = store_dir(profile, state)?;
+    let root = store_root(profile, state)?;
+    admit(&root)?;
+    Ok(root)
+}
+
+/// Fails unless the store at `root` belongs to the profile its folder is named after.
+fn admit(root: &Path) -> io::Result<()> {
+    let dir = root.parent().expect("namespace contains document-store");
     let marker = dir.join(OWNER);
-    let root = dir.join(STORE);
-    let in_store = |error| fsio::at(&dir, error);
+    let in_store = |error| fsio::at(dir, error);
     fsio::assert_no_symlink(&marker)?;
-    fsio::assert_no_symlink(&root)?;
+    fsio::assert_no_symlink(root)?;
     match fs::symlink_metadata(&marker) {
         Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 => {
             // A power cut can leave this late hint empty. One that does not name
             // a profile says nothing, as when it is missing.
             let stored = serde_json::from_slice::<Owner>(&fs::read(&marker).map_err(in_store)?);
             if stored.is_ok_and(|stored| {
-                stored.namespace != namespace
-                    || normalize(&stored.user_data_path, cfg!(windows))
-                        != normalize(&profile.to_string_lossy(), cfg!(windows))
+                let profile = namespace(&stored.user_data_path, &user_id(), cfg!(windows));
+                stored.namespace != profile || !dir.ends_with(folder_name(&profile))
             }) {
                 return Err(fsio::invalid(
                     "the document store belongs to another profile",
@@ -181,7 +209,7 @@ fn resolve(profile: &Path, state: &Path) -> io::Result<PathBuf> {
         Err(error) if fsio::is_missing(&error) => {}
         Err(error) => return Err(in_store(error)),
     }
-    Ok(root)
+    Ok(())
 }
 
 pub(super) struct Prepared {
