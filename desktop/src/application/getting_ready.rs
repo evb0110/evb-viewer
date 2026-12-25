@@ -385,6 +385,7 @@ impl Render for GettingReady {
             .child(
                 div()
                     .id("getting-ready-title")
+                    .debug_selector(|| "getting-ready-title".into())
                     .message(Voice::Status, title.clone())
                     .text_size(pad(tokens::TEXT_SIZE_TITLE_MD))
                     .text_color(theme.strong)
@@ -410,6 +411,7 @@ impl Render for GettingReady {
             .child(
                 small()
                     .id("getting-ready-hint")
+                    .debug_selector(|| "getting-ready-hint".into())
                     .message(Voice::Status, hint.clone())
                     .text_color(theme.muted)
                     .child(hint),
