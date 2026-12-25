@@ -78,8 +78,9 @@ pub struct Session {
     pub status: Status,
     /// The last admitted run, running or finished.
     pub run: Option<Arc<Run>>,
-    /// The run an assistant request still waits for; its cancel means that one.
-    pub awaited: Weak<Run>,
+    /// The run an assistant request still waits for; its cancel means that one. Only the request
+    /// holds it, so this ends with the request.
+    pub awaited: Weak<Arc<Run>>,
     /// How long the pages of the run still take.
     pub estimate: Estimate,
     /// A stop was asked for and the run has not ended yet.
@@ -131,7 +132,7 @@ impl Session {
     /// Whether an assistant's cancel has a run to stop: the one its request waits
     /// for, or else whichever goes on.
     pub fn assistant_may_cancel(&self) -> bool {
-        let ended = |run: Arc<Run>| run.outcome().is_some();
+        let ended = |run: Arc<Arc<Run>>| run.outcome().is_some();
         self.active() && !self.awaited.upgrade().is_some_and(ended)
     }
 
@@ -144,10 +145,11 @@ impl Session {
         self.estimate = Estimate::default();
     }
 
-    /// Ends the current run on its receipt and in the document's status.
-    pub fn end(&mut self, outcome: Outcome) {
-        if let Some(run) = &self.run {
-            let _ = run.outcome.set(outcome.clone());
+    /// Ends `run` on its receipt, and in the document's status unless a newer run has it.
+    pub fn end(&mut self, run: &Arc<Run>, outcome: Outcome) {
+        let _ = run.outcome.set(outcome.clone());
+        if !self.run.as_ref().is_some_and(|last| Arc::ptr_eq(last, run)) {
+            return;
         }
         self.unseen = true;
         self.status = Status::Finished(outcome);
@@ -178,7 +180,7 @@ pub fn fill(template: &str, values: &[(&str, String)]) -> String {
         })
 }
 
-fn megabytes(bytes: u64, strings: &Strings) -> String {
+pub fn megabytes(bytes: u64, strings: &Strings) -> String {
     strings.format_fixed(bytes as f64 / 1_000_000.0, 1)
 }
 
