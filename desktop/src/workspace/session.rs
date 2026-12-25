@@ -577,14 +577,11 @@ pub fn write_checkpoints(cx: &mut App) {
 }
 
 /// A write of one document's Scan Cleanup choices started; `done` resolves when it ends.
-pub(super) fn scan_write_started(
-    serial: u64,
-    path: PathBuf,
-    done: oneshot::Receiver<()>,
-    cx: &mut App,
-) {
+pub(super) fn scan_write_started(path: PathBuf, done: oneshot::Receiver<()>, cx: &mut App) -> u64 {
     let writes = &mut cx.global_mut::<Session>().scan_writes;
+    let serial = writes.last().map_or(0, |(last, ..)| last + 1);
     writes.push((serial, path, done.shared()));
+    serial
 }
 
 pub(super) fn scan_write_ended(serial: u64, cx: &mut App) {

@@ -15,7 +15,10 @@ use crate::{
         AnnotationInventory, DocumentProjection, NoteDraft, NoteDrafts, PilotEdit, SaveDone,
         SaveTicket,
     },
-    scan::review::{OnDisk, Review},
+    scan::{
+        preferences::FileId,
+        review::{OnDisk, Review},
+    },
     store::lease::ReadLease,
 };
 use gpui::{App, AppContext, Context, Entity};
@@ -146,10 +149,15 @@ impl SharedDocument {
             PilotEdit::projection,
         );
         // Without a working copy the views read the file itself.
-        let on_disk = (projection.working.is_none() && !revision.is_empty()).then(|| OnDisk {
-            generation: 0,
-            revision: revision.clone(),
-            sha256: None,
+        let on_disk = (projection.working.is_none() && !revision.is_empty()).then(|| {
+            let revision = revision.clone();
+            OnDisk::new(
+                0,
+                FileId {
+                    revision,
+                    fact: None,
+                },
+            )
         });
         Self {
             key: session::next_key(cx),
@@ -385,6 +393,9 @@ impl SharedDocument {
     pub fn adopt_grant(&mut self, grant: &Grant) {
         if self.published_destination && self.grant.is_none() && grant.names(&self.destination) {
             self.grant = Some(grant.clone());
+            if let Some(on_disk) = &mut self.scan.on_disk {
+                on_disk.file.fact.get_or_insert_with(|| grant.fact());
+            }
         }
     }
 

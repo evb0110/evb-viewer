@@ -12,11 +12,11 @@ use super::{
         PageOverride, ReadingOrder, Rect, ZonePolygon,
     },
 };
-use crate::store::fsio;
+use crate::store::{fsio, witness};
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -229,8 +229,8 @@ pub fn load(profile: &Path, now_ms: f64) -> std::io::Result<Saved> {
     }
 }
 
-/// Puts the edits made before `loaded` arrived on top of it: whatever `edited` holds that `base`,
-/// the choices the edits began with, does not.
+/// Puts edits on top of `loaded`: whatever differs between `edited` and `base`, the choices the edits
+/// began with. A choice taken back to its default is an edit too. The rest stays as `loaded` has it.
 pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Options {
     let mut merged = loaded.clone();
     if edited.preserve_original_quality != base.preserve_original_quality {
@@ -287,53 +287,68 @@ pub fn merge_edits(base: &Options, loaded: &Options, edited: &Options) -> Option
     if edited.skip_blank_pages != base.skip_blank_pages {
         merged.skip_blank_pages = edited.skip_blank_pages;
     }
-    if edited.page_override_defaults != base.page_override_defaults {
-        merged.page_override_defaults = merge_page_override(
-            &merged.page_override_defaults,
-            &edited.page_override_defaults,
-        );
-    }
-    for (&page, edited_page) in &edited.page_overrides {
-        let target = merge_page_override(&merged.page(page), edited_page);
+    merged.page_override_defaults = merge_page_override(
+        &base.page_override_defaults,
+        &loaded.page_override_defaults,
+        &edited.page_override_defaults,
+    );
+    let pages: BTreeSet<u32> = [base, edited]
+        .into_iter()
+        .flat_map(|options| options.page_overrides.keys().copied())
+        .collect();
+    for page in pages {
+        let target = merge_page_override(&base.page(page), &loaded.page(page), &edited.page(page));
         merged.set_page(page, target);
     }
     merged
 }
 
-fn merge_page_override(loaded: &PageOverride, edited_page: &PageOverride) -> PageOverride {
+fn merge_page_override(
+    base: &PageOverride,
+    loaded: &PageOverride,
+    edited: &PageOverride,
+) -> PageOverride {
     let mut target = loaded.clone();
-    // Coordinates fit only the turn they were made at.
-    if !edited_page.same_geometry(&PageOverride::default()) {
-        target.rotate_to(edited_page.rotation_degrees);
-    }
-    if edited_page.layout_override != PageLayout::Auto {
-        target.layout_override = edited_page.layout_override;
-    }
-    if edited_page.excluded {
-        target.excluded = true;
-    }
-    if let Some(split) = edited_page.manual_split {
-        target.manual_split = Some(split);
-    }
-    if let Some(skew) = edited_page.manual_skew_degrees {
-        target.manual_skew_degrees = Some(skew);
-    }
-    if let Some(output) = edited_page.output_mode_override {
-        target.output_mode_override = Some(output);
-    }
-    for half in [Half::Full, Half::Left, Half::Right] {
-        if let Some(box_rect) = edited_page.manual_content_boxes.get(half).copied() {
-            target.manual_content_boxes.set(half, Some(box_rect));
+    if !edited.same_geometry(base) {
+        if edited.rotation_degrees != target.rotation_degrees {
+            // Coordinates fit only the turn they were made at.
+            target.rotation_degrees = edited.rotation_degrees;
+            target.manual_split = edited.manual_split;
+            target.manual_skew_degrees = edited.manual_skew_degrees;
+            target.manual_content_boxes = edited.manual_content_boxes.clone();
+            target.manual_zones = edited.manual_zones.clone();
         }
-        if let Some(alignment) = edited_page.placement_overrides.get(half).copied() {
-            target.placement_overrides.set(half, Some(alignment));
+        if edited.manual_split != base.manual_split {
+            target.manual_split = edited.manual_split;
+        }
+        if edited.manual_skew_degrees != base.manual_skew_degrees {
+            target.manual_skew_degrees = edited.manual_skew_degrees;
+        }
+        if edited.manual_zones != base.manual_zones {
+            target.manual_zones = edited.manual_zones.clone();
         }
     }
-    if !edited_page.manual_zones.is_empty() {
-        target.manual_zones = edited_page.manual_zones.clone();
+    if edited.layout_override != base.layout_override {
+        target.layout_override = edited.layout_override;
     }
-    if let Some(page_margins) = edited_page.margins_mm {
-        target.margins_mm = Some(page_margins);
+    if edited.excluded != base.excluded {
+        target.excluded = edited.excluded;
+    }
+    if edited.output_mode_override != base.output_mode_override {
+        target.output_mode_override = edited.output_mode_override;
+    }
+    for half in Half::ALL {
+        let rect = edited.manual_content_boxes.get(half);
+        if rect != base.manual_content_boxes.get(half) {
+            target.manual_content_boxes.set(half, rect.copied());
+        }
+        let alignment = edited.placement_overrides.get(half);
+        if alignment != base.placement_overrides.get(half) {
+            target.placement_overrides.set(half, alignment.copied());
+        }
+    }
+    if edited.margins_mm != base.margins_mm {
+        target.margins_mm = edited.margins_mm;
     }
     target
 }
@@ -451,6 +466,10 @@ fn zone_is_valid(zone: &ZonePolygon) -> bool {
 /// One stored page's choices, or `None` when the engine would refuse them.
 fn stored_page(value: &Value) -> Option<PageOverride> {
     let page: PageOverride = serde_json::from_value(value.clone()).ok()?;
+    page_is_valid(&page).then_some(page)
+}
+
+fn page_is_valid(page: &PageOverride) -> bool {
     let turn = page.rotation_degrees;
     let zones: Vec<&ZonePolygon> = page
         .manual_zones
@@ -459,7 +478,7 @@ fn stored_page(value: &Value) -> Option<PageOverride> {
         .map(|zone| &zone.polygon)
         .chain(&page.manual_zones.fill)
         .collect();
-    let valid = matches!(turn, 0 | 90 | 180 | 270)
+    matches!(turn, 0 | 90 | 180 | 270)
         && page.manual_split.is_none_or(|split| {
             split.rotation_degrees == turn
                 && within(split.x_normalized, MANUAL_SPLIT_MIN, MANUAL_SPLIT_MAX)
@@ -477,58 +496,76 @@ fn stored_page(value: &Value) -> Option<PageOverride> {
             .all(|zone| zone.rotation_degrees == turn && zone_is_valid(zone))
         && page
             .margins_mm
-            .is_none_or(|margins| margins == margins.clamped());
-    valid.then_some(page)
+            .is_none_or(|margins| margins == margins.clamped())
 }
 
-/// One document's own choices to write, for its file as it was at `revision`.
+/// Whether no page has more zones, or a zone more points, than the engine and a later read accept.
+pub fn zones_within_limits(options: &Options) -> bool {
+    options
+        .page_overrides
+        .values()
+        .chain([&options.page_override_defaults])
+        .map(|page| &page.manual_zones)
+        .all(|zones| {
+            zones.picture.len() + zones.fill.len() <= PAGE_MAX_ZONES
+                && zones
+                    .picture
+                    .iter()
+                    .map(|zone| &zone.polygon)
+                    .chain(&zones.fill)
+                    .all(|zone| zone.points.len() <= ZONE_MAX_POINTS)
+        })
+}
+
+/// Which file choices were made for: the one that was opened, or that a Save wrote.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileId {
+    pub revision: String,
+    /// The store's fact of the file, which a file of the same size and time does not share. A
+    /// document knows it once it has the grant it was opened with.
+    pub fact: Option<String>,
+}
+
+impl FileId {
+    pub fn of(path: &Path) -> Option<Self> {
+        Some(Self {
+            revision: crate::engine::file_revision(path).ok()?,
+            fact: witness::path_fact(path).ok()?,
+        })
+    }
+
+    fn names(&self, path: &Path) -> bool {
+        Self::of(path).is_some_and(|now| {
+            now.revision == self.revision && (self.fact.is_none() || self.fact == now.fact)
+        })
+    }
+}
+
+/// One document's own choices to write.
 #[derive(Clone, Debug)]
 pub struct DocumentWrite {
-    /// The order in which writes were asked for (`next_serial`).
-    pub serial: u64,
     pub path: PathBuf,
-    pub revision: String,
+    pub file: FileId,
     /// The file's SHA-256, when it is known already.
     pub sha256: Option<String>,
     /// The choices, by the pages of the file.
     pub options: Options,
-    /// The choices the edits began with, when the stored ones had not arrived yet: they stay below
-    /// the edits.
-    pub edits_since: Option<Options>,
-    /// Pages of the file whose choices are not known, because they are deleted or turned in the open
-    /// document: what is stored for them stays.
-    pub unknown_pages: Vec<u32>,
-}
-
-impl DocumentWrite {
-    /// The choices to store in place of `stored`.
-    fn over(&self, stored: Option<Options>) -> Options {
-        let mut options = match (&self.edits_since, &stored) {
-            (Some(base), Some(stored)) => merge_edits(base, stored, &self.options),
-            _ => self.options.clone(),
-        };
-        for page in &self.unknown_pages {
-            match stored.as_ref().and_then(|s| s.page_overrides.get(page)) {
-                Some(choice) => options.page_overrides.insert(*page, choice.clone()),
-                None => options.page_overrides.remove(page),
-            };
-        }
-        options
-    }
+    /// The choices as they were last read or written: only what changed since is written, because
+    /// another copy of the same bytes shares the entry. `None` replaces the entry.
+    pub base: Option<Options>,
 }
 
 /// The SHA-256 of the file at `path`, `known` if it was needed before, or `None` when it is no longer
-/// as it was at `revision`.
-pub fn hash_unchanged(path: &Path, revision: &str, known: Option<&String>) -> Option<String> {
-    let same = || crate::engine::file_revision(path).is_ok_and(|now| now == revision);
-    if !same() {
+/// `file`.
+pub fn hash_unchanged(path: &Path, file: &FileId, known: Option<&String>) -> Option<String> {
+    if !file.names(path) {
         return None;
     }
     if known.is_some() {
         return known.cloned();
     }
     let sha256 = crate::preview_cache::hash_file(path).ok()?;
-    same().then_some(sha256)
+    file.names(path).then_some(sha256)
 }
 
 /// Whether two sets of choices differ in what belongs to one document.
@@ -547,8 +584,18 @@ fn last_used(entry: &RawValue) -> Option<f64> {
 impl Saved {
     /// Replaces the entry of the document with this SHA-256; one without choices of its own keeps
     /// none. Entries past 180 days, then the oldest beyond 50, make room. An entry that cannot be
-    /// read is never removed.
+    /// read is never removed. What a later read would refuse is not written, because it would take
+    /// the whole entry with it: with too many pages the entry stays as it is.
     fn record_document(&mut self, sha256: &str, options: &Options, now_ms: f64) {
+        if options.page_overrides.len() > DOCUMENT_MAX_PAGES {
+            return;
+        }
+        let pages: BTreeMap<&u32, &PageOverride> = options
+            .page_overrides
+            .iter()
+            .filter(|(_, page)| page_is_valid(page))
+            .collect();
+        let defaults = &options.page_override_defaults;
         let mut entries: Unknown = match self.other_blocks.get(DOCUMENTS) {
             None => Unknown::new(),
             Some(block) => match serde_json::from_str(block.get()) {
@@ -566,14 +613,10 @@ impl Saved {
         entries.retain(|key, _| !key.eq_ignore_ascii_case(sha256));
         let mut own = false;
         for (key, value) in [
-            (
-                "overrides",
-                (!options.page_overrides.is_empty()).then(|| json!(options.page_overrides)),
-            ),
+            ("overrides", (!pages.is_empty()).then(|| json!(pages))),
             (
                 "pageOverrideDefaults",
-                (!options.page_override_defaults.is_default())
-                    .then(|| json!(options.page_override_defaults)),
+                (!defaults.is_default() && page_is_valid(defaults)).then(|| json!(defaults)),
             ),
             (
                 "marginsMm",
@@ -757,15 +800,8 @@ pub fn update(profile: &Path, options: &Options, now_ms: f64) -> std::io::Result
     save(profile, &saved)
 }
 
-/// One write at a time, with the newest write of each document's entry, by profile and SHA-256.
-static WRITE: std::sync::Mutex<BTreeMap<(PathBuf, String), u64>> =
-    std::sync::Mutex::new(BTreeMap::new());
-
-/// The place of a new document write after every earlier one.
-pub fn next_serial() -> u64 {
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
+/// One write at a time.
+static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Reads the current profile file, overlays only the changed fields in `patch`, and saves.
 pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::io::Result<()> {
@@ -778,32 +814,27 @@ pub fn update_patch(profile: &Path, patch: &GeneralPatch, now_ms: f64) -> std::i
     save(profile, &saved)
 }
 
-/// Replaces the entry of `document`, unless a newer write already did, and returns its SHA-256:
-/// `None` when the file is no longer the one the choices were made for. Hashes the file, so never
-/// on the UI thread.
+/// Puts the changes of `document` on its stored entry and returns its SHA-256: `None` when the file is
+/// no longer the one the choices were made for. Hashes the file, so never on the UI thread. The
+/// caller keeps the writes of one file in order.
 pub fn write_document(
     profile: &Path,
     document: &DocumentWrite,
     now_ms: f64,
 ) -> std::io::Result<Option<String>> {
-    // Hashing can take long. Other documents may write meanwhile, and so may a newer write of
-    // this one.
-    let hash = hash_unchanged(&document.path, &document.revision, document.sha256.as_ref());
+    // Hashing can take long. Other documents may write meanwhile.
+    let hash = hash_unchanged(&document.path, &document.file, document.sha256.as_ref());
     let Some(sha256) = hash else {
         return Ok(None);
     };
-    let mut newest = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
-    let key = (profile.to_path_buf(), sha256.clone());
-    if newest
-        .get(&key)
-        .is_none_or(|&serial| serial < document.serial)
-    {
-        let mut saved = load(profile, now_ms)?;
-        let options = document.over(saved.document_options(&sha256, now_ms));
-        saved.record_document(&sha256, &options, now_ms);
-        save(profile, &saved)?;
-        newest.insert(key, document.serial);
-    }
+    let _held = WRITE.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut saved = load(profile, now_ms)?;
+    let options = match (&document.base, saved.document_options(&sha256, now_ms)) {
+        (Some(base), Some(stored)) => merge_edits(base, &stored, &document.options),
+        _ => document.options.clone(),
+    };
+    saved.record_document(&sha256, &options, now_ms);
+    save(profile, &saved)?;
     Ok(Some(sha256))
 }
 
@@ -943,6 +974,29 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_taken_back_is_an_edit_and_the_rest_stays() {
+        let mut base = Options {
+            layout_mode: LayoutMode::ForceSingle,
+            ..Default::default()
+        };
+        base.edit_page(1, |page| page.excluded = true);
+        base.edit_page(2, |page| page.excluded = true);
+        let mut stored = base.clone();
+        stored.edit_page(2, |page| page.layout_override = PageLayout::Spread);
+        stored.edit_page(3, |page| page.excluded = true);
+        let mut edited = base.clone();
+        edited.reset_pages([1, 2]);
+        edited.layout_mode = LayoutMode::Auto;
+
+        let merged = merge_edits(&base, &stored, &edited);
+        assert_eq!(merged.layout_mode, LayoutMode::Auto);
+        assert!(!merged.page_overrides.contains_key(&1));
+        assert!(!merged.page(2).excluded);
+        assert_eq!(merged.page(2).layout_override, PageLayout::Spread);
+        assert!(merged.page(3).excluded);
+    }
+
+    #[test]
     fn a_cut_never_joins_a_turn_it_was_not_made_at() {
         let mut loaded = Options::default();
         loaded.edit_page(1, |page| page.rotate_to(90));
@@ -955,7 +1009,7 @@ mod tests {
             });
         });
         edited.edit_page(2, |page| page.excluded = true);
-        let merged = merge_edits(&loaded, &edited);
+        let merged = merge_edits(&Options::default(), &loaded, &edited);
         assert_eq!(merged.page(1).rotation_degrees, 0);
         assert!(merged.page(1).manual_split.is_some());
         assert_eq!(merged.page(2).rotation_degrees, 90);
@@ -1165,44 +1219,81 @@ mod tests {
         };
         options.edit_page(4, |page| page.rotate_to(90));
         let mut document = DocumentWrite {
-            serial: next_serial(),
-            revision: crate::engine::file_revision(&file).unwrap(),
-            path: file,
+            file: FileId::of(&file).unwrap(),
+            path: file.clone(),
             sha256: None,
             options: options.clone(),
-            edits_since: None,
-            unknown_pages: Vec::new(),
+            base: Some(Options::default()),
         };
         assert_eq!(
             write_document(&dir, &document, 10.0).unwrap(),
             Some(sha256.clone())
         );
         let saved = load(&dir, 11.0).unwrap();
-        assert_eq!(saved.document_options(&sha256, 11.0), Some(options));
+        assert_eq!(saved.document_options(&sha256, 11.0), Some(options.clone()));
         assert_eq!(saved.preferences, Options::default());
         let text = std::fs::read_to_string(path(&dir)).unwrap();
         assert!(text.contains(foreign), "{text}");
 
         // Back at the preferences, the document keeps no entry.
-        let older = document.clone();
-        document.serial = next_serial();
+        document.base = Some(options);
         document.options = Options::default();
         write_document(&dir, &document, 12.0).unwrap();
         let text = std::fs::read_to_string(path(&dir)).unwrap();
         assert!(!text.contains(&sha256));
         assert!(text.contains(foreign));
 
-        // An older write that took longer changes nothing.
-        write_document(&dir, &older, 13.0).unwrap();
-        assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), text);
-
-        // A file replaced since is not the document the choices were made for.
+        // A file replaced since is not the document the choices were made for, even with the same
+        // size and time.
         document.options.layout_mode = LayoutMode::ForceSingle;
-        document.revision = "older".into();
-        document.serial = next_serial();
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let next = dir.join("next.pdf");
+        std::fs::write(&next, b"look").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&next)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        std::fs::rename(&next, &file).unwrap();
+        assert_eq!(
+            crate::engine::file_revision(&file).unwrap(),
+            document.file.revision
+        );
         assert_eq!(write_document(&dir, &document, 14.0).unwrap(), None);
         assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), text);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_later_read_accepts_whatever_was_written() {
+        let now = 10.0;
+        let read = |saved: &Saved| saved.document_options(BOOK, now);
+        let mut options = Options::default();
+        options.edit_page(1, |page| page.excluded = true);
+        let good = options.clone();
+        // A page that a read would refuse does not take the others with it.
+        options.edit_page(2, |page| {
+            page.manual_split = Some(Split {
+                x_normalized: 0.5,
+                rotation_degrees: 90,
+            });
+        });
+        let mut saved = Saved::default();
+        saved.record_document(BOOK, &options, now);
+        assert_eq!(read(&saved), Some(good.clone()));
+
+        // Beyond the page limit the entry stays as it was.
+        let mut many = Options::default();
+        for page in 1..=DOCUMENT_MAX_PAGES as u32 {
+            many.edit_page(page, |page| page.excluded = true);
+        }
+        let most = many.clone();
+        many.edit_page(DOCUMENT_MAX_PAGES as u32 + 1, |page| page.excluded = true);
+        saved.record_document(BOOK, &many, now);
+        assert_eq!(read(&saved), Some(good));
+        saved.record_document(BOOK, &most, now);
+        assert_eq!(read(&saved), Some(most));
     }
 
     #[test]

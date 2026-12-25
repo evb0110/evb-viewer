@@ -237,9 +237,26 @@ pub enum LoadState {
 pub struct OnDisk {
     /// The generation of the document whose pages are the file's.
     pub generation: u64,
-    pub revision: String,
+    pub file: preferences::FileId,
     /// Known once it was needed.
     pub sha256: Option<String>,
+    /// The choices as last read or written, by the pages of the file. `None` after a Save gave the
+    /// file new bytes: the next write replaces what is stored for them.
+    pub stored: Option<Options>,
+    /// A write failed, and `stored` is again what it began with.
+    pub restored: bool,
+}
+
+impl OnDisk {
+    pub fn new(generation: u64, file: preferences::FileId) -> Self {
+        Self {
+            generation,
+            file,
+            sha256: None,
+            stored: None,
+            restored: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -327,6 +344,13 @@ impl Review {
     pub fn edit(&mut self, edit: impl FnOnce(&mut Options)) -> bool {
         let before = self.options.clone();
         edit(&mut self.options);
+        // More zones than the engine takes would stop the run and make the saved entry unreadable.
+        if !preferences::zones_within_limits(&self.options)
+            && preferences::zones_within_limits(&before)
+        {
+            self.options = before;
+            return false;
+        }
         let Some(delta) = EditDelta::from_pair(&before, &self.options) else {
             return false;
         };
