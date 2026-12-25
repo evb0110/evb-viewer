@@ -126,8 +126,11 @@ function prepareRequest(selection: unknown, renderDpiOrOptions: unknown) {
     };
 }
 
-/** Ends a result that will not be applied: its staged output goes unless a commit took it. */
-async function discardStagedResult(ref: TDocumentRef) {
+/**
+ * Ends a staged result: its staged output goes unless a commit took it. `failed`: it was wanted but is not in the
+ * document, so the host that kept it delivers it again as a document of its own.
+ */
+async function endStagedResult(ref: TDocumentRef, { failed }: { failed: boolean }) {
     const staged = stagedResults.get(ref);
     if (!staged) {
         return;
@@ -140,7 +143,11 @@ async function discardStagedResult(ref: TDocumentRef) {
         try {
             await releaseStagedOutput(ref, staged.stage);
         } finally {
-            await staged.hold?.release();
+            if (failed && !staged.committed) {
+                staged.hold?.keep();
+            } else {
+                await staged.hold?.release();
+            }
             if (stagedResults.get(ref) === staged) {
                 stagedResults.delete(ref);
             }
@@ -155,7 +162,7 @@ onBrowserWorkingCopyClose(async (ref) => {
     if (activeRequestId !== undefined) {
         activeRequests.get(activeRequestId)?.abort(new DOMException('OCR was canceled', 'AbortError'));
     }
-    await discardStagedResult(ref).catch(() => undefined);
+    await endStagedResult(ref, { failed: false }).catch(() => undefined);
 });
 
 function nothingWrittenResult(
@@ -247,29 +254,21 @@ async function runJob(
         if (outcome.kind === 'nothing-written') {
             terminal = nothingWrittenResult(requestId, outcome);
         } else {
-            let stageOwned = false;
-            const resultRef = createOcrResultReceiptRef(sourceRef, outcome.stage);
-            try {
+            if (controller.signal.aborted) {
+                await releaseStagedOutput(sourceRef, outcome.stage).catch(() => undefined);
+                await outcome.hold?.release();
                 controller.signal.throwIfAborted();
-                // A document has one pending OCR output: a result it replaces goes.
-                await discardStagedResult(sourceRef);
-                controller.signal.throwIfAborted();
-                const staged: IBrowserOcrStagedResult = {
-                    requestId,
-                    resultRef,
-                    sourceRef,
-                    stage: outcome.stage,
-                    sourceRevisionToken: outcome.sourceRevisionToken,
-                    hold: outcome.hold,
-                };
-                stagedResults.set(sourceRef, staged);
-                stageOwned = true;
-            } finally {
-                if (!stageOwned) {
-                    await releaseStagedOutput(sourceRef, outcome.stage).catch(() => undefined);
-                    await outcome.hold?.release();
-                }
             }
+            // `createSearchablePdf` admits no run while the document has a result.
+            const resultRef = createOcrResultReceiptRef(sourceRef, outcome.stage);
+            stagedResults.set(sourceRef, {
+                requestId,
+                resultRef,
+                sourceRef,
+                stage: outcome.stage,
+                sourceRevisionToken: outcome.sourceRevisionToken,
+                hold: outcome.hold,
+            });
             terminal = {
                 requestId,
                 success: true,
@@ -455,7 +454,8 @@ export const browserOcrCapability: IOcrCapability = {
         ) {
             return { cleaned: false };
         }
-        await discardStagedResult(staged.sourceRef);
+        // Only the caller that applies a result names its document; one released without it came after a cancellation.
+        await endStagedResult(staged.sourceRef, { failed: documentRef !== undefined });
         return { cleaned: true };
     },
     createSearchablePdf(sourcePdfPath, selection, requestId, renderDpiOrOptions?: number | IOcrSearchablePdfOptions) {

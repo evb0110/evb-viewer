@@ -458,8 +458,11 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             }),
         signal,
     );
-    let handedOn = false;
-    try {
+    if (report.outcome !== 'written') {
+        await hold?.release();
+    }
+    // The document may have changed since: the result then fits only the old version, and its host offers it separately.
+    return storeEngineResult(hold, signal, async (): Promise<TBrowserOcrJobOutcome> => {
         throwIfAborted(signal);
         await pinnedSource.assertCurrent();
 
@@ -497,79 +500,71 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 }
                 stage('merging');
                 throwIfAborted(signal);
-                const written = await storeEngineResult(hold, signal, async (): Promise<TBrowserOcrJobOutcome> => {
-                    const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, signal));
-                    throwIfAborted(signal);
+                const sha256 = parseValidOcrSha256(report.resultSha256) ?? (await sha256OfBlob(output, signal));
+                throwIfAborted(signal);
 
-                    const incremental = await isIncrementalAppendOnSource(pinnedSource.getBlob(), output, signal);
-                    throwIfAborted(signal);
+                const incremental = await isIncrementalAppendOnSource(pinnedSource.getBlob(), output, signal);
+                throwIfAborted(signal);
 
-                    if (incremental) {
-                        const expectedBase = pinnedSource.size;
-                        const lease = await browserDocumentStore.stageAppend(input.sourceRef, pinnedSource.token, async (file, base) => {
-                            if (base !== expectedBase || output.size <= base) {
-                                return null;
-                            }
-                            for (let offset = base; offset < output.size; offset += BROWSER_DOCUMENT_CHUNK_SIZE) {
-                                throwIfAborted(signal);
-                                const end = Math.min(offset + BROWSER_DOCUMENT_CHUNK_SIZE, output.size);
-                                const chunk = new Uint8Array(await awaitWithAbort(output.slice(offset, end).arrayBuffer(), signal));
-                                throwIfAborted(signal);
-                                await file.writeAt(offset, chunk);
-                            }
-                            throwIfAborted(signal);
-                            return output.size;
-                        });
-                        if (signal.aborted) {
-                            if (lease !== null) {
-                                await browserDocumentStore.discardAppend(input.sourceRef, lease).catch(() => undefined);
-                            }
-                            throwIfAborted(signal);
+                if (incremental) {
+                    const expectedBase = pinnedSource.size;
+                    const lease = await browserDocumentStore.stageAppend(input.sourceRef, pinnedSource.token, async (file, base) => {
+                        if (base !== expectedBase || output.size <= base) {
+                            return null;
                         }
-                        if (lease !== null) {
-                            return {
-                                kind: 'written',
-                                stage: { kind: 'append', lease },
-                                hold,
-                                length: output.size,
-                                sha256,
-                                sourceRevisionToken: pinnedSource.token,
-                                errors: [...report.errors],
-                                diagnostics,
-                                omittedCount: report.omittedCount,
-                            };
+                        for (let offset = base; offset < output.size; offset += BROWSER_DOCUMENT_CHUNK_SIZE) {
+                            throwIfAborted(signal);
+                            const end = Math.min(offset + BROWSER_DOCUMENT_CHUNK_SIZE, output.size);
+                            const chunk = new Uint8Array(await awaitWithAbort(output.slice(offset, end).arrayBuffer(), signal));
+                            throwIfAborted(signal);
+                            await file.writeAt(offset, chunk);
                         }
-                    }
-
-                    const stagedRef = await browserDocumentStore.createStoredDocument(getBrowserDocumentFileName(input.sourceRef), output, {
-                        ...TRANSIENT_OCR_PDF_OUTPUT,
-                        memoryFallback: !(await browserDocumentStore.keepsFiles()),
+                        throwIfAborted(signal);
+                        return output.size;
                     });
                     if (signal.aborted) {
-                        await browserDocumentStore.remove(stagedRef).catch(() => undefined);
+                        if (lease !== null) {
+                            await browserDocumentStore.discardAppend(input.sourceRef, lease).catch(() => undefined);
+                        }
                         throwIfAborted(signal);
                     }
-                    return {
-                        kind: 'written',
-                        stage: { kind: 'document', stagedRef },
-                        hold,
-                        length: output.size,
-                        sha256,
-                        sourceRevisionToken: pinnedSource.token,
-                        errors: [...report.errors],
-                        diagnostics,
-                        omittedCount: report.omittedCount,
-                    };
+                    if (lease !== null) {
+                        return {
+                            kind: 'written',
+                            stage: { kind: 'append', lease },
+                            hold,
+                            length: output.size,
+                            sha256,
+                            sourceRevisionToken: pinnedSource.token,
+                            errors: [...report.errors],
+                            diagnostics,
+                            omittedCount: report.omittedCount,
+                        };
+                    }
+                }
+
+                const stagedRef = await browserDocumentStore.createStoredDocument(getBrowserDocumentFileName(input.sourceRef), output, {
+                    ...TRANSIENT_OCR_PDF_OUTPUT,
+                    memoryFallback: !(await browserDocumentStore.keepsFiles()),
                 });
-                handedOn = true;
-                return written;
+                if (signal.aborted) {
+                    await browserDocumentStore.remove(stagedRef).catch(() => undefined);
+                    throwIfAborted(signal);
+                }
+                return {
+                    kind: 'written',
+                    stage: { kind: 'document', stagedRef },
+                    hold,
+                    length: output.size,
+                    sha256,
+                    sourceRevisionToken: pinnedSource.token,
+                    errors: [...report.errors],
+                    diagnostics,
+                    omittedCount: report.omittedCount,
+                };
             }
             default:
                 return assertNever(report.outcome);
         }
-    } finally {
-        if (!handedOn) {
-            await hold?.release();
-        }
-    }
+    });
 }

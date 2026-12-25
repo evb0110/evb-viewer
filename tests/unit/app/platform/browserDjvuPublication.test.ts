@@ -18,7 +18,7 @@ vi.mock('@app/platform/browser-api/runBrowserEngine', () => ({
 }));
 
 describe('browser DjVu publication', () => {
-    it('leaves a finished PDF with its host while it cannot be stored', async () => {
+    it('leaves a finished PDF with its host when its source changed or it cannot be stored', async () => {
         const create = (name: string, kind: 'output' | 'source') =>
             browserDocumentStore.createStoredDocument(name, new Uint8Array([1]), {
                 kind,
@@ -30,15 +30,21 @@ describe('browser DjVu publication', () => {
         const output = await create('book.pdf', 'output');
         const convert = () => runBrowserDjvuConversion(source, output, { pdfStrategy: 'direct' }, [1]);
         const write = vi.spyOn(browserDocumentStore, 'write').mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'));
+        const current = vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent');
         try {
             events.length = 0;
+            current.mockRejectedValueOnce(new Error('The document changed'));
             expect(await convert()).toMatchObject({ success: false });
-            expect(events[0]).toBe('keep');
+            expect(events).toEqual(['keep']);
+            events.length = 0;
+            expect(await convert()).toMatchObject({ success: false });
+            expect(events).toEqual(['keep']);
             events.length = 0;
             expect(await convert()).toMatchObject({ success: true });
             expect(events).toEqual(['release']);
         } finally {
             write.mockRestore();
+            current.mockRestore();
             await browserDocumentStore.remove(output).catch(() => undefined);
             await browserDocumentStore.remove(source).catch(() => undefined);
         }

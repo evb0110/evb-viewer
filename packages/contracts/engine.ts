@@ -21,12 +21,18 @@ export interface IEngineResult<K extends Job['kind'], T> {
     hold?: IEngineHold | undefined;
 }
 
-/** Runs `write`, which stores a held result. A failure other than a cancellation leaves the result with its host. */
+/**
+ * Runs `write`, which takes over a held result: everything between the engine's end and the stored document belongs in
+ * it. The caller releases the hold once the result is taken over. Otherwise it ends here: a cancelled result is
+ * discarded, and a failed one stays with its host, which delivers it again as a document of its own.
+ */
 export async function storeEngineResult<T>(hold: IEngineHold | undefined, signal: AbortSignal | undefined, write: () => Promise<T>) {
     try {
         return await write();
     } catch (error) {
-        if (!signal?.aborted) {
+        if (signal?.aborted) {
+            await hold?.release();
+        } else {
             hold?.keep();
         }
         throw error;

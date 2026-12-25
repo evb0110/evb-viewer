@@ -8,7 +8,7 @@ import {
     type IScanCleanupSettingsFile,
     type IScanCleanupSettingsReadRequest,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
-import { storeEngineResult, type IEngineHold } from '@contracts/engine';
+import type { IEngineHold } from '@contracts/engine';
 import { createScanSession } from '@document-store/scanSession';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { parseDocumentRef } from '@contracts/documentRef';
@@ -56,8 +56,9 @@ const session = createScanSession<Blob>({
     async read(file, start, end) {
         return new Uint8Array(await file.slice(start, end).arrayBuffer());
     },
-    async release(output) {
-        await holds.get(output)?.release();
+    async release(output, failed) {
+        const hold = holds.get(output);
+        await (failed ? hold?.keep() : hold?.release());
     },
     async reserve(request) {
         return createBrowserDocumentRef(
@@ -72,17 +73,15 @@ const session = createScanSession<Blob>({
         if (!ref) {
             throw new Error('Invalid scan document reference');
         }
-        await storeEngineResult(holds.get(output), undefined, () =>
-            browserDocumentStore.createStoredDocument(getBrowserDocumentFileName(ref), output, {
-                mimeType: 'application/pdf',
-                saveKind: 'pdf',
-                kind: 'output',
-                retention: 'transient',
-                ref,
-                memoryFallback: false,
-                unsaved: true,
-            }),
-        );
+        await browserDocumentStore.createStoredDocument(getBrowserDocumentFileName(ref), output, {
+            mimeType: 'application/pdf',
+            saveKind: 'pdf',
+            kind: 'output',
+            retention: 'transient',
+            ref,
+            memoryFallback: false,
+            unsaved: true,
+        });
     },
 });
 onBrowserWorkingCopyClose(async (ref) => session.close(ref));

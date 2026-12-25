@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import { requireRequestId } from '@contracts/shared';
 import { requirePageNumber } from '@contracts/pageNumbers';
@@ -477,16 +477,60 @@ describe('browser OCR lifecycle, staging, revision guards, and admission', () =>
         }
     });
 
-    it.each([
-        { name: 'applied', commit: async () => undefined, events: ['commit', 'release'] },
+    const committed = async () => ({});
+    const stale = async () => Promise.reject(new Error('stale'));
+    type TCapability = typeof import('@app/platform/browser-api/browserOcrCapability');
+    interface IHeldEnd {
+        name: string;
+        commit: () => Promise<unknown>;
+        end: (capability: TCapability, pdfPath: TDocumentRef) => Promise<unknown>;
+        events: string[];
+    }
+    const requestId = requireRequestId('ocr-held');
+    const applyOwn = ({ commitBrowserOcrResult }: TCapability, pdfPath: TDocumentRef) =>
+        commitBrowserOcrResult(docRef, pdfPath, rev1).catch(() => undefined);
+    const acknowledge = ({ browserOcrCapability }: TCapability, pdfPath: TDocumentRef) =>
+        browserOcrCapability.acknowledgeResultFile(requestId, pdfPath, docRef, rev1);
+    it.each<IHeldEnd>([
         {
-            name: 'too large for a full device',
-            commit: async () => {
-                throw new DOMException('full', 'QuotaExceededError');
+            name: 'taken over',
+            commit: committed,
+            end: async (capability, pdfPath) => {
+                await applyOwn(capability, pdfPath);
+                await acknowledge(capability, pdfPath);
             },
+            events: ['commit', 'release', 'discard', 'release'],
+        },
+        {
+            name: 'failed in the commit',
+            commit: stale,
+            end: applyOwn,
             events: ['commit', 'keep'],
         },
-    ])('keeps the host copy of a result until it is in the document: $name', async ({ commit, events: expected }) => {
+        {
+            name: 'failed before the commit',
+            commit: committed,
+            end: acknowledge,
+            events: ['discard', 'keep'],
+        },
+        {
+            name: 'failed as the document is at another revision',
+            commit: committed,
+            end: async (capability, pdfPath) => {
+                await expect(
+                    capability.commitBrowserOcrResult(docRef, pdfPath, requireDocumentRevisionToken('drt1:browser:doc:9')),
+                ).rejects.toThrow('changed after OCR read it');
+                await acknowledge(capability, pdfPath);
+            },
+            events: ['discard', 'keep'],
+        },
+        {
+            name: 'released after a cancellation',
+            commit: committed,
+            end: ({ browserOcrCapability }, pdfPath) => browserOcrCapability.acknowledgeResultFile(requestId, pdfPath),
+            events: ['discard', 'release'],
+        },
+    ])('ends a held result: $name', async ({ commit, end, events: expected }) => {
         const events: string[] = [];
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
@@ -494,7 +538,7 @@ describe('browser OCR lifecycle, staging, revision guards, and admission', () =>
                     events.push('commit');
                     return commit();
                 },
-                discardAppend: async () => undefined,
+                discardAppend: async () => void events.push('discard'),
             },
         }));
         vi.doMock('@app/platform/browser-api/browserOcrJob', () => ({
@@ -510,13 +554,13 @@ describe('browser OCR lifecycle, staging, revision guards, and admission', () =>
                 omittedCount: 0,
             }),
         }));
-        const { browserOcrCapability, commitBrowserOcrResult } = await import('@app/platform/browser-api/browserOcrCapability');
+        const capability = await import('@app/platform/browser-api/browserOcrCapability');
         const completed = Promise.withResolvers<IOcrCompleteResult>();
-        const stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
-        await browserOcrCapability.createSearchablePdf(
+        const stop = capability.browserOcrCapability.onComplete((result) => completed.resolve(result));
+        await capability.browserOcrCapability.createSearchablePdf(
             docRef,
             [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
-            requireRequestId('ocr-held'),
+            requestId,
         );
         const terminal = await completed.promise;
         stop();
@@ -524,7 +568,7 @@ describe('browser OCR lifecycle, staging, revision guards, and admission', () =>
         if (!terminal.success) {
             throw new Error('expected success');
         }
-        await commitBrowserOcrResult(docRef, terminal.pdfPath, rev1).catch(() => undefined);
+        await end(capability, terminal.pdfPath);
         expect(events).toEqual(expected);
     });
 

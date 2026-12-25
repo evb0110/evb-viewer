@@ -222,6 +222,42 @@ describe('Android finished result delivery', () => {
         expect(await (await app.store.readableBlob(opened[0]!)).text()).toBe(PDF);
     });
 
+    it.each(['cleanup', 'optimize'] as const)(
+        'offers a finished %s as a document of its own when its source was edited meanwhile',
+        async (route) => {
+            const app = await startProcess();
+            const opened = app.subscribe();
+            const { evbShell } = await import('@app/platform/android/bridge');
+            const submit = evbShell.submitEngine;
+            const source = requireDocumentRef('browser://documents/book/book.pdf');
+            vi.spyOn(evbShell, 'submitEngine').mockImplementation(async (job) => {
+                const { token } = await app.store.getDocumentRevision(source);
+                await app.store.write(source, new TextEncoder().encode('%PDF-edited'), { expectedDocumentRevisionToken: token });
+                return submit(job);
+            });
+            if (route === 'cleanup') {
+                expect((await app.cleanUp()).status).toBe('failed');
+            } else {
+                service.report = { outcome: 'ready', warnings: [], originalBytes: 20, optimizedBytes: 17, optimizedPages: 1, pageCount: 1 };
+                await app.store.createStoredDocument('book.pdf', new TextEncoder().encode('%PDF-source'), {
+                    kind: 'source',
+                    mimeType: 'application/pdf',
+                    ref: source,
+                    memoryFallback: false,
+                });
+                const { prepareBrowserOptimizedPdfCandidate } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
+                await expect(prepareBrowserOptimizedPdfCandidate(source, { preset: 'highQuality' })).rejects.toThrow();
+            }
+            await vi.waitFor(() => expect(service.acknowledged).toHaveLength(1));
+            expect(opened).toHaveLength(1);
+            expect(opened).not.toContain(source);
+            expect(await (await app.store.readableBlob(opened[0]!)).text()).toBe(PDF);
+            expect(await (await app.store.readableBlob(source)).text()).toBe('%PDF-edited');
+            const id = browserDocumentRefId(opened[0]!);
+            expect((await app.restart()).unsaved).toContain(id);
+        },
+    );
+
     it('delivers a combined PDF again when the device is full as it is stored', async () => {
         const app = await startProcess();
         const opened = app.subscribe();

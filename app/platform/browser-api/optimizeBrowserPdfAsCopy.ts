@@ -22,6 +22,7 @@ import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { storeEngineResult, type IEngineHold } from '@contracts/engine';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { isAbortError } from '@contracts/isAbortError';
 import { createPdfConformanceProfile, getPdfOptimizeRefusalReason } from '@pdf-core/pdfConformanceHelpers';
@@ -78,6 +79,8 @@ interface IStagedCandidate {
     validation: IPdfValidationResult;
     sizes: IOptimizedWorkingCopy['sizes'];
     saving: boolean;
+    /** Its staged copy is unsaved work, which the next start offers unless it is removed. */
+    recoverable: boolean;
     /** Ends a preview being rendered when the candidate goes. */
     previews: AbortController;
 }
@@ -115,8 +118,8 @@ function expectedRevision(revisionOptions: IDocumentMutationRevisionOptions | un
 }
 
 /**
- * Optimizes and stages a ready result. `recoverable`: the staged copy itself survives a crash as unsaved work, for a
- * candidate a person looks at while the host does other work. Otherwise the caller releases `hold` once it published.
+ * Optimizes and stages a ready result; the caller releases its `hold` once it took the staged copy over.
+ * `recoverable`: that copy itself survives a crash as unsaved work, for a candidate a person looks at.
  */
 async function optimizeWorkingCopy(
     path: TDocumentRef,
@@ -133,32 +136,27 @@ async function optimizeWorkingCopy(
         onProgress: optimizeProgress(run, emitBrowserPdfOptimizeProgress),
         hold: true,
     });
-    try {
+    const { outcome, validationError, warnings, ...sizes } = report;
+    if (outcome !== 'ready') {
+        await hold?.release();
+    }
+    return storeEngineResult(hold, run.signal, async () => {
         run.signal.throwIfAborted();
         await browserDocumentStore.assertDocumentRevisionCurrent(path, revision);
-        const { outcome, validationError, warnings, ...sizes } = report;
         const validation = outcome === 'not-smaller' ? null : optimizeValidation(validationError, warnings);
         let stagedRef: TDocumentRef | null = null;
         if (outcome === 'ready') {
             if (!output) {
                 throw new Error('Optimize did not return its candidate');
             }
-            stagedRef = await storeEngineResult(hold, run.signal, async () =>
-                browserDocumentStore.createStoredDocument(run.fileName, output, {
-                    ...TRANSIENT_PDF_OUTPUT,
-                    memoryFallback: !(await browserDocumentStore.keepsFiles()),
-                    unsaved: recoverable && hold !== undefined,
-                }),
-            );
-        }
-        if (stagedRef === null || recoverable) {
-            await hold?.release();
+            stagedRef = await browserDocumentStore.createStoredDocument(run.fileName, output, {
+                ...TRANSIENT_PDF_OUTPUT,
+                memoryFallback: !(await browserDocumentStore.keepsFiles()),
+                unsaved: recoverable && hold !== undefined,
+            });
         }
         return { outcome, revision, sourceRef, stagedRef, validation, hold, sizes };
-    } catch (error) {
-        await hold?.release();
-        throw error;
-    }
+    });
 }
 
 /** The SHA-256 of a staged candidate, read by range in the document engine. */
@@ -245,19 +243,22 @@ export async function optimizeBrowserPdfAsCopy(
     }
     const stagedRef = optimized.stagedRef!;
     try {
-        const savedRef = await storeEngineResult(optimized.hold, signal, async () =>
-            publishStaged(
-                path,
-                { stagedRef, sha256: await sha256OfStaged(stagedRef, signal), validation: optimized.validation! },
-                optimized.revision,
-                {
-                    kind: 'finalized',
-                    target,
-                    sourceRef: optimized.sourceRef,
-                    signal,
-                },
-            ),
-        );
+        const savedRef = await storeEngineResult(optimized.hold, signal, async () => {
+            const sha256 = await sha256OfStaged(stagedRef, signal);
+            return publishStaged(path, { stagedRef, sha256, validation: optimized.validation! }, optimized.revision, {
+                kind: 'finalized',
+                target,
+                sourceRef: optimized.sourceRef,
+                signal,
+            }).catch(async (error: unknown) => {
+                // The file has the result, whatever failed after it.
+                if (error instanceof BrowserFileWriteOutcomeError && error.externalWriteCommitted) {
+                    await optimized.hold?.release();
+                }
+                throw error;
+            });
+        });
+        await optimized.hold?.release();
         return {
             ...optimized.sizes,
             outcome: savedRef ? 'saved' : 'cancelled',
@@ -267,16 +268,20 @@ export async function optimizeBrowserPdfAsCopy(
         };
     } finally {
         await browserDocumentStore.remove(stagedRef).catch(() => undefined);
-        await optimized.hold?.release();
     }
 }
 
-async function removeStagedCandidate(candidate: IStagedCandidate) {
+/** Ends a candidate's use here; its staged copy stays in the store. */
+function forgetStagedCandidate(candidate: IStagedCandidate) {
     candidate.previews.abort();
     stagedCandidates.delete(candidate.id);
     if (stagedCandidateIdByPath.get(candidate.path) === candidate.id) {
         stagedCandidateIdByPath.delete(candidate.path);
     }
+}
+
+async function removeStagedCandidate(candidate: IStagedCandidate) {
+    forgetStagedCandidate(candidate);
     await browserDocumentStore.remove(candidate.stagedRef).catch(() => undefined);
 }
 
@@ -321,56 +326,61 @@ export async function prepareBrowserOptimizedPdfCandidate(
             };
         }
         const stagedRef = optimized.stagedRef!;
-        let registered = false;
-        try {
-            const sha256 = await sha256OfStaged(stagedRef, controller.signal);
-            controller.signal.throwIfAborted();
-            const candidate: IStagedCandidate = {
-                id: crypto.randomUUID(),
-                path,
-                revision: optimized.revision,
-                sourceRef: optimized.sourceRef,
-                stagedRef,
-                sha256,
-                validation: optimized.validation!,
-                sizes: optimized.sizes,
-                saving: false,
-                previews: new AbortController(),
-            };
-            // A run for the same path that finished meanwhile is superseded by this one.
-            // Loop until no other candidate is indexed on `path` when registration commits synchronously.
-            while (true) {
-                const existingId = stagedCandidateIdByPath.get(path);
-                if (existingId === undefined) {
-                    break;
+        const ready = await storeEngineResult(optimized.hold, controller.signal, async () => {
+            let registered = false;
+            try {
+                const sha256 = await sha256OfStaged(stagedRef, controller.signal);
+                controller.signal.throwIfAborted();
+                const candidate: IStagedCandidate = {
+                    id: crypto.randomUUID(),
+                    path,
+                    revision: optimized.revision,
+                    sourceRef: optimized.sourceRef,
+                    stagedRef,
+                    sha256,
+                    validation: optimized.validation!,
+                    sizes: optimized.sizes,
+                    saving: false,
+                    recoverable: optimized.hold !== undefined,
+                    previews: new AbortController(),
+                };
+                // A run for the same path that finished meanwhile is superseded by this one.
+                // Loop until no other candidate is indexed on `path` when registration commits synchronously.
+                while (true) {
+                    const existingId = stagedCandidateIdByPath.get(path);
+                    if (existingId === undefined) {
+                        break;
+                    }
+                    const existing = stagedCandidates.get(existingId);
+                    if (!existing) {
+                        stagedCandidateIdByPath.delete(path);
+                        break;
+                    }
+                    if (existing.saving) {
+                        throw new Error('The optimized copy is already being saved');
+                    }
+                    await discardCandidateForPath(path);
+                    if (controller.signal.aborted) {
+                        controller.signal.throwIfAborted();
+                    }
                 }
-                const existing = stagedCandidates.get(existingId);
-                if (!existing) {
-                    stagedCandidateIdByPath.delete(path);
-                    break;
-                }
-                if (existing.saving) {
-                    throw new Error('The optimized copy is already being saved');
-                }
-                await discardCandidateForPath(path);
-                if (controller.signal.aborted) {
-                    controller.signal.throwIfAborted();
+                stagedCandidates.set(candidate.id, candidate);
+                stagedCandidateIdByPath.set(path, candidate.id);
+                registered = true;
+                return {
+                    ...candidate.sizes,
+                    outcome: 'ready' as const,
+                    candidateId: candidate.id,
+                    validation: candidate.validation,
+                };
+            } finally {
+                if (!registered) {
+                    await browserDocumentStore.remove(stagedRef).catch(() => undefined);
                 }
             }
-            stagedCandidates.set(candidate.id, candidate);
-            stagedCandidateIdByPath.set(path, candidate.id);
-            registered = true;
-            return {
-                ...candidate.sizes,
-                outcome: 'ready',
-                candidateId: candidate.id,
-                validation: candidate.validation,
-            };
-        } finally {
-            if (!registered) {
-                await browserDocumentStore.remove(stagedRef).catch(() => undefined);
-            }
-        }
+        });
+        await optimized.hold?.release();
+        return ready;
     } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) {
             const { path: _path, ...cancelled } = cancelledResult(options.preset);
@@ -394,13 +404,30 @@ export function cancelBrowserPdfOptimize(requestId: TRequestId) {
     return { canceled: true };
 }
 
-/** Removes a staged candidate; false when it was already gone or is being saved. */
+/** The document is at another revision than the one the candidate was made from. */
+async function isCandidateOutdated(candidate: IStagedCandidate) {
+    try {
+        await browserDocumentStore.assertDocumentRevisionCurrent(candidate.path, candidate.revision);
+        return false;
+    } catch (error) {
+        return isStaleRevisionError(error);
+    }
+}
+
+/**
+ * Removes a staged candidate; false when it was already gone or is being saved. One the document outran was not
+ * refused by its reader: the finished copy is a file of its own, so a recoverable one stays for the next start.
+ */
 export async function discardBrowserOptimizedPdfCandidate(candidateId: string) {
     const candidate = stagedCandidates.get(candidateId);
     if (!candidate || candidate.saving) {
         return false;
     }
-    await removeStagedCandidate(candidate);
+    if (candidate.recoverable && (await isCandidateOutdated(candidate))) {
+        forgetStagedCandidate(candidate);
+    } else {
+        await removeStagedCandidate(candidate);
+    }
     return true;
 }
 

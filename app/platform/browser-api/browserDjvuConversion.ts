@@ -294,17 +294,16 @@ export async function runBrowserDjvuConversion(
                 hold: true,
             },
         );
-        try {
+        await storeEngineResult(hold, signal, async () => {
             if (!output) {
                 throw new Error('DjVu conversion did not produce a PDF');
             }
             signal.throwIfAborted();
             await browserDocumentStore.assertDocumentRevisionCurrent(djvuPath, token);
             reportProgress('assembling', 99);
-            await storeEngineResult(hold, signal, () => publishPdf(outputPath, destinationToken, output, signal));
-        } finally {
-            await hold?.release();
-        }
+            await publishPdf(outputPath, destinationToken, output, signal);
+        });
+        await hold?.release();
         reportProgress('assembling', 100);
         return {
             success: true as const,
