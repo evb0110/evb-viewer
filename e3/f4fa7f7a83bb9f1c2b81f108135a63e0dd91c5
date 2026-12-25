@@ -1,0 +1,11 @@
+desktop/tests/roundtrip/adapter.rs
+  ai_agent 2,93-96
+scripts/release/roundtrip/roundtrip.ts
+  ai_agent 10,27,34-36,45-46,102,109,156-166,201-203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "e3f4fa7f7a83bb9f1c2b81f108135a63e0dd91c5",
+  "prompts": {}
+}
