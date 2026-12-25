@@ -176,26 +176,6 @@ impl EditDelta {
         }
     }
 
-    fn remap(&mut self, map: &PageMap, defaults: &PageOverride) -> bool {
-        self.pages.retain_mut(|(page, before, after)| {
-            let Some(next) = map.map(page.saturating_sub(1)) else {
-                return false;
-            };
-            if map.redrawn(next) {
-                for choice in [before, after] {
-                    let own = choice.get_or_insert_with(|| defaults.clone());
-                    own.take_geometry(PageOverride::default());
-                    if own == defaults {
-                        *choice = None;
-                    }
-                }
-            }
-            *page = next + 1;
-            true
-        });
-        self.document.is_some() || !self.pages.is_empty()
-    }
-
     fn rebase_on_loaded(&mut self, base: &Options, loaded: &Options) {
         if let Some((before, after)) = &mut self.document {
             let mut loaded_doc = loaded.clone();
@@ -222,6 +202,108 @@ impl EditDelta {
             *prev = merge_opt(prev);
             *next = merge_opt(next);
         }
+    }
+}
+
+/// The one way choices follow their pages through a change of the document, for the live choices, every
+/// step of their history and the stored ones.
+///
+/// Coordinates fit only the page they were drawn on, so a page drawn anew or added gets none, not even
+/// from the defaults that every page inherits. Every other choice stays with its page.
+pub(crate) struct Carry<'a> {
+    map: &'a PageMap,
+    /// What the pages had before the change that this one takes back: they are drawn as they were then.
+    restored: BTreeMap<u32, PageOverride>,
+    /// The defaults of the choices `restored` fits. History from before other coordinates became the
+    /// default does not get it.
+    defaults: PageOverride,
+}
+
+impl<'a> Carry<'a> {
+    pub fn new(map: &'a PageMap, restored: BTreeMap<u32, PageOverride>, options: &Options) -> Self {
+        Self {
+            map,
+            restored,
+            defaults: options.page_override_defaults.clone(),
+        }
+    }
+
+    /// The entry that `page`, numbered from one after the change, gets from the choices before it.
+    fn entry(&self, before: &Options, page: u32) -> Option<PageOverride> {
+        let defaults = &before.page_override_defaults;
+        let restored = self.restored.get(&page);
+        let mut choice = match self.map.slots().get(page.checked_sub(1)? as usize)? {
+            Slot::From(old) if !self.map.redrawn(page - 1) => {
+                return before.page_overrides.get(&(old + 1)).cloned();
+            }
+            Slot::From(old) => before.page(old + 1),
+            Slot::Inserted => match restored {
+                Some(own) if *own != self.defaults => {
+                    return (own != defaults).then(|| own.clone());
+                }
+                _ => defaults.clone(),
+            },
+        };
+        choice.take_geometry(
+            restored
+                .filter(|_| defaults.same_geometry(&self.defaults))
+                .cloned()
+                .unwrap_or_default(),
+        );
+        (choice != *defaults).then_some(choice)
+    }
+
+    /// Moves `options` to the pages after the change.
+    pub fn apply(&self, options: &mut Options) {
+        options.page_overrides = (1..=self.map.next_count())
+            .filter_map(|page| Some((page, self.entry(options, page)?)))
+            .collect();
+    }
+
+    /// Moves the edits that `stack` undoes or redoes, the next one last, from `state`: the choices
+    /// before the change. `became` tells where their pages went. An edit that changed only pages or
+    /// coordinates that are gone is dropped.
+    fn steps(&self, stack: &mut Vec<EditDelta>, became: &PageMap, mut state: Options, undo: bool) {
+        for delta in stack.iter_mut().rev() {
+            let mut pages: BTreeSet<u32> = delta
+                .pages
+                .iter()
+                .filter_map(|(page, ..)| {
+                    match became.slots().get(page.checked_sub(1)? as usize)? {
+                        Slot::From(next) => Some(next + 1),
+                        Slot::Inserted => None,
+                    }
+                })
+                .collect();
+            if let Some((before, after)) = &delta.document
+                && before.page_override_defaults != after.page_override_defaults
+            {
+                pages.extend(self.map.not_as_before());
+            }
+            let entries = |state: &Options| -> Vec<_> {
+                pages.iter().map(|page| self.entry(state, *page)).collect()
+            };
+            let here = entries(&state);
+            if undo {
+                delta.undo(&mut state);
+            } else {
+                delta.redo(&mut state);
+            }
+            let there = entries(&state);
+            delta.pages = pages
+                .into_iter()
+                .zip(here.into_iter().zip(there))
+                .filter(|(_, (here, there))| here != there)
+                .map(|(page, (here, there))| {
+                    if undo {
+                        (page, there, here)
+                    } else {
+                        (page, here, there)
+                    }
+                })
+                .collect();
+        }
+        stack.retain(|delta| delta.document.is_some() || !delta.pages.is_empty());
     }
 }
 
@@ -431,14 +513,27 @@ impl Review {
     }
 
     pub fn moved(&mut self, map: &PageMap, checkpoint: Option<u64>) {
-        let mut restored = checkpoint.and_then(|key| {
+        let restored = checkpoint.and_then(|key| {
             let idx = self
                 .deleted_page_overrides
                 .iter()
                 .position(|(k, _)| *k == key)?;
             Some(self.deleted_page_overrides.remove(idx).1)
         });
-        let dropped = Self::remap_options(&mut self.options, map, restored.as_mut());
+        let before = self.options.clone();
+        let carry = Carry::new(map, restored.unwrap_or_default(), &before);
+        carry.apply(&mut self.options);
+        let became = map.invert();
+        let dropped: BTreeMap<_, _> = (1u32..)
+            .zip(became.slots())
+            .filter(|(old, slot)| match slot {
+                Slot::Inserted => true,
+                Slot::From(page) => {
+                    map.redrawn(*page) && self.options.page(page + 1) != before.page(*old)
+                }
+            })
+            .map(|(old, _)| (old, before.page(old)))
+            .collect();
         if let Some(key) = checkpoint
             && !dropped.is_empty()
         {
@@ -447,71 +542,12 @@ impl Review {
                 self.deleted_page_overrides.remove(0);
             }
         }
-        let defaults = &self.options.page_override_defaults;
-        self.undo.retain_mut(|delta| delta.remap(map, defaults));
-        self.redo.retain_mut(|delta| delta.remap(map, defaults));
+        carry.steps(&mut self.undo, &became, before.clone(), true);
+        carry.steps(&mut self.redo, &became, before, false);
         self.invalidate_processed();
         self.matched_size_reviews.clear();
         self.acknowledged_size_keys.clear();
         self.rebuild_size_warnings();
-    }
-
-    pub(crate) fn remap_options(
-        options: &mut Options,
-        map: &PageMap,
-        mut restored: Option<&mut BTreeMap<u32, PageOverride>>,
-    ) -> BTreeMap<u32, PageOverride> {
-        let mut previous = std::mem::take(&mut options.page_overrides);
-        let mut survived = vec![false; map.previous_count() as usize];
-        let mut next = BTreeMap::new();
-        let mut dropped = BTreeMap::new();
-        for (page, slot) in (1u32..).zip(map.slots()) {
-            match slot {
-                Slot::From(old) => {
-                    if let Some(flag) = survived.get_mut(*old as usize) {
-                        *flag = true;
-                    }
-                    let own = previous.remove(&(old + 1));
-                    if map.redrawn(page - 1) {
-                        // A box placed on the page as it was could cut off print now.
-                        let before = own.unwrap_or_else(|| options.page_override_defaults.clone());
-                        let mut choice = before.clone();
-                        choice.take_geometry(
-                            restored
-                                .as_mut()
-                                .and_then(|restored| restored.remove(&page))
-                                .unwrap_or_default(),
-                        );
-                        if choice != before {
-                            dropped.insert(old + 1, before);
-                        }
-                        if choice != options.page_override_defaults {
-                            next.insert(page, choice);
-                        }
-                    } else if let Some(choice) = own {
-                        next.insert(page, choice);
-                    }
-                }
-                Slot::Inserted => {
-                    if let Some(choice) = restored.as_mut().and_then(|r| r.remove(&page))
-                        && choice != options.page_override_defaults
-                    {
-                        next.insert(page, choice);
-                    }
-                }
-            }
-        }
-        for (old_idx, &kept) in survived.iter().enumerate() {
-            if !kept {
-                let old_page = old_idx as u32 + 1;
-                let effective = previous
-                    .remove(&old_page)
-                    .unwrap_or_else(|| options.page_override_defaults.clone());
-                dropped.insert(old_page, effective);
-            }
-        }
-        options.page_overrides = next;
-        dropped
     }
 
     /// Merges the stored choices that finished loading with any edits made to `base` meanwhile, and
@@ -1466,6 +1502,95 @@ mod tests {
         assert!(review.redo());
         assert!(review.options.page(2).excluded);
         assert_eq!(review.options.page(2).manual_content_boxes.full, None);
+    }
+
+    /// A crop that every page had, and that is taken back, does not return through Undo or Redo to a
+    /// page that was turned, cropped or added since.
+    #[test]
+    fn undo_and_redo_never_bring_a_box_to_a_page_drawn_anew_or_added() {
+        use crate::scan::settings::{CopyScope, OutputMode, Split};
+
+        let crop = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.1,
+            y_normalized: 0.1,
+            width_normalized: 0.5,
+            height_normalized: 0.8,
+        };
+        let turned = PageMap::touch(3, &[1]).unwrap();
+        let inserted = PageMap::insert(3, 1, 1).unwrap();
+        for map in [&turned, &inserted] {
+            for undone in [false, true] {
+                let mut review = Review::default();
+                assert!(review.edit(|o| {
+                    o.edit_page(1, |p| {
+                        p.manual_content_boxes.full = Some(crop);
+                        p.manual_split = Some(Split {
+                            x_normalized: 0.5,
+                            rotation_degrees: 0,
+                        });
+                        p.output_mode_override = Some(OutputMode::Color);
+                    });
+                    o.copy_page_to_scope(1, 3, &[1], CopyScope::All);
+                }));
+                assert!(review.edit(|o| o.edit_all_pages(|p| *p = PageOverride::default())));
+                if undone {
+                    assert!(review.undo() && review.undo());
+                }
+                review.moved(map, Some(7));
+                for _ in 0..2 {
+                    if undone {
+                        assert!(review.redo());
+                    } else {
+                        assert!(review.undo());
+                    }
+                    let page = review.options.page(2);
+                    assert!(page.manual_content_boxes.is_empty());
+                    assert_eq!(page.manual_split, None);
+                    let mode = Some(OutputMode::Color);
+                    assert_eq!(page.output_mode_override, mode, "it needs no coordinates");
+                    for same in [1, 3] {
+                        let page = review.options.page(same);
+                        assert_eq!(page.manual_content_boxes.full, Some(crop));
+                        assert!(page.manual_split.is_some());
+                    }
+                    if undone {
+                        assert!(review.undo());
+                    } else {
+                        assert!(review.redo());
+                    }
+                    assert_eq!(review.options.page(2), PageOverride::default());
+                }
+            }
+        }
+    }
+
+    /// The turn taken back gives the page its box again, but not to choices from before the box.
+    #[test]
+    fn a_turn_taken_back_leaves_the_history_of_a_box_in_order() {
+        use crate::scan::settings::CopyScope;
+
+        let mut review = Review::default();
+        let crop = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.1,
+            y_normalized: 0.1,
+            width_normalized: 0.5,
+            height_normalized: 0.8,
+        };
+        assert!(review.edit(|o| {
+            o.edit_page(1, |p| p.manual_content_boxes.full = Some(crop));
+            o.copy_page_to_scope(1, 3, &[1], CopyScope::All);
+        }));
+        let turned = PageMap::touch(3, &[1]).unwrap();
+        review.moved(&turned, Some(7));
+        review.moved(&turned.invert(), Some(7));
+        let page = |review: &Review| review.options.page(2).manual_content_boxes.full;
+        assert_eq!(page(&review), Some(crop));
+        assert!(review.undo());
+        assert_eq!(page(&review), None);
+        assert!(review.redo());
+        assert_eq!(page(&review), Some(crop));
     }
 
     #[test]

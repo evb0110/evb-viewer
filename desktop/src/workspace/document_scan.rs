@@ -8,8 +8,8 @@ use crate::{
     scan::{
         job::{self, Basis},
         output,
-        preferences::{self, NotStored},
-        review::{Ended, LoadState, OnDisk, PendingOutput, QueuedRun, Review, RunEnd},
+        preferences::{self, FileId, NotStored},
+        review::{Carry, Ended, LoadState, OnDisk, PendingOutput, QueuedRun, RunEnd},
         settings::Options,
     },
 };
@@ -572,7 +572,7 @@ impl SharedDocument {
     /// is no longer known where the pages went.
     fn choices_since(&self, generation: u64, mut options: Options) -> Option<Options> {
         if let Some(map) = self.moves_since(generation).ok()? {
-            Review::remap_options(&mut options, &map, None);
+            Carry::new(&map, Default::default(), &options).apply(&mut options);
         }
         Some(options)
     }
@@ -619,14 +619,13 @@ impl SharedDocument {
             && let Some(map) = self.moves_since(on_disk.generation).ok()?
         {
             let back = map.invert();
-            Review::remap_options(&mut options, &back, None);
-            // What is stored stays for the pages that are deleted or turned here.
-            for page in back.not_as_before() {
-                let stored = on_disk.stored.as_ref();
-                match stored.and_then(|stored| stored.page_overrides.get(&page)) {
-                    Some(choice) => options.page_overrides.insert(page, choice.clone()),
-                    None => options.page_overrides.remove(&page),
-                };
+            Carry::new(&back, Default::default(), &options).apply(&mut options);
+            // The file still has the pages that are deleted or turned here, with what is stored for
+            // them, whatever every page inherits now.
+            if let Some(stored) = &on_disk.stored {
+                for page in back.not_as_before() {
+                    options.set_page(page, stored.page(page));
+                }
             }
         }
         // The load under way brings the rest, which is then stored with them.
@@ -721,10 +720,12 @@ impl SharedDocument {
         }
     }
 
-    /// A Save gave the file new bytes: the document's own choices belong to them now.
-    pub(super) fn scan_file_saved(&mut self, cx: &mut Context<Self>) {
-        self.scan.on_disk = preferences::FileId::of(&self.destination())
-            .map(|file| OnDisk::new(self.generation, file));
+    /// A Save gave the file new bytes, `version`: the document's own choices belong to them now, and
+    /// to no file that has taken the name since.
+    pub(super) fn scan_file_saved(&mut self, version: Option<String>, cx: &mut Context<Self>) {
+        self.scan.on_disk = crate::engine::file_revision(&self.destination())
+            .ok()
+            .map(|revision| OnDisk::new(self.generation, FileId { revision, version }));
         self.scan.not_stored = None;
         if self.scan.document_dirty
             || preferences::document_choices_differ(&self.scan.options, &Options::default())
@@ -960,7 +961,7 @@ mod tests {
     use crate::{
         application::grant::Grant,
         scan::settings::{Binarization, LayoutMode, Margins},
-        store::lease::ReadLease,
+        store::{lease::ReadLease, witness},
         workspace::recent::Recent,
     };
     use gpui::{App, AppContext};
@@ -1503,7 +1504,7 @@ mod tests {
         cx.update(|cx| {
             document.update(cx, |doc, cx| {
                 doc.working = None;
-                doc.scan_file_saved(cx);
+                doc.scan_file_saved(witness::approval(&pdf).unwrap(), cx);
             });
         });
         cx.executor()
@@ -1708,6 +1709,161 @@ mod tests {
         });
     }
 
+    /// The choices of a page of `pdf` stored for the bytes it has now.
+    fn stored_page(
+        profile: &std::path::Path,
+        pdf: &std::path::Path,
+        page: u32,
+    ) -> crate::scan::settings::PageOverride {
+        let hash = crate::preview_cache::hash_file(pdf).unwrap();
+        let now = preferences::now_ms();
+        let saved = preferences::load(profile, now).unwrap();
+        saved.document_options(&hash, now).unwrap().page(page)
+    }
+
+    /// A page turned here but not in the file keeps there what it had, also when that is no crop and
+    /// every page has one by now.
+    #[gpui::test]
+    fn a_page_turned_but_not_saved_keeps_its_own_choices_in_the_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            history::pages::PageMap,
+            scan::settings::{CopyScope, Rect},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        fs::create_dir_all(&profile).unwrap();
+        let pdf = dir.path().join("scan.pdf");
+        fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+        let document = cx.update(|cx| {
+            install_test_session(profile.clone(), cx);
+            opened(&pdf, cx)
+        });
+        let working = working_copy(dir.path(), &pdf);
+        cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+        cx.run_until_parked();
+        // The entry of the file says nothing of page 2: it has no crop.
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| options.edit_page(3, |page| page.excluded = true),
+                    cx,
+                );
+                doc.flush_scan_preferences_sync(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(stored_exclusions(&profile, &pdf), [3]);
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.working = Some(working);
+                doc.commit_moved(PageMap::touch(3, &[1]).unwrap(), cx);
+            });
+        });
+        // The new crop is drawn on the page as it is turned here.
+        let turned = Rect {
+            rotation_degrees: 0,
+            x_normalized: 0.1,
+            y_normalized: 0.1,
+            width_normalized: 0.6,
+            height_normalized: 0.8,
+        };
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.edit_scan(
+                    3,
+                    |options| {
+                        options.edit_page(2, |page| page.manual_content_boxes.full = Some(turned));
+                        options.copy_page_to_scope(2, 3, &[2], CopyScope::All);
+                    },
+                    cx,
+                );
+                doc.flush_scan_preferences_sync(cx);
+            });
+        });
+        cx.run_until_parked();
+        let stored = |page| stored_page(&profile, &pdf, page).manual_content_boxes.full;
+        assert_eq!(stored(1), Some(turned));
+        assert_eq!(stored(2), None, "the file's page is not turned");
+        cx.read(|cx| {
+            let page = document.read(cx).scan.options.page(2);
+            assert_eq!(page.manual_content_boxes.full, Some(turned));
+        });
+    }
+
+    /// Another program can write the file between the end of a Save and its news reaching the window.
+    #[gpui::test]
+    fn a_file_replaced_right_after_a_save_gets_no_choices(cx: &mut gpui::TestAppContext) {
+        use crate::{pilot_edit::NoteDraft, workspace::document::FailedSave};
+
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        for replaced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+            let revision = crate::engine::file_revision(&pdf).unwrap();
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                let grant = Grant::acquire(pdf.clone()).unwrap();
+                let mut edits = PilotEdit::new(pdf.clone(), None);
+                edits.import(vec![], &revision).unwrap();
+                edits.set_fake_publish_for_test();
+                let mut note = NoteDraft::sticky(0, page, [30., 150.], "#ffd400").unwrap();
+                note.text = "A note to save".into();
+                edits.accept_sticky(note).unwrap();
+                cx.new(|cx| {
+                    let mut document =
+                        SharedDocument::new(pdf.clone(), revision.clone(), Some(edits), cx);
+                    document.adopt_grant(&grant);
+                    document
+                })
+            });
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
+            let ticket = cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.edit_scan(
+                        3,
+                        |options| options.edit_page(1, |page| page.excluded = true),
+                        cx,
+                    );
+                    doc.begin_save(FailedSave::Save, &revision, Arc::from([page]), cx)
+                        .unwrap()
+                        .unwrap()
+                })
+            });
+            let done = ticket.run();
+            if replaced {
+                fs::write(&pdf, crate::whiteboard::build_blank_pdf(2)).unwrap();
+            }
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    doc.finish_save(done, cx).unwrap();
+                    // A view that opens the file again does not make it the one that was saved.
+                    doc.adopt_grant(&Grant::acquire(pdf.clone()).unwrap());
+                    doc.flush_scan_preferences_sync(cx);
+                });
+            });
+            cx.run_until_parked();
+            let (stored, reason) = if replaced {
+                (vec![], Some(NotStored::FileChanged))
+            } else {
+                (vec![1], None)
+            };
+            assert_eq!(stored_exclusions(&profile, &pdf), stored);
+            cx.read(|cx| assert_eq!(document.read(cx).scan.not_stored, reason));
+        }
+    }
+
     #[gpui::test]
     fn choices_for_too_many_pages_are_reported_until_there_are_fewer(
         cx: &mut gpui::TestAppContext,
@@ -1789,7 +1945,7 @@ mod tests {
     fn an_edit_past_the_engines_zone_limit_changes_nothing() {
         use crate::scan::settings::ZonePolygon;
 
-        let mut review = Review::default();
+        let mut review = crate::scan::review::Review::default();
         let mut fill = |count| {
             let zone = ZonePolygon {
                 points: Vec::new(),
