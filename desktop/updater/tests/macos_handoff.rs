@@ -3,9 +3,9 @@
 
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
-    MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, prepare_helper, recover,
+    MOVE_FLAG, MacVerifier, Outcome, Phase, Recovery, fixture, obstacle, prepare_helper, recover,
 };
-use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, Updater};
+use evb_updater::{Problem, PublisherPolicy, PublisherVerifier, Refusal, Updater};
 use fixture::acknowledge_launch;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -979,4 +979,41 @@ fn next_puts_electron_back_after_a_cut_move() {
         case.version(&case.target, OLD);
         assert!(!case.stage.join("swap.app").exists(), "{stop}");
     }
+}
+
+#[test]
+fn looking_for_an_obstacle_leaves_no_trace_and_sees_a_closed_staging_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let app = root.join("EVB Viewer.app");
+    make_bundle(&app, OLD, NATIVE);
+    let caches = root.join("Caches");
+    let staging = caches.join("viewer.update");
+    let problem = || obstacle(&app, &staging).map(|blocked| blocked.problem);
+    let close = |dir: &Path, mode| {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    assert_eq!(problem(), None);
+    assert!(!caches.exists());
+
+    // The folder that would hold it is closed.
+    fs::create_dir(&caches).unwrap();
+    close(&caches, 0o500);
+    assert_eq!(problem(), Some(Problem::UpdateFolder));
+    close(&caches, 0o700);
+    assert_eq!(problem(), None);
+    assert!(!staging.exists());
+
+    // The folder itself is closed, for writing or for everything.
+    fs::create_dir(&staging).unwrap();
+    for mode in [0o500, 0o000] {
+        close(&staging, mode);
+        assert_eq!(problem(), Some(Problem::UpdateFolder), "{mode:o}");
+    }
+    close(&staging, 0o700);
+    assert_eq!(problem(), None);
+    fs::remove_dir(&staging).unwrap();
+    fs::write(&staging, "a file").unwrap();
+    assert_eq!(problem(), Some(Problem::UpdateFolder));
 }

@@ -2666,13 +2666,13 @@ impl Viewer {
         let strings = &cx.global::<Settings>().active.strings;
         let mut item = match toast.kind {
             update::UpdateToastKind::OfferAvailable { version } => {
-                let (command, description) = update::offer(cx);
+                let command = update::offer(cx);
                 ToastItem::new(
                     id,
                     ToastTone::Info,
                     update::offer_text("updates.availableTitle", &version, strings),
                 )
-                .description(update::offer_text(description, &version, strings))
+                .description(update::offer_description(&version, cx))
                 .lifetime(ToastLifetime::Persistent)
                 .action(
                     ToastAction::new(

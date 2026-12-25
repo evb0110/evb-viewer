@@ -18,7 +18,8 @@ use super::handoff::{
     staging_beside, staging_name,
 };
 use super::install::{
-    LaunchServices, Launcher, Recovery, bundle_idle, check_target, own_policy, recover_move,
+    LaunchServices, Launcher, Recovery, Room, bundle_idle, check_target, lasting, own_policy,
+    recover_move,
 };
 use super::journal::{Journal, Phase};
 use super::process::shipit_install_running;
@@ -28,7 +29,10 @@ use super::swap::{
 };
 use super::{Error, HANDOFF_SCHEMA, HELPER_EXECUTABLE, Reason, SCRATCH_DIR};
 use crate::successor::{Native, NextApp, Open, Place};
-use crate::{Identity, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater, VerifiedStage};
+use crate::{
+    Blocked, Identity, Problem, PublisherPolicy, PublisherVerifier, ReleaseTag, Updater,
+    VerifiedStage,
+};
 
 const APPLICATIONS: &str = "/Applications";
 /// How long the helper may take from the go-ahead to the start of the new app.
@@ -109,8 +113,8 @@ impl Successor {
         }
         let staging = self.staging.clone();
         Ok(Box::new(move || {
-            helper.commit().map_err(|error| error.to_string())?;
-            wait_for_launch(&staging, &mut helper).map_err(|error| error.to_string())
+            helper.commit()?;
+            Ok(wait_for_launch(&staging, &mut helper)?)
         }))
     }
 }
@@ -182,6 +186,16 @@ impl Place for Successor {
         Ok(installing || !bundle_idle(&self.target))
     }
 
+    fn obstacle(&self) -> Option<Blocked> {
+        lasting(&self.staging, || {
+            if exists(&self.target) {
+                check_target(&self.target, &self.staging)
+            } else {
+                check_new(&self.target, &self.staging)
+            }
+        })
+    }
+
     fn recover(&self) -> Result<bool, String> {
         recover_move(&self.staging)
             .map(|recovery| matches!(recovery, Recovery::Idle | Recovery::Resolved(_)))
@@ -194,34 +208,33 @@ impl Place for Successor {
         cohort: Option<&str>,
         _: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
-    ) -> Result<Open, String> {
+    ) -> Result<Open, Blocked> {
         // What is there now decides, and only that folder may be replaced.
-        let there = Folder::at(&self.target).map_err(|error| error.to_string())?;
+        let there = Folder::at(&self.target)
+            .map_err(|error| Error::io("inspecting the installation", error))?;
         // The same version again is only a repair of an app that does not run.
         let repairs = self
             .native()
             .is_some_and(|native| native.version.as_ref() == Some(stage.tag()));
         if there.is_some() && !repairs {
-            return self
-                .replace(stage, cohort, proceed)
-                .map_err(|error| error.to_string());
+            return Ok(self.replace(stage, cohort, proceed)?);
         }
         // The recheck that sealed `stage` just extracted and verified this
         // bundle, and `stage` still holds the lock on the directory.
         let staging = stage.artifact_path().parent().ok_or("invalid stage")?;
         if !proceed() {
-            return Err(cancelled().to_string());
+            return Err(cancelled().into());
         }
-        bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR))
-            .and_then(|staged| {
-                let id = Identity::Stable.bundle_id();
-                put_in_place(&staged, &self.target, there.as_ref(), staging, id)
-            })
-            .map_err(|error| error.to_string())?;
+        bundle::single_app(&staging.join(SCRATCH_DIR).join(EXTRACTED_DIR)).and_then(|staged| {
+            let id = Identity::Stable.bundle_id();
+            put_in_place(&staged, &self.target, there.as_ref(), staging, id)
+        })?;
         drop(stage);
         let _ = Updater::discard(&self.staging);
         let target = self.target.clone();
-        Ok(Box::new(move || start(&target)))
+        Ok(Box::new(move || {
+            start(&target).map_err(|reason| Blocked::new(Problem::DidNotStart, reason))
+        }))
     }
 
     fn launch(&self, app: &Path) -> Result<(), String> {
@@ -274,9 +287,16 @@ fn put_in_place(
     synced
 }
 
+fn cannot_create(target: &Path, error: &io::Error) -> Error {
+    Error::new(
+        classify(error),
+        format!("cannot create {}: {error}", target.display()),
+    )
+}
+
 fn changed(target: &Path) -> Error {
     Error::new(
-        Reason::Invalid,
+        Reason::Version,
         format!("{} was changed in the meantime", target.display()),
     )
 }
@@ -300,17 +320,14 @@ fn confirm_exchange(
         Ok(()) => kept,
         Err(_) => staged.to_owned(),
     };
-    Err(Error::new(
-        Reason::Invalid,
-        format!(
-            "{}; it is kept at {}",
-            changed(target).detail,
-            kept.display()
-        ),
-    ))
+    let mut error = changed(target);
+    error.detail = format!("{}; it is kept at {}", error.detail, kept.display());
+    Err(error)
 }
 
-fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+/// Whether `staged`, on the volume of the staging directory, can move to
+/// `target`, where nothing is yet.
+fn check_new(target: &Path, staged: &Path) -> Result<(), Error> {
     let parent = target
         .parent()
         .ok_or_else(|| Error::new(Reason::Invalid, "the target has no parent"))?;
@@ -323,25 +340,22 @@ fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
             "the app runs from a translocated copy; move it to Applications",
         ));
     }
-    let device = |path: &Path| {
-        fs::metadata(path)
-            .map(|metadata| metadata.dev())
-            .map_err(|error| Error::io("inspecting the installation", error))
-    };
-    if device(staged)? != device(parent)? {
+    let there = fs::metadata(parent)
+        .map_err(|error| Error::io("inspecting the installation", error))?
+        .dev();
+    if Room::of(staged)?.device != there {
         return Err(Error::new(
             Reason::CrossVolume,
             "the staging directory is on another volume",
         ));
     }
-    let refused = |error: io::Error| {
-        Error::new(
-            classify(&error),
-            format!("cannot create {}: {error}", target.display()),
-        )
-    };
-    check_writable(parent).map_err(refused)?;
-    rename_new(staged, target).map_err(refused)?;
+    check_writable(parent).map_err(|error| cannot_create(target, &error))
+}
+
+fn move_new(staged: &Path, target: &Path) -> Result<(), Error> {
+    check_new(target, staged)?;
+    rename_new(staged, target).map_err(|error| cannot_create(target, &error))?;
+    let parent = target.parent().expect("a checked target has a folder");
     sync_dir(parent).map_err(|error| Error::io("syncing the installation", error))
 }
 
