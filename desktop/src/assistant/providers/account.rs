@@ -1,7 +1,7 @@
 //! What a check of an instance learns besides its models: the version of its
 //! CLI and who it is signed in as, as `assistantService.ts` reports them.
 use super::{
-    super::process::{Line, Provider, Spec, receive_before},
+    super::process::{Children, Line, Provider, Spec, receive_before},
     Driver, Launch, value,
 };
 use regex::Regex;
@@ -34,7 +34,7 @@ pub struct Status {
 }
 
 /// `identifyAssistantExecutable`: what `--version` prints for this driver.
-pub fn version(driver: Driver, launch: &Launch, cwd: &Path) -> Option<String> {
+pub fn version(driver: Driver, launch: &Launch, cwd: &Path, within: &Children) -> Option<String> {
     let (lines, received) = mpsc::channel();
     let mut cli = Provider::spawn(
         Spec {
@@ -42,6 +42,7 @@ pub fn version(driver: Driver, launch: &Launch, cwd: &Path) -> Option<String> {
             args: vec!["--version".into()],
             env: launch.env.clone(),
             cwd,
+            within: Some(within),
         },
         lines,
     )

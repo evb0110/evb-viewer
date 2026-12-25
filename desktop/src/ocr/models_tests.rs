@@ -220,6 +220,31 @@ fn a_mismatched_download_never_replaces_the_previous_file() {
 }
 
 #[test]
+fn a_body_longer_than_its_pin_stops_at_once_and_leaves_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let pinned = traineddata(7);
+    let mut longer = pinned.clone();
+    longer.resize(pinned.len() + (4 << 20), 0);
+    // The rest never comes: only a download that stops by itself answers before the stall timeout.
+    let sent = pinned.len() + 1;
+    let server = serve(200, vec![Reply::Stall(longer, sent)]);
+    let store = models(dir.path(), &server.url, &pinned);
+    let (result, heard) = ensure(&store, "eng");
+    let error = result.unwrap_err();
+    assert_eq!(
+        (error.code.as_str(), error.retryable),
+        ("CHECKSUM_MISMATCH", false)
+    );
+    assert!(
+        heard.iter().all(|p| p.received <= pinned.len() as u64),
+        "nothing past the pinned size is kept: {heard:?}"
+    );
+    assert_eq!(server.gets.load(Ordering::SeqCst), 1);
+    assert!(!store.path("eng").exists());
+    assert!(leftovers(dir.path()).is_empty());
+}
+
+#[test]
 fn a_transient_failure_and_an_interrupted_body_retry() {
     let dir = tempfile::tempdir().unwrap();
     let body = traineddata(6);

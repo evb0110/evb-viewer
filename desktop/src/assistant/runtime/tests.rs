@@ -350,3 +350,65 @@ fn the_keyring_is_only_used_off_the_ui_thread_and_in_order(cx: &mut gpui::TestAp
     assert_eq!(cx.read(|cx| cx.global::<Assistant>().unremoved), 0);
     cx.update(shutdown);
 }
+
+/// Quit while a CLI holds its version or its catalog: the CLI and what it
+/// started are gone at once, and quit does not wait for them.
+#[cfg(unix)]
+#[gpui::test]
+fn quit_ends_a_held_version_or_catalog_check(cx: &mut gpui::TestAppContext) {
+    use providers::double;
+    let alive = |pid: i32| unsafe { libc::kill(pid, 0) == 0 };
+    for driver in providers::Driver::ALL {
+        for held in ["version", "catalog"] {
+            let profile = tempfile::tempdir().unwrap();
+            profile_with(profile.path(), false, false);
+            let (cli, pids) = (profile.path().join("cli"), profile.path().join("pids"));
+            let version = if held == "catalog" {
+                "[ \"$1\" = --version ] && echo 'codex-cli 1.2.3 (Claude Code)' && exit\n"
+            } else {
+                ""
+            };
+            let hold = format!(
+                "sleep 300 &\necho $$ $! > '{0}.new'\nmv '{0}.new' '{0}'\nwait\n",
+                pids.display()
+            );
+            double::script(&cli, &format!("#!/bin/sh\n{version}{hold}"));
+            let mut instance = double::instance(driver.id(), driver);
+            instance.binary_path = Some(cli);
+            cx.update(|cx| {
+                cx.set_global(Settings::load(Some(profile.path())));
+                let env = vec![
+                    ("TERM".into(), "xterm".into()),
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                ];
+                install_with(Some(profile.path().to_owned()), false, env, cx);
+                probe(&instance, cx);
+            });
+            let until = |done: &dyn Fn() -> bool, bound: Duration| {
+                let deadline = Instant::now() + bound;
+                while !done() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                done()
+            };
+            assert!(until(&|| pids.exists(), Duration::from_secs(10)));
+            let started: Vec<i32> = std::fs::read_to_string(&pids)
+                .unwrap()
+                .split_whitespace()
+                .map(|pid| pid.parse().unwrap())
+                .collect();
+            assert!(started.iter().all(|pid| alive(*pid)));
+            let asked = Instant::now();
+            cx.update(shutdown);
+            // chance-ok: the CLI holds for 300 s, so a quit that waits for it is far past this bound.
+            assert!(asked.elapsed() < Duration::from_secs(5), "quit waited");
+            assert!(
+                until(
+                    &|| started.iter().all(|pid| !alive(*pid)),
+                    Duration::from_secs(5)
+                ),
+                "{driver:?} outlived quit while it held its {held}"
+            );
+        }
+    }
+}

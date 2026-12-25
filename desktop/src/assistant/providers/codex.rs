@@ -9,12 +9,19 @@ use super::{
     Event, Events, Session, Start,
     rpc::{Incoming, Rpc},
 };
-use crate::assistant::{limits::TOOL_TIMEOUT_SECONDS, process::Spec, server::EMBEDDED_NAME};
+use crate::assistant::{
+    limits::TOOL_TIMEOUT_SECONDS,
+    process::{Children, Spec},
+    server::EMBEDDED_NAME,
+};
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const INITIALIZE: Duration = Duration::from_secs(30);
@@ -110,14 +117,37 @@ fn enabled_foreign(config: &Value) -> Vec<String> {
     found
 }
 
+/// How long a turn that reported a final error may stay silent before it ends
+/// without its completion.
+const SETTLE: Duration = Duration::from_secs(5);
+
+/// The running turn and what it reported. `send` starts it, only `pump` ends it.
 struct Turn {
     thread: String,
     id: Option<String>,
     interrupted: bool,
+    failure: Option<Failure>,
+}
+
+struct Failure {
+    turn: Option<String>,
+    detail: String,
+    due: Instant,
+}
+
+impl Turn {
+    /// The error this turn reported. One from an earlier turn, received before
+    /// this turn had an ID, does not count.
+    fn failed(&mut self) -> Option<String> {
+        let failure = self.failure.take()?;
+        (failure.turn.is_none() || self.id.is_none() || failure.turn == self.id)
+            .then_some(failure.detail)
+    }
 }
 
 pub struct Codex {
     rpc: Rpc,
+    refusals: mpsc::Sender<Incoming>,
     thread: String,
     turn: Arc<Mutex<Option<Turn>>>,
     cwd: String,
@@ -151,6 +181,7 @@ fn launch(
             args,
             env,
             cwd: start.cwd,
+            within: None,
         },
         incoming,
     )
@@ -176,6 +207,7 @@ pub fn start(start: Start, events: Events) -> Result<Codex, String> {
     refuse_reserved(&start.launch.launch_args)?;
     let url = start.mcp_url.clone();
     let (incoming, mut received) = mpsc::channel();
+    let mut refusals = incoming.clone();
     let mut rpc = launch(&start, isolation_args(&url, &[], &[]), incoming)?;
     let mut config = initialize(&rpc).inspect_err(|_| rpc.stop())?;
     let (servers, plugins) = (names(&config, "mcp_servers"), names(&config, "plugins"));
@@ -183,6 +215,7 @@ pub fn start(start: Start, events: Events) -> Result<Codex, String> {
         rpc.stop();
         let (incoming, again) = mpsc::channel();
         received = again;
+        refusals = incoming.clone();
         rpc = launch(&start, isolation_args(&url, &servers, &plugins), incoming)?;
         config = initialize(&rpc).inspect_err(|_| rpc.stop())?;
     }
@@ -243,6 +276,7 @@ pub fn start(start: Start, events: Events) -> Result<Codex, String> {
         .map_err(|e| e.to_string())?;
     Ok(Codex {
         rpc,
+        refusals,
         thread: thread_id,
         turn,
         cwd,
@@ -256,13 +290,61 @@ fn pump(
     thread: String,
     events: Events,
 ) {
-    let mut failure: Option<String> = None;
-    while let Ok(message) = received.recv() {
+    // Whatever still arrives for this turn is late.
+    let mut ended: Option<String> = None;
+    loop {
+        let due = turn
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|t| Some(t.failure.as_ref()?.due));
+        let message = match due {
+            None => received.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(due) => received.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        let message = match message {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                let mut running = turn.lock().unwrap();
+                let Some(current) = running.as_mut() else {
+                    continue;
+                };
+                if current.id.is_none() {
+                    // Its start is not answered yet, and that answer decides.
+                    if let Some(failure) = &mut current.failure {
+                        failure.due = Instant::now() + SETTLE;
+                    }
+                    continue;
+                }
+                let Some(detail) = current.failed() else {
+                    continue;
+                };
+                let interrupted = current.interrupted;
+                ended = running.take().and_then(|t| t.id);
+                drop(running);
+                let event = if interrupted {
+                    Event::Interrupted
+                } else {
+                    Event::Failed(detail)
+                };
+                if events.send(event).is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
         let event = match message {
             Incoming::Exited(reason) => {
-                let _ = events.send(Event::Exited(failure.take().unwrap_or(reason)));
+                let failure = turn.lock().unwrap().take().and_then(|mut t| t.failed());
+                let _ = events.send(Event::Exited(failure.unwrap_or(reason)));
                 return;
             }
+            Incoming::Refused(reason) => match turn.lock().unwrap().take() {
+                Some(turn) if turn.interrupted => Event::Interrupted,
+                Some(mut turn) => Event::Failed(turn.failed().unwrap_or(reason)),
+                None => continue,
+            },
             Incoming::Request(id, method) => {
                 // EVB grants no command, file or app access beyond its MCP tools.
                 match method.as_str() {
@@ -283,6 +365,23 @@ fn pump(
                     .is_some_and(|t| t != thread)
                 {
                     continue;
+                }
+                let about = params["turnId"]
+                    .as_str()
+                    .or(params["turn"]["id"].as_str())
+                    .map(str::to_owned);
+                if about.is_some() {
+                    let mut running = turn.lock().unwrap();
+                    let current = running.as_mut();
+                    let other = current
+                        .as_ref()
+                        .is_some_and(|t| t.id.is_some() && t.id != about);
+                    if about == ended || other {
+                        continue;
+                    }
+                    if let Some(failure) = current.and_then(|t| t.failure.as_mut()) {
+                        failure.due = Instant::now() + SETTLE;
+                    }
                 }
                 match method.as_str() {
                     "item/agentMessage/delta" => Event::Delta {
@@ -324,22 +423,27 @@ fn pump(
                                 .as_str()
                                 .unwrap_or("Codex reported an error."),
                         );
-                        // The app server sends an error before the turn's terminal
-                        // completion. Settling here could dispatch the next turn.
-                        if turn.lock().unwrap().is_some() {
-                            failure = Some(detail);
-                            continue;
+                        // The app server normally sends the turn's completion next.
+                        // Settling here could dispatch the next turn into this one.
+                        if let Some(current) = turn.lock().unwrap().as_mut() {
+                            current.failure = Some(Failure {
+                                turn: about,
+                                detail,
+                                due: Instant::now() + SETTLE,
+                            });
                         }
-                        Event::Failed(detail)
+                        continue;
                     }
                     "turn/completed" => {
-                        let ended = turn.lock().unwrap().take();
-                        let failure = failure.take();
+                        let mut over = turn.lock().unwrap().take();
+                        if let Some(over) = &mut over {
+                            over.id = about.clone().or(over.id.take());
+                        }
+                        ended = about;
+                        let failure = over.as_mut().and_then(Turn::failed);
                         match params["turn"]["status"].as_str() {
                             Some("interrupted") => Event::Interrupted,
-                            _ if ended.as_ref().is_some_and(|t| t.interrupted) => {
-                                Event::Interrupted
-                            }
+                            _ if over.is_some_and(|t| t.interrupted) => Event::Interrupted,
                             Some("failed") => Event::Failed(crate::assistant::sanitize(
                                 params["turn"]["error"]["message"]
                                     .as_str()
@@ -365,6 +469,7 @@ impl Session for Codex {
             thread: self.thread.clone(),
             id: None,
             interrupted: false,
+            failure: None,
         });
         let mut input = vec![json!({"type": "text", "text": turn.prompt(), "text_elements": []})];
         input.extend(
@@ -385,13 +490,27 @@ impl Session for Codex {
         if let Some(tier) = &settings.tier {
             params["serviceTier"] = tier.clone().into();
         }
-        let response = self.rpc.request("turn/start", params, CONTROL)?;
-        let id = response["turn"]["id"]
-            .as_str()
-            .ok_or("Codex did not accept the message.")?
-            .to_owned();
-        if let Some(turn) = self.turn.lock().unwrap().as_mut() {
-            turn.id = Some(id);
+        let accepted = self
+            .rpc
+            .request("turn/start", params, CONTROL)
+            .and_then(|response| {
+                response["turn"]["id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "Codex did not accept the message.".to_owned())
+            });
+        match accepted {
+            Ok(id) => {
+                if let Some(turn) = self.turn.lock().unwrap().as_mut() {
+                    turn.id = Some(id);
+                }
+            }
+            // Behind the notifications already received, so that an error sent
+            // before the refusal ends with this turn.
+            Err(reason) => self
+                .refusals
+                .send(Incoming::Refused(reason.clone()))
+                .map_err(|_| reason)?,
         }
         Ok(())
     }
@@ -435,7 +554,11 @@ impl Drop for Codex {
 
 /// `model/list` through a bare `app-server`, as Electron's probe reads it:
 /// no isolation overrides are needed because no conversation starts.
-pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Report, String> {
+pub fn probe(
+    launch: super::Launch,
+    cwd: &std::path::Path,
+    within: &Children,
+) -> Result<super::Report, String> {
     refuse_reserved(&launch.launch_args)?;
     let (incoming, _received) = mpsc::channel();
     let mut args: Vec<std::ffi::OsString> = vec!["app-server".into()];
@@ -446,6 +569,7 @@ pub fn probe(launch: super::Launch, cwd: &std::path::Path) -> Result<super::Repo
             args,
             env: launch.env.clone(),
             cwd,
+            within: Some(within),
         },
         incoming,
     )

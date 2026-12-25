@@ -17,6 +17,7 @@ pub mod store;
 use super::{
     codex_registration::Codex,
     models::{Model, Settings},
+    process::Children,
     secrets::{Secret, Store},
     shell_environment::{ShellEnvironment, Vars, value},
 };
@@ -674,11 +675,16 @@ pub struct Report {
 /// Reads the instance's model catalog and login from its CLI without starting a
 /// conversation: no MCP server, token or document is involved. Runs only
 /// when the user opens the model choice.
-pub fn probe(driver: Driver, launch: Launch, cwd: &Path) -> Result<Report, String> {
+pub fn probe(
+    driver: Driver,
+    launch: Launch,
+    cwd: &Path,
+    within: &Children,
+) -> Result<Report, String> {
     match driver {
-        Driver::Codex => codex::probe(launch, cwd),
-        Driver::Claude => claude::probe(launch, cwd),
-        Driver::Pi => pi::probe(launch, cwd),
+        Driver::Codex => codex::probe(launch, cwd, within),
+        Driver::Claude => claude::probe(launch, cwd, within),
+        Driver::Pi => pi::probe(launch, cwd, within),
     }
 }
 

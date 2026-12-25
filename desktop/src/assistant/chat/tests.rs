@@ -599,13 +599,12 @@ fn codex_network_error_settles_once_and_the_next_turn_answers() {
     };
     send(&mut rig, "[network-failure]");
     rig.settle(&key);
+    let messages = &rig.chats.get(&key).unwrap().messages;
     assert!(
-        rig.chats
-            .get(&key)
-            .unwrap()
-            .messages
+        messages
             .iter()
-            .any(|m| { m.role == Role::Assistant && m.text == "Partial answer" })
+            .any(|m| m.role == Role::Assistant && m.text == "Partial answer"),
+        "{messages:?}"
     );
     assert_eq!(rig.last(&key), "Network unavailable.");
     send(&mut rig, "next");
@@ -621,6 +620,60 @@ fn codex_network_error_settles_once_and_the_next_turn_answers() {
         .count();
     assert_eq!(notices, 1);
     rig.chats.shutdown();
+}
+
+/// The conversation ends each of `texts` in turn; returns its notices.
+fn codex_answers_after(texts: &[&str], steer: bool) -> Vec<String> {
+    let mut rig = rig("");
+    let key = rig.key("codex", "tab-a");
+    let codex = instance("codex", Driver::Codex);
+    for text in texts.iter().chain(&["next"]) {
+        rig.chats
+            .send(&key, &codex, 1, rig.guard("tab-a"), say(text, None))
+            .unwrap();
+        if steer {
+            // A steer sent earlier would replace the message it follows.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !rig.records().iter().any(|r| r["method"] == "turn/start") {
+                assert!(Instant::now() < deadline, "the turn did not start");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        } else {
+            rig.settle(&key);
+        }
+    }
+    rig.settle(&key);
+    let messages = &rig.chats.get(&key).unwrap().messages;
+    assert!(
+        messages.last().unwrap().text.ends_with("you said: next"),
+        "{messages:?}"
+    );
+    let notices = messages
+        .iter()
+        .filter(|m| m.role == Role::Notice)
+        .map(|m| m.text.clone())
+        .collect();
+    rig.chats.shutdown();
+    notices
+}
+
+#[test]
+fn a_codex_error_without_a_completion_ends_its_turn_and_no_later_one() {
+    let failed = "[error-without-completion]";
+    assert_eq!(
+        codex_answers_after(&[failed], false),
+        ["Network unavailable."]
+    );
+    // The message waiting behind the failed turn is sent too.
+    codex_answers_after(&[failed], true);
+}
+
+#[test]
+fn a_codex_error_before_a_refused_start_is_not_charged_to_the_next_turn() {
+    assert_eq!(
+        codex_answers_after(&["[error-then-refusal]"], false),
+        ["Network unavailable."]
+    );
 }
 
 #[test]
@@ -1205,7 +1258,7 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         let env = &rig.chats.environment;
         let launch =
             providers::prepare(&instance(driver.id(), driver), &env.secrets, &env.shell).unwrap();
-        let models = providers::probe(driver, launch, rig.profile.path())
+        let models = providers::probe(driver, launch, rig.profile.path(), &Default::default())
             .unwrap()
             .models;
         assert_eq!(
@@ -1224,6 +1277,7 @@ fn each_cli_reports_its_catalog_without_a_conversation() {
         )
         .unwrap(),
         rig.profile.path(),
+        &Default::default(),
     )
     .unwrap()
     .models;
