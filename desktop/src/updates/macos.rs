@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use evb_updater::macos::{
     self, HandoffChannel, HandoffManifest, HelperHandle, MacVerifier, Recovery,
 };
@@ -6,6 +8,24 @@ use evb_updater::macos::{
 pub(super) struct Mac {
     pub(super) dir: PathBuf,
     pub(super) verifier: MacVerifier,
+    /// A check that finds the handoff finished must not stage a download that
+    /// `confirm` then discards.
+    pub(super) settling: Mutex<()>,
+}
+
+impl Mac {
+    fn settle(&self) -> MutexGuard<'_, ()> {
+        self.settling.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn previous(recovery: Recovery) -> Option<PreviousHandoff> {
+    match recovery {
+        Recovery::Idle => None,
+        Recovery::Resolved(outcome) => Some(PreviousHandoff::Mac(outcome)),
+        // Never discard the backup or restage over an unresolved transaction.
+        Recovery::HelperRunning | Recovery::Pending { .. } => Some(PreviousHandoff::Finalizing),
+    }
 }
 
 pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
@@ -21,6 +41,7 @@ pub(super) fn for_this_process() -> Result<Arc<dyn Installer>, String> {
     Ok(Arc::new(Mac {
         dir: macos::staging_dir(bundle).map_err(|e| e.to_string())?,
         verifier: MacVerifier::new(bundle.to_owned()),
+        settling: Mutex::default(),
     }))
 }
 
@@ -49,19 +70,23 @@ impl Installer for Mac {
         super::lock_held(&self.dir.join(macos::LOCK_FILE))
     }
 
-    fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
-        let recovery =
+    fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        let _settling = self.settle();
+        macos::recover(&self.dir)
+            .map(previous)
+            .map_err(|e| e.to_string())
+    }
+
+    fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        let _settling = self.settle();
+        let previous =
             macos::acknowledge_launch(&self.dir, self.verifier.installed(), running.version())
+                .map(previous)
                 .map_err(|e| e.to_string())?;
-        match recovery {
-            Recovery::Idle => Ok(None),
-            Recovery::Resolved(outcome) => Ok(Some(PreviousHandoff::Mac(outcome))),
-            // The helper can still be finalizing the acknowledged swap. Never
-            // discard the backup or restage over an unresolved transaction.
-            Recovery::HelperRunning | Recovery::Pending { .. } => {
-                Ok(Some(PreviousHandoff::Finalizing))
-            }
+        if matches!(previous, Some(PreviousHandoff::Mac(_))) {
+            let _ = Updater::discard(&self.dir);
         }
+        Ok(previous)
     }
 
     fn prepare(

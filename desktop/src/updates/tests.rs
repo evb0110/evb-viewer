@@ -118,6 +118,7 @@ struct Probe {
     root: TempDir,
     dir: PathBuf,
     releases: Arc<AtomicUsize>,
+    confirmed: AtomicUsize,
     refuse: AtomicBool,
     previous: Mutex<Option<PreviousHandoff>>,
     /// What `prepare` does instead of preparing, as the macOS helper can.
@@ -135,6 +136,7 @@ impl Probe {
             root,
             dir,
             releases: Arc::default(),
+            confirmed: AtomicUsize::new(0),
             refuse: AtomicBool::new(false),
             previous: Mutex::default(),
             unprepared: Mutex::default(),
@@ -195,6 +197,12 @@ impl Installer for Probe {
     }
     fn recover(&self, _: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
         Ok(self.previous.lock().unwrap().take())
+    }
+
+    fn confirm(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        assert_eq!(running.version(), VERSION);
+        self.confirmed.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
     }
 
     fn prepare(
@@ -915,6 +923,31 @@ fn windows_manifest_matches_launcher_and_cancel_removes_preparation() {
     );
 }
 
+/// The app calls `confirm_start` at its first drawn page or Start page.
+#[test]
+fn an_update_is_confirmed_once_and_only_when_asked_even_if_updates_are_unavailable() {
+    let probe = Probe::new();
+    for (previous, wanted) in [(None, 0), (Some(PreviousHandoff::Finalizing), 1)] {
+        *probe.previous.lock().unwrap() = previous;
+        let launch = Updates::assemble(
+            admit(Some("direct"), ReleaseTag::parse_version(VERSION)),
+            probe.settings(),
+            || Err(Refusal::UnsupportedTarget("unsupported")),
+            || Ok(probe.clone()),
+        );
+        let Launch::Run(mut app) = launch else {
+            panic!("unexpected yield")
+        };
+        assert!(matches!(app.state(), State::Disabled(_)));
+        assert_eq!(probe.confirmed.load(Ordering::SeqCst), 0);
+        if let Some(confirm) = app.confirm_start() {
+            confirm().unwrap();
+        }
+        assert_eq!(probe.confirmed.load(Ordering::SeqCst), wanted);
+        assert!(app.confirm_start().is_none());
+    }
+}
+
 #[test]
 fn unsupported_selector_keeps_candidate_health_without_offer() {
     let probe = Probe::new();
@@ -944,7 +977,7 @@ fn unsupported_selector_keeps_candidate_health_without_offer() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() {
+fn candidate_acknowledges_only_once_usable_and_can_check_after_helper_finalizes() {
     use evb_updater::macos::{ACK_FILE, JOURNAL_FILE, LOCK_FILE, MacVerifier, Outcome};
     use std::time::{Duration, Instant};
     let (probe, server) = (Probe::new(), feed());
@@ -957,6 +990,7 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
     let mac = Arc::new(macos::Mac {
         dir: dir.clone(),
         verifier: MacVerifier::new(target.clone()),
+        settling: Mutex::default(),
     });
     let _commit = probe
         .store()
@@ -970,6 +1004,25 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
     });
     fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
     fs::write(dir.join(ARTIFACT), BYTES).unwrap();
+    let launch = Updates::assemble(
+        admit(
+            Some("direct"),
+            ReleaseTag::parse_version("0.1.631-nightly.20261220.2"),
+        ),
+        probe.settings(),
+        || updater(&server),
+        || Ok(mac),
+    );
+    let Launch::Run(mut app) = launch else {
+        panic!("the candidate must run")
+    };
+    assert_eq!(
+        app.startup_report().unwrap().previous_handoff,
+        Some(PreviousHandoff::Finalizing)
+    );
+    let job = app.check().unwrap();
+    assert_eq!(app.finish(job.run()), Event::Refused(Refusal::Busy));
+    assert!(!dir.join(ACK_FILE).exists(), "no page was drawn yet");
     let helper = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(6);
         while !dir.join(ACK_FILE).is_file() {
@@ -981,23 +1034,13 @@ fn candidate_acknowledges_before_discard_and_can_check_after_helper_finalizes() 
         fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
         drop(lock);
     });
-    let launch = Updates::assemble(
-        admit(
-            Some("direct"),
-            ReleaseTag::parse_version("0.1.631-nightly.20261220.2"),
-        ),
-        probe.settings(),
-        || updater(&server),
-        || Ok(mac),
-    );
+    let confirmed = app.confirm_start().unwrap()().unwrap();
     helper.join().unwrap();
-    let Launch::Run(mut app) = launch else {
-        panic!("new candidate must acknowledge")
-    };
     assert!(matches!(
-        app.startup_report().unwrap().previous_handoff,
+        confirmed,
         Some(PreviousHandoff::Mac(Outcome::Installed { .. }))
     ));
+    assert!(app.confirm_start().is_none());
     assert!(!probe.dir.join(ARTIFACT).exists());
     let job = app.check().unwrap();
     assert!(matches!(app.finish(job.run()), Event::UpToDate(_)));
@@ -1012,6 +1055,7 @@ fn unresolved_mac_lock_keeps_stage_and_defers_checks_only_until_finalization() {
     let mac = Arc::new(macos::Mac {
         dir: probe.dir.clone(),
         verifier: MacVerifier::new(probe.root.path().join("unused")),
+        settling: Mutex::default(),
     });
     let _commit = probe
         .store()

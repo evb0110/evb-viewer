@@ -123,6 +123,8 @@ pub enum Event {
 /// A dropped preparation must never install, including after a late completion.
 type Release = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
+pub type Confirmation = Box<dyn FnOnce() -> Result<Option<PreviousHandoff>, String> + Send>;
+
 enum Unprepared {
     Failed(String),
     #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
@@ -149,7 +151,12 @@ trait Installer: Send + Sync {
         false
     }
     fn running(&self) -> bool;
+    /// Settles an earlier handoff, but never counts this start as successful.
     fn recover(&self, running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String>;
+    /// Reports that this version is usable, which can take seconds.
+    fn confirm(&self, _running: &ReleaseTag) -> Result<Option<PreviousHandoff>, String> {
+        Ok(None)
+    }
     fn prepare(
         &self,
         stage: VerifiedStage,
@@ -256,6 +263,9 @@ struct Health {
 pub struct Updates {
     health: Option<Health>,
     engine: Option<Engine>,
+    /// Holds the previous version until this one is usable. It does not depend
+    /// on `engine`: a start without updates has to be confirmed too.
+    unconfirmed: Option<(Arc<dyn Installer>, ReleaseTag)>,
     state: State,
     attempt: Arc<()>,
     /// Tracks a download or recheck until it can no longer hold the staging
@@ -295,10 +305,11 @@ impl Updates {
         updater: impl FnOnce() -> Result<Updater, Refusal>,
         installer: impl FnOnce() -> Result<Arc<dyn Installer>, String>,
     ) -> Launch {
-        let disabled = |reason| {
+        let disabled = |reason, unconfirmed| {
             Launch::Run(Box::new(Self {
                 health: None,
                 engine: None,
+                unconfirmed,
                 state: State::Disabled(reason),
                 attempt: Arc::new(()),
                 staging: Weak::new(),
@@ -306,7 +317,7 @@ impl Updates {
         };
         let running = match admission {
             Ok(running) => running,
-            Err(reason) => return disabled(reason),
+            Err(reason) => return disabled(reason, None),
         };
         let store = HealthStore::new(settings.profile_dir);
         let installer = installer();
@@ -321,6 +332,12 @@ impl Updates {
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
         let recovery = installer.and_then(|i| i.recover(&running).map(|previous| (i, previous)));
+        let unconfirmed = match &recovery {
+            Ok((installer, Some(PreviousHandoff::Finalizing))) => {
+                Some((installer.clone(), running.clone()))
+            }
+            _ => None,
+        };
         // Neither says anything about the version that was to be installed.
         let withdrawn = match &recovery {
             Ok((_, Some(PreviousHandoff::Windows { outcome, .. }))) => outcome == "replaced",
@@ -328,7 +345,7 @@ impl Updates {
             _ => false,
         };
         if withdrawn && let Err(error) = store.withdraw_install() {
-            return disabled(Disabled::Health(error.to_string()));
+            return disabled(Disabled::Health(error.to_string()), unconfirmed);
         }
         let mut outdated_marker = None;
         if let Ok((installer, _)) = &recovery
@@ -347,7 +364,7 @@ impl Updates {
         }
         let startup = match store.record_startup(running.version()) {
             Ok(startup) => startup,
-            Err(error) => return disabled(Disabled::Health(error.to_string())),
+            Err(error) => return disabled(Disabled::Health(error.to_string()), unconfirmed),
         };
         let mut previous_handoff = None;
         let handoff = recovery.map(|(installer, previous)| {
@@ -387,6 +404,7 @@ impl Updates {
                 report,
             }),
             engine,
+            unconfirmed,
             state,
             attempt: Arc::new(()),
             staging: Weak::new(),
@@ -797,6 +815,13 @@ impl Updates {
                 Ok(Done::Prepared(prepared))
             }),
         })
+    }
+
+    /// Work for a background thread at the first drawn page or Start page. Only
+    /// after it does an update give up the version it replaced.
+    pub fn confirm_start(&mut self) -> Option<Confirmation> {
+        let (installer, running) = self.unconfirmed.take()?;
+        Some(Box::new(move || installer.confirm(&running)))
     }
 
     pub fn record_launch(&self) -> Option<Result<LaunchReport, HealthError>> {

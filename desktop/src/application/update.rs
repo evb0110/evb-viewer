@@ -734,13 +734,15 @@ pub(crate) fn empty_start_painted(cx: &mut App) {
     }
 }
 
-/// Records readiness after a document tile plan or an eligible Start page paints.
+/// The one milestone of a usable start: a document's tile plan or an eligible
+/// Start page has painted. Whatever has to wait for a usable start waits here.
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
     }
     cx.global_mut::<Owner>().launched = true;
     cx.defer(|cx| {
+        confirm_start(cx);
         let owner = cx.global_mut::<Owner>();
         let result = owner.source.live().and_then(Updates::record_launch);
         match result {
@@ -764,6 +766,26 @@ pub(crate) fn page_ready(cx: &mut App) {
         }
         cx.refresh_windows();
     });
+}
+
+fn confirm_start(cx: &mut App) {
+    let owner = cx.global_mut::<Owner>();
+    let Some(confirm) = owner.source.live_mut().and_then(Updates::confirm_start) else {
+        return;
+    };
+    cx.background_executor()
+        .spawn(async move {
+            match confirm() {
+                Ok(Some(PreviousHandoff::Finalizing)) => crate::app_log::info(
+                    "the update is not confirmed yet, so the previous version is kept",
+                ),
+                Ok(_) => {}
+                Err(error) => {
+                    crate::app_log::error(&format!("cannot confirm the update: {error}"));
+                }
+            }
+        })
+        .detach();
 }
 
 pub(crate) fn supported(cx: &App) -> bool {

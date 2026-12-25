@@ -564,7 +564,18 @@ impl Session {
         }
     }
 
+    /// The sign of life names the code, not every file it seals, so the bundle
+    /// is checked once more before the previous one goes.
     fn installed(&mut self) -> Outcome {
+        if let Err(error) = self.verify_version(&self.journal.target, &self.journal.new_version) {
+            return Outcome::Pending {
+                phase: self.journal.phase,
+                detail: format!(
+                    "the new version started but did not pass its check: {}",
+                    error.detail
+                ),
+            };
+        }
         if let Err(error) = self.record(Phase::Installed, None, None) {
             return Outcome::Pending {
                 phase: Phase::Launched,
@@ -661,10 +672,87 @@ pub fn recover(dir: &Path) -> Result<Recovery, Error> {
     })
 }
 
+/// The complete check of the installed bundle, which must be `version`. The
+/// previous bundle sets the requirement as long as it can still name one.
+fn verify_installed(
+    journal: &Journal,
+    version: &str,
+    make_verifier: fn(PathBuf) -> MacVerifier,
+    policy: &PublisherPolicy,
+) -> Result<(), Error> {
+    let verifier = make_verifier(journal.target.clone());
+    let trust = verifier.trust(policy)?;
+    let requirement = make_verifier(journal.staged.clone())
+        .installed_requirement()
+        .or_else(|_| verifier.installed_requirement())?;
+    let info = verifier.verify_bundle(&journal.target, trust, &requirement)?;
+    if same_version(&info.version, version) {
+        Ok(())
+    } else {
+        Err(Error::new(
+            Reason::Version,
+            "bundle version changed during its check",
+        ))
+    }
+}
+
+/// The previous bundle after its complete check, ready to be put back.
+struct Kept {
+    verifier: MacVerifier,
+    trust: Trust,
+    requirement: String,
+    identifier: String,
+}
+
+impl Kept {
+    fn verify(
+        journal: &Journal,
+        make_verifier: fn(PathBuf) -> MacVerifier,
+        policy: &PublisherPolicy,
+    ) -> Result<Self, Error> {
+        if !journal
+            .staged
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(Error::new(Reason::Invalid, "missing rollback bundle"));
+        }
+        // The kept copy sets the requirement: the installed one may be bad.
+        let verifier = make_verifier(journal.staged.clone());
+        let trust = verifier.trust(policy)?;
+        let requirement = verifier.installed_requirement()?;
+        let old = verifier.verify_bundle(&journal.staged, trust, &requirement)?;
+        if old.version != journal.old_version {
+            return Err(Error::new(
+                Reason::Version,
+                "the rollback copy has the wrong version",
+            ));
+        }
+        Ok(Self {
+            verifier,
+            trust,
+            requirement,
+            identifier: old.identifier,
+        })
+    }
+
+    /// Exchanges the bundles, unless the installation is in use.
+    fn put_back(&self, journal: &Journal) -> Result<bool, Error> {
+        if !matches!(shipit_install_running(&self.identifier), Ok(false))
+            || !bundle_idle(&journal.target)
+        {
+            return Ok(false);
+        }
+        exchange(&journal.staged, &journal.target)?;
+        sync_exchange(&journal.staged, &journal.target)?;
+        Ok(true)
+    }
+}
+
 fn recover_with(
     dir: &Path,
     make_verifier: fn(PathBuf) -> MacVerifier,
-    policy: impl FnOnce() -> Result<PublisherPolicy, Error>,
+    policy: impl Fn() -> Result<PublisherPolicy, Error>,
 ) -> Result<Recovery, Error> {
     if !dir.is_dir() {
         return Ok(Recovery::Idle);
@@ -712,10 +800,14 @@ fn recover_with(
             .is_some_and(|version| same_version(version, wanted))
     };
     // The installed version itself says that it runs, so the previous one is no
-    // longer needed. It may be another one than this transaction brought.
+    // longer needed once the whole bundle has passed its check too. It may be
+    // another version than this transaction brought. In doubt both stay.
     if !matches!(journal.phase, Phase::Verified | Phase::Committed)
         && !is(&at_target, &journal.old_version)
         && let Some(started) = reported_start(dir, &journal.target)
+        && policy()
+            .and_then(|policy| verify_installed(&journal, &started, make_verifier, &policy))
+            .is_ok()
     {
         journal.new_version = started;
         return resolve(
@@ -752,10 +844,10 @@ fn recover_with(
                 });
             }
             check_target(&journal.target, dir)?;
-            // The kept copy sets the requirement: the installed one may be bad.
-            let verifier = make_verifier(journal.staged.clone());
-            let trust = verifier.trust(&policy()?)?;
-            if trust.assesses()
+            let policy = policy()?;
+            if make_verifier(journal.staged.clone())
+                .trust(&policy)?
+                .assesses()
                 && ReleaseTag::this_build()
                     .is_none_or(|version| version.version() != journal.old_version)
             {
@@ -764,42 +856,25 @@ fn recover_with(
                     "run recovery from the original helper",
                 ));
             }
-            if !journal
-                .staged
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir())
-            {
-                return Err(Error::new(Reason::Invalid, "missing rollback bundle"));
-            }
-            let requirement = verifier.installed_requirement()?;
-            let old = verifier.verify_bundle(&journal.staged, trust, &requirement)?;
-            if old.version != journal.old_version {
-                return Err(Error::new(
-                    Reason::Version,
-                    "the rollback copy has the wrong version",
-                ));
-            }
+            let kept = Kept::verify(&journal, make_verifier, &policy)?;
             // Electron never acknowledges, so its silence proves nothing. If it
             // is intact it stays, and so does the previous bundle, until a later
             // version starts here. Anything else is put back.
-            if trust.is_electron_edition(&journal.target)
-                && verifier
-                    .verify_bundle(&journal.target, trust, &requirement)
+            if kept.trust.is_electron_edition(&journal.target)
+                && kept
+                    .verifier
+                    .verify_bundle(&journal.target, kept.trust, &kept.requirement)
                     .is_ok_and(|info| same_version(&info.version, &journal.new_version))
             {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
             }
-            if !matches!(shipit_install_running(&old.identifier), Ok(false))
-                || !bundle_idle(&journal.target)
-            {
+            if !kept.put_back(&journal)? {
                 return Ok(Recovery::Pending {
                     phase: journal.phase,
                 });
             }
-            exchange(&journal.staged, &journal.target)?;
-            sync_exchange(&journal.staged, &journal.target)?;
             resolve(
                 &mut journal,
                 Phase::RolledBack,
@@ -812,21 +887,68 @@ fn recover_with(
         _ if at_target.is_some() => Ok(Recovery::Pending {
             phase: journal.phase,
         }),
-        _ => Err(Error::new(
-            Reason::Invalid,
-            "cannot tell which version is installed",
-        )),
+        // Nothing can start from here any more, so any build of this app may
+        // put the previous bundle back once it has passed its complete check.
+        _ => {
+            let put_back = check_target(&journal.target, dir)
+                .and_then(|()| Kept::verify(&journal, make_verifier, &policy()?))
+                .and_then(|kept| kept.put_back(&journal));
+            match put_back {
+                Ok(true) => resolve(
+                    &mut journal,
+                    Phase::RolledBack,
+                    interrupted,
+                    "the installed version was unreadable",
+                ),
+                Ok(false) => Ok(Recovery::Pending {
+                    phase: journal.phase,
+                }),
+                Err(error) => Err(Error::new(Reason::Invalid, unreadable(&journal, &error))),
+            }
+        }
     }
 }
 
-/// Called by the app early at startup, before any window and before the
-/// selector touches the staging directory. If this process runs from the bundle
-/// that an open transaction replaced, it reports its start; then any
-/// interrupted transaction is resolved.
+/// For the user, who has to repair this by hand.
+fn unreadable(journal: &Journal, error: &Error) -> String {
+    let kept = if journal.staged.is_dir() {
+        format!(
+            "version {} is kept at {}",
+            journal.old_version,
+            journal.staged.display()
+        )
+    } else {
+        "no earlier version is kept".to_owned()
+    };
+    format!(
+        "the app at {} is missing or damaged and was not replaced ({}); {kept}",
+        journal.target.display(),
+        error.detail
+    )
+}
+
+/// How long the app waits for the live helper to finish after its receipt.
+const FINISH_WAIT: Duration = Duration::from_secs(30);
+
+/// Called by the app once it is usable, never before: afterwards the previous
+/// bundle is gone. If this process runs from the bundle that an open
+/// transaction replaced, it reports its start, and the live helper or else this
+/// process checks the bundle and finishes. It can take seconds, so it does not
+/// belong on the UI thread. At startup the app only calls [`recover`], which
+/// moves nothing while the app runs from the installed bundle.
 pub fn acknowledge_launch(
     dir: &Path,
     own_bundle: &Path,
     own_version: &str,
+) -> Result<Recovery, Error> {
+    acknowledge_with(dir, own_bundle, own_version, recover)
+}
+
+fn acknowledge_with(
+    dir: &Path,
+    own_bundle: &Path,
+    own_version: &str,
+    recover: fn(&Path) -> Result<Recovery, Error>,
 ) -> Result<Recovery, Error> {
     if !dir.is_dir() {
         return Ok(Recovery::Idle);
@@ -848,9 +970,7 @@ pub fn acknowledge_launch(
         .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
         write_durable(&dir.join(ACK_FILE), &ack)
             .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
-        // Let the live helper durably finish before startup decides whether
-        // this session can stage another update. Never wait on the old app.
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + FINISH_WAIT;
         loop {
             let result = recover(dir)?;
             if result != Recovery::HelperRunning || Instant::now() >= deadline {
@@ -964,6 +1084,14 @@ pub mod fixture {
 
     pub fn recover(dir: &Path) -> Result<super::Recovery, super::Error> {
         super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY))
+    }
+
+    pub fn acknowledge_launch(
+        dir: &Path,
+        own_bundle: &Path,
+        own_version: &str,
+    ) -> Result<super::Recovery, super::Error> {
+        super::acknowledge_with(dir, own_bundle, own_version, recover)
     }
 
     /// Short timeouts for tests.

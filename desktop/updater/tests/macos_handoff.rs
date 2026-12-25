@@ -3,9 +3,10 @@
 
 use evb_updater::macos::{
     HANDOFF_SCHEMA, HELPER_EXECUTABLE, HELPER_IDENTIFIER, HandoffChannel, HandoffManifest, Journal,
-    MacVerifier, Outcome, Phase, Recovery, acknowledge_launch, fixture, prepare_helper, recover,
+    MacVerifier, Outcome, Phase, Recovery, fixture, prepare_helper, recover,
 };
 use evb_updater::{PublisherPolicy, PublisherVerifier, Refusal, Updater};
+use fixture::acknowledge_launch;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -257,6 +258,36 @@ impl Case {
     }
 }
 
+/// The installed version runs, as far as the helper can tell.
+struct Running(Child);
+
+impl Running {
+    fn from(target: &Path) -> Self {
+        let child = Command::new(target.join("Contents/MacOS").join(HELPER_EXECUTABLE))
+            .args([fixture::RUN_FLAG, "60000"])
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A native version whose helper can keep running.
+fn runnable() -> Case {
+    Case::updating_to(
+        NEW,
+        Edition::Native {
+            helper: env!("CARGO_BIN_EXE_evb-update-helper"),
+        },
+    )
+}
+
 fn decide(child: &mut Child, decision: &str) {
     writeln!(child.stdin.take().unwrap(), "{decision}").unwrap();
 }
@@ -294,6 +325,111 @@ fn launch_ack_keeps_the_new_bundle() {
     assert_eq!(case.phase(), Phase::Installed);
     case.version(&case.target, NEW);
     assert!(!case.stage.join("swap.app").exists());
+}
+
+/// The user can close the app before its first page. Then nothing is confirmed,
+/// and any later start that gets that far finishes the update.
+#[test]
+fn starts_without_a_page_keep_the_previous_bundle_until_one_has_a_page() {
+    let case = runnable();
+    let mut child = case.start("launched");
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+    for _ in 0..2 {
+        let _app = Running::from(&case.target);
+        assert_eq!(
+            fixture::recover(&case.stage).unwrap(),
+            Recovery::Pending {
+                phase: Phase::Launched
+            }
+        );
+        case.version(&case.target, NEW);
+        case.version(&case.stage.join("swap.app"), OLD);
+        assert!(!case.stage.join("launch-ack.json").exists());
+    }
+    let _app = Running::from(&case.target);
+    assert!(matches!(
+        acknowledge_launch(&case.stage, &case.target, NEW).unwrap(),
+        Recovery::Resolved(Outcome::Installed { .. })
+    ));
+    assert_eq!(case.phase(), Phase::Installed);
+    assert!(!case.stage.join("swap.app").exists());
+}
+
+/// The receipt names the code directory, which an added file does not change.
+#[test]
+fn a_receipt_releases_the_previous_bundle_only_if_the_installed_one_is_intact() {
+    let case = runnable();
+    let mut child = case.start("");
+    decide(&mut child, "commit");
+    case.wait_phase(Phase::Launched);
+    let app = Running::from(&case.target);
+    let added = case.target.join("Contents/MacOS/added");
+    fs::write(&added, b"not sealed").unwrap();
+    let pending = Recovery::Pending {
+        phase: Phase::Launched,
+    };
+    assert_eq!(
+        acknowledge_launch(&case.stage, &case.target, NEW).unwrap(),
+        pending
+    );
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(12));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("did not pass its check"), "{said}");
+    assert_eq!(fixture::recover(&case.stage).unwrap(), pending);
+    case.version(&case.stage.join("swap.app"), OLD);
+
+    fs::remove_file(added).unwrap();
+    assert!(matches!(
+        fixture::recover(&case.stage).unwrap(),
+        Recovery::Resolved(Outcome::Installed { .. })
+    ));
+    drop(app);
+    case.version(&case.target, NEW);
+    assert!(!case.stage.join("swap.app").exists());
+}
+
+#[test]
+fn an_unreadable_new_version_gives_way_to_the_previous_one() {
+    for stop in ["exchanged", "swapped", "launched"] {
+        let case = Case::new();
+        let mut child = case.start(stop);
+        decide(&mut child, "commit");
+        assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+        fs::write(case.target.join("Contents/Info.plist"), b"damaged").unwrap();
+        assert!(matches!(
+            fixture::recover(&case.stage).unwrap(),
+            Recovery::Resolved(Outcome::RolledBack { .. })
+        ));
+        assert_eq!(case.phase(), Phase::RolledBack);
+        case.version(&case.target, OLD);
+        assert!(!case.stage.join("swap.app").exists());
+    }
+}
+
+#[test]
+fn an_unreadable_new_version_without_a_sound_previous_one_names_what_is_kept() {
+    let case = Case::new();
+    let mut child = case.start("swapped");
+    decide(&mut child, "commit");
+    assert_eq!(child.wait().unwrap().code(), Some(fixture::STOP_EXIT_CODE));
+    let kept = case.stage.join("swap.app");
+    let told = |case: &Case| {
+        let error = fixture::recover(&case.stage).unwrap_err().to_string();
+        for part in [&case.target, &kept] {
+            assert!(error.contains(part.to_str().unwrap()), "{error}");
+        }
+        assert!(error.contains(OLD), "{error}");
+        assert!(kept.is_dir());
+    };
+    let plist = case.target.join("Contents/Info.plist");
+    fs::write(&plist, b"damaged").unwrap();
+    fs::write(kept.join("Contents/MacOS/fixture"), b"damaged").unwrap();
+    told(&case);
+    assert_eq!(fs::read(&plist).unwrap(), b"damaged");
+    fs::remove_dir_all(&case.target).unwrap();
+    told(&case);
 }
 
 #[test]
