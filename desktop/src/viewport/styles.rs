@@ -528,7 +528,7 @@ impl Viewer {
     }
 
     pub(super) fn retain_tool_sliders(&mut self) {
-        let active_tool = self.editor.tool.filter(|_| self.editor.selected.is_empty());
+        let active_tool = self.editor.tool;
         self.editor
             .sliders
             .retain(|slider| Some(slider.tool) == active_tool);
@@ -641,5 +641,78 @@ impl Viewer {
         Settings::set_annotation_styles(styles, cx);
         self.record(json!({"event":"style","field":field,"value":value}));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        history::annotations::Kind,
+        shell::settings::Settings,
+        viewport::{
+            editor::Tool,
+            tab::{Panel, tests::editable_tab},
+        },
+    };
+    use gpui::{Modifiers, MouseButton, point, px, size};
+    use serde_json::json;
+
+    #[gpui::test]
+    fn an_armed_tools_slider_drags_while_an_annotation_is_selected(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("armed-tool-slider", cx);
+        cx.simulate_resize(size(px(1024.), px(700.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |viewer, cx| {
+                viewer.toggle_sidebar(window, cx);
+                viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+                let mut edits = viewer.edit_snapshot().unwrap().1;
+                let rectangle = json!({
+                    "tool": "rectangle",
+                    "rect": { "left": 0.1, "top": 0.1, "width": 0.2, "height": 0.2 },
+                    "strokeColor": "#ef4444",
+                    "strokeWidth": 2.0,
+                    "opacity": 1.0,
+                    "fill": null,
+                });
+                let id = edits.create(Kind::Shape, 0, rectangle).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.arm(Tool::Draw, cx);
+                viewer.editor.select(Some(id));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (bounds, before) = cx.read(|cx| {
+            let (_, bounds) = view
+                .read(cx)
+                .style_buttons
+                .iter()
+                .find(|(id, _)| *id == "style-width-slider")
+                .copied()
+                .expect("the tool's width slider is shown");
+            let styles = &cx.global::<Settings>().active.annotation_styles;
+            (bounds, styles.ink_thickness)
+        });
+        let at = |share: f32| point(bounds.left() + bounds.size.width * share, bounds.center().y);
+        cx.simulate_mouse_down(at(0.3), MouseButton::Left, Modifiers::none());
+        for share in [0.5, 0.7, 0.9] {
+            cx.simulate_mouse_move(at(share), MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        cx.simulate_mouse_up(at(0.9), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let width = cx
+                .global::<Settings>()
+                .active
+                .annotation_styles
+                .ink_thickness;
+            assert!(width > 150., "dragged from {before} to {width}");
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
