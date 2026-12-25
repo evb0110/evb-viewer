@@ -1,4 +1,4 @@
-name: Saves on Windows volumes
+name: Saves on Unix volumes
 
 # TEST ONLY, this branch: the review tests of Save, failure, crash and Undo. There is no gates_ok here, so
 # the pull request can never pass the merge gate.
@@ -8,7 +8,7 @@ concurrency:
 
 on:
   push:
-    branches: [probe/windows-volumes-repaired]
+    branches: [probe/unix-volumes]
 
 permissions:
   contents: read
@@ -21,170 +21,80 @@ env:
   NEW_EXPORTS: a_move_that_gives_another_id a_move_that_shows_another_time an_interrupted_export_with_another_id an_export_whose_swap_lost
 
 jobs:
-  tools:
-    name: Engine (${{ matrix.os }})
+  volumes:
+    name: Saves on each volume (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025]
+        os: [ubuntu-22.04, macos-15]
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           runtime-data-cache: 'false'
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Volumes
+        run: |
+          mkdir -p "$RUNNER_TEMP/own"; volumes="own-disk=$RUNNER_TEMP/own"
+          add() { if mkdir -p "$2/review" && touch "$2/review/w" && rm "$2/review/w"; then volumes="$volumes;$1=$2/review"; else echo "NO VOLUME $1"; fi; }
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld dosfstools exfatprogs nfs-kernel-server nfs-common samba cifs-utils || true
+            sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" || true
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            me="uid=$(id -u),gid=$(id -g)"
+            for kind in vfat exfat; do
+              truncate -s 200M "$RUNNER_TEMP/$kind.img"; sudo mkdir -p "/mnt/$kind"
+              if [ $kind = vfat ]; then mkfs.vfat -F 32 "$RUNNER_TEMP/vfat.img"; else mkfs.exfat "$RUNNER_TEMP/exfat.img"; fi
+              sudo mount -t $kind -o "loop,$me" "$RUNNER_TEMP/$kind.img" "/mnt/$kind" && add $kind "/mnt/$kind" || echo "NO VOLUME $kind"
+            done
+            sudo mkdir -p /srv/nfs /srv/smb /mnt/nfs /mnt/cifs; sudo chmod 777 /srv/nfs /srv/smb
+            echo "/srv/nfs 127.0.0.1(rw,sync,no_subtree_check,insecure)" | sudo tee /etc/exports
+            sudo systemctl restart nfs-kernel-server && sudo mount -t nfs 127.0.0.1:/srv/nfs /mnt/nfs && add nfs /mnt/nfs || echo "NO VOLUME nfs"
+            printf '[global]\nmap to guest = Bad User\nguest account = %s\nbind interfaces only = yes\ninterfaces = lo\n[review]\npath = /srv/smb\nguest ok = yes\nread only = no\n' "$(id -un)" | sudo tee /etc/samba/smb.conf
+            sudo systemctl restart smbd && sleep 1 && sudo mount -t cifs -o "guest,$me" //127.0.0.1/review /mnt/cifs && add cifs /mnt/cifs || echo "NO VOLUME cifs"
+          else
+            for kind in fat32 exfat; do
+              fs="MS-DOS FAT32"; [ $kind = exfat ] && fs=ExFAT
+              hdiutil create -quiet -size 200m -fs "$fs" -volname "RV$kind" "$RUNNER_TEMP/$kind.dmg"; mkdir -p "$RUNNER_TEMP/$kind"
+              hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/$kind" "$RUNNER_TEMP/$kind.dmg" && add $kind "$RUNNER_TEMP/$kind" || echo "NO VOLUME $kind"
+            done
+            brew install --quiet samba; at="$RUNNER_TEMP/smb"; mkdir -p "$at"/{data/review/session,run,mount}
+            { printf '[global]\nserver role = standalone server\nmap to guest = Bad User\nguest account = %s\nsmb ports = 4450\ninterfaces = 127.0.0.1\nbind interfaces only = yes\ndisable netbios = yes\n' "$(id -un)"
+              for d in lock state cache pid; do echo "$d directory = $at/run"; done
+              printf 'private dir = %s\nncalrpc dir = %s/rpc\nlog file = %s/log\n[review]\npath = %s\nguest ok = yes\nread only = no\n' "$at/run" "$at/run" "$at/run" "$at/data"; } > "$at/smb.conf"
+            "$(ls "$(brew --prefix samba)"/sbin/*smbd | head -1)" -D -s "$at/smb.conf"; sleep 3
+            mount_smbfs -N -o nobrowse "//guest@127.0.0.1:4450/review" "$at/mount" && add smb "$at/mount" || echo "NO VOLUME smb"
+          fi
+          mount | grep -iE 'fat|nfs|cifs|smb' || true
+          echo "EVB_REVIEW_VOLUMES=$volumes" >> "$GITHUB_ENV"
+      - name: Build
         env:
-          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ runner.os == 'Windows' && '1' || '2' }}
-        with:
-          workspaces: native -> target
-          shared-key: ${{ runner.os == 'Windows' && 'windows-native-ci-v2' || 'review-linux' }}
-          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
-          cache-directories: .tmp/cargo-wrapper-flags
-          save-if: 'false'
-      - name: Build the engine and the launcher
-        env:
-          CARGO_PROFILE_RELEASE_LTO: 'off'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ runner.os == 'Windows' && '1' || '2' }}
-          EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
+          CARGO_PROFILE_DEV_DEBUG: '0'
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then node scripts/build-native-tool.mjs --all; else node scripts/build-native-tool.mjs evb-engine; fi
-          mkdir -p "$RUNNER_TEMP/tools"
-          find .tmp/evb-engine .tmp/windows-job-launcher -path '*/bin/*' -type f -exec cp {} "$RUNNER_TEMP/tools/" \; || true
-          ls -l "$RUNNER_TEMP/tools"
-          ls "$RUNNER_TEMP/tools" | grep -q evb-engine
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: tools-${{ runner.os }}
-          path: ${{ runner.temp }}/tools
-          retention-days: 3
-
-  build:
-    name: Test program (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-2025, target: x86_64-pc-windows-msvc, cache: desktop-check }
-    defaults:
-      run:
-        shell: bash
-        working-directory: desktop
-    env:
-      TARGET: ${{ matrix.target }}
-      CARGO_PROFILE_DEV_DEBUG: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          package-manager-cache: false
-      - name: Linux build libraries
-        if: ${{ runner.os == 'Linux' }}
-        run: |
-          sudo apt-get update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-      - name: Windows speed
-        if: ${{ runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          try { Set-MpPreference -DisableRealtimeMonitoring $true } catch { Write-Host "skipped: $_" }
-          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
-            "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> $env:GITHUB_ENV
-          }
-      - run: rustup toolchain install --profile minimal
-      - uses: ./.github/actions/setup-desktop-cargo-cache
-        with:
-          cache-name: ${{ matrix.cache }}
-          target: ${{ matrix.target }}
-          profile: debug
-      - run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
-      - name: Build the test program
-        run: |
-          # The hash runs at its real speed, for the time of a Save.
-          fast=(); for name in sha2 digest block-buffer cpufeatures; do fast+=(--config "profile.dev.package.$name.opt-level=3"); done
-          cargo test --locked --offline "${fast[@]}" --target "$TARGET" -p evb-desktop --bins --no-run 2>&1 | tee "$RUNNER_TEMP/build.txt"
-          mkdir -p "$RUNNER_TEMP/program"
-          exe="$(sed -nE 's/^ *Executable .*\((.*)\)[[:space:]]*$/\1/p' "$RUNNER_TEMP/build.txt" | tr '\\' '/' | head -1)"
-          ls -l "$exe"
-          suffix=""; [ "$RUNNER_OS" = Windows ] && suffix=".exe"
-          cp "$exe" "$RUNNER_TEMP/program/review-tests$suffix"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: program-${{ runner.os }}
-          path: ${{ runner.temp }}/program
-          retention-days: 3
-
-  volumes:
-    name: Saves on each volume
-    needs: [tools, build]
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          pattern: '*-${{ runner.os }}'
-          path: ${{ runner.temp }}/in
-      - name: Volumes of other kinds
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force C:\review-admin | Out-Null
-          $volumes = @("ntfs=C:\review-admin", "admin-share=\\localhost\C$\review-admin")
-          foreach ($kind in @(@('FAT32', 'R'), @('exFAT', 'S'))) {
-            $disk = "$env:RUNNER_TEMP\$($kind[0]).vhdx"
-            @("create vdisk file=`"$disk`" maximum=200 type=expandable", "select vdisk file=`"$disk`"", "attach vdisk",
-              "create partition primary", "format fs=$($kind[0]) quick", "assign letter=$($kind[1])") |
-              Set-Content -Encoding ascii "$env:RUNNER_TEMP\disk.txt"
-            diskpart /s "$env:RUNNER_TEMP\disk.txt"
-            if ($LASTEXITCODE -ne 0) { throw "diskpart $($kind[0])" }
-            New-Item -ItemType Directory "$($kind[1]):\review" | Out-Null
-            $volumes += "$($kind[0])=$($kind[1]):\review"
-          }
-          foreach ($share in @(@('ntfs', "$env:RUNNER_TEMP\share"), @('fat', 'R:\share'))) {
-            New-Item -ItemType Directory -Force $share[1] | Out-Null
-            New-SmbShare -Name "review-$($share[0])" -Path $share[1] -FullAccess "$env:COMPUTERNAME\$env:USERNAME" | Out-Null
-            $volumes += "share-of-$($share[0])=\\localhost\review-$($share[0])"
-          }
-          try { "real-time scan: " + (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { "scan state unknown" }
-          "EVB_REVIEW_VOLUMES=$($volumes -join ';')" >> $env:GITHUB_ENV
+          mkdir -p "$RUNNER_TEMP/run"
+          node scripts/build-native-tool.mjs evb-engine
+          find .tmp/evb-engine -path '*/bin/*' -type f -exec cp {} "$RUNNER_TEMP/run/" \;
+          ls "$RUNNER_TEMP/run" | grep evb-engine
+          cd desktop && rustup toolchain install --profile minimal
+          cargo test --locked -p evb-desktop --bins --no-run 2>&1 | tee "$RUNNER_TEMP/build.txt"
+          cp "$(sed -nE 's/^ *Executable .*\((.*)\)[[:space:]]*$/\1/p' "$RUNNER_TEMP/build.txt" | head -1)" "$RUNNER_TEMP/run/review-tests"
       - name: Saves of one session on each volume
-        shell: pwsh
         run: |
-          $run = "$env:RUNNER_TEMP\run"; New-Item -ItemType Directory $run | Out-Null
-          Copy-Item "$env:RUNNER_TEMP\in\*\*" $run
-          $env:EVB_NEXT_STORE_DIR = "$env:RUNNER_TEMP\store"; $bad = @()
-          foreach ($volume in $env:EVB_REVIEW_VOLUMES -split ';') {
-            $name, $path = $volume -split '=', 2
-            foreach ($test in 'saves_of_one_session_follow') {
-              $env:EVB_PAGES_CHECK_DIR = "$path\session-$name"
-              $env:EVB_NEXT_STORE_DIR = "$env:RUNNER_TEMP\store-$name"
-              New-Item -ItemType Directory -Force $env:EVB_PAGES_CHECK_DIR, $env:EVB_NEXT_STORE_DIR | Out-Null
-              $out = & "$run\review-tests.exe" $test --ignored --nocapture 2>&1 | Out-String
-              $ok = $LASTEXITCODE -eq 0
-              $out -split "`r?`n" | Where-Object { $_ -match 'VOLUME SAVE|panicked|test result' } | ForEach-Object { "$name | $_" }
-              if (-not $ok) { $bad += $name }
-            }
-          }
-          "VOLUMES refused: $($bad -join ', ')"
-          if ($bad) { exit 1 }
+          bad=""; IFS=';' read -ra all <<< "$EVB_REVIEW_VOLUMES"
+          for volume in "${all[@]}"; do
+            name="${volume%%=*}"; mkdir -p "${volume#*=}/session" "$RUNNER_TEMP/store-$name"
+            EVB_PAGES_CHECK_DIR="${volume#*=}/session" EVB_NEXT_STORE_DIR="$RUNNER_TEMP/store-$name" "$RUNNER_TEMP/run/review-tests" saves_of_one_session_follow --ignored --nocapture > "$RUNNER_TEMP/out.txt" 2>&1 || bad="$bad $name"
+            grep -E 'VOLUME SAVE|panicked|left:|right:|test result' "$RUNNER_TEMP/out.txt" | sed "s/^/$name | /"
+          done
+          echo "VOLUMES refused:$bad"; [ -z "$bad" ]
