@@ -20,7 +20,10 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// The engine's ceiling for a password, in UTF-8 bytes (`PDF_DECRYPT_PASSWORD_MAX_BYTES`).
 pub(crate) const MAX_PASSWORD_BYTES: usize = 4_095;
@@ -192,7 +195,7 @@ impl PilotEdit {
             }
         }
         let mut edits = Self::new(PathBuf::from(source), Some(store.clone()));
-        edits.history_revision = super::history_revision(&directory);
+        Arc::make_mut(&mut edits.history).set_revision(super::history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok(edits)
     }
