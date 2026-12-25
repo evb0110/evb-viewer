@@ -1,0 +1,27 @@
+native/evb-raster-io/tests/png.rs
+  s_1f15482e47b125::t_319ab977e20fda 528-639
+native/pdf-image-combine/src/job.rs
+  s_1f15482e47b125::t_319ab977e20fda 114-115,127-150,159-160,209,214,243
+native/evb-raster-io/src/lib.rs
+  s_1f15482e47b125::t_319ab977e20fda 1807-1825,2021,2554-2571,2573-2574
+native/evb-engine/tests/jobs.rs
+  s_1f15482e47b125::t_319ab977e20fda 134-179
+desktop/src/viewport/controls/combine.rs
+  s_1f15482e47b125::t_319ab977e20fda 1519,1528-1529,2651-2658
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "c8d48b635e32a4b5ac6beccc2e214ae45651cadb",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
