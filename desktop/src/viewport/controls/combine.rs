@@ -111,17 +111,6 @@ fn icon_svg(name: &str, size: f32, color: Hsla) -> Option<gpui::Svg> {
     })
 }
 
-fn is_image_path(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    matches!(
-        ext.as_deref(),
-        Some("png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp" | "gif" | "bmp")
-    )
-}
-
 /// Text order in which 2 comes before 10.
 fn natural(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.to_lowercase(), b.to_lowercase());
@@ -261,7 +250,7 @@ impl CombinePage {
             self.next_id += 1;
             self.files.push(CombineFile {
                 id,
-                is_image: is_image_path(&path),
+                is_image: crate::pilot_edit::combine::is_image(&path),
                 path,
                 name,
                 size,
@@ -1772,7 +1761,7 @@ mod tests {
     fn combine_queue_adds_filters_reorders_removes_and_clears() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.pdf");
-        let b = dir.path().join("b.png");
+        let b = dir.path().join("b.jp2");
         let empty = dir.path().join("empty.pdf");
         let unsupported = dir.path().join("notes.txt");
         std::fs::write(&a, b"%PDF-1.4\n").unwrap();
@@ -1786,7 +1775,7 @@ mod tests {
 
         let skipped = page.add_paths(vec![a, b, empty, unsupported], &strings);
         assert_eq!(skipped, 2, "0-byte and unsupported files must be skipped");
-        assert_eq!(page.file_names(), vec!["a.pdf", "b.png"]);
+        assert_eq!(page.file_names(), vec!["a.pdf", "b.jp2"]);
         assert!(!page.files[0].is_image);
         assert!(page.files[1].is_image);
         assert!(
@@ -1796,11 +1785,11 @@ mod tests {
 
         // Reorder and announce.
         assert!(page.move_file(1, 0, &strings));
-        assert_eq!(page.file_names(), vec!["b.png", "a.pdf"]);
+        assert_eq!(page.file_names(), vec!["b.jp2", "a.pdf"]);
         assert!(
             page.announcement
                 .as_deref()
-                .is_some_and(|s| s.contains("b.png") && s.contains('1')),
+                .is_some_and(|s| s.contains("b.jp2") && s.contains('1')),
             "reorder updates polite status announcement"
         );
 
