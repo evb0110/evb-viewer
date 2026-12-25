@@ -167,11 +167,15 @@ mod tests {
         cx.update(|_, cx| {
             let shared = view.read(cx).shared().unwrap().clone();
             shared.update(cx, |shared, cx| {
+                shared.ocr.begin(crate::ocr::session::Run::new(
+                    Default::default(),
+                    crate::ocr::chooser::Pages::All { count: 500 },
+                    Default::default(),
+                ));
                 shared.ocr.status = Status::Running(Phase::Processing {
                     done: 120,
                     total: 500,
                 });
-                shared.ocr.stopping = false;
                 cx.notify();
             });
         });
