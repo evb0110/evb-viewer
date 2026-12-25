@@ -257,6 +257,7 @@ struct Incoming {
     written: Option<oneshot::Receiver<bool>>,
     source: WorkspaceHandle,
     from: String,
+    created_for_transfer: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3110,11 +3111,30 @@ impl WorkspaceWindow {
         let mut missing = Vec::new();
         let mut reopened = None;
         while let Some(entry) = session::pop_closed_tab(cx) {
-            if entry.path.is_file() {
-                reopened = Some(entry);
-                break;
+            match entry.path.metadata() {
+                Ok(metadata) if metadata.is_file() => {
+                    reopened = Some(entry);
+                    break;
+                }
+                // A folder took the name: there is no file to come back to.
+                Ok(_) => missing.push(entry.title),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(entry.title);
+                }
+                Err(_) => {
+                    let strings = &cx.global::<Settings>().active.strings;
+                    self.add_notices(
+                        vec![format!(
+                            "{}: {}",
+                            strings.text("errors.file.open"),
+                            entry.title
+                        )],
+                        cx,
+                    );
+                    session::push_closed_tab(entry, cx);
+                    break;
+                }
             }
-            missing.push(entry.title);
         }
         if !missing.is_empty() {
             let strings = &cx.global::<Settings>().active.strings;
@@ -3555,7 +3575,7 @@ impl WorkspaceWindow {
                                 window,
                                 cx,
                             );
-                            workspace.receive(seed, source, window, cx);
+                            workspace.receive(seed, source, true, window, cx);
                             workspace
                         })
                     });
@@ -3563,7 +3583,7 @@ impl WorkspaceWindow {
                 }
                 Target::Window(handle) => handle
                     .update(cx, |workspace, window, cx| {
-                        workspace.receive(seed, source, window, cx)
+                        workspace.receive(seed, source, false, window, cx)
                     })
                     .ok()
                     .map(|()| handle),
@@ -3595,6 +3615,7 @@ impl WorkspaceWindow {
         &mut self,
         mut seed: Seed,
         source: WorkspaceHandle,
+        created_for_transfer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3622,6 +3643,7 @@ impl WorkspaceWindow {
                 written: Some(receipt),
                 source,
                 from: from.clone(),
+                created_for_transfer,
             },
         );
         for tab in blank {
@@ -3635,8 +3657,9 @@ impl WorkspaceWindow {
         self.checkpoint_due = true;
         self.write_checkpoint(Some("transfer-destination-written"), Some(written), cx);
         // A tab whose view is already open (a blank one) answers at once.
-        if self.tabs[&id].read(cx).settled() {
-            let ok = self.tabs[&id].read(cx).opened_ok();
+        let viewer = self.tabs[&id].read(cx);
+        if viewer.settled() {
+            let ok = viewer.opened_ok() || viewer.vacant();
             self.arrived(&id, ok, window, cx);
         }
     }
@@ -3739,7 +3762,9 @@ impl WorkspaceWindow {
 
     fn abandon_incoming(&mut self, tab: &str, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.model.active_tab().is_some_and(|id| id == tab);
-        self.incoming.remove(tab);
+        let Some(incoming) = self.incoming.remove(tab) else {
+            return;
+        };
         if let Some(viewer) = self.tabs.remove(tab) {
             self.activation_order.retain(|id| id != tab);
             self.subscriptions.remove(tab);
@@ -3748,9 +3773,12 @@ impl WorkspaceWindow {
             self.model.remove(tab);
         }
         if self.tabs.is_empty() {
-            session::retire_checkpoint(&self.id, cx);
-            window.remove_window();
-            return;
+            if incoming.created_for_transfer {
+                session::retire_checkpoint(&self.id, cx);
+                window.remove_window();
+                return;
+            }
+            self.add(Seed::blank(), false, window, cx);
         }
         self.sync_chrome(window, cx);
         self.sync_context(cx);

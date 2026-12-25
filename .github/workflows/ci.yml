@@ -18,9 +18,9 @@ on:
       - 't3code/*integration*'
     # Main push runs queue per-ref without cancelling in-progress verdicts
     # (1 active + at most 1 pending latest head), so rapid merges never starve
-    # GitHub Pro's 40-job cap or leave main without a green exact-SHA verdict.
-    # Prefix-advancing push-diff-base.sh and verified-tree WASM cache hits keep
-    # queued main runs short (~30s verified_tree, ~3.5m overlapping desktop).
+    # GitHub Pro's 40-job cap. The pending run that survives covers every commit
+    # since the last green push run (push-diff-base.sh), so a skipped
+    # intermediate head never leaves a range unchecked.
     # The release cutter trusts only push runs, so a path filter would leave
     # commits it cannot release from.
   schedule:
@@ -30,17 +30,16 @@ on:
     - cron: '15 3 * * *'
   workflow_dispatch:
 
-# The one required CI verdict: gates_ok. A release is cut from a commit whose
-# push run has a green gates_ok, and nothing else gates a release. Jobs run
-# in parallel and are sized so the verdict lands quickly; on PRs whose WASM
-# sources hit main's immutable wasm-v6 cache (without Windows consumers),
-# build_wasm is bypassed and Linux consumers restore directly from cache.
+# The one required CI verdict: gates_ok. It means one of two things:
+# - on a pull request, the merge gate passed: every lane for the changed paths
+#   except those marked `afterMerge` in scripts/ci/lanes.ts. The `full-ci` label
+#   (read on the next push, reopen or ready-for-review) asks for all of them;
+# - on every other event, the complete set passed. The gate itself refuses a
+#   reduced set there, and a release is cut only from a commit whose push run
+#   has a green gates_ok.
 # strict_build produces the desktop/native bundle and prebuilt Nitro server
-# consumed by Electron E2E shards, Browser Integration UI shards, native PDF
-# integration, and scan-cleanup oracles. A push that merges a pull request
-# whose tree already passed runs policy, build_wasm, and only the Rust shards
-# or catastrophe oracle not already proved on that tree (see
-# scripts/ci/push-diff-base.sh).
+# consumed by Electron E2E shards, Browser Integration UI shards and
+# scan-cleanup oracles.
 # Slow, heavy or large-fixture checks, timing budgets and the macOS E2E run live
 # in the reporting-only ci-nightly.yml. A dispatched run selects every gated job.
 
@@ -92,7 +91,7 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             node scripts/check-publication-policy.mjs --pushed-range "$PR_BASE_SHA" "$PR_HEAD_SHA"
           elif [ "$PUSH_REF" = "refs/heads/main" ]; then
-            policy_before="$(bash scripts/ci/push-diff-base.sh --ancestor-only "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
+            policy_before="$(bash scripts/ci/push-diff-base.sh "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
             if [ "$policy_before" = "unavailable-push-base" ]; then
               policy_before=""
             fi
@@ -123,7 +122,7 @@ jobs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       desktop_only: ${{ steps.classify.outputs.desktop_only }}
       desktop_focus: ${{ steps.classify.outputs.desktop_focus }}
-      verified_tree: ${{ steps.classify.outputs.verified_tree }}
+      complete_set: ${{ steps.classify.outputs.complete_set }}
       wasm_cache_hit: ${{ steps.classify.outputs.wasm_cache_hit }}
       wasm_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_cache_lookup.outputs.cache-primary-key || steps.wasm_pr_cache_lookup.outputs.cache-primary-key }}
       wasm_simd_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_simd_lookup.outputs.cache-primary-key || steps.wasm_pr_simd_lookup.outputs.cache-primary-key }}
@@ -138,12 +137,9 @@ jobs:
       packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
-      rust_proved_shards: ${{ steps.classify.outputs.rust_proved_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
       desktop_crates: ${{ steps.classify.outputs.desktop_crates }}
-      desktop_scope: ${{ steps.classify.outputs.desktop_scope }}
       desktop_matrix: ${{ steps.classify.outputs.desktop_matrix }}
-      desktop_windows_exe: ${{ steps.classify.outputs.desktop_windows_exe }}
       reused_baseline_run_id: ${{ steps.classify.outputs.reused_baseline_run_id }}
       reused_baseline_attempt: ${{ steps.classify.outputs.reused_baseline_attempt }}
       reused_baseline_wasm_attempt: ${{ steps.classify.outputs.reused_baseline_wasm_attempt }}
@@ -169,7 +165,7 @@ jobs:
 
       - name: Identify browser WASM cache keys
         id: wasm_keys
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+        if: ${{ github.event_name == 'pull_request' }}
         run: |
           node --input-type=module -e "
             import {createHash} from 'node:crypto';
@@ -181,7 +177,7 @@ jobs:
 
       - name: Check browser WASM cache
         id: wasm_cache_lookup
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+        if: ${{ github.event_name == 'pull_request' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -192,7 +188,7 @@ jobs:
 
       - name: Check SIMD oracle cache
         id: wasm_simd_lookup
-        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && steps.wasm_cache_lookup.outputs.cache-hit == 'true' }}
+        if: ${{ github.event_name == 'pull_request' && steps.wasm_cache_lookup.outputs.cache-hit == 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -255,12 +251,11 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
-          PR_BODY: ${{ github.event_name == 'pull_request' && github.event.pull_request.body || '' }}
           PR_LABELS_JSON: ${{ github.event_name == 'pull_request' && toJSON(github.event.pull_request.labels.*.name) || '[]' }}
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
-          WASM_CACHE_HIT: ${{ (((github.event_name == 'pull_request' || github.event_name == 'push') && steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (github.event_name == 'pull_request' && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
+          WASM_CACHE_HIT: ${{ ((steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') || (steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true')) && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           reuse_args=()
@@ -284,26 +279,8 @@ jobs:
               )
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
-            proof_file="$RUNNER_TEMP/push-proof"
-            rm -f "$proof_file"
-            base_sha="$(bash scripts/ci/push-diff-base.sh --proof-file "$proof_file" "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
+            base_sha="$(bash scripts/ci/push-diff-base.sh "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
             head_sha="$PUSH_HEAD_SHA"
-            if [ "$base_sha" = "$head_sha" ] && [ -f "$proof_file" ]; then
-              read -r proof_run_id proof_run_attempt proof_pr_head_sha < "$proof_file" || true
-              head_tree_sha="$(git rev-parse "${head_sha}^{tree}" 2>/dev/null || true)"
-              if [ -n "${proof_run_id:-}" ] && [ -n "${proof_run_attempt:-}" ] && [ -n "${proof_pr_head_sha:-}" ] && [ -n "${head_tree_sha:-}" ]; then
-                proved_rust_json="$(node scripts/ci/exact-head-receipt.mjs --read-rust-proof \
-                  --repo "$GITHUB_REPOSITORY" \
-                  --workflow ci.yml \
-                  --base-ref "$GITHUB_REF_NAME" \
-                  --pr-head-sha "$proof_pr_head_sha" \
-                  --head-sha "$head_sha" \
-                  --head-tree-sha "$head_tree_sha" \
-                  --run-id "$proof_run_id" \
-                  --run-attempt "$proof_run_attempt" 2>/dev/null || echo '{"rustShards":[],"catastrophe":false}')"
-                reuse_args+=("--proved-rust=$proved_rust_json")
-              fi
-            fi
           else
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
@@ -363,7 +340,7 @@ jobs:
   build_native_linux:
     name: Build Linux Native Tools
     needs: changed_areas
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') && needs.changed_areas.outputs.native_cache_hit != 'true' }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') || contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_wasm')) && needs.changed_areas.outputs.native_cache_hit != 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -641,8 +618,8 @@ jobs:
     name: Unit App & Core
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    needs: [changed_areas, build_wasm]
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
+    needs: changed_areas
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
 
     steps:
       - name: Checkout
@@ -665,46 +642,6 @@ jobs:
           prepare-landing-nuxt: 'true'
           runtime-data-cache: 'false'
 
-      - name: Restore cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          fail-on-cache-miss: true
-          path: |
-            public/wasm
-            .tmp/wasm-build-ids.json
-          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
-
-      - name: Verify cached browser WASM
-        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
-        env:
-          WASM_CACHE_FAST_PR: ${{ needs.changed_areas.outputs.wasm_cache_fast_pr }}
-        run: |
-          if [ "$WASM_CACHE_FAST_PR" = "true" ]; then
-            export CARGO_PROFILE_RELEASE_LTO=off
-            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-            export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-          fi
-          node scripts/ensure-wasm-artifacts.mjs --restore-only
-
-      - name: Download browser WASM builds
-        if: ${{ needs.build_wasm.result == 'success' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: browser-wasm
-
-      - name: Verify and restore browser WASM
-        if: ${{ needs.build_wasm.result == 'success' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.build_wasm.outputs.sha256 }}
-        run: |
-          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
-          rm browser-wasm.tar
-          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
-
       - name: Restore Vitest module cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -717,7 +654,7 @@ jobs:
         uses: ./.github/actions/setup-fixture-codec
 
       - name: Unit app, core, and policy tests
-        run: pnpm exec vitest run --project unit-core --project unit-app --project unit-policy
+        run: node scripts/ci/staged-wasm-tests.mjs without --project unit-core --project unit-app --project unit-policy
 
       - name: Save Vitest module cache on main
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -730,8 +667,8 @@ jobs:
     name: Unit Electron & Scripts
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    needs: [changed_areas, build_wasm]
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit') }}
+    needs: changed_areas
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'unit') }}
 
     steps:
       - name: Checkout
@@ -749,6 +686,81 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: pdf-imagemagick
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
+
+      - name: Restore Pillow wheel cache
+        id: pip_pillow_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-pillow-v1-${{ runner.os }}-11.3.0
+
+      - name: Install unit-test image dependency
+        id: setup
+        run: python3 -m pip install --disable-pip-version-check Pillow==11.3.0
+
+      - name: Save Pillow wheel cache on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.pip_pillow_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.pip_pillow_cache.outputs.cache-primary-key }}
+
+      - name: Build Electron bundle
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: pnpm run build:electron
+
+      - name: Restore Vitest module cache
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
+          restore-keys: |
+            vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
+
+      - name: Setup native raster fixture codec
+        uses: ./.github/actions/setup-fixture-codec
+
+      - name: Unit electron and script tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: node scripts/ci/staged-wasm-tests.mjs without --project unit-electron --project unit-scripts
+
+      - name: Save Vitest module cache on main
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: node_modules/.vitest-cache
+          key: vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
+
+  # The tests listed in scripts/ci/staged-wasm-tests.mjs. unit_app, unit and
+  # native_pdf_integration run every other test and do not wait for build_wasm.
+  unit_wasm:
+    name: Staged WASM Tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    needs: [changed_areas, build_wasm, build_native_linux]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true')) && (needs.build_native_linux.result == 'success' || (needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_wasm') }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !/landing/public/films/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: pdf
+          electron: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           stage-tessdata: 'true'
@@ -802,55 +814,41 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
-      - name: Restore Pillow wheel cache
-        id: pip_pillow_cache
+      - name: Download Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: linux-native-tools
+
+      - name: Unpack Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
+        run: tar -xf linux-native-tools.tar && rm linux-native-tools.tar
+
+      # A staged tool is reused only when its build receipt matches the exact
+      # source inputs, so a stale restore costs a rebuild, never a wrong binary.
+      - name: Restore staged Electron native binaries
+        if: ${{ needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true' }}
+        id: electron_native_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/pip
-          key: pip-pillow-v1-${{ runner.os }}-11.3.0
+          fail-on-cache-miss: true
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ needs.changed_areas.outputs.native_cache_key }}
 
-      - name: Install unit-test image dependency
-        id: setup
-        run: python3 -m pip install --disable-pip-version-check Pillow==11.3.0
-
-      - name: Save Pillow wheel cache on main
-        if: ${{ github.ref == 'refs/heads/main' && steps.pip_pillow_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/pip
-          key: ${{ steps.pip_pillow_cache.outputs.cache-primary-key }}
-
-      - name: Build Electron bundle
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run build:electron
-
-      # Run integration-wasm, unit-electron, and unit-scripts in one Vitest
-      # invocation so all three projects share one worker pool and globalSetup.
-      # This job owns the scan-cleanup WASM parity and bounded-window tests.
-      - name: Restore Vitest module cache
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: node_modules/.vitest-cache
-          key: vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
-          restore-keys: |
-            vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-
+      - name: Verify Linux native tools
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: node scripts/build-native-tool.mjs --all
 
       - name: Setup native raster fixture codec
         uses: ./.github/actions/setup-fixture-codec
 
-      - name: Unit electron and script tests
-        env:
-          EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec vitest run --project integration-wasm --project unit-electron --project unit-scripts
-
-      - name: Save Vitest module cache on main
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: node_modules/.vitest-cache
-          key: vitest-modules-unit-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
+      - name: Tests that load the staged browser WASM
+        run: node scripts/ci/staged-wasm-tests.mjs only
 
   rust:
     name: Rust (${{ matrix.shard }})
@@ -883,27 +881,16 @@ jobs:
           ubuntu-package-group: pdf
 
       - name: Install Rust lint components
-        if: ${{ matrix.clippy || matrix.workspace_checks }}
-        env:
-          ADD_FMT: ${{ matrix.workspace_checks }}
-          ADD_CLIPPY: ${{ matrix.clippy }}
+        if: ${{ matrix.workspace_checks || (matrix.save_cache && github.ref == 'refs/heads/main') }}
         run: |
-          components=()
-          if [ "$ADD_FMT" = 'true' ]; then
-            components+=(rustfmt)
-          fi
-          if [ "$ADD_CLIPPY" = 'true' ]; then
-            components+=(clippy)
-          fi
-          rustup component add "${components[@]}"
-          if [ "$ADD_CLIPPY" = 'true' ]; then
-            rustup target add wasm32-unknown-unknown
-          fi
+          rustup component add rustfmt clippy
+          rustup target add wasm32-unknown-unknown
 
       # Cache all crates (including local path-patched crates like hayro-jpeg2000
       # and jpeg-decoder-compat so hayro-*/evb-pdf-rs/vello_cpu never recompile
       # on cache hits); only main saves, so branches cannot add copies.
       - name: Restore Rust dependency cache
+        id: rust_cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
@@ -911,63 +898,46 @@ jobs:
           cache-all-crates: 'true'
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.save_cache }}
 
+      # One shard checks every selected crate. The shard that saves the cache
+      # repeats it on main when the cache is rebuilt, so the cache holds its output.
       - name: Rust formatting and clippy
-        if: ${{ matrix.clippy || matrix.workspace_checks }}
+        if: ${{ matrix.workspace_checks || (matrix.save_cache && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true') }}
         shell: bash
         env:
-          SHARD_CRATES: ${{ toJSON(matrix.crates) }}
-          SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
-          RUN_FMT: ${{ matrix.workspace_checks }}
-          RUN_CLIPPY: ${{ matrix.clippy }}
+          RUST_CRATES: ${{ needs.changed_areas.outputs.rust_crates }}
         run: |
-          if [ "$RUN_FMT" = 'true' ]; then
-            cargo fmt --manifest-path native/Cargo.toml --all --check
-          fi
-          if [ "$RUN_CLIPPY" = 'true' ]; then
-            mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
-            mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
+          cargo fmt --manifest-path native/Cargo.toml --all --check
+          mapfile -t crates < <(jq -er '.[]' <<< "${RUST_CRATES:-[]}")
+          if ((${#crates[@]} > 0)); then
             pkg_args=()
-            if ((${#crates[@]} > 0)); then
-              for crate in "${crates[@]}"; do
-                pkg_args+=(-p "$crate")
-              done
-            else
-              pkg_args=(--workspace)
-              for crate in "${excludes[@]}"; do
-                pkg_args+=(--exclude "$crate")
-              done
-            fi
-            cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
             wasm_pkg_args=()
             wasm_features=()
-            if ((${#crates[@]} > 0)); then
-              for crate in "${crates[@]}"; do
-                case "$crate" in
-                  evb-windows-job-launcher) continue ;;
-                  scan-primitives) wasm_features+=(scan-primitives/wasm-simd-oracle) ;;
-                  evb-ml) wasm_features+=(evb-ml/wasm-simd-oracle) ;;
-                esac
-                wasm_pkg_args+=(-p "$crate")
-              done
-            else
-              wasm_pkg_args=(--workspace --exclude evb-windows-job-launcher)
-              for crate in "${excludes[@]}"; do
-                wasm_pkg_args+=(--exclude "$crate")
-              done
-              wasm_features=(
-                scan-primitives/wasm-simd-oracle
-                evb-ml/wasm-simd-oracle
-              )
+            for crate in "${crates[@]}"; do
+              pkg_args+=(-p "$crate")
+              case "$crate" in
+                evb-windows-job-launcher) continue ;;
+                scan-primitives) wasm_features+=(scan-primitives/wasm-simd-oracle) ;;
+                evb-ml) wasm_features+=(evb-ml/wasm-simd-oracle) ;;
+              esac
+              wasm_pkg_args+=(-p "$crate")
+            done
+          else
+            pkg_args=(--workspace)
+            wasm_pkg_args=(--workspace --exclude evb-windows-job-launcher)
+            wasm_features=(
+              scan-primitives/wasm-simd-oracle
+              evb-ml/wasm-simd-oracle
+            )
+          fi
+          cargo clippy --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" --all-targets -- -D warnings
+          if ((${#wasm_pkg_args[@]} > 0)); then
+            wasm_feature_args=()
+            if ((${#wasm_features[@]} > 0)); then
+              wasm_feature_args=(--features "$(IFS=,; printf '%s' "${wasm_features[*]}")")
             fi
-            if ((${#wasm_pkg_args[@]} > 0)); then
-              wasm_feature_args=()
-              if ((${#wasm_features[@]} > 0)); then
-                wasm_feature_args=(--features "$(IFS=,; printf '%s' "${wasm_features[*]}")")
-              fi
-              RUSTFLAGS='--cfg getrandom_backend="custom" -C target-feature=+simd128' \
-                cargo clippy --manifest-path native/Cargo.toml --locked --target wasm32-unknown-unknown \
-                  "${wasm_pkg_args[@]}" --lib "${wasm_feature_args[@]}" -- -D warnings
-            fi
+            RUSTFLAGS='--cfg getrandom_backend="custom" -C target-feature=+simd128' \
+              cargo clippy --manifest-path native/Cargo.toml --locked --target wasm32-unknown-unknown \
+                "${wasm_pkg_args[@]}" --lib "${wasm_feature_args[@]}" -- -D warnings
           fi
 
       # Pinned release binary, not a Docker image: the image pulled a base
@@ -1056,7 +1026,7 @@ jobs:
             *)
               export CARGO_PROFILE_TEST_FAST_OPT_LEVEL=1
               # Keep pixel-loop crates optimized while compiling the large leaf
-              # orchestration crates at -O0 so Rust (other) skips ~3.5 min of
+              # orchestration crates at -O0 so Rust (engine) skips ~3.5 min of
               # LLVM optimization without altering shared native-test-fast-v3 deps.
               extra_config_args=(
                 --config 'profile.test-fast.package.evb-engine.opt-level=0'
@@ -1065,6 +1035,18 @@ jobs:
               ;;
           esac
           cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast "${extra_config_args[@]}" "${pkg_args[@]}" "${target_args[@]}"
+
+      # Cargo builds some third-party crates with other features for the engine
+      # shard. Put those in the shared cache too, or that shard rebuilds them.
+      - name: Complete the shared Rust cache on main
+        if: ${{ matrix.save_cache && github.ref == 'refs/heads/main' && steps.rust_cache.outputs.cache-hit != 'true' }}
+        env:
+          CARGO_PROFILE_TEST_FAST_OPT_LEVEL: '1'
+        run: >-
+          cargo nextest run --no-run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast
+          --config 'profile.test-fast.package.evb-engine.opt-level=0'
+          --config 'profile.test-fast.package.evb-scan-job.opt-level=0'
+          -p evb-engine -p evb-scan-job
 
   scan_cleanup_catastrophe:
     name: Scan Cleanup Catastrophe Oracle
@@ -1097,11 +1079,11 @@ jobs:
 
   # The native desktop client, EVB Viewer Next (desktop/, docs/gpui-migration.md).
   # Its own Cargo workspace and toolchain: run Cargo from desktop/ so rustup and
-  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. Platform-neutral
-  # PRs run full Linux fmt/clippy/tests plus a fast cached Windows cargo check
-  # (no link/exe); platform-sensitive PRs, [all-desktop-os] PRs, and every main
-  # push run all 3 desktop OSes plus desktop_native_windows_exe. Full thin-LTO
-  # release builds for all 5 targets run nightly in ci-nightly.yml and release.yml.
+  # Cargo read desktop/rust-toolchain.toml and desktop/.cargo. The merge gate
+  # runs full Linux fmt/clippy/tests plus a Windows cargo check (no link/exe);
+  # every main push runs all 3 desktop OSes plus desktop_native_windows_exe. Full
+  # thin-LTO release builds for all 5 targets run nightly in ci-nightly.yml and
+  # release.yml.
   desktop_native:
     name: ${{ matrix.label }}
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && fromJSON(needs.changed_areas.outputs.desktop_matrix)[0] != null }}
@@ -1141,6 +1123,7 @@ jobs:
             /packages/i18n-core/
             /packages/contracts/
             /electron/features/agent/t3ModelManifest.json
+            /scripts/checkDesktopLocales.ts
             /scripts/ci/desktop-cargo-cache.mjs
             /scripts/win-system-dll-pattern.sh
             /scripts/release/windows-pe-dependencies.mjs
@@ -1279,6 +1262,11 @@ jobs:
         if: ${{ matrix.mode == 'clippy' || (runner.os == 'Linux' && matrix.mode == 'full') }}
         run: cargo fmt --check
 
+      # A change only in desktop/ skips Lint, which runs the full check:locales.
+      - name: Locale keys
+        if: ${{ matrix.mode == 'clippy' }}
+        run: node scripts/check-locales.mjs
+
       - name: Clippy
         if: ${{ matrix.mode == 'clippy' || matrix.mode == 'full' }}
         env:
@@ -1355,14 +1343,12 @@ jobs:
           target: ${{ matrix.target }}
           profile: debug
 
-  # Runs in parallel with desktop_native on main, platform-sensitive PRs, and
-  # neutral PRs carrying the `windows-exe` / `all-desktop-os` label or
-  # `[windows-exe]` / `[all-desktop-os]` body marker so Windows D25 behaviour
-  # checks on bgk-win11 keep the CI-built exe artifact without putting a serial
-  # release compile on top of clippy and unit tests.
+  # Runs in parallel with desktop_native in the complete set, so Windows D25
+  # behaviour checks on bgk-win11 keep the CI-built exe artifact without putting
+  # a serial release compile on top of clippy and unit tests.
   desktop_native_windows_exe:
     name: Desktop Native Windows Exe
-    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.desktop_windows_exe == 'true' }}
+    if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'desktop_native') && needs.changed_areas.outputs.complete_set == 'true' }}
     needs: changed_areas
     runs-on: windows-2025
     timeout-minutes: 30
@@ -1507,9 +1493,10 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          electron: ${{ needs.changed_areas.outputs.packaged_smoke }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
-          stage-tessdata: 'false'
+          stage-tessdata: ${{ needs.changed_areas.outputs.packaged_smoke }}
           runtime-data-cache: 'false'
 
       - name: Restore cached browser WASM
@@ -1633,10 +1620,20 @@ jobs:
           retention-days: 1
           path: browser-prebuilt-nuxt.tar
 
+      # Last, because it stages release tessdata over the packed build.
+      - name: Smoke test unpacked Linux app
+        if: ${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}
+        run: |
+          out="$RUNNER_TEMP/packaged-linux-smoke"
+          EVB_RELEASE_BUNDLED_TESSDATA=1 pnpm run generate:build-artifacts
+          pnpm exec electron-builder --publish never --linux --x64 --dir --config.directories.output="$out"
+          node scripts/release/assert-packaged-app-contents.mjs "$out"
+          bash scripts/verify-packaged-native-tools.sh linux x64 "$out"
+
   native_pdf_integration:
     name: Native PDF Save Integration
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') }}
-    needs: [changed_areas, strict_build]
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_native_linux.result == 'success' || (needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'native_pdf_integration') }}
+    needs: [changed_areas, build_native_linux]
     runs-on: ubuntu-26.04
     timeout-minutes: 20
 
@@ -1658,27 +1655,47 @@ jobs:
           ubuntu-package-group: pdf
           electron: 'true'
           skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
           stage-tessdata: 'true'
 
-      - name: Download build
+      - name: Download Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: electron-e2e-build
+          name: linux-native-tools
 
-      - name: Unpack build
-        run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
+      - name: Unpack Linux native tools
+        if: ${{ needs.build_native_linux.result == 'success' }}
+        run: tar -xf linux-native-tools.tar && rm linux-native-tools.tar
 
-      - name: Smoke test unpacked Linux app
-        if: ${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}
-        run: |
-          out="$RUNNER_TEMP/packaged-linux-smoke"
-          EVB_RELEASE_BUNDLED_TESSDATA=1 pnpm run generate:build-artifacts
-          pnpm exec electron-builder --publish never --linux --x64 --dir --config.directories.output="$out"
-          node scripts/release/assert-packaged-app-contents.mjs "$out"
-          bash scripts/verify-packaged-native-tools.sh linux x64 "$out"
+      # A staged tool is reused only when its build receipt matches the exact
+      # source inputs, so a stale restore costs a rebuild, never a wrong binary.
+      - name: Restore staged Electron native binaries
+        if: ${{ needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true' }}
+        id: electron_native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/evb-engine
+          key: ${{ needs.changed_areas.outputs.native_cache_key }}
+
+      - name: Verify Linux native tools
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+        run: node scripts/build-native-tool.mjs --all
+
+      - name: Build Electron bundle
+        run: pnpm run build:electron
+
+      - name: Setup native raster fixture codec
+        uses: ./.github/actions/setup-fixture-codec
 
       - name: Run native PDF integration gate
-        run: pnpm exec vitest run --project native-integration
+        run: node scripts/ci/staged-wasm-tests.mjs without --project native-integration
 
   windows_atomic_pdf_replacement:
     name: Windows Atomic PDF Replacement
@@ -2488,6 +2505,7 @@ jobs:
       - typecheck
       - unit_app
       - unit
+      - unit_wasm
       - rust
       - desktop_native
       - desktop_native_windows_exe
@@ -2577,8 +2595,6 @@ jobs:
           SELECTED_JSON: ${{ needs.changed_areas.outputs.selected }}
           LANES_JSON: ${{ needs.changed_areas.outputs.lanes }}
           BROWSER_SPECS_JSON: ${{ needs.changed_areas.outputs.browser_specs }}
-          RUST_SHARDS_JSON: ${{ needs.rust.result == 'success' && needs.changed_areas.outputs.rust_shards || '[]' }}
-          DESKTOP_SCOPE: ${{ needs.changed_areas.outputs.desktop_scope }}
           REUSED_BASELINE: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' && 'true' || 'false' }}
           REUSED_WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt }}
           NEEDS_JSON: ${{ toJSON(needs) }}
@@ -2596,7 +2612,7 @@ jobs:
               passed.add("browser_integration");
             }
             if (process.env.REUSED_BASELINE === "true") {
-              for (const job of ["lint", "typecheck", "unit_app", "unit"]) passed.add(job);
+              for (const job of ["lint", "typecheck", "unit_app", "unit", "unit_wasm"]) passed.add(job);
               if (process.env.REUSED_WASM_ATTEMPT) passed.add("build_wasm");
             }
             console.log(JSON.stringify([...passed].sort()));
@@ -2617,7 +2633,6 @@ jobs:
             --passed-json "$passed_json" \
             --lanes-json "$lanes_json" \
             --browser-specs-json "$BROWSER_SPECS_JSON" \
-            --rust-shards-json "$RUST_SHARDS_JSON" \
             --wasm-run-id "$WASM_RUN_ID" \
             --wasm-attempt "$WASM_ATTEMPT"
 
@@ -2693,34 +2708,3 @@ jobs:
           else
             gh issue create --repo "$GH_REPO" --title "Daily full CI failed on main (${HEAD_SHA:0:10})" --label ci-daily-failure --body "$body"
           fi
-
-  # Main-only fail-fast yield: keeps cancel-in-progress=false for healthy main
-  # runs, but yields immediately once a required job has recorded a failure AND
-  # a newer main push run is queued behind this run. Isolated from PRs and from
-  # untrusted test jobs (least privilege: only this main-only scripts job gets
-  # actions: write).
-  yield_superseded_main:
-    name: Yield superseded failed main run
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changed_areas.outputs.verified_tree != 'true' && needs.changed_areas.outputs.docs_only != 'true' && (contains(fromJSON(needs.changed_areas.outputs.selected), 'android_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') || contains(fromJSON(needs.changed_areas.outputs.selected), 'rust') || needs.changed_areas.outputs.desktop_scope == 'full') }}
-    needs: [changed_areas]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    permissions:
-      actions: write
-      contents: read
-
-    steps:
-      - name: Checkout scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: scripts
-
-      - name: Yield only if a required job failed and a newer main push is queued
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          PUSH_REF: ${{ github.ref }}
-          RUN_ID: ${{ github.run_id }}
-        run: node scripts/ci/yield-superseded-main.mjs

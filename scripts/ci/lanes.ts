@@ -21,7 +21,6 @@ export type TCiPolicyMode = 'desktop-focus' | 'full';
 export type TCiTier = 'push' | 'breakpoint' | 'daily' | 'release';
 export type TCiPlatform = 'linux-x64' | 'linux-arm64' | 'macos-arm64' | 'windows-x64' | 'windows-arm64';
 export type TCiWorkflowFile = 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml';
-export type TDesktopScope = 'none' | 'neutral' | 'full';
 export type TReleaseGateChannel = 'stable' | 'nightly-electron' | 'android' | 'nightly-next';
 
 export interface ICiWorkflowJobRef {
@@ -44,21 +43,19 @@ export interface ICiLaneDefinition {
     readonly platform: TCiPlatform;
     readonly reason: string;
     readonly matrix?: IDesktopMatrixSpec;
+    /** Skipped on pull requests while merges are gated by the small set; every push to main runs it. */
+    readonly afterMerge?: true;
 }
 
 /**
  * One-line policy switch for the EVB Viewer Next (GPUI) desktop parity programme (D45).
  *
- * - `'desktop-focus'`: per-push PRs and `main` run fast Linux + Windows compile
- *   check for neutral `desktop/` changes and Rust-only checks for `native/**`;
- *   macOS tests, Windows tests, Windows exe + DLL gate, and unsigned packaging
- *   dry-runs run at `breakpoint` (every 2 h on `main` and before every Next
- *   Nightly) or per push when platform-sensitive files / `[windows-exe]` /
- *   `[all-desktop-os]` are present; Android/web/Electron run on their own
- *   sources, daily (`03:15 UTC` + `ci-nightly.yml`), and before Stable/Android
- *   releases.
- * - `'full'`: restores full 3-OS + Windows exe desktop gating on every `main`
- *   push and full cross-product gating on `native/**` pushes in one line.
+ * - `'desktop-focus'`: a pull request runs the merge gate, which is the complete
+ *   set for its changed paths without the `afterMerge` lanes (and only the Rust
+ *   lanes for `native/**`). The `full-ci` label asks for the complete set.
+ *   Pushes to `main` always run the complete set for every path changed since
+ *   the last green push run.
+ * - `'full'`: pull requests run the complete set as well.
  */
 export const CI_POLICY_MODE: TCiPolicyMode = 'desktop-focus';
 
@@ -76,52 +73,6 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
 ] as const satisfies readonly string[];
 
 export const DESKTOP_NATIVE_INPUTS = [...DESKTOP_NATIVE_OWN_INPUTS, ...DESKTOP_NATIVE_EXTERNAL_INPUTS] as const satisfies readonly string[];
-
-export const DESKTOP_NEUTRAL_SOURCE_INPUTS = ['desktop/src/**/*.rs', 'desktop/tests/**/*.rs'] as const satisfies readonly string[];
-
-export const DESKTOP_PLATFORM_SENSITIVE_INPUTS = [
-    'desktop/vendor/gpui_platform_*',
-    'desktop/vendor/**',
-    'desktop/Cargo.*',
-    'desktop/**/Cargo.*',
-    'desktop/rust-toolchain*',
-    'rust-toolchain*',
-    'desktop/.cargo/**',
-    'desktop/**/*.swift',
-    'desktop/scripts/package*.mjs',
-    'desktop/scripts/windows-dll-policy.mjs',
-    'desktop/scripts/build-report.mjs',
-    'desktop/updater/**',
-    'desktop/build.rs',
-    'scripts/win-system-dll-pattern.sh',
-    'scripts/release/windows-pe-dependencies.mjs',
-    '.github/workflows/**',
-    '.github/actions/**',
-] as const satisfies readonly string[];
-
-export const DESKTOP_PLATFORM_SENSITIVE_PATH_RE =
-    /(?:^|\/)(?:windows|win32|macos|darwin|apple|cocoa|appkit|metal|linux|unix|wayland|x11|platform|dock|keychain|shutdown|instance)(?:\/|\.|$)|[._-](?:windows|win32|macos|darwin|apple|linux|unix)\./iu;
-
-/**
- * Compile-time conditional compilation and OS-specific crate references.
- * Any edit in a file matching this escalates whole-file to full 3-OS CI because
- * conditionally-compiled blocks are skipped by Linux `rustc` and Windows `cargo check`.
- */
-export const DESKTOP_PLATFORM_COMPILE_CONTENT_RE =
-    /#!?\s*\[\s*(?:cfg|cfg_attr)\s*\([^\]]*\b(?:windows|unix|macos|linux|target_os|target_family|target_arch|target_vendor)\b|\b(?:objc2|windows_sys|uds_windows|zbus|arboard|raw_window_handle|gpui_platform_macos|gpui_platform_linux|gpui_platform_windows)\b|\blibc::/u;
-
-/**
- * Runtime `cfg!(...)` boolean macro with platform predicates.
- * Both branches always compile and type-check on Linux and Windows `cargo check`,
- * so we only escalate when the file's diff hunk touches a `cfg!(...)` branch
- * (or fail open when a diff is unavailable); unrelated UI edits stay neutral and
- * rely on the 2-hourly and pre-Nightly D45 breakpoints for cross-OS behavior.
- */
-export const DESKTOP_PLATFORM_RUNTIME_CFG_RE =
-    /\bcfg!\s*\([^)]*\b(?:windows|unix|macos|linux|target_os|target_family|target_arch|target_vendor)\b/u;
-
-export const DESKTOP_PLATFORM_CONTENT_RE =
-    /\b(?:target_os|target_family|target_arch|target_vendor|objc2|windows_sys|uds_windows|zbus|arboard|raw_window_handle|gpui_platform_macos|gpui_platform_linux|gpui_platform_windows)\b|\b(?:cfg|cfg_attr|cfg!)\s*\([^)]*\b(?:windows|unix|macos|linux)\b|\blibc::/u;
 
 export const NATIVE_RUST_INPUTS = [
     'native/**',
@@ -204,14 +155,6 @@ export const CI_LANES = [
         platform: 'linux-x64',
         reason: 'Opens, updates, and auto-closes the public ci-daily-failure issue on scheduled daily full runs',
     },
-    {
-        id: 'yield_superseded_main',
-        workflows: [{ file: 'ci.yml', jobId: 'yield_superseded_main' }],
-        tier: { full: 'push', 'desktop-focus': 'push' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Cancels a doomed main push run after a required job records failure if a newer main push is queued behind it',
-    },
 
     // --- EVB Viewer Next (GPUI desktop) push vs breakpoint lanes ---
     {
@@ -248,7 +191,7 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'push' },
         inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'windows-x64',
-        reason: 'Fast cached Windows cargo check catching cross-platform breaks in parallel with Linux',
+        reason: 'Fast cached Windows cargo check on pull requests; main runs the full Windows lane instead',
         matrix: {
             os: 'windows-2025',
             target: 'x86_64-pc-windows-msvc',
@@ -263,15 +206,16 @@ export const CI_LANES = [
             { file: 'platform-breakpoint.yml', jobId: 'macos_desktop_native' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
-        inputs: DESKTOP_PLATFORM_SENSITIVE_INPUTS,
+        inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'macos-arm64',
-        reason: 'macOS clippy and tests; per push on platform-sensitive diffs or [all-desktop-os], otherwise at breakpoints',
+        reason: 'macOS clippy and tests; after every merge and at breakpoints',
         matrix: {
             os: 'macos-15',
             target: 'aarch64-apple-darwin',
             mode: 'full',
             label: 'Desktop Native (aarch64-apple-darwin)',
         },
+        afterMerge: true,
     },
     {
         id: 'desktop_native_windows',
@@ -280,15 +224,16 @@ export const CI_LANES = [
             { file: 'platform-breakpoint.yml', jobId: 'windows_desktop_native' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
-        inputs: DESKTOP_PLATFORM_SENSITIVE_INPUTS,
+        inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'windows-x64',
-        reason: 'Windows clippy and tests; per push on platform-sensitive diffs or [all-desktop-os], otherwise at breakpoints',
+        reason: 'Windows clippy and tests; after every merge and at breakpoints',
         matrix: {
             os: 'windows-2025',
             target: 'x86_64-pc-windows-msvc',
             mode: 'full',
             label: 'Desktop Native (x86_64-pc-windows-msvc)',
         },
+        afterMerge: true,
     },
     {
         id: 'desktop_native_windows_exe',
@@ -297,9 +242,10 @@ export const CI_LANES = [
             { file: 'platform-breakpoint.yml', jobId: 'windows_desktop_exe' },
         ],
         tier: { full: 'push', 'desktop-focus': 'breakpoint' },
-        inputs: DESKTOP_PLATFORM_SENSITIVE_INPUTS,
+        inputs: DESKTOP_NATIVE_INPUTS,
         platform: 'windows-x64',
-        reason: 'Windows x64 Next executable (-O1 leaf) + DLL allowlist gate; per push on platform-sensitive diffs or [windows-exe], otherwise at breakpoints',
+        reason: 'Windows x64 Next executable (-O1 leaf) + DLL allowlist gate; after every merge and at breakpoints',
+        afterMerge: true,
     },
 
     // --- platform-breakpoint.yml orchestration & unsigned package dry-runs ---
@@ -398,6 +344,14 @@ export const CI_LANES = [
         platform: 'linux-x64',
         reason: 'Unit tests for Electron main code and repository/CI scripts',
     },
+    {
+        id: 'unit_wasm',
+        workflows: [{ file: 'ci.yml', jobId: 'unit_wasm' }],
+        tier: { full: 'push', 'desktop-focus': 'push' },
+        inputs: ['app/**', 'electron/**', 'packages/**', 'scripts/**', 'tests/unit/**', 'tests/integration/wasm/**'],
+        platform: 'linux-x64',
+        reason: 'Tests that load the staged browser WASM (scripts/ci/staged-wasm-tests.mjs), split out so the other unit tests do not wait for it',
+    },
 
     // --- Cross-product Web/Electron/Android lanes (own sources per push; daily + pre-Stable/Android under desktop-focus) ---
     {
@@ -422,7 +376,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: [...WEB_APP_OWN_INPUTS, ...ELECTRON_OWN_INPUTS],
         platform: 'linux-x64',
-        reason: 'Renderer + Electron production bundle; per push on app/Electron sources, daily full CI, and before Stable releases',
+        reason: 'Renderer + Electron production bundle; on main pushes for app/Electron sources, daily full CI, and before Stable releases',
+        afterMerge: true,
     },
     {
         id: 'native_pdf_integration',
@@ -438,7 +393,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: ['electron/utils/atomicReplace.ts', 'electron/file-access/**', 'native/windows-job-launcher/**'],
         platform: 'windows-x64',
-        reason: 'Windows atomic PDF save replacement witness; per push on Electron save code, daily full CI, and before Stable releases',
+        reason: 'Windows atomic PDF save replacement witness; on main pushes for Electron save code, daily full CI, and before Stable releases',
+        afterMerge: true,
     },
     {
         id: 'browser_integration_esbuild',
@@ -446,7 +402,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: [...WEB_APP_OWN_INPUTS],
         platform: 'linux-x64',
-        reason: 'Browser integration esbuild shards; per push on web/renderer sources, daily full CI, and before Stable releases',
+        reason: 'Browser integration esbuild shards; on main pushes for web/renderer sources, daily full CI, and before Stable releases',
+        afterMerge: true,
     },
     {
         id: 'browser_integration',
@@ -454,7 +411,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: [...WEB_APP_OWN_INPUTS],
         platform: 'linux-x64',
-        reason: 'Browser integration UI shards; per push on web/renderer sources, daily full CI, and before Stable releases',
+        reason: 'Browser integration UI shards; on main pushes for web/renderer sources, daily full CI, and before Stable releases',
+        afterMerge: true,
     },
     {
         id: 'scan_cleanup_oracles',
@@ -462,7 +420,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: ['app/modules/scan-cleanup/**', 'packages/scan-cleanup/**', 'electron/features/scan-cleanup/**'],
         platform: 'linux-x64',
-        reason: 'Scan cleanup PDF/OCR export oracles; per push on scan-cleanup web/Electron sources, daily full CI, and before Stable releases',
+        reason: 'Scan cleanup PDF/OCR export oracles; on main pushes for scan-cleanup web/Electron sources, daily full CI, and before Stable releases',
+        afterMerge: true,
     },
     {
         id: 'landing',
@@ -478,7 +437,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: [...WEB_APP_OWN_INPUTS, ...ELECTRON_OWN_INPUTS],
         platform: 'linux-x64',
-        reason: 'Electron real-app E2E shards; per push on app/Electron sources, daily full CI, and before Stable releases',
+        reason: 'Electron real-app E2E shards; on main pushes for app/Electron sources, daily full CI, and before Stable releases',
+        afterMerge: true,
     },
     {
         id: 'android_build',
@@ -486,7 +446,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: ANDROID_OWN_INPUTS,
         platform: 'linux-x64',
-        reason: 'Android APK assembly, signing, and channel checks; per push on android/**, daily full CI, and before Android releases',
+        reason: 'Android APK assembly, signing, and channel checks; on main pushes for android/**, daily full CI, and before Android releases',
+        afterMerge: true,
     },
     {
         id: 'android_e2e',
@@ -494,7 +455,8 @@ export const CI_LANES = [
         tier: { full: 'push', 'desktop-focus': 'daily' },
         inputs: ANDROID_OWN_INPUTS,
         platform: 'linux-x64',
-        reason: 'Android AOSP emulator smoke; per push on android/**, daily full CI, and before Android releases',
+        reason: 'Android AOSP emulator smoke; on main pushes for android/**, daily full CI, and before Android releases',
+        afterMerge: true,
     },
 
     // --- ci-nightly.yml daily scheduled verification & cache warming ---
@@ -691,30 +653,19 @@ export function listDeclaredWorkflowJobIds(file: TCiWorkflowFile): string[] {
     return [...ids].sort();
 }
 
-const DESKTOP_FULL_MATRIX_LANE_IDS = [
-    'desktop_native_linux_tests',
-    'desktop_native_linux_clippy',
-    'desktop_native_macos',
-    'desktop_native_windows',
-] as const satisfies readonly string[];
+/** ci.yml lanes that a pull request leaves to the push run on `main`. */
+export function listAfterMergeLaneIds(): string[] {
+    return CI_LANES.filter((lane: ICiLaneDefinition) => lane.afterMerge === true).map((lane) => lane.id);
+}
 
-const DESKTOP_NEUTRAL_MATRIX_LANE_IDS = [
-    'desktop_native_linux_tests',
-    'desktop_native_linux_clippy',
-    'desktop_native_windows_check',
-] as const satisfies readonly string[];
-
-export function selectDesktopMatrixLanes(desktopSelected: boolean, desktopScope: TDesktopScope): IDesktopMatrixSpec[] {
-    if (!desktopSelected || desktopScope === 'none') {
+/** The complete set runs the full Windows lane, which includes everything the pull request check compiles. */
+export function selectDesktopMatrixLanes(desktopSelected: boolean, completeSet: boolean): IDesktopMatrixSpec[] {
+    if (!desktopSelected) {
         return [];
     }
-    const laneIds = desktopScope === 'neutral' ? DESKTOP_NEUTRAL_MATRIX_LANE_IDS : DESKTOP_FULL_MATRIX_LANE_IDS;
-    return laneIds.map((id) => {
-        const lane = getLaneById(id);
-        if (!lane.matrix) {
-            throw new Error(`Lane ${id} is missing desktop matrix metadata`);
-        }
-        return { ...lane.matrix };
+    return CI_LANES.flatMap((lane: ICiLaneDefinition) => {
+        const runs = completeSet ? lane.id !== 'desktop_native_windows_check' : lane.afterMerge !== true;
+        return lane.matrix && runs ? [{ ...lane.matrix }] : [];
     });
 }
 
@@ -811,11 +762,11 @@ export function formatLaneSelectionSummary(options: {
         }
         lines.push('');
     }
-    lines.push(`### Deferred to later tiers (${options.deferred.length})`, '');
+    lines.push(`### Runs later (${options.deferred.length})`, '');
     if (options.deferred.length === 0) {
-        lines.push('_None — full gate set selected._', '');
+        lines.push('_None._', '');
     } else {
-        lines.push('| Lane | Deferred to | Platform | Why |', '|---|---|---|---|');
+        lines.push('| Lane | Tier | Platform | Why |', '|---|---|---|---|');
         for (const item of options.deferred) {
             lines.push(`| \`${item.id}\` | \`${item.tier}\` | \`${item.platform}\` | ${item.why} |`);
         }
@@ -828,90 +779,37 @@ export function buildCiRunLaneSummary(options: {
     readonly event: string;
     readonly mode: TCiPolicyMode;
     readonly selected: readonly string[];
-    readonly desktopScope: TDesktopScope;
-    readonly desktopWindowsExe: boolean;
-    readonly docsOnly: boolean;
-    readonly desktopOnly: boolean;
-    readonly verifiedTree: boolean;
+    readonly completeSet: boolean;
 }): string {
-    const selectedSet = new Set(options.selected);
-    const desktopActive = selectedSet.has('desktop_native');
-    const running: ILaneSummaryEntry[] = [];
-    const deferred: ILaneSummaryEntry[] = [];
-
-    const runningIds = new Set<string>();
-    for (const jobId of options.selected) {
-        if (jobId === 'desktop_native') {
-            for (const matrixLane of selectDesktopMatrixLanes(true, options.desktopScope)) {
-                const match = CI_LANES.find((lane) => 'matrix' in lane && lane.matrix.label === matrixLane.label);
-                if (match) {
-                    runningIds.add(match.id);
-                    running.push({
-                        id: match.id,
-                        platform: match.platform,
-                        tier: getLaneTier(match, options.mode),
-                        why:
-                            options.desktopScope === 'neutral'
-                                ? 'Platform-neutral desktop diff (Linux tests + clippy/fmt + Windows compile check in parallel)'
-                                : match.reason,
-                    });
-                }
-            }
-            continue;
+    const matrixLabels = new Set(
+        selectDesktopMatrixLanes(options.selected.includes('desktop_native'), options.completeSet).map(({ label }) => label),
+    );
+    const runs = (lane: ICiLaneDefinition) => {
+        if (lane.matrix) {
+            return matrixLabels.has(lane.matrix.label);
         }
-        const match = CI_LANES.find((lane) => lane.id === jobId && lane.workflows.some((ref) => ref.file === 'ci.yml'));
-        if (match) {
-            runningIds.add(match.id);
-            running.push({
-                id: match.id,
-                platform: match.platform,
-                tier: getLaneTier(match, options.mode),
-                why: options.verifiedTree ? 'Verified PR tree on main' : options.docsOnly ? 'Docs-only fast path' : match.reason,
-            });
+        if (lane.id === 'desktop_native_windows_exe') {
+            return options.completeSet && matrixLabels.size > 0;
         }
-    }
-    if (desktopActive && options.desktopWindowsExe) {
-        const exeLane = getLaneById('desktop_native_windows_exe');
-        runningIds.add(exeLane.id);
-        running.push({
-            id: exeLane.id,
-            platform: exeLane.platform,
-            tier: getLaneTier(exeLane, options.mode),
-            why: options.desktopScope === 'neutral' ? 'Requested via [windows-exe] PR label or body marker' : exeLane.reason,
-        });
-    }
-
-    // List relevant deferred lanes so any reader immediately sees what runs at
-    // breakpoints or daily instead of per push.
-    const candidateDeferred = CI_LANES.filter((lane) => {
-        if (runningIds.has(lane.id)) {
-            return false;
-        }
-        const tier = getLaneTier(lane, options.mode);
-        if (tier === 'breakpoint') {
-            return desktopActive || options.desktopOnly;
-        }
-        return tier === 'daily' && lane.workflows.some((ref) => ref.file === 'ci.yml') && lane.id !== 'notify_scheduled_failure';
+        return options.selected.includes(lane.id === 'browser_integration_esbuild' ? 'browser_integration' : lane.id);
+    };
+    const ciLanes = CI_LANES.filter((lane: ICiLaneDefinition) => lane.workflows.some((ref) => ref.file === 'ci.yml'));
+    const toEntry = (lane: ICiLaneDefinition): ILaneSummaryEntry => ({
+        id: lane.id,
+        platform: lane.platform,
+        tier: getLaneTier(lane, options.mode),
+        why: lane.reason,
     });
-    for (const lane of candidateDeferred) {
-        const tier = getLaneTier(lane, options.mode);
-        deferred.push({
-            id: lane.id,
-            platform: lane.platform,
-            tier,
-            why:
-                tier === 'breakpoint'
-                    ? 'Runs every 2 h on main, before every Next Nightly, or per push on platform-sensitive diffs / [all-desktop-os] / [windows-exe]'
-                    : 'Runs per push when its own sources change, daily (03:15 UTC + ci-nightly.yml), and before Stable/Android releases',
-        });
-    }
-
     return formatLaneSelectionSummary({
-        title: 'CI Lane Selection',
+        title: options.completeSet ? 'CI Lane Selection (complete set)' : 'CI Lane Selection (merge gate)',
         mode: options.mode,
         event: options.event,
-        running,
-        deferred,
+        running: ciLanes.filter(runs).map(toEntry),
+        deferred: options.completeSet
+            ? []
+            : ciLanes
+                  .filter((lane: ICiLaneDefinition) => lane.afterMerge === true)
+                  .map((lane) => ({ ...toEntry(lane), tier: 'push' as const })),
     });
 }
 
