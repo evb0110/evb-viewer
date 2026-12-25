@@ -3,15 +3,24 @@
 //! file without its protection, so the first Save of an open session asks first
 //! (`unencryptedSaveNoticeGate`), unless the reader turned the notice off.
 use super::{SharedDocument, session};
-use crate::{pilot_edit::PilotEdit, shell::settings::Settings, store::fsio};
+use crate::{
+    pilot_edit::{self, PilotEdit},
+    shell::settings::Settings,
+    store::fsio,
+};
 use gpui::{App, AppContext, Entity};
 use std::path::{Path, PathBuf};
 
 /// Both a fresh open and recovery take the protection status from the working copy.
 /// The file can have been opened elsewhere while the engine made this copy (a second password
-/// question, a second repair): that document wins and this copy goes.
+/// question, a second repair): a document of the same version, or of the one a Save put there since,
+/// wins and this copy goes. A copy of a newer version is a document of its own.
 pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedDocument> {
-    if let Some(open) = find_prepared(&path, cx) {
+    let version = edits.projection().version;
+    let open = find_prepared(&path, cx).or_else(|| {
+        session::documents(cx).find(|document| document.read(cx).opened(&path, version.as_deref()))
+    });
+    if let Some(open) = open {
         let _ = edits.retire(true);
         return open;
     }
@@ -20,18 +29,35 @@ pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedD
     entity
 }
 
-/// The open document whose destination is `path`: another view of the file joins it instead of
+/// The open document of the file now at `path`: another view of the file joins it instead of
 /// preparing it again.
 pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
-    session::documents(cx).find(|document| {
-        document
-            .read(cx)
-            .published_path()
-            .is_some_and(|source| fsio::same_file(source, path))
-    })
+    session::documents(cx).find(|document| document.read(cx).holds_file(path))
 }
 
 impl SharedDocument {
+    fn names(&self, path: &Path) -> bool {
+        self.published_path()
+            .is_some_and(|source| fsio::same_file(source, path))
+    }
+
+    /// Whether the file at `path` is this document's and still the version it was opened from or
+    /// saved as: another program can have replaced it.
+    pub fn holds_file(&self, path: &Path) -> bool {
+        self.names(path)
+            && self
+                .version
+                .as_deref()
+                .is_none_or(|version| pilot_edit::holds(path, version))
+    }
+
+    /// Whether this document was opened from `version` of the file at `path`.
+    fn opened(&self, path: &Path, version: Option<&str>) -> bool {
+        self.names(path)
+            && matches!((self.version.as_deref(), version),
+                (Some(own), Some(version)) if pilot_edit::is_version(version, own))
+    }
+
     /// Whether a Save must ask before it writes the file without its protection.
     pub fn asks_before_save(&self, cx: &App) -> bool {
         self.protected

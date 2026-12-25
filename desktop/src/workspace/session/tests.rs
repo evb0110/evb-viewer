@@ -10712,22 +10712,15 @@ fn move_shown_tab(handle: WorkspaceHandle, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
 }
 
-/// Two tabs ask for the password of one PDF, and the reader answers both. The second answer
-/// joins the document of the first: two working copies of one file would take different edits.
-#[gpui::test]
-fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppContext) {
-    let (root, handle, mut view) = window_of("one-file-two-passwords", &[], cx);
-    let path = root.join("locked.pdf");
-    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-    let page = crate::layout::PageBox {
-        view_box: [0., 0., 612., 792.],
-        rotation: 0,
-        user_unit: 1.,
-    };
-    let _reader = view.update(|_, cx| cx.global::<Session>().readers.inert_pdf(path.clone(), page));
+/// Two tabs with a password question each for the `locked.pdf` of `root`.
+fn two_password_questions(
+    root: &std::path::Path,
+    handle: WorkspaceHandle,
+    view: &mut gpui::VisualTestContext,
+) -> Vec<gpui::Entity<crate::viewport::Viewer>> {
     view.dispatch_action(crate::shell::commands::NewTab);
     view.run_until_parked();
-    let viewers: Vec<_> = cx.read(|cx| {
+    let viewers: Vec<_> = gpui::TestAppContext::read(view, |cx| {
         let tabs = handle.read(cx).unwrap().agent_tabs().1;
         tabs.into_iter().map(|tab| tab.3.clone()).collect()
     });
@@ -10735,25 +10728,58 @@ fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppCo
     view.update(|window, cx| {
         for viewer in &viewers {
             viewer.update(cx, |viewer, cx| {
-                viewer.show_password_for_test(path.clone(), true, window, cx)
+                viewer.show_password_for_test(root.join("locked.pdf"), true, window, cx)
             });
         }
     });
-    view.run_until_parked();
-    for viewer in &viewers {
-        view.update(|window, cx| {
-            viewer.update(cx, |viewer, cx| {
-                let edits = PilotEdit::new(path.clone(), None);
-                viewer.unlock_for_test(path.clone(), edits, window, cx)
-            })
-        });
-        view.run_until_parked();
-    }
-    cx.read(|cx| {
-        let first = viewers[0].read(cx).owner().unwrap().entity_id();
-        let second = viewers[1].read(cx).owner().unwrap().entity_id();
-        assert_eq!(first, second, "one file has one working document");
-    });
+    viewers
+}
+
+/// The answer in `viewer`: the engine decrypted the file that is at `path` now.
+fn answer_password(
+    viewer: &gpui::Entity<crate::viewport::Viewer>,
+    path: &std::path::Path,
+    view: &mut gpui::VisualTestContext,
+) -> gpui::Entity<document::SharedDocument> {
+    view.update(|window, cx| {
+        viewer.update(cx, |viewer, cx| {
+            let edits = PilotEdit::new(path.to_owned(), None);
+            viewer.unlock_for_test(path.to_owned(), edits, window, cx);
+            viewer.owner().unwrap().clone()
+        })
+    })
+}
+
+/// Two tabs ask for the password of one PDF, and the reader answers both. The second answer
+/// joins the document of the first: two working copies of one file would take different edits.
+#[gpui::test]
+fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("one-file-two-passwords", &[], cx);
+    let path = root.join("locked.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let viewers = two_password_questions(&root, handle, &mut view);
+    let first = answer_password(&viewers[0], &path, &mut view);
+    let second = answer_password(&viewers[1], &path, &mut view);
+    assert_eq!(first, second, "one file has one working document");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Another program replaces the PDF between the two answers: the second shows the new file, not
+/// the version the first opened.
+#[gpui::test]
+fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestAppContext) {
+    let (root, handle, mut view) = window_of("replaced-between-passwords", &[], cx);
+    let path = root.join("locked.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    let viewers = two_password_questions(&root, handle, &mut view);
+    let first = answer_password(&viewers[0], &path, &mut view);
+    let replacement = root.join("replacement.pdf");
+    std::fs::write(&replacement, b"%PDF-1.4\n% new\n").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), None));
+    let second = answer_password(&viewers[1], &path, &mut view);
+    assert_ne!(first, second, "the new file has a document of its own");
+    view.update(|_, cx| assert_eq!(document::find_prepared(&path, cx), Some(second)));
     std::fs::remove_dir_all(root).unwrap();
 }
 

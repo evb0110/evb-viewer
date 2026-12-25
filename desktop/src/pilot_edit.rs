@@ -204,6 +204,7 @@ impl Slot {
                 directory: None,
                 requires_save_as: false,
                 working: None,
+                version: self.fact.clone(),
             };
         };
         let state = document.state();
@@ -217,6 +218,7 @@ impl Slot {
             directory: Some(state.id),
             requires_save_as: !published_destination || state.protected_original.is_some(),
             working,
+            version: state.baseline,
         }
     }
 
@@ -482,12 +484,12 @@ fn changed() -> Error {
 }
 
 /// Some volumes renumber files, so the size and time decide where only the file id differs.
-fn is_version(fact: &str, baseline: &str) -> bool {
+pub(crate) fn is_version(fact: &str, baseline: &str) -> bool {
     store::witness::same(Some(fact), Some(baseline))
         || store::witness::renumbered(Some(fact), Some(baseline))
 }
 
-fn holds(path: &Path, baseline: &str) -> bool {
+pub(crate) fn holds(path: &Path, baseline: &str) -> bool {
     matches!(store::witness::path_fact(path), Ok(Some(fact)) if is_version(&fact, baseline))
 }
 
@@ -556,6 +558,8 @@ pub(crate) struct DocumentProjection {
     pub directory: Option<String>,
     pub requires_save_as: bool,
     pub working: Option<store::lease::ReadLease>,
+    /// The version of the destination's file these edits were made on.
+    pub(crate) version: Option<String>,
 }
 
 #[derive(Clone)]

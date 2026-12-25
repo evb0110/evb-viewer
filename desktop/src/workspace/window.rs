@@ -2264,12 +2264,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let tab = self.model.tabs().into_iter().find(|tab| {
-            self.tabs[tab].read(cx).owner().is_some_and(|owner| {
-                owner
-                    .read(cx)
-                    .published_path()
-                    .is_some_and(|source| crate::store::fsio::same_file(source, path))
-            })
+            self.tabs[tab]
+                .read(cx)
+                .owner()
+                .is_some_and(|owner| owner.read(cx).holds_file(path))
         });
         let Some(tab) = tab else {
             return false;
