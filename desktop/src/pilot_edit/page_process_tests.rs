@@ -4758,6 +4758,142 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
     assert_eq!(opened.len(), 4, "a start with and without each");
 }
 
+/// The notes open in the document's editors, as the shared document hands them to a Save and goes on typing.
+fn carry_notes(during: &super::DuringSave, edits: &PilotEdit, notes: &super::NoteDrafts) {
+    during.update(edits.clone(), notes.clone());
+    during.write();
+}
+
+/// A note is open in an editor while a Save runs, begun in that view or in another one, and the reader types
+/// on. The Save is cut at each of its points, or fails there, or ends. The next start has the last words.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_open_note_survives_a_save_that_is_cut_at_any_point() {
+    use crate::store::{
+        directory::DocumentDirectory,
+        drill::{Forced, testing},
+    };
+    let points = [
+        "none",
+        "s2-drafts-written",
+        "s2-revision-written",
+        "s2a-committed",
+        "s3-reserved",
+        "s3-staged",
+        "s4-checked",
+        "s4-replaced",
+        "s5-before-acknowledge",
+    ];
+    let mut lost = Vec::new();
+    let mut runs = 0;
+    // The editor of a note no Save has seen, and one of a note this very Save writes.
+    for editor in ["new", "written"] {
+        for (nth, point) in points.into_iter().enumerate() {
+            // Typed before the Save alone, and once more at the point before the cut.
+            for typed in [None, Some(nth.saturating_sub(1)).filter(|_| nth > 1)] {
+                for end in ["cut", "failed"] {
+                    if typed.is_none() && nth == 0 && end == "failed" {
+                        continue;
+                    }
+                    let case = format!("open-note-{editor}-{point}-{typed:?}-{end}");
+                    let mut check = check_pdf(&case, |path| numbered(path, 2));
+                    let pages = boxes(&check);
+                    // What the Save writes: the mark of the other view, or the note itself.
+                    let mut written =
+                        NoteDraft::sticky(0, pages[0], [80., 700.], "#ffd400").unwrap();
+                    written.text = "Saved".into();
+                    let id = written.id().to_owned();
+                    check.edits.accept_sticky(written).unwrap();
+                    let mut note = if editor == "new" {
+                        NoteDraft::sticky(1, pages[1], [80., 600.], "#ffd400").unwrap()
+                    } else {
+                        NoteDraft::editing(check.edits.get(&id).unwrap()).unwrap()
+                    };
+                    note.text = "A sentence".into();
+                    let mut notes = super::NoteDrafts::from([("tab".to_owned(), note)]);
+                    let permit = Arc::new(());
+                    let store = |edits: &PilotEdit, notes: &super::NoteDrafts| {
+                        let permit = Arc::downgrade(&permit);
+                        let edits = edits.clone();
+                        edits.store_drafts(&check.revision, notes, &permit).unwrap();
+                    };
+                    store(&check.edits, &notes);
+
+                    let ticket = check
+                        .edits
+                        .begin_save(None, &check.revision, pages.clone(), false)
+                        .unwrap();
+                    let during = ticket.during();
+                    carry_notes(&during, &check.edits, &notes);
+                    if let Some(at) = typed {
+                        notes.get_mut("tab").unwrap().text = "A sentence, typed on".into();
+                        let (edits, notes) = (check.edits.clone(), notes.clone());
+                        testing::on(points[at], move || {
+                            carry_notes(&during, &edits, &notes);
+                            Ok(())
+                        });
+                    }
+                    if end == "cut" {
+                        // Nothing after the point runs, as after a kill.
+                        testing::on(point, || std::panic::resume_unwind(Box::new(Forced)));
+                        let _ =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ticket.run()));
+                    } else {
+                        testing::on(point, || Err(std::io::Error::other(Forced)));
+                        let done = ticket.run();
+                        let _ = check.edits.finish_save(done);
+                        // The reader types once more, and the drafts are written as always.
+                        notes.get_mut("tab").unwrap().text = "The end".into();
+                        store(&check.edits, &notes);
+                    }
+                    testing::clear();
+
+                    let wanted = notes["tab"].text.clone();
+                    let folder = check.edits.document.store.clone().unwrap();
+                    let directory = {
+                        let slot = check.edits.document.directory.lock();
+                        let slot = slot.unwrap_or_else(std::sync::PoisonError::into_inner);
+                        slot.as_ref().unwrap().id().to_owned()
+                    };
+                    let source = check.source.clone();
+                    drop(check);
+                    let directory = DocumentDirectory::open(&folder, &directory).unwrap();
+                    let left: Vec<_> = fs::read_dir(directory.path(""))
+                        .unwrap()
+                        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                        .filter(|name| name.starts_with("drafts-"))
+                        .collect();
+                    let (mut edits, open) =
+                        PilotEdit::recover(source.clone(), &folder, directory, "tab", |page| {
+                            pages.get(page as usize).copied()
+                        })
+                        .unwrap();
+                    runs += 1;
+                    let found = open.get("tab").map(|note| note.text.clone());
+                    if found.as_deref() != Some(&wanted) || left.len() != 1 {
+                        lost.push(format!("{case}: {found:?}, wanted {wanted:?}, {left:?}"));
+                        continue;
+                    }
+                    // The mark of the Save is there once, in the bytes or in the drafts.
+                    let bytes = edits
+                        .working()
+                        .map_or_else(|| source.clone(), |lease| lease.path.clone());
+                    let revision = engine::file_revision(&source).unwrap();
+                    edits
+                        .import(PilotEdit::read_annotations(&bytes).unwrap(), &revision)
+                        .unwrap();
+                    let marks = edits.live().filter(|mark| mark.page_index == 0).count();
+                    if marks != 1 {
+                        lost.push(format!("{case}: {marks} saved notes"));
+                    }
+                }
+            }
+        }
+    }
+    println!("OPEN NOTE {runs} runs, {} lost", lost.len());
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or
 /// removed there is changed or gone, and every other part is as the file had it.
 #[test]

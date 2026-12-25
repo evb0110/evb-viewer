@@ -1442,3 +1442,41 @@ fn a_look_that_proves_nothing_costs_a_start_one_read() {
         ]
     );
 }
+
+/// What was edited while a Save ran is the drafts of the next start, for the revision it finds and only until
+/// later drafts replace it.
+#[test]
+fn work_written_during_a_save_is_adopted_once() {
+    let fixture = Fixture::new("foreign-meanwhile");
+    let path = fixture.file("a.pdf", ORIGINAL);
+    let mut doc = fixture.open_from(&path);
+    let draft = |text: &str| serde_json::json!({"text": text});
+    let set = |doc: &mut DocumentDirectory, text: &str| {
+        let expected = doc.state().current.map(|current| current.id);
+        doc.set_drafts(expected, Some(draft(text)), DraftGuard::default())
+            .unwrap();
+    };
+    set(&mut doc, "before");
+    let (files, earlier) = doc.begin_meanwhile();
+    assert!(earlier.is_none());
+    files.write(1, &draft("typed on")).unwrap();
+    files.write(2, &draft("over the next revision")).unwrap();
+    drop(doc);
+
+    // The Save was cut before its revision.
+    let mut doc = fixture.reopen();
+    assert_eq!(doc.drafts().unwrap(), Some(draft("typed on")));
+    assert_eq!(doc.state().current.map(|current| current.id), None);
+
+    // A Save that ends leaves its files to the next drafts, which end them, also if they cannot be removed.
+    let (files, _) = doc.begin_meanwhile();
+    files.write(1, &draft("older")).unwrap();
+    doc.leave_meanwhile(files.clone());
+    set(&mut doc, "later");
+    files.write(1, &draft("older")).unwrap();
+    drop(doc);
+    let doc = fixture.reopen();
+    assert_eq!(doc.drafts().unwrap(), Some(draft("later")));
+    let left = fsio::list(&fixture.doc_dir()).unwrap();
+    assert_eq!(left.len(), 2, "the manifest and its drafts: {left:?}");
+}

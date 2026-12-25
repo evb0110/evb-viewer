@@ -103,6 +103,7 @@ impl Default for DocumentHistory {
 }
 
 /// A Save in progress: what it writes, frozen when it started.
+#[derive(Clone)]
 pub struct PendingSave {
     frontier: Frontier,
     pub plan: Plan,

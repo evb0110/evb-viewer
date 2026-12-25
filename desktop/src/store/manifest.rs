@@ -21,6 +21,8 @@ const OPENED_PAGES: &str = "evbOpenedPages";
 const OPENED_MARKS: &str = "evbOpenedMarks";
 /// The `witness::Look::lasting` of the destination, from the look that made it the baseline.
 const BASELINE_APPROVAL: &str = "evbBaselineApproval";
+/// The last `meanwhile` number whose files later drafts replaced.
+const MEANWHILE_ENDED: &str = "evbMeanwhileEnded";
 
 #[derive(Clone, Copy)]
 pub enum PreparedOpen {
@@ -267,6 +269,17 @@ impl Manifest {
 
     pub fn opened_pages(&self) -> Option<&str> {
         self.extra.get(OPENED_PAGES)?.as_str()
+    }
+
+    pub(super) fn meanwhile_ended(&self) -> u64 {
+        self.extra
+            .get(MEANWHILE_ENDED)
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn end_meanwhile(&mut self, number: u64) {
+        self.extra.insert(MEANWHILE_ENDED.into(), number.into());
     }
 
     pub fn opened_marks(&self) -> Option<&str> {
