@@ -195,6 +195,7 @@ impl CombinePage {
         page.next_id = self.next_id;
         page.match_widths = self.match_widths;
         page.selected = self.selected;
+        page.reordered = self.reordered;
         // The toast keeps its id, so the next one cannot take over its countdown.
         page.notice = self.notice.clone();
         page.next_notice_seq = self.next_notice_seq;
@@ -1723,6 +1724,24 @@ mod tests {
         page.add_sent(file("b.png"), &strings);
         page.add_sent(file("a.png"), &strings);
         assert_eq!(page.file_names(), ["a.png", "b.png"]);
+    }
+
+    #[test]
+    fn a_moved_page_keeps_the_order_the_user_chose() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"picture").unwrap();
+            vec![path]
+        };
+        let strings = Strings::default();
+        let mut page = CombinePage::new();
+        page.add_sent(file("a.png"), &strings);
+        page.add_sent(file("b.png"), &strings);
+        assert!(page.move_file(1, 0, &strings));
+        let mut moved = page.moved();
+        moved.add_sent(file("c.png"), &strings);
+        assert_eq!(moved.file_names(), ["b.png", "a.png", "c.png"]);
     }
 
     #[test]
