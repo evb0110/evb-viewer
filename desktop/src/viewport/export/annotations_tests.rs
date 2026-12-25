@@ -20,8 +20,15 @@ fn at(id: &str, page: u32, left: f64, top: f64) -> TakenOut {
     }
 }
 
+fn passage(text: &str, complete: bool) -> Passage {
+    Passage {
+        text: text.into(),
+        complete,
+    }
+}
+
 fn found(words: &[(&str, &str)]) -> Marked {
-    let entry = |(id, words): &(&str, &str)| (id.to_string(), Some(words.to_string()));
+    let entry = |(id, words): &(&str, &str)| (id.to_string(), Some(passage(words, true)));
     words.iter().map(entry).collect()
 }
 
@@ -282,6 +289,55 @@ fn the_button_waits_for_an_annotation_that_says_something(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn marks_on_a_partly_readable_page_say_that_words_may_be_missing(cx: &mut gpui::TestAppContext) {
+    use crate::viewport::agent::Run;
+    let (dir, view, cx) = editable_tab("partial-marked-words", cx);
+    cx.update(|window, cx| {
+        view.update(cx, |viewer, cx| {
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            // The second mark stands on nothing that could be read.
+            let marks = vec![mark("bare", "", 0.18), mark("nothing", "", 0.7)];
+            edits.import(marks, "rev-1").unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.document.as_mut().unwrap().text =
+                crate::selection::tests::page_with_unreadable_text();
+            viewer.toggle_sidebar(window, cx);
+            viewer.show_sidebar_panel(Panel::Annotations, window, cx);
+            let run = viewer.agent_action(
+                "annotation.list",
+                &serde_json::Map::new(),
+                false,
+                window,
+                cx,
+            );
+            let Ok(Run::Done(reply)) = run else {
+                panic!("the page is on the screen");
+            };
+            assert_eq!(reply["previewTextComplete"], false);
+            let items = reply["annotations"].as_array().unwrap();
+            assert_eq!(items.len(), 2);
+            for item in items {
+                let words = if item["id"] == "bare" { "😀" } else { "" };
+                assert_eq!(item["previewText"], words);
+                assert_eq!(item["previewTextComplete"], false);
+            }
+            let copied = viewer.annotation_copy_text(&mark("bare", "", 0.18));
+            assert_eq!(copied, ("😀".to_owned(), true));
+            viewer.controls.say_marked_words_copied(copied.1);
+            assert_eq!(
+                viewer.controls.copy_notice_key(),
+                Some("annotations.partlyReadMarks")
+            );
+            viewer.take_out_annotations(TakeOut::Copy, cx);
+            let toast = viewer.export_toast("t", &cx.entity(), cx).unwrap();
+            let warning = "Some text under the marks could not be read, so words may be missing.";
+            assert_eq!(toast.description.as_deref(), Some(warning));
+        })
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::TestAppContext) {
     use crate::viewport::agent::Run;
     let (dir, view, cx) = editable_tab("assistant-marked-words", cx);
@@ -322,12 +378,12 @@ fn the_assistant_and_the_copy_of_a_mark_get_the_marked_words(cx: &mut gpui::Test
             };
             assert_eq!(words(&reply, "notes"), [row("noted", Some("A😀"))]);
 
+            let copy = |viewer: &Viewer, id: &str, note: &str| {
+                viewer.annotation_copy_text(&mark(id, note, 0.18))
+            };
             // The page's menu copies the note, or the words of a mark without one.
-            assert_eq!(
-                viewer.annotation_copy_text(&mark("noted", "Check", 0.15)),
-                "Check"
-            );
-            assert_eq!(viewer.annotation_copy_text(&mark("bare", "", 0.18)), "😀");
+            assert_eq!(copy(viewer, "noted", "Check"), ("Check".into(), false));
+            assert_eq!(copy(viewer, "bare", ""), ("😀".into(), false));
 
             // A page away from the screen that cannot be read.
             let (_, mut edits) = viewer.edit_snapshot().unwrap();

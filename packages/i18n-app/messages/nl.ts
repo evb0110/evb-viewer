@@ -1105,6 +1105,7 @@ export default {
         noMarkedText: '[geen tekst onder deze markering]',
         unreadMarkedText: '[de tekst van deze pagina kon niet worden gelezen]',
         unreadMarks: 'Markeringen waarvan de tekst niet kon worden gelezen: {count}.',
+        partlyReadMarks: 'Een deel van de tekst onder de markeringen kon niet worden gelezen. Er kunnen woorden ontbreken.',
         openNote: 'Notitie openen',
         delete: 'Verwijderen',
         inventoryIncompleteTitle: 'Onvolledige annotatielijst',

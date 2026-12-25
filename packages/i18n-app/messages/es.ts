@@ -1100,6 +1100,7 @@ export default {
         noMarkedText: '[sin texto bajo esta marca]',
         unreadMarkedText: '[no se pudo leer el texto de esta página]',
         unreadMarks: 'Marcas cuyo texto no se pudo leer: {count}.',
+        partlyReadMarks: 'No se pudo leer parte del texto bajo las marcas. Pueden faltar palabras.',
         openNote: 'Abrir nota',
         delete: 'Eliminar',
         inventoryIncompleteTitle: 'Lista de anotaciones incompleta',

@@ -532,6 +532,7 @@ export default {
         noMarkedText: '[no text under this mark]',
         unreadMarkedText: '[the text of this page could not be read]',
         unreadMarks: 'Marks whose text could not be read: {count}.',
+        partlyReadMarks: 'Some text under the marks could not be read, so words may be missing.',
         openNote: 'Open Note',
         delete: 'Delete',
         inventoryIncompleteTitle: 'Incomplete annotation list',

@@ -57,7 +57,11 @@ pub(super) enum CanvasChoice {
         id: String,
         generation: u64,
     },
-    CopyAnnotationText(String),
+    CopyAnnotationText {
+        text: String,
+        /// Words may be missing.
+        partial: bool,
+    },
     SetAnnotationColor {
         id: String,
         color: &'static str,
@@ -97,7 +101,7 @@ impl CanvasChoice {
             Self::OpenLink(_) => "open-link",
             Self::CopyLink(_) => "copy-link",
             Self::OpenAnnotationNote { .. } => "open-popup-note",
-            Self::CopyAnnotationText(_) => "copy-annotation-text",
+            Self::CopyAnnotationText { .. } => "copy-annotation-text",
             Self::SetAnnotationColor { .. } => "set-annotation-color",
             Self::DeleteAnnotation { .. } => "delete-annotation",
             Self::CopySelection => "copy-selection",
@@ -216,8 +220,9 @@ fn link_label(target: &LinkTarget, strings: &Strings) -> String {
 }
 
 impl Viewer {
-    /// The note of an annotation, or the words that a mark without a note stands on.
-    pub(super) fn annotation_copy_text(&self, entity: &Entity) -> String {
+    /// The note of an annotation, or the words that a mark without a note stands on. The flag says
+    /// that words may be missing.
+    pub(super) fn annotation_copy_text(&self, entity: &Entity) -> (String, bool) {
         let key = match entity.kind {
             Kind::TextBox => "text",
             _ => "contents",
@@ -225,10 +230,11 @@ impl Viewer {
         let text = entity.fields.get(key).and_then(Value::as_str);
         let text = text.unwrap_or_default().trim();
         if !text.is_empty() {
-            return text.to_owned();
+            return (text.to_owned(), false);
         }
         let words = self.words_of(&[entity.identity.id.as_str()].into()).found;
-        words.into_values().flatten().next().unwrap_or_default()
+        let words = words.into_values().flatten().next().unwrap_or_default();
+        (words.text, !words.complete)
     }
 
     /// Right-click on the document canvas at `position` (C3, handoff 7).
@@ -327,11 +333,11 @@ impl Viewer {
                 );
             }
             if !is_image {
-                let copy_text = self.annotation_copy_text(&entity);
-                let disabled = copy_text.is_empty();
+                let (text, partial) = self.annotation_copy_text(&entity);
+                let disabled = text.is_empty();
                 entries.push(
                     ui::MenuItem::new(
-                        Choice::Canvas(CanvasChoice::CopyAnnotationText(copy_text)),
+                        Choice::Canvas(CanvasChoice::CopyAnnotationText { text, partial }),
                         strings.text("contextMenu.copyTextToClipboard"),
                     )
                     .disabled(disabled)
@@ -593,7 +599,7 @@ impl Viewer {
             match &choice {
                 CanvasChoice::OpenLink(_)
                 | CanvasChoice::CopyLink(_)
-                | CanvasChoice::CopyAnnotationText(_)
+                | CanvasChoice::CopyAnnotationText { .. }
                 | CanvasChoice::CopySelection
                 | CanvasChoice::CopySelectionParagraphs
                 | CanvasChoice::CopySelectionWithPage => {}
@@ -646,9 +652,11 @@ impl Viewer {
                 self.editor.select(Some(id));
                 self.edit_selected(window, cx);
             }
-            CanvasChoice::CopyAnnotationText(text) => {
+            CanvasChoice::CopyAnnotationText { text, partial } => {
                 if !text.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.controls.say_marked_words_copied(partial);
+                    cx.notify();
                 }
             }
             CanvasChoice::SetAnnotationColor {

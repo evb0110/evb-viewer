@@ -1113,6 +1113,7 @@ export default {
         noMarkedText: '[kein Text unter dieser Markierung]',
         unreadMarkedText: '[der Text dieser Seite konnte nicht gelesen werden]',
         unreadMarks: 'Markierungen, deren Text nicht gelesen werden konnte: {count}.',
+        partlyReadMarks: 'Ein Teil des Textes unter den Markierungen konnte nicht gelesen werden. Es können Wörter fehlen.',
         openNote: 'Notiz öffnen',
         delete: 'Löschen',
         inventoryIncompleteTitle: 'Unvollständige Anmerkungsliste',

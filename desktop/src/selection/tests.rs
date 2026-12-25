@@ -471,11 +471,20 @@ fn fit_bounding_links_keep_their_height() {
     }
 }
 
+/// `linked_page` without links, with text that could not all be read.
+pub(crate) fn page_with_unreadable_text() -> layer::Layer {
+    page_of(inventory_partial(), json!([]))
+}
+
 pub(crate) fn linked_page(annotations: Value) -> layer::Layer {
+    page_of(inventory("emoji"), annotations)
+}
+
+fn page_of(page: Inventory, annotations: Value) -> layer::Layer {
     let mut text = layer::Layer::default();
     text.place([placed(1)].into_iter());
     text.request(1, 1);
-    text.receive(1, 1, Some(layer::PageData::Text(inventory("emoji"))));
+    text.receive(1, 1, Some(layer::PageData::Text(page)));
     text.request(1, 1);
     text.receive(1, 1, Some(layer::PageData::Structure(None)));
     text.request(1, 1);

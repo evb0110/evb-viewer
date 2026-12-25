@@ -1103,6 +1103,7 @@ export default {
         noMarkedText: '[nessun testo sotto questo segno]',
         unreadMarkedText: '[impossibile leggere il testo di questa pagina]',
         unreadMarks: 'Segni il cui testo non è stato letto: {count}.',
+        partlyReadMarks: 'Parte del testo sotto i segni non è stata letta. Potrebbero mancare delle parole.',
         openNote: 'Apri nota',
         delete: 'Elimina',
         inventoryIncompleteTitle: 'Elenco delle annotazioni incompleto',

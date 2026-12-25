@@ -8,12 +8,17 @@ use super::{Inventory, djvu_text_query, text_query};
 use crate::{
     application::grant::Grant,
     djvu,
-    engine::{ComponentGrant, Reply},
+    engine::{ComponentGrant, Error, Reply},
     session::Session,
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::{cell::Cell, path::Path, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// Maximum number of pages requested per portion during multi-page Copy.
 pub(crate) const COPY_PORTION_PAGES: usize = 64;
@@ -22,6 +27,8 @@ pub(crate) const COPY_PORTION_PAGES: usize = 64;
 pub(crate) const MAX_COPY_BYTES: usize = 256 << 20;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a wait for the engine asks whether the reading was stopped.
+const STOP_POLL: Duration = Duration::from_millis(50);
 /// As for the search of a DjVu: a large file takes long to open.
 const DJVU_OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -300,11 +307,34 @@ where
     })
 }
 
-fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
+/// The next reply. `None`: it did not come within `timeout`, or the reading was stopped.
+fn next_reply(
+    session: &mut Session,
+    timeout: Duration,
+    stopped: &dyn Fn() -> bool,
+) -> Option<Result<Reply, Error>> {
+    let deadline = Instant::now() + timeout;
+    while !stopped() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        if let Some(reply) = session.next(left.min(STOP_POLL)) {
+            return Some(reply);
+        }
+    }
+    None
+}
+
+fn open_copy_session(
+    path: &Path,
+    revision: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Session, String> {
     let mut session =
         Session::open(path.to_path_buf(), revision.to_owned()).map_err(|e| e.to_string())?;
     loop {
-        match session.next(OPEN_TIMEOUT) {
+        match next_reply(&mut session, OPEN_TIMEOUT, stopped) {
             Some(Ok(Reply::Opened)) => return Ok(session),
             Some(Ok(Reply::Failed {
                 generation: None,
@@ -315,8 +345,8 @@ fn open_copy_session(path: &Path, revision: &str) -> Result<Session, String> {
                 return Err(error.to_string());
             }
             Some(Ok(_)) => continue,
+            // Dropping the session ends an engine that does not answer.
             None => {
-                let _ = session.close();
                 return Err("Timed out opening document for Copy".to_owned());
             }
         }
@@ -361,9 +391,9 @@ impl TextSource {
         }
     }
 
-    fn open(&self) -> Result<Session, String> {
+    fn open(&self, stopped: &dyn Fn() -> bool) -> Result<Session, String> {
         match &self.components {
-            None => open_copy_session(&self.grant.path, &self.revision),
+            None => open_copy_session(&self.grant.path, &self.revision, stopped),
             Some(components) => {
                 djvu::reopen(&self.grant, &self.revision, components, DJVU_OPEN_TIMEOUT)
                     .map(|(session, _)| session)
@@ -384,6 +414,7 @@ fn read_page_data(
     generation: u64,
     page: usize,
     djvu: bool,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Value, PageReadError> {
     if djvu {
         session.read_djvu(generation, djvu_text_query(page as u32))
@@ -392,7 +423,7 @@ fn read_page_data(
     }
     .map_err(|e| PageReadError::Transport(e.to_string()))?;
     let data = loop {
-        match session.next(PAGE_TIMEOUT) {
+        match next_reply(session, PAGE_TIMEOUT, stopped) {
             Some(Ok(Reply::Data {
                 generation: got,
                 data,
@@ -436,20 +467,23 @@ fn page_text(
 
 /// One engine session that reads the text of pages off the screen, opened again after a page breaks
 /// its stream.
-struct PageReader {
+struct PageReader<'a> {
     source: TextSource,
     session: Session,
     generation: u64,
+    /// Asked while the engine works. Once true, the reader ends without waiting for the engine.
+    stopped: &'a dyn Fn() -> bool,
 }
 
-impl PageReader {
-    fn open(source: TextSource) -> Result<Self, String> {
+impl<'a> PageReader<'a> {
+    fn open(source: TextSource, stopped: &'a dyn Fn() -> bool) -> Result<Self, String> {
         source.recheck()?;
-        let session = source.open()?;
+        let session = source.open(stopped)?;
         Ok(Self {
             source,
             session,
             generation: 0,
+            stopped,
         })
     }
 
@@ -458,7 +492,7 @@ impl PageReader {
     fn read(&mut self, page: usize) -> Result<Result<Value, String>, String> {
         self.generation += 1;
         let djvu = self.source.components.is_some();
-        match read_page_data(&mut self.session, self.generation, page, djvu) {
+        match read_page_data(&mut self.session, self.generation, page, djvu, self.stopped) {
             Ok(data) => Ok(Ok(data)),
             Err(PageReadError::Changed(error)) => Err(error),
             Err(PageReadError::Page(error)) => {
@@ -468,9 +502,10 @@ impl PageReader {
                 }
                 Ok(Err(error))
             }
+            Err(PageReadError::Transport(error)) if (self.stopped)() => Ok(Err(error)),
             Err(PageReadError::Transport(error)) => {
                 self.source.recheck()?;
-                if let Ok(reopened) = self.source.open() {
+                if let Ok(reopened) = self.source.open(self.stopped) {
                     let _ = std::mem::replace(&mut self.session, reopened).close();
                 }
                 Ok(Err(error))
@@ -479,7 +514,12 @@ impl PageReader {
     }
 
     fn close(self) -> Result<(), String> {
-        let _ = self.session.close();
+        if (self.stopped)() {
+            // The engine may be busy with a page nobody wants. Dropping the session ends it.
+            drop(self.session);
+        } else {
+            let _ = self.session.close();
+        }
         self.source.recheck()
     }
 }
@@ -491,7 +531,8 @@ pub(crate) fn copy_file(
     request: &CopyRequest,
     collapse: bool,
 ) -> Result<CopyOutcome, String> {
-    let mut reader = PageReader::open(source)?;
+    let never = || false;
+    let mut reader = PageReader::open(source, &never)?;
     let outcome = copy_in_portions(request, collapse, MAX_COPY_BYTES, |chunk, emit| {
         for page in chunk {
             let start_offset = if page == request.first_page {
@@ -516,8 +557,8 @@ pub(crate) fn copy_file(
     outcome
 }
 
-/// Reads the text of a PDF's `pages` one after another and hands each to `found`. `stopped` is asked before
-/// each page.
+/// Reads the text of a PDF's `pages` one after another and hands each to `found`. `stopped` ends
+/// the reading, also while the engine is at work.
 pub(crate) fn read_pages(
     grant: Grant,
     revision: String,
@@ -525,7 +566,7 @@ pub(crate) fn read_pages(
     stopped: &dyn Fn() -> bool,
     mut found: impl FnMut(usize, Result<Inventory, String>),
 ) -> Result<(), String> {
-    let mut reader = PageReader::open(TextSource::pdf(grant, revision))?;
+    let mut reader = PageReader::open(TextSource::pdf(grant, revision), stopped)?;
     let mut result = Ok(());
     for page in pages {
         if stopped() {

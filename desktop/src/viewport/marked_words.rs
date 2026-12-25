@@ -8,6 +8,7 @@ use crate::{
     jobs::Stop,
     layout::PageBox,
     pilot_edit::geometry::Rect,
+    selection::Inventory,
     selection::copy::{COPY_PORTION_PAGES, read_pages},
     ui::kept::{Kept, Stage},
 };
@@ -50,12 +51,29 @@ impl Mark {
     }
 }
 
+/// The words read under one mark.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Passage {
+    pub(super) text: String,
+    /// False if the page has text that could not be read, so words may be missing.
+    pub(super) complete: bool,
+}
+
+impl Passage {
+    fn under(mark: &Mark, page: PageBox, text: &Inventory) -> Self {
+        Self {
+            text: text.words_under(page, &mark.rects),
+            complete: !text.incomplete(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Found {
     mark: Mark,
     base: Base,
     /// `None`: the page could not be read.
-    text: Option<String>,
+    text: Option<Passage>,
 }
 
 impl Found {
@@ -78,10 +96,10 @@ pub(super) type MarkedWords = Kept<Key, Words>;
 
 impl Words {
     pub(super) fn get(&self, id: &str) -> Option<&str> {
-        self.found.get(id)?.text.as_deref()
+        Some(&self.found.get(id)?.text.as_ref()?.text)
     }
 
-    fn add(&mut self, mark: Mark, base: Base, text: Option<String>) {
+    fn add(&mut self, mark: Mark, base: Base, text: Option<Passage>) {
         self.found
             .insert(mark.id.clone(), Found { mark, base, text });
     }
@@ -95,7 +113,7 @@ fn read_marks(
     revision: String,
     mut unread: Unread,
     stopped: &dyn Fn() -> bool,
-    mut found: impl FnMut(Mark, Option<String>),
+    mut found: impl FnMut(Mark, Option<Passage>),
 ) -> Result<(), String> {
     let pages: Vec<usize> = unread.keys().copied().collect();
     let result = read_pages(grant, revision, pages, stopped, |page, text| {
@@ -104,7 +122,7 @@ fn read_marks(
         };
         for mark in marks {
             let text = text.as_ref().ok();
-            let under = text.map(|text| text.words_under(shape, &mark.rects));
+            let under = text.map(|text| Passage::under(&mark, shape, text));
             found(mark, under);
         }
     });
@@ -123,7 +141,7 @@ fn read_marks(
 #[derive(Default)]
 pub(super) struct AllWords {
     /// By annotation ID. `None`: the page could not be read.
-    pub(super) found: HashMap<String, Option<String>>,
+    pub(super) found: HashMap<String, Option<Passage>>,
     unread: Unread,
 }
 
@@ -160,7 +178,9 @@ impl AllWords {
             }
             self.found.insert(mark.id, text);
         });
-        if let Err(error) = result {
+        if let Err(error) = result
+            && !stop.stopped()
+        {
             crate::app_log::error(&format!("marked words could not be read: {error}"));
         }
     }
@@ -200,7 +220,7 @@ impl Viewer {
                 continue;
             };
             if let Some(text) = document.text.resident(mark.page) {
-                let text = text.words_under(page, &mark.rects);
+                let text = Passage::under(&mark, page, text);
                 all.found.insert(mark.id, Some(text));
             } else {
                 let (_, marks) = all.unread.entry(mark.page).or_insert((page, Vec::new()));
@@ -270,7 +290,7 @@ impl Viewer {
                 continue;
             }
             if let Some(text) = document.text.resident(mark.page) {
-                let text = text.words_under(page, &mark.rects);
+                let text = Passage::under(&mark, page, text);
                 words.add(mark, base, Some(text));
             } else {
                 let (_, marks) = unread.entry(mark.page).or_insert((page, Vec::new()));
