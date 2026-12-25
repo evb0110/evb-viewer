@@ -38,7 +38,7 @@ use crate::{
     viewport::{Opened, Options},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
+use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -728,15 +728,47 @@ pub(super) fn scan_writes(
     (!writes.is_empty()).then(|| future::join_all(writes).map(drop))
 }
 
-/// Makes the session durable for a shutdown (W42, PR-S03, W26): every document's drafts and
+/// Makes the session durable for a shutdown (W42, PR-S03, W26): typed values, every document's drafts and
 /// pending scan preferences, pending settings writes, then each window's checkpoint naming their
 /// directories. True once the documents and the windows are on disk. Settings are waited for, but a
 /// settings file that cannot be read or written has its own message and holds neither a quit nor an
 /// update, unless a refusal is lost with it (`Settings::refusal_unsaved`). A document's own Scan
 /// Cleanup choices, which need its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    // No close asked the fields.
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.keep_typed_values(window, cx);
+        });
+    }
+    let preserved = preserve_each(SharedDocument::flush_drafts, cx);
+    cx.spawn(async move |_| {
+        let preserved = preserved.await;
+        preserved.workspace && preserved.unwritten.is_empty()
+    })
+}
+
+/// What reached the disk: the documents' drafts are told apart, because a reader can still save or
+/// discard one of them.
+struct Preserved {
+    /// The scan preferences and every window's checkpoint.
+    workspace: bool,
+    /// The documents whose drafts were not written, or for a restart not read back.
+    unwritten: Vec<Entity<SharedDocument>>,
+}
+
+fn preserve_each(
+    write: fn(
+        &mut SharedDocument,
+        &mut Context<SharedDocument>,
+    ) -> futures::channel::oneshot::Receiver<bool>,
+    cx: &mut App,
+) -> gpui::Task<Preserved> {
     let drafts = documents(cx)
-        .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
+        .map(|document| {
+            let written = document.update(cx, write);
+            (document, written)
+        })
         .collect::<Vec<_>>();
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
@@ -753,24 +785,30 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     }
     let settings = crate::shell::settings::Settings::drain(cx);
     cx.spawn(async move |cx| {
-        let mut written = true;
-        for draft in drafts {
-            written &= draft.await.unwrap_or(false);
+        let mut unwritten = Vec::new();
+        for (document, written) in drafts {
+            if !written.await.unwrap_or(false) {
+                unwritten.push(document);
+            }
         }
+        let mut workspace = true;
         for prefs in scan_prefs {
-            written &= prefs.await.unwrap_or(false);
+            workspace &= prefs.await.unwrap_or(false);
         }
         let _ = settings.await;
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
         });
-        written &= checkpoints.await.unwrap_or(false);
+        workspace &= checkpoints.await.unwrap_or(false);
         // Last, so that no checkpoint waits for a file to be hashed.
         if let Some(scan_writes) = scan_writes {
             drop(scan_writes.await);
         }
-        written
+        Preserved {
+            workspace,
+            unwritten,
+        }
     })
 }
 
@@ -1140,6 +1178,18 @@ pub fn show_about(cx: &mut App) {
             let _ = handle.update(cx, |workspace, window, cx| {
                 activate_if_inactive(window);
                 workspace.show_about(window, cx);
+            });
+        }
+    });
+}
+
+/// Opens Settings in the front window with the keyboard shortcuts unfolded.
+pub fn show_shortcuts(cx: &mut App) {
+    with_front_window(cx, |cx| {
+        if let Some(handle) = front(cx) {
+            let _ = handle.update(cx, |workspace, window, cx| {
+                activate_if_inactive(window);
+                workspace.show_shortcuts(window, cx);
             });
         }
     });
@@ -1992,9 +2042,10 @@ pub fn cancel_quit(cx: &mut App) {
 }
 
 /// Starts update-restart preservation (W45): checks that no window or tab is
-/// busy, prompts for any dirty documents through the existing `prepare_close`
-/// flow, then flushes settings, drafts and window checkpoints without retiring
+/// busy, then flushes settings, drafts and window checkpoints without retiring
 /// them so the next launch reopens the same tabs at the same page and zoom.
+/// Unsaved work that is on disk comes back with them. Only a document whose
+/// drafts could not be written asks, through the existing `prepare_close` flow.
 pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
     if !can_restart(cx) {
         on_ready(false, cx);
@@ -2119,8 +2170,45 @@ fn continue_update_restart(cx: &mut App) {
         }
         crate::viewport::RestartState::Ready => {}
     }
-    let windows = workspaces(cx);
-    for handle in &windows {
+    // A value still in a field becomes an edit now, so the drafts hold it.
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.commit_inline_editors(window, cx);
+        });
+    }
+    // An earlier write of this restart no longer decides.
+    let attempt = Rc::new(());
+    restarting.attempt = attempt.clone();
+    cx.global_mut::<Session>().restarting = Some(restarting);
+    let preserved = preserve_each(SharedDocument::prove_drafts, cx);
+    cx.spawn(async move |cx| {
+        let preserved = preserved.await;
+        cx.update(|cx| settle_update_restart(&attempt, preserved, cx));
+    })
+    .detach();
+}
+
+/// Asks about the work that is not on disk. With nothing left to ask, the restart goes on in the
+/// same turn, so no edit can arrive between the check and the handoff.
+fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
+    let Some(mut restarting) = cx
+        .global_mut::<Session>()
+        .restarting
+        .take_if(|current| Rc::ptr_eq(&current.attempt, attempt))
+    else {
+        return;
+    };
+    // Without the windows' checkpoints no answer lets the next start bring the tabs back. And nobody may be
+    // there to ask about a refusal that the next start would allow again.
+    if !preserved.workspace
+        || cx
+            .global::<crate::shell::settings::Settings>()
+            .refusal_unsaved()
+    {
+        fail_restarting(restarting, cx);
+        return;
+    }
+    for handle in workspaces(cx) {
         let decision = handle.update(cx, |workspace, window, cx| {
             let decision =
                 workspace.prepare_close(Scope::UpdateRestart, &restarting.answers, window, cx);
@@ -2141,37 +2229,26 @@ fn continue_update_restart(cx: &mut App) {
             }
         }
     }
+    // Drafts that were not written may be missing only where the reader chose Don't Save.
+    let settled = preserved.unwritten.iter().all(|document| {
+        let document = document.read(cx);
+        document.edits.as_ref().is_some_and(|edits| {
+            restarting
+                .answers
+                .covers_document(document.key, edits.generation())
+        })
+    });
+    if !settled {
+        fail_restarting(restarting, cx);
+        return;
+    }
     let on_ready = restarting.on_ready.take();
-    let attempt = restarting.attempt.clone();
     // Keep the confirmed discard answers until either `finish_update_restart`
     // commits the irrevocable exit or cancellation drops them untouched.
     cx.global_mut::<Session>().restarting = Some(restarting);
-    let preserved = preserve(cx);
-    cx.spawn(async move |cx| {
-        let written = preserved.await;
-        cx.update(|cx| {
-            if !cx
-                .global::<Session>()
-                .restarting
-                .as_ref()
-                .is_some_and(|current| Rc::ptr_eq(&current.attempt, &attempt))
-            {
-                return;
-            }
-            // Nobody may be there to ask, and the next start would allow it again.
-            let written = written
-                && !cx
-                    .global::<crate::shell::settings::Settings>()
-                    .refusal_unsaved();
-            if !written {
-                cx.global_mut::<Session>().restarting = None;
-            }
-            if let Some(on_ready) = on_ready {
-                on_ready(written, cx);
-            }
-        });
-    })
-    .detach();
+    if let Some(on_ready) = on_ready {
+        on_ready(true, cx);
+    }
 }
 
 /// Cancels an update restart (user chose Cancel, Save failed, or an external
@@ -2532,11 +2609,20 @@ pub async fn start(
         let store = cx.global::<Session>().store.as_ref();
         store.map(|store| store.root().to_owned())
     });
+    let profile_of_notices = profile_dir.clone();
     let mut untold = match store_root {
         Some(root) => {
             cx.background_executor()
                 .spawn(async move {
-                    let untold = left_out::untold(&root);
+                    let mut untold = left_out::untold(&root);
+                    if let Some(profile) = profile_of_notices {
+                        if let Err(error) = crate::store::kept_notices::check(&profile) {
+                            stderr_line!(
+                                "evb-viewer-next: kept-original notices cannot be read: {error}"
+                            );
+                        }
+                        untold = untold.with_lists(&root, &profile);
+                    }
                     (!untold.is_empty()).then_some((root, untold))
                 })
                 .await
@@ -2544,8 +2630,10 @@ pub async fn start(
         None => None,
     };
     let mut copies = Vec::new();
+    let mut unproved = Vec::new();
     if let Some((root, untold)) = &mut untold {
         copies = untold.take_copies(root);
+        unproved = untold.take_unproved(root);
         cx.update(|cx| {
             let strings = &cx
                 .global::<crate::shell::settings::Settings>()
@@ -2603,7 +2691,11 @@ pub async fn start(
         let settings = cx.global::<crate::shell::settings::Settings>();
         recovery.notices(&settings.active.strings)
     }));
-    if !startup_notices.is_empty() || !kept_originals.is_empty() || !copies.is_empty() {
+    if !startup_notices.is_empty()
+        || !kept_originals.is_empty()
+        || !copies.is_empty()
+        || !unproved.is_empty()
+    {
         let shown = cx.update(|cx| {
             let profile = profile(cx);
             for notice in &kept_originals {
@@ -2627,6 +2719,9 @@ pub async fn start(
                         }
                         for copy in copies {
                             workspace.add_copy_notice("errors.workspace.changesLeftOut", copy, cx);
+                        }
+                        for folder in unproved {
+                            workspace.add_unproved_notice(folder, cx);
                         }
                     })
                     .is_ok()

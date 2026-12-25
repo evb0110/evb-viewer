@@ -1,6 +1,7 @@
 use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
     output::{Cut, Recovered},
+    pilot_edit::{PilotEdit, Unrecovered},
     stable_import,
     store::{
         Store,
@@ -125,11 +126,28 @@ impl Pair {
         run_in(&self.next, &self.profile, &mut chosen, free, exports)
     }
 
+    /// The documents that do not simply open: the start leaves them out, or their file is another version.
     fn refused(&self) -> Vec<String> {
-        inspection::inspect(&self.root)
-            .refused
-            .into_iter()
-            .collect()
+        let checked = inspection::inspect(&self.root);
+        checked.refused.union(&checked.changed).cloned().collect()
+    }
+
+    /// What recovery answers for the draft of the whiteboard.
+    fn recover_board(&self) -> Result<(), Unrecovered> {
+        let store = Store {
+            root: self.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let page = |index| {
+            (index < 3).then_some(crate::layout::PageBox {
+                view_box: [0., 0., 600., 800.],
+                rotation: 0,
+                user_unit: 1.,
+            })
+        };
+        let directory = DocumentDirectory::open(&store, "board").unwrap();
+        PilotEdit::recover(self.board(), &store, directory, "tab", page).map(drop)
     }
 
     fn board(&self) -> PathBuf {
@@ -382,6 +400,39 @@ fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_compl
         pair.run().unwrap();
         pair.assert_moved(&before);
     }
+}
+
+/// A child that another thread forks shares the open files until its exec, and with them the lock. The start
+/// after a failed one must not take that for a running Next.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_after_a_failed_one_is_free_while_a_forked_child_shares_the_lock() {
+    use std::{
+        cell::RefCell,
+        os::fd::{BorrowedFd, OwnedFd},
+        rc::Rc,
+    };
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    let shared = Rc::new(RefCell::new(Vec::<OwnedFd>::new()));
+    let (lock, child) = (pair.next.join("native-instance.lock"), shared.clone());
+    hooks::on("next-staged", move || {
+        for entry in fs::read_dir("/proc/self/fd")? {
+            let entry = entry?.path();
+            if fs::read_link(&entry).is_ok_and(|path| path == lock) {
+                let fd = entry.file_name().unwrap().to_str().unwrap();
+                // SAFETY: the import that runs this hook keeps the file open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd.parse().unwrap()) };
+                child.borrow_mut().push(fd.try_clone_to_owned()?);
+            }
+        }
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert!(pair.run().is_err());
+    hooks::clear();
+    assert!(!shared.borrow().is_empty());
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
 }
 
 #[test]
@@ -1398,6 +1449,12 @@ fn a_document_that_lost_its_manifest_was_not_closed_by_the_user() {
     let book = pair.root.join("documents/book");
     fs::remove_file(book.join("manifest.json")).unwrap();
     let store = Store::open(&pair.root).unwrap();
+    // What is left of it can be work, until a folder is all there is.
+    DocumentDirectory::remove_leftover(&store, "book").unwrap();
+    assert!(book.join("r2.pdf").is_file());
+    for name in fsio::list(&book).unwrap() {
+        fs::remove_file(book.join(name)).unwrap();
+    }
     DocumentDirectory::remove_leftover(&store, "book").unwrap();
     assert!(!book.exists());
     copy_tree(&backup, &pair.next);
@@ -1763,10 +1820,15 @@ fn a_draft_opens_on_no_whiteboard_of_another_size_or_date() {
     let date = fs::metadata(&board).unwrap().modified().unwrap();
     put(&board, DRAWN, date);
     assert!(pair.refused().is_empty());
+    assert_eq!(pair.recover_board(), Ok(()));
+    let stored = work_in(&pair.root);
     put(&board, DRAWN, date - Duration::from_secs(2));
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
     put(&board, b"%PDF-1.7 drawn by hand, and more", date);
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
+    assert_eq!(work_in(&pair.root), stored);
 }
 
 /// Recovery compares the identity of a large file with the journal, and a copy has another one.

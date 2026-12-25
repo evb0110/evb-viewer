@@ -150,7 +150,7 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
     ]
     .map(Into::into)
     .into();
-    args.push(super::role_prompt().into());
+    args.push(super::role_argument().into());
     args.push("-e".into());
     args.push(extension.into());
     args.push("--tools".into());

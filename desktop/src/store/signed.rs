@@ -96,7 +96,8 @@ fn decimal(value: &Value) -> Option<u64> {
 }
 
 pub fn read(root: &Path, id: &str) -> Option<Protected> {
-    let value: Value = serde_json::from_slice(&std::fs::read(record_path(root, id)?).ok()?).ok()?;
+    let value: Value =
+        crate::bounded_json::from_slice(&std::fs::read(record_path(root, id)?).ok()?).ok()?;
     let text = |key: &str| value.get(key)?.as_str().map(str::to_string);
     let optional = |key: &str| match value.get(key) {
         Some(Value::Null) => Some(None),

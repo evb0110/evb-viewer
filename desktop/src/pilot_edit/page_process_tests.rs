@@ -771,6 +771,47 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
 }
 
+/// The disk stops answering while the new manifest gets its name: the reader must not hear that nothing
+/// changed. Closing then keeps the changed pages if they are there, and only then.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_page_operation_the_disk_no_longer_shows_is_uncertain() {
+    use crate::store::{directory::DocumentDirectory, drill::testing};
+
+    for landed in [true, false] {
+        let mut check = check(&format!("page-manifest-lost-{landed}"), 4);
+        // The first operation gives the document its directory; undone, nothing is unsaved.
+        run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+        assert!(check.edits.undo());
+        let clean = {
+            let slot = check.edits.document.directory.lock().unwrap();
+            !slot.as_ref().unwrap().state().dirty
+        };
+        assert!(clean);
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let folder = store.root().join("documents").join(&id);
+        let access = testing::lose_change(folder.join("manifest.json"), landed);
+        let lost = run(&mut check, PageOp::Delete { pages: vec![0] });
+        testing::clear();
+        assert_eq!(
+            lost.unwrap_err().user_reason,
+            Some(engine::UserReason::ChangeUncertain)
+        );
+        access();
+        check.edits.retire(false).unwrap();
+        assert_eq!(folder.exists(), landed);
+        if landed {
+            let reopened = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(reopened.state().dirty);
+            assert_eq!(
+                numbers(&reopened.lease_current().unwrap().path),
+                ["2", "3", "4"]
+            );
+        }
+    }
+}
+
 /// As above for Undo and Redo of a page change, which restore a kept revision.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
