@@ -1217,37 +1217,34 @@ pub fn raster(
     if w == 0 || h == 0 || w > EDGE || h > EDGE || w * h > max_pixels {
         return Err("Scan raster exceeds admission limits".into());
     }
+    // Name the page, so that a book with one unusable page tells which one it is.
+    let named = |error: Box<dyn std::error::Error>| {
+        let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_error(error.as_ref());
+        NativeError::new(code, format!("Page {number}: {message}"))
+    };
     // Analysis of a reduced tonal page uses the desktop renderer's sampling
     // kernel. Native sample extraction remains valuable on the source grid
     // and for aligned bilevel layers.
     if s.binary || dpi as f64 >= s.dpi {
-        if let Some(bytes) = source.raster(number, dpi as f64, media, max_pixels)? {
+        if let Some(bytes) = source
+            .raster(number, dpi as f64, media, max_pixels)
+            .map_err(named)?
+        {
             return Ok(bytes);
         }
     }
     let scale = dpi as f64 / 72.;
     let width = (size.0 * scale).round().max(1.) as u64;
     let height = (size.1 * scale).round().max(1.) as u64;
-    match region(
+    Ok(region(
         source,
         number,
         v,
         (width, height),
         (0, 0, width, height),
         uncrop,
-    ) {
-        Ok(bytes) => Ok(bytes),
-        // The renderer takes no page with more than 64 MiB of picture data. The samples of a
-        // plain scan can still be read, so one such page does not stop the whole book.
-        Err(error) => match source.raster(number, dpi as f64, media, max_pixels) {
-            Ok(Some(bytes)) => Ok(bytes),
-            _ => {
-                let NativeErrorEnvelope { code, message } =
-                    NativeErrorEnvelope::from_error(error.as_ref());
-                Err(NativeError::new(code, format!("Page {number}: {message}")).into())
-            }
-        },
-    }
+    )
+    .map_err(named)?)
 }
 
 /// Render only the requested source rectangle, preserving the page transform.
