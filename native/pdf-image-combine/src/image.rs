@@ -1272,6 +1272,7 @@ pub(crate) fn icc_profile_matches_channels(profile: &[u8], channels: usize) -> b
     match profile.get(16..20) {
         Some(b"GRAY") => channels == 1,
         Some(b"RGB ") => channels == 3,
+        Some(b"CMYK") => channels == 4,
         _ => false,
     }
 }

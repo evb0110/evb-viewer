@@ -124,23 +124,37 @@ fn no_pdf() -> Error {
     Error::new("protocol", "No PDF was produced")
 }
 
-/// The input a failed run stopped at, named in its error (`progress` counts the inputs done).
-/// A size refusal follows the name on a second line, so the reader learns the size and the limit.
-fn named(error: Error, inputs: &[PathBuf], done: u32) -> Error {
-    match inputs.get(done as usize) {
-        Some(input) if done > 0 || inputs.len() > 1 => {
-            let mut message = input
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            if error.code == "too-large" {
-                message = format!("{message}\n{}", error.message);
-            }
-            Error::new("input", message)
+const INPUT_FAILURE_PREFIX: &str = "EVB_COMBINE_INPUT\n";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct InputFailure {
+    pub input: usize,
+    pub name: String,
+    pub page: Option<u32>,
+    pub detail: String,
+}
+
+pub(crate) fn input_failure(error: &Error) -> Option<InputFailure> {
+    let found: InputFailure =
+        serde_json::from_str(error.message.strip_prefix(INPUT_FAILURE_PREFIX)?).ok()?;
+    (!found.name.is_empty() && found.page != Some(0)).then_some(found)
+}
+
+fn original_input(mut error: Error, inputs: &[PathBuf]) -> Error {
+    if let Some(mut found) = input_failure(&error) {
+        let Some(input) = inputs.get(found.input) else {
+            return Error::new("protocol", "Invalid combine failure source");
+        };
+        found.name = input
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if let Ok(encoded) = serde_json::to_string(&found) {
+            error.message = format!("{INPUT_FAILURE_PREFIX}{encoded}");
         }
-        _ => error,
     }
+    error
 }
 
 pub struct Combined {
@@ -149,7 +163,7 @@ pub struct Combined {
 }
 
 /// Combine: `inputs` into one PDF through the job supervisor, which `stop` cancels at any point.
-/// `None` when it was stopped. A file the engine cannot read is named in the error (code `input`), and
+/// `None` when it was stopped. An attributed input error names the source and TIFF frame, and
 /// nothing is made; every input stays as it was.
 pub fn combine(
     supervisor: &Supervisor,
@@ -188,12 +202,9 @@ pub fn combine(
         inputs: effective,
         resumable: false,
     };
-    let mut done = 0;
-    let ran = supervisor.run(spec, stop, &mut |d, t| {
-        done = d;
-        progress(d, t)
-    });
-    let (output, report) = ran.map_err(|error| error.map(|error| named(error, inputs, done)))?;
+    let (output, report) = supervisor
+        .run(spec, stop, progress)
+        .map_err(|error| error.map(|error| original_input(error, inputs)))?;
     let output = output.ok_or_else(no_pdf)?;
     checked(&output.path, &report).map_err(Some)?;
     source_text_not_preserved |= report["sourceTextNotPreserved"].as_bool() == Some(true);

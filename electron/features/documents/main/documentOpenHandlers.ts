@@ -24,7 +24,9 @@ import { openInputPaths } from '@electron/features/documents/main/openInputPaths
 import { errorWithDetails, showOpenDocumentDialogForContext } from '@electron/features/documents/main/documentDialogCommon';
 import { PdfDecryptTooLargeError } from '@electron/file-access/workingCopyDecryption';
 import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
-import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import { encodeSerializableErrorEnvelope, findSerializableErrorEnvelope } from '@contracts/serializableError';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { parseCombineInputFailure } from '@contracts/pdfCombineErrors';
 import type { IDocumentsDialogContext, IDocumentsWebContentsContext } from '@electron/features/documents/documentsContexts';
 import { MAX_COMBINE_INPUT_PATHS, MAX_OPEN_INPUT_PATHS } from '@electron/features/documents/public/assertOpenInputPathCount';
 import { runtimeConfig } from '@electron/runtimeConfig';
@@ -79,6 +81,10 @@ function createDocumentOpenError(error: unknown, failureMessage: string) {
                 ...(error.fileName === undefined ? {} : { fileName: error.fileName }),
             }),
         );
+    }
+    const native = findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA);
+    if (native && parseCombineInputFailure(native.message)) {
+        return new Error(encodeSerializableErrorEnvelope({ code: native.code, message: native.message }));
     }
     return errorWithDetails(te('errors.file.open'), error);
 }

@@ -1,15 +1,19 @@
 use std::{
     cell::RefCell,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 
 pub(super) struct Files<'a> {
     inputs: &'a [String],
     root: PathBuf,
     // Keep the active decoder's handle open without retaining every file in a book.
-    current: RefCell<Option<(usize, File)>>,
+    current: RefCell<Option<(usize, Arc<Mutex<File>>)>>,
     // Reuse read handles for scratch/output verification so positional reads do not
     // reopen the file on every object.
     output_read: RefCell<Option<File>>,
@@ -44,20 +48,94 @@ impl<'a> Files<'a> {
         })
     }
 
+    fn source(&self, index: usize) -> io::Result<Arc<Mutex<File>>> {
+        let mut current = self.current.borrow_mut();
+        if let Some((i, file)) = current.as_ref() {
+            if *i == index {
+                return Ok(Arc::clone(file));
+            }
+        }
+        let path = self.inputs.get(index).ok_or(io::ErrorKind::InvalidInput)?;
+        let file = Arc::new(Mutex::new(File::open(path)?));
+        current.replace((index, Arc::clone(&file)));
+        Ok(file)
+    }
+
     fn with_source<T>(
         &self,
         index: usize,
         read: impl FnOnce(&mut File) -> io::Result<T>,
     ) -> io::Result<T> {
-        let mut current = self.current.borrow_mut();
-        if let Some((i, file)) = current.as_mut() {
-            if *i == index {
-                return read(file);
+        let file = self.source(index)?;
+        let mut locked = file
+            .lock()
+            .map_err(|_| io::Error::other("Input reader lock poisoned"))?;
+        read(&mut locked)
+    }
+
+    pub fn input_stamp(&self, index: usize) -> io::Result<evb_native_support::job::InputStamp> {
+        self.with_source(index, |file| {
+            let metadata = file.metadata()?;
+            #[cfg(unix)]
+            let identity = {
+                use std::os::unix::fs::MetadataExt;
+                Some((metadata.dev(), metadata.ino()))
+            };
+            #[cfg(not(unix))]
+            let identity = None;
+            Ok(evb_native_support::job::InputStamp {
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+                created: metadata.created().ok(),
+                identity,
+            })
+        })
+    }
+
+    pub fn worker_reader(
+        &self,
+        index: usize,
+    ) -> io::Result<Box<dyn evb_native_support::job::ReadSeek + Send>> {
+        let file = self.source(index)?;
+        let len = file
+            .lock()
+            .map_err(|_| io::Error::other("Input reader lock poisoned"))?
+            .metadata()?
+            .len();
+        Ok(Box::new(SnapshotReader {
+            file,
+            len,
+            offset: 0,
+        }))
+    }
+
+    pub fn worker_spool(
+        &self,
+        name: &str,
+    ) -> io::Result<Box<dyn evb_native_support::job::ReadWriteSeek + Send>> {
+        // A killed process may leave a private spill in scratch. Never reopen it.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = self
+                .root
+                .join(format!("{name}-{}-{sequence}", std::process::id()));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    return Ok(Box::new(WorkerSpool {
+                        file: Some(file),
+                        path,
+                    }))
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
             }
         }
-        let path = self.inputs.get(index).ok_or(io::ErrorKind::InvalidInput)?;
-        let (_, file) = current.insert((index, File::open(path)?));
-        read(file)
     }
 
     #[cfg(not(target_os = "android"))]
@@ -181,6 +259,123 @@ impl<'a> Files<'a> {
             result => result,
         }
     }
+}
+
+struct SnapshotReader {
+    file: Arc<Mutex<File>>,
+    len: u64,
+    offset: u64,
+}
+
+impl Read for SnapshotReader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let n = self.len.saturating_sub(self.offset).min(bytes.len() as u64) as usize;
+        if n != 0 {
+            let mut file = self
+                .file
+                .lock()
+                .map_err(|_| io::Error::other("Input reader lock poisoned"))?;
+            file.seek(SeekFrom::Start(self.offset))?;
+            file.read_exact(&mut bytes[..n])?;
+            self.offset += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+impl Seek for SnapshotReader {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.offset = match from {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+            SeekFrom::End(delta) => self.len.checked_add_signed(delta),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.offset)
+    }
+}
+
+struct WorkerSpool {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl Read for WorkerSpool {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.file.as_mut().expect("live spill").read(bytes)
+    }
+}
+
+impl Write for WorkerSpool {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.as_mut().expect("live spill").write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.as_mut().expect("live spill").flush()
+    }
+}
+
+impl Seek for WorkerSpool {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.as_mut().expect("live spill").seek(pos)
+    }
+}
+
+impl Drop for WorkerSpool {
+    fn drop(&mut self) {
+        // Windows cannot reliably unlink an open file.
+        drop(self.file.take());
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[test]
+fn combine_worker_readers_keep_independent_offsets_and_open_snapshot() {
+    let root = std::env::temp_dir().join(format!("evb-combine-reader-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let source = root.join("input.tiff");
+    let moved = root.join("old.tiff");
+    fs::write(&source, b"abcdefgh").unwrap();
+    let inputs = [source.to_string_lossy().into_owned()];
+    let files = Files::new(&inputs, root.to_str().unwrap());
+    let mut a = files.worker_reader(0).unwrap();
+    let mut b = files.worker_reader(0).unwrap();
+    let mut buf = [0u8; 2];
+    a.seek(SeekFrom::Start(3)).unwrap();
+    a.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"de");
+    b.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"ab");
+    fs::rename(&source, &moved).unwrap();
+    fs::write(&source, b"12345678").unwrap();
+    a.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"fg");
+    b.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"cd");
+    drop(a);
+    drop(b);
+    drop(files);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn combine_worker_spill_is_seekable_and_dropped_with_its_owner() {
+    let root = std::env::temp_dir().join(format!("evb-combine-spill-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let files = Files::new(&[], root.to_str().unwrap());
+    let mut spill = files.worker_spool("frame-1").unwrap();
+    spill.write_all(b"first second").unwrap();
+    spill.flush().unwrap();
+    assert_eq!(spill.seek(SeekFrom::End(0)).unwrap(), 12);
+    spill.seek(SeekFrom::Start(6)).unwrap();
+    let mut bytes = Vec::new();
+    spill.read_to_end(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"second");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    drop(spill);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
