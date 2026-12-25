@@ -22,14 +22,16 @@
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities\FileAssociations" ".${EXT}" "${EXT}"
 !macroend
 
-; The Electron setup's Explorer command. The native app opens each picture as
-; a document of its own, so it must not promise to combine them.
-!macro evbRemoveCombine
-  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
-!macroend
+; The Explorer command on pictures, under the key the Electron setup wrote.
+; Explorer starts the app once for each selected picture. --combine makes them
+; one list. The Electron app ignores the option, so going back stays possible.
+!define EVB_COMBINE_KEY "Software\Classes\SystemFileAssociations\image\shell\EVBViewer.CombineToPdf"
 
 !macro customInstall
-  !insertmacro evbRemoveCombine
+  WriteRegStr HKCU "${EVB_COMBINE_KEY}" "" "Combine into PDF with EVB Viewer"
+  WriteRegStr HKCU "${EVB_COMBINE_KEY}" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "${EVB_COMBINE_KEY}" "MultiSelectModel" "Player"
+  WriteRegStr HKCU "${EVB_COMBINE_KEY}\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --combine "%1"'
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationName" "${PRODUCT_NAME}"
   WriteRegStr SHELL_CONTEXT "Software\${APP_ID}\Capabilities" "ApplicationDescription" "${PRODUCT_NAME}"
   WriteRegStr SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}" "Software\${APP_ID}\Capabilities"
@@ -40,7 +42,7 @@
 !macroend
 
 !macro customUnInstall
-  !insertmacro evbRemoveCombine
+  DeleteRegKey HKCU "${EVB_COMBINE_KEY}"
   DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "${PRODUCT_NAME}"
   DeleteRegKey SHELL_CONTEXT "Software\${APP_ID}\Capabilities"
 !macroend

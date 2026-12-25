@@ -1,4 +1,5 @@
 //! Offline output owns its snapshot and destinations. It never moves the document's Save frontier.
+pub mod annotations;
 pub mod capture;
 pub mod djvu_convert;
 pub mod docx;
@@ -34,7 +35,7 @@ fn extension(path: &Path) -> Option<Format> {
 }
 
 fn supported(path: &Path) -> bool {
-    extension(path).is_some() || docx::supported(path)
+    extension(path).is_some() || docx::supported(path) || annotations::Form::Text.names(path)
 }
 
 impl Format {
