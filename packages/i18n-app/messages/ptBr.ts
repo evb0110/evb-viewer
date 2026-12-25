@@ -2485,6 +2485,8 @@ export default {
             recoveryKeptOriginalTitle: 'Uma versão foi mantida ao lado deste PDF',
             recoveryKeptOriginal:
                 'Outro programa alterou este PDF depois que o EVB Viewer começou a salvá-lo, durante o salvamento ou mais tarde, por isso a versão de logo antes desse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
+            failedSaveKeptOriginal:
+                'O salvamento deste PDF falhou depois que o arquivo já havia sido substituído, por isso a versão anterior a esse salvamento foi mantida ao lado como {path}. Compare os dois arquivos e fique com o que quiser: se este PDF estiver certo, exclua {path}. Este aviso volta sempre que você abrir este PDF, até que você feche este aviso.',
             browserStorageTitle: 'O armazenamento do navegador não está disponível',
             browserStorageDescription: '“{name}” está aberto na memória, mas não reaparecerá após recarregar.',
             xfaFormUnsupportedTitle: 'Formulário XFA não suportado',
