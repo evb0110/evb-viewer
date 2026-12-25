@@ -1,0 +1,881 @@
+desktop/vendor/gpui_renderer_d3d11/Cargo.toml
+  ai_agent 1-137
+tests/integration/native/electron/desktopEngineLifecycle.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-220
+scripts/release/roundtrip/work.ts
+  ai_agent 1-343
+package.json
+  s_e99045235de072::t_faf4644f6f463e 74
+desktop/src/history/metadata.rs
+  ai_agent 302-303,322-323,341-347,349-353,360,365-369,371,376,378-392,422-423,425-430,588-651
+  s_e99045235de072::t_faf4644f6f463e 58-60,64-69,295,472-476
+desktop/src/profile_inspect.rs
+  s_e99045235de072::t_faf4644f6f463e 36,484-486
+scripts/diagnostics/scan-cleanup-preview-harness.mjs
+  s_e99045235de072::t_faf4644f6f463e 905,932
+tests/unit/electron/agentMcpServer.test.ts
+  s_e99045235de072::t_faf4644f6f463e 44
+desktop/vendor/gpui_platform_windows/src/platform.rs
+  ai_agent 97,267-268,515-522,524,1204-1208,1212-1213,1263,1269,1301,1303-1312,1437-1446,1448-1458,1712-1718,1725-1727,1732,2060-2171
+desktop/src/viewport/controls/a11y_tests.rs
+  s_e99045235de072::t_faf4644f6f463e 1-176
+packages/i18n-app/messages/en.ts
+  s_e99045235de072::t_faf4644f6f463e 396-402,517-534,753-759,1438,1856-1859,1959-1962,2001-2003,2032,2034-2036,2309,2422,2472-2473,2623-2625,2667-2668,2696-2702,2846-2849
+  ai_agent 1326-1330,2492-2493,2662-2666
+desktop/updater/tests/windows_handoff.rs
+  s_e99045235de072::t_faf4644f6f463e 1134
+tests/integration/native/electron/pdfOptimization.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-361
+desktop/src/viewport/controls/crop/selection.rs
+  s_e99045235de072::t_faf4644f6f463e 5,502,558,583-584,595,599,782-795
+scripts/release/roundtrip/verdict.ts
+  ai_agent 5,7,49-56
+desktop/src/viewport/export.rs
+  s_e99045235de072::t_faf4644f6f463e 5,8,32-33,58,73-74,81-93,97,120-122,125,127-128,384,448,451,456,459-460,857,894,940-941,1252,1274-1277,1280,1942-1981
+  ai_agent 14,16,619-654,1155,1171,1173,1194,2037-2067
+native/evb-djvu/tests/conversion.rs
+  ai_agent 128,130,161
+electron/features/search/pdfTextExtraction.ts
+  s_e99045235de072::t_faf4644f6f463e 8-9,21-22,60,83-85
+desktop/src/assistant/models.rs
+  s_e99045235de072::t_faf4644f6f463e 211
+landing/server/api/releases/latest.get.ts
+  s_e99045235de072::t_faf4644f6f463e 22,218-228,246,411-412
+desktop/src/viewport/results.rs
+  ai_agent 508,789,799,803,933-956
+  s_e99045235de072::t_faf4644f6f463e 6,312,314-316,327,337,355,401-410,470,957-975,1040-1051,1055,1057-1059
+electron/features/search/pdfPageTexts.ts
+  s_e99045235de072::t_faf4644f6f463e 14
+desktop/src/assistant/providers/store.rs
+  ai_agent 403-453
+desktop/src/assistant/secrets/tests.rs
+  ai_agent 73-124
+packages/contracts/mcp/agentCapabilityTemplates.ts
+  s_e99045235de072::t_faf4644f6f463e 1,37
+desktop/updater/src/macos/install.rs
+  s_e99045235de072::t_faf4644f6f463e 812,822
+native/evb-engine/src/lib.rs
+  ai_agent 7,244,248
+native/evb-djvu/src/conversion/text.rs
+  ai_agent 1-812
+tests/fixtures/djvu/README.md
+  ai_agent 45-49
+desktop/src/session.rs
+  s_e99045235de072::t_faf4644f6f463e 340-341,383-392
+desktop/scripts/build-payload.mjs
+  s_e99045235de072::t_faf4644f6f463e 4,24,54-57
+desktop/src/selection/copy_process_tests.rs
+  ai_agent 21-35,92-93,98-103,122-129,150
+  s_e99045235de072::t_faf4644f6f463e 47-49,52-56,61-88,151-152,162
+desktop/src/viewport/scrollbar.rs
+  s_e99045235de072::t_faf4644f6f463e 3,11,296
+packages/i18n-app/messages/it.ts
+  s_e99045235de072::t_faf4644f6f463e 964-970,1087-1104,1326-1332,1452,1852,1881-1884,1985-1988,2027-2029,2058,2060-2062,2338,2454,2506-2507,2670-2672,2719-2720,2749-2755,2899-2902
+  ai_agent 1339-1343,2528-2529,2714-2718
+desktop/vendor/gpui_renderer_d3d11/src/directx_renderer.rs
+  ai_agent 1-1839
+native/evb-djvu/src/conversion/layers.rs
+  ai_agent 1,19,166,194,201,207,215-216,234-238
+desktop/src/viewport/controls/settings_assistant.rs
+  s_e99045235de072::t_faf4644f6f463e 12,936,974,1166,1780,1782,1784,1786,1936,2014-2017,2278,2580,2583,2769,2972
+desktop/src/workspace/document.rs
+  ai_agent 76-81,174-175,502,520-538,542-544,1010-1011
+  s_e99045235de072::t_faf4644f6f463e 9-12,72-73,155,167,258-287,451,1030-1033,1044,1046,1050,1053
+packages/i18n-app/messages/de.ts
+  ai_agent 1347-1351,2555-2556,2752-2757
+  s_e99045235de072::t_faf4644f6f463e 972-978,1097-1114,1334-1340,1462,1867,1896-1899,2001-2004,2044-2046,2075,2077-2079,2360,2476,2532-2533,2708-2711,2758-2759,2789-2795,2939-2942
+desktop/src/pilot_edit/step.rs
+  s_e99045235de072::t_faf4644f6f463e 1-219
+desktop/updater/Cargo.toml
+  s_e99045235de072::t_faf4644f6f463e 31,38
+electron/features/agent/codexAssistantConfig.ts
+  s_e99045235de072::t_faf4644f6f463e 1
+desktop/src/viewport/scan/rail.rs
+  s_e99045235de072::t_faf4644f6f463e 5,14-17,783-799,843,874,1183
+scripts/release/roundtrip/contract.ts
+  ai_agent 4-12,20-23,27,47-48
+desktop/src/pilot_edit/combine_process_tests.rs
+  ai_agent 182,595-610
+desktop/src/viewport/controls/optimize.rs
+  s_e99045235de072::t_faf4644f6f463e 12-13,1128,1140-1142,3640-3642,3653-3654
+desktop/updater/src/identity.rs
+  s_e99045235de072::t_faf4644f6f463e 4-5,82-91,94,131-132
+desktop/scripts/package.mjs
+  s_e99045235de072::t_faf4644f6f463e 29,37
+desktop/src/tiles.rs
+  s_e99045235de072::t_faf4644f6f463e 140-155,6081-6130
+tests/unit/server/latestReleaseEndpointPolicy.test.ts
+  s_e99045235de072::t_faf4644f6f463e 124,131,470-525
+android/app/src/androidTest/java/com/evbviewer/app/engine/EngineServiceTest.kt
+  ai_agent 188
+tests/integration/native/desktopPdfEngineOperations.test.ts
+  s_e99045235de072::t_faf4644f6f463e 25-26,147,156,172,181,195,208,219,241,253,265,277,286,296,304,493,515,581,596,601,658,676,703,713,742,754,772,800
+desktop/vendor/gpui_renderer_d3d11/README.md
+  ai_agent 1-20
+native/pdf-page-ops/tests/fixtures/provenance-small-legacy.pdf.hex
+  s_e99045235de072::t_faf4644f6f463e 1
+desktop/src/pilot_edit/recovery/tests.rs
+  s_e99045235de072::t_faf4644f6f463e 73-77,87-115,138-164,166-167,184-185,856,873,895,913-921,931-936,942-962,965,968,1009,1156-1204,1580,1585-1588
+  ai_agent 116-137,165,168-183,436,441-444,827-835,839,926-930,1265-1267,1328,1330-1344,1364-1432
+desktop/src/shell/menus.rs
+  s_e99045235de072::t_faf4644f6f463e 209-210,534-563
+desktop/src/shell/status.rs
+  s_e99045235de072::t_faf4644f6f463e 1-5,8-16,19-52,68-137
+scripts/ci/lanes.ts
+  ai_agent 73-74
+  s_e99045235de072::t_faf4644f6f463e 70
+desktop/updater/src/lib.rs
+  s_e99045235de072::t_faf4644f6f463e 98-100,103-106,108,110-111,114-115,343,351-352,419-428,430-431,433-447
+native/pdf-page-ops/src/page_structure_edit.rs
+  ai_agent 2023-2030
+  s_e99045235de072::t_faf4644f6f463e 92,94,109-114,145-268,2323
+scripts/verify-macos-packaged-reactivation.sh
+  s_e99045235de072::t_faf4644f6f463e 285
+desktop/scripts/old-reader-check.mjs
+  s_e99045235de072::t_faf4644f6f463e 5-6,11-12,33,51
+packages/pdf-core/nativeTextPage.ts
+  s_e99045235de072::t_faf4644f6f463e 1-104
+tests/integration/native/desktopPdfStructureContract.test.ts
+  s_e99045235de072::t_faf4644f6f463e 6-8,113,119,128,139,157,176,183,203,235,261
+tests/integration/native/electron/nativePdfPublication.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-48
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 37-39,128,601,634,2090
+desktop/src/crash_report.rs
+  s_e99045235de072::t_faf4644f6f463e 1-940
+tests/unit/app/platform/browserOcrCapability.test.ts
+  s_e99045235de072::t_faf4644f6f463e 77
+desktop/src/scan/review.rs
+  s_e99045235de072::t_faf4644f6f463e 22,45,62,74-80,102-103,537,546,706-707,709-724,730,734,751-757
+desktop/vendor/gpui_renderer_d3d11/src/software.rs
+  ai_agent 1-133
+tests/unit/electron/engineCheckpoints.test.ts
+  ai_agent 255
+packages/contracts/releaseChannels.d.mts
+  s_e99045235de072::t_faf4644f6f463e 10
+desktop/src/viewport/scan/preview.rs
+  s_e99045235de072::t_faf4644f6f463e 15,24-27,384-408,412,418-420,465,977,989-994,1006-1013,1039,1044-1049,1340-1341,1552-1553,1701-1702,1807-1815,1834-1835,1929,2489-2494,2496-2498,2500,2536-2545,2562,2579,2587,2682-2686,2708,2731,2742,2793
+packages/i18n-app/messages/fr.ts
+  s_e99045235de072::t_faf4644f6f463e 967-973,1092-1109,1330-1336,1457,1858,1887-1890,1994-1997,2003,2037-2039,2068,2070-2072,2360,2475,2527-2528,2691-2693,2739-2740,2770-2776,2921-2924
+  ai_agent 1343-1347,2550-2551,2733-2738
+tests/integration/native/electron/desktopSearchIndex.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-351
+packages/contracts/mcp/mcpToolPolicy.ts
+  s_e99045235de072::t_faf4644f6f463e 1-2
+packages/contracts/mcp/assistantRolePrompt.ts
+  s_e99045235de072::t_faf4644f6f463e 1-21
+tests/unit/scripts/privateUpdateFeed.test.ts
+  s_e99045235de072::t_faf4644f6f463e 110-122
+desktop/src/workspace/checkpoint.rs
+  ai_agent 301,437,447-449,456-463,1130-1168
+  s_e99045235de072::t_faf4644f6f463e 26,58-60,379,486
+desktop/tests/roundtrip/work.rs
+  ai_agent 1-356
+desktop/src/viewport/controls/equalize.rs
+  s_e99045235de072::t_faf4644f6f463e 18,1007,1025-1026
+packages/i18n-app/messages/ru.ts
+  s_e99045235de072::t_faf4644f6f463e 404-410,526-547,770-776,1479,1920-1925,2033-2036,2042,2077-2079,2108,2110-2112,2404,2517,2569-2570,2727-2729,2774-2775,2804-2810,2956-2961
+  ai_agent 1360-1366,2590-2591,2769-2773
+desktop/src/pilot_edit.rs
+  s_e99045235de072::t_faf4644f6f463e 22,57,60,183-185,213,227,282-299,312-313,320-324,326,335-371,384,525,528,533-539,624-625,733-735,1141,1264,1400,2430,2437,2579-2580,2584,2926,3067-3071,3087-3091
+  ai_agent 19-20,703-704,1343-1346,1388-1394,2554-2558,2745,2785,2922,3023-3031,3035-3037
+tests/integration/native/nativeSearchWordBoxes.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-2,18,122
+native/pdf-page-ops/src/structure/write.rs
+  s_e99045235de072::t_faf4644f6f463e 176-177,181,188-189,198-365,482-490,519-527,619
+desktop/src/application/instance.rs
+  s_e99045235de072::t_faf4644f6f463e 2,6,30-31,60-62,65-66,81-82,86-88,92,98-112,118,131,135,153,157-177,195-197,216-221,231-236,286-287,293-294,306-337,341-342,350,355,367-394,398-399,405-410,425-426
+desktop/src/selection.rs
+  s_e99045235de072::t_faf4644f6f463e 16
+  ai_agent 46-50,136-146,192-194,238,245,249-361,477-489,506,525-532,600-612
+desktop/src/workspace/document_ocr.rs
+  s_e99045235de072::t_faf4644f6f463e 48-49,54,79-80
+desktop/src/jobs/eta.rs
+  s_e99045235de072::t_faf4644f6f463e 1-195
+desktop/src/viewport/thumbnails.rs
+  s_e99045235de072::t_faf4644f6f463e 14,1418
+desktop/scripts/old-reader/generated/app.mjs
+  ai_agent 557-570,576-639,1543-1545,1747-1771,1933-2350
+  s_e99045235de072::t_faf4644f6f463e 1-556,571-575,640-1542,1546-1746,1772-1932
+native/evb-engine/src/main.rs
+  s_e99045235de072::t_faf4644f6f463e 55
+tests/integration/native/nativePdfText.test.ts
+  s_e99045235de072::t_faf4644f6f463e 9-11,81,148,222,229,360
+desktop/vendor/gpui_renderer_d3d11/src/shaders.hlsl
+  ai_agent 1-1420
+packages/contracts/mcp/mcpServerCore.ts
+  s_e99045235de072::t_faf4644f6f463e 5,12-14,22,29-30,36-40,43-47
+desktop/src/workspace/window/first_frame.rs
+  ai_agent 636-736
+desktop/src/application/update.rs
+  s_e99045235de072::t_faf4644f6f463e 16,402-403,408,2590
+tests/e2e/electron/scan-cleanup/scanCleanupLowDpiLargePage.e2e.test.ts
+  s_e99045235de072::t_faf4644f6f463e 9
+desktop/src/search/mod.rs
+  ai_agent 1134-1144,1147-1149,1177,1182-1193,1203-1212,1215-1216
+native/pdf-page-ops/src/placed_image_raster.rs
+  s_e99045235de072::t_faf4644f6f463e 105
+tests/integration/native/electron/ocrRasterCutoverHarness.ts
+  s_e99045235de072::t_faf4644f6f463e 1-346
+desktop/src/workspace/session.rs
+  ai_agent 27,1771-1774,1840,1842-1848,2002-2003,2018-2032,2089-2092
+  s_e99045235de072::t_faf4644f6f463e 14-16,44,275-276,334,849-895,1182-1203,1205,1215-1224,1238,1243,1738,2066,2068,2072,2082-2083,2156-2173,2218
+desktop/src/ui/menu.rs
+  s_e99045235de072::t_faf4644f6f463e 1-2,12,24-28,35,60-62,285-293,571,579-582,664,674-677,795,797-799,851-852,858,863-865,870-892,1028-1034,1038-1047,1164,1170,1189,1205-1213,1217,1237-1238,1246-1263,1273,1299-1307,1317-1323,1352-1354,1356-1360,1391-1394,1403,1412,1461-1465,1477-1479,1492-1495,1497-1502,1560-1564,1572-1574,1609-1612,1614-1619,1645-1649,1661-1663,1675-1678,1680-1685,1708-1709,1720,1723-1727,1731-1732,1748,1813-1814,1822,1825-1829,1834-1835,1908,1973,1996,2001,2018,2042-2052,2054-2056,2083-2086,2102,2227,2242-2248,2265,2343,2358,2360-2361,2364,2374,2745-2748,2753-2795,2832-2937,2998,3151-3155,3903
+scripts/diagnostics/scan-cleanup-corpus-verify.mjs
+  s_e99045235de072::t_faf4644f6f463e 22-23,795,985
+desktop/src/assistant/secrets/mod.rs
+  ai_agent 25,117-119,174,183,230-244
+packages/contracts/mcp/mcpServerCoreTypes.ts
+  s_e99045235de072::t_faf4644f6f463e 1-2,4-19
+desktop/src/scan/mod.rs
+  ai_agent 5
+desktop/src/assistant/bridge.rs
+  ai_agent 15,42-47,154,353-357,406-426,466,468-472,481-482,495-498,860-878
+  s_e99045235de072::t_faf4644f6f463e 338-342
+packages/contracts/releaseChannels.mjs
+  s_e99045235de072::t_faf4644f6f463e 43-55
+desktop/src/store/fsio.rs
+  s_e99045235de072::t_faf4644f6f463e 360-362,380
+tests/helpers/timingBudget.ts
+  s_e99045235de072::t_faf4644f6f463e 1-13
+desktop/src/viewport/controls/task_manager_page.rs
+  s_e99045235de072::t_faf4644f6f463e 323,330-331,993-994,1025,1111-1121,1242-1243,1247,1385,1387,1643-1646
+tests/fixtures/release/roundtrip/legacyWriter.ts
+  ai_agent 10-19,36-116,145-166
+native/evb-djvu/src/lib.rs
+  ai_agent 7-8
+desktop/src/viewport/agent/jobs.rs
+  s_e99045235de072::t_faf4644f6f463e 441-444
+  ai_agent 4,326-341,625,627
+desktop/src/viewport/marked_words.rs
+  s_e99045235de072::t_faf4644f6f463e 1-313
+tests/integration/native/desktopRasterExportEngine.test.ts
+  s_e99045235de072::t_faf4644f6f463e 8,84,117,166,199,211,239,259,297,339,368,394,412,438,454
+desktop/vendor/gpui_renderer_d3d11/build.rs
+  ai_agent 1-162
+desktop/src/viewport/comments.rs
+  s_e99045235de072::t_faf4644f6f463e 6,9-15,18,32-37,76-78,83,97-98,105-109,145-157,336-351,380-390,392,413-414,429-437,456,533,537,540-547,579,588-652,811,815-824,855,861-886,920,974-981,1058-1059,1245-1261,1263,1306-1316,1483-1489,1657-1660,1669-1679,1755-1759,1814-1864,2182-2185,2188,2194-2202,2205-2207,2214-2215,2232-2235,2242,2256,2317
+native/evb-engine/src/djvu_text.rs
+  ai_agent 1-36
+packages/contracts/t3ModelManifest.json
+  s_e99045235de072::t_faf4644f6f463e 1-1072
+native/evb-native-support/src/lib.rs
+  s_e99045235de072::t_faf4644f6f463e 1
+desktop/src/output/tests.rs
+  ai_agent 133,135-137,252,257-274
+desktop/src/pilot_edit/metadata.rs
+  ai_agent 41-57
+native/pdf-page-ops/src/split_catalog/page_structure.rs
+  ai_agent 101,1518-1528,1548,2175-2182
+desktop/updater/tests/selector/build.rs
+  s_e99045235de072::t_faf4644f6f463e 35
+desktop/src/viewport/controls/crop.rs
+  s_e99045235de072::t_faf4644f6f463e 8,1115,1144
+desktop/src/shell/mod.rs
+  s_e99045235de072::t_faf4644f6f463e 128-129
+desktop/src/pilot_edit/tests.rs
+  ai_agent 1717-1793,2809-2877
+  s_e99045235de072::t_faf4644f6f463e 2408-2808,2878
+docs/release-channels.md
+  s_e99045235de072::t_faf4644f6f463e 133-163
+tests/integration/native/desktopSearchSemanticsParity.test.ts
+  s_e99045235de072::t_faf4644f6f463e 9-10,106,133,148,176
+desktop/src/store/tests/foreign.rs
+  s_e99045235de072::t_faf4644f6f463e 307,328,334-367
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_e99045235de072::t_faf4644f6f463e 17,20,169-170,263-264,295,323,331-332,334-343,345-360,520-522,1008-1009
+tests/integration/native/electron/printRasterFallbackHarness.ts
+  s_e99045235de072::t_faf4644f6f463e 1-401
+desktop/src/viewport/bookmarks.rs
+  ai_agent 314-316,367,1969,1992,2009,2113,2165,2470-2473,2478,2737,2793,4109-4147
+  s_e99045235de072::t_faf4644f6f463e 19,2540-2545,2594,2606,2618,2688,4330-4337
+tests/integration/native/electron/desktopDjvuRead.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-488
+desktop/src/workspace/session/history.rs
+  s_e99045235de072::t_faf4644f6f463e 4,6-13,21-23,35-36,74-78,90-91,152-170,184,203-206,219,230,337-386
+desktop/src/viewport/tab.rs
+  s_e99045235de072::t_faf4644f6f463e 92-93,282,299-300,344-345,371,523,583,648-650,940,943,975,1093,1124,2091-2095,4129
+  ai_agent 14,304,306-307
+tests/integration/native/electron/signedOriginalOpenSafety.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-424
+tests/integration/native/ocrOutputContract.test.ts
+  s_e99045235de072::t_faf4644f6f463e 12-14,91,135,150,188,234,274,326
+tests/helpers/ocrOutputFixtures.ts
+  s_e99045235de072::t_faf4644f6f463e 4-5
+desktop/src/store/witness.rs
+  ai_agent 350-371,434-442
+native/evb-engine/src/protocol.rs
+  ai_agent 99-100,131-142
+native/pdf-page-ops/src/ocr_layer_drawn.rs
+  ai_agent 1-134
+desktop/src/viewport/scan/mod.rs
+  s_e99045235de072::t_faf4644f6f463e 13,24-27,45,183-196,198,202,209,216-222,227,356,418-419,483-484,1091-1101,1137,1211,1214,1258-1268,1398-1405,1462,1497,1510,1551,1584-1585,2134-2135,2193-2195,2197,2200-2206,2208-2268,2827,4789-4790
+desktop/src/store/installed/left_out.rs
+  ai_agent 6-16,20,22,24,35-37,47,52-55,76,79-87,91,94-226,228-264,267-440,450,458-493,496,511-512,518-521,540-558,568-573
+desktop/src/viewport/input/gesture_tests.rs
+  ai_agent 1805-1851
+desktop/scripts/export-mcp-contract.mjs
+  s_e99045235de072::t_faf4644f6f463e 1-4,6,9,29-34,98,116-126
+native/evb-native-support/tests/allocator.rs
+  s_e99045235de072::t_faf4644f6f463e 1-32
+tests/helpers/recognizedText.ts
+  s_e99045235de072::t_faf4644f6f463e 1-18
+desktop/src/store/access/tests.rs
+  s_e99045235de072::t_faf4644f6f463e 32
+desktop/src/viewport/editor/save_tests.rs
+  s_e99045235de072::t_faf4644f6f463e 19,41-125
+  ai_agent 2,522-642
+desktop/src/viewport/export/annotations_tests.rs
+  s_e99045235de072::t_faf4644f6f463e 1-282
+electron/features/agent/createMcpHttpHandler.ts
+  s_e99045235de072::t_faf4644f6f463e 5-6
+tests/integration/native/electron/nativePdfSearch.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1
+packages/i18n-app/messages/es.ts
+  ai_agent 1336-1340,2521-2522,2700-2704
+  s_e99045235de072::t_faf4644f6f463e 960-966,1084-1101,1323-1329,1450,1845,1874-1877,1977-1980,1986,2020-2022,2051,2053-2055,2333,2448,2500-2501,2659-2661,2705-2706,2735-2741,2886-2889
+desktop/src/viewport.rs
+  ai_agent 44,69,1672-1675,3164-3170,3639,3721-3722,3725,3732-3736,3739,3745,3767,3789
+  s_e99045235de072::t_faf4644f6f463e 31,56,1090,2768-2769,2771-2774,2786,4947,4989-4994,4997
+desktop/src/pilot_edit/kinds.rs
+  ai_agent 151-156
+native/evb-djvu/src/conversion/pdf.rs
+  ai_agent 3,64-65,85,111-128,154-169,174,315-329
+tests/unit/scripts/workflowSubsetClosure.test.ts
+  ai_agent 457-487,491-498,500-503,506-521,525-536,605-622
+desktop/src/pilot_edit/pages.rs
+  ai_agent 164,177,248-254,299,323,649-652,714,753
+  s_e99045235de072::t_faf4644f6f463e 302-303,313,743-744
+desktop/src/viewport/controls/ocr.rs
+  s_e99045235de072::t_faf4644f6f463e 7,210-211,213,592,594,1262-1271,1331-1343,1384,1480-1481,1552,1603,1634,1868,2138-2147,2270-2274,2324-2355
+desktop/src/shell/catalog.rs
+  ai_agent 588
+  s_e99045235de072::t_faf4644f6f463e 98-100,273-279,558-560,836
+scripts/scan.ts
+  s_e99045235de072::t_faf4644f6f463e 11,300,372
+public/licenses/THIRD-PARTY-NOTICES.txt
+  s_e99045235de072::t_faf4644f6f463e 261
+desktop/src/ui/icon_button.rs
+  s_e99045235de072::t_faf4644f6f463e 165-166,345,350-356
+desktop/vendor/gpui_renderer_d3d11/src/directx_atlas.rs
+  ai_agent 1-540
+docs/user/formats-and-languages.md
+  ai_agent 51-53
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 54-55,4036-4037,4039,4041-4042
+desktop/src/viewport/controls/numbering.rs
+  s_e99045235de072::t_faf4644f6f463e 9,20-21,56-71,82-84,168-183,201-202,205-212,274-277,292-312,319,347-364,383-391,474,479-480,483-491,544,612-650,672,704-707,722,749,811-823,895,951,1057-1263
+desktop/updater/tests/selector.rs
+  s_e99045235de072::t_faf4644f6f463e 10-11,91,96-99,102,127-136,139-140,146-151,162,165,168,172-174,185-215,231-240,547,828-1039
+electron/features/search/searchIndex.ts
+  s_e99045235de072::t_faf4644f6f463e 22
+tests/integration/native/nativeBookmarkContinuation.test.ts
+  s_e99045235de072::t_faf4644f6f463e 26,89,107
+desktop/scripts/windows/setup-test.ps1
+  ai_agent 2-5,26,30,66,83-90,95,135-190,226-245,254-273,275-276,278,289-302,304-308,310-322,325,330-331,333-335,338-343,345-376
+tests/integration/native/popplerUserUnitCropBoxGeometry.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-2,5,8-10,28,51,108
+desktop/src/application/graphics.rs
+  s_e99045235de072::t_faf4644f6f463e 1-525
+desktop/src/selection/marked.rs
+  s_e99045235de072::t_faf4644f6f463e 1-59
+packages/contracts/mcp/mcpToolDefinitions.ts
+  s_e99045235de072::t_faf4644f6f463e 6,11-13
+tests/integration/native/electron/imageExportHiddenElectron.test.ts
+  s_e99045235de072::t_faf4644f6f463e 17
+desktop/src/workspace/document_scan.rs
+  s_e99045235de072::t_faf4644f6f463e 83,87,110,128,154-157,435,1117,1119,1419,1422
+packages/i18n-app/messages/nl.ts
+  s_e99045235de072::t_faf4644f6f463e 965-971,1089-1106,1327-1333,1455,1854,1883-1886,1987-1990,2030-2032,2061,2063-2065,2343,2459,2511-2512,2674-2676,2721-2722,2751-2757,2901-2904
+  ai_agent 1340-1344,2532-2533,2716-2720
+desktop/src/store/installed/inspection.rs
+  ai_agent 8,18,21-60,71-89,92-94,97,101-111,114,130-144,175,280-282,297-345,347-350,352,355,361,363-364,367,370-399,402-409,417,421,426,436-438,440,442
+scripts/release/rehearsal/privateFeed.ts
+  s_e99045235de072::t_faf4644f6f463e 6,24,27-32,34,63
+desktop/src/viewport/capture.rs
+  s_e99045235de072::t_faf4644f6f463e 4,19-20,286
+desktop/src/search/text.rs
+  ai_agent 812-814,867,886,896,899-900,914-915
+desktop/src/viewport/figures.rs
+  s_e99045235de072::t_faf4644f6f463e 792,797-800,821-844,989,1370-1404
+scripts/test-ocr-quality-corpus.mjs
+  s_e99045235de072::t_faf4644f6f463e 26
+tests/e2e/electron/helpers/electronApiHelpers.ts
+  s_e99045235de072::t_faf4644f6f463e 7,12,149
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 10,13,40-41,48-71,75-76
+desktop/src/pilot_edit/recovery.rs
+  ai_agent 25-30,352-364,366-367,371-394,404,523,573-581,583-590,592-614,649-670,674-713,733,748-751,797,988-992,1118,1120-1121,1124,1128-1136,1206,1241-1243
+  s_e99045235de072::t_faf4644f6f463e 5,35-38,65,71,349-351,365,368-370,395-403,405-420,624-648,965-968,996-1000,1030-1032,1054-1059
+desktop/src/selection/tests.rs
+  s_e99045235de072::t_faf4644f6f463e 66-110,352,371-372,1203
+  ai_agent 2022,2050-2051,2319-2452
+desktop/tests/roundtrip/reader.rs
+  ai_agent 2,45-50,54-56,64-69,81,83,87-91
+native/pdf-page-ops/src/internal_destinations.rs
+  ai_agent 453-454,457-466
+packages/pdf-core/pageText.ts
+  s_e99045235de072::t_faf4644f6f463e 1-13
+tests/e2e/electron/helpers/viewerCommittedSurfaceContract.ts
+  s_e99045235de072::t_faf4644f6f463e 4
+desktop/vendor/gpui_renderer_d3d11/LICENSE-APACHE
+  ai_agent 1-222
+electron/features/agent/claudeAgentSdkAssistant.ts
+  s_e99045235de072::t_faf4644f6f463e 6
+desktop/scripts/make-scan-witnesses.mjs
+  s_e99045235de072::t_faf4644f6f463e 31
+native/pdf-page-ops/tests/core_suite/provenance.rs
+  s_e99045235de072::t_faf4644f6f463e 118-119
+scripts/verify-packaged-startup.sh
+  s_e99045235de072::t_faf4644f6f463e 109
+desktop/src/application/instance/predecessor.rs
+  s_e99045235de072::t_faf4644f6f463e 10-14,16-18,20-31,33-34,37-39,62,64,68-103,111,148-149,152,155-159,177-319,323-339,341,352,355-368,370,378-380,393,427,436,438-439,451,484-570,574,581,583,586,609,611-617,620-655,657,661-715,724,727,736-737,746
+desktop/src/pilot_edit/protected_process_tests.rs
+  s_e99045235de072::t_faf4644f6f463e 242-278
+desktop/src/shell/settings.rs
+  s_e99045235de072::t_faf4644f6f463e 4-7,564-565,582-584,676,693-698,856,936-944,990,1009-1010,1037,1051,1059,1063,1072-1079,1081,1222-1233,1345-1352,1511,1528-1531,1715-1720,1727,1734-1739,1743-1795,1922-1930,2023-2044,2170-2171
+  ai_agent 43-52,271-286,588-593,710-711,722-731,1064-1066,1088-1092,1297-1301
+tests/integration/native/electron/hold-file-handle.ps1
+  s_e99045235de072::t_faf4644f6f463e 1-64
+native/pdf-page-ops/src/split_output.rs
+  s_e99045235de072::t_faf4644f6f463e 280,338,340
+.dependency-cruiser.cjs
+  s_e99045235de072::t_faf4644f6f463e 74-75
+desktop/scripts/old-reader/freeze.mjs
+  ai_agent 2,24,40-45
+  s_e99045235de072::t_faf4644f6f463e 1,3-23,25-39,46-66
+desktop/src/viewport/controls/status_bar.rs
+  s_e99045235de072::t_faf4644f6f463e 6,444-449,451,469
+scripts/release/verifyPackagedCorePdfSmoke.ts
+  s_e99045235de072::t_faf4644f6f463e 48-49
+desktop/vendor/gpui_platform_windows/src/window.rs
+  ai_agent 72,189,1526-1530
+desktop/src/ui/README.md
+  s_e99045235de072::t_faf4644f6f463e 15,18,52
+tests/integration/browser/browserDjvuFinalizationAcceptance.test.ts
+  ai_agent 169-170
+tests/unit/electron/agentMcpHttpHandler.test.ts
+  s_e99045235de072::t_faf4644f6f463e 7,10
+desktop/src/ocr/registry.rs
+  s_e99045235de072::t_faf4644f6f463e 36-55,124-142
+desktop/updater/src/macos/signature.rs
+  s_e99045235de072::t_faf4644f6f463e 13-14,84-91,270,278-287,422-432,440-450
+tests/helpers/fixtureFonts.ts
+  s_e99045235de072::t_faf4644f6f463e 1-16
+tests/integration/native/electron/desktopPageSizeStreaming.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-74
+desktop/src/main.rs
+  s_e99045235de072::t_faf4644f6f463e 40,101-109,226,228,238-239,280-284,289-290,318,321-322,325,327-334,344-357
+desktop/src/jobs/mod.rs
+  s_e99045235de072::t_faf4644f6f463e 15,168-180,190-192,291-292,320,335,417,468,527-550,566,715,751-753,763-766,839,911
+desktop/ARCHITECTURE.md
+  ai_agent 55
+  s_e99045235de072::t_faf4644f6f463e 46,58,66,81,88-91
+desktop/scripts/package-plan.mjs
+  s_e99045235de072::t_faf4644f6f463e 9,42,47,55,68-70,84-86,157
+desktop/src/workspace/actions.rs
+  s_e99045235de072::t_faf4644f6f463e 5,18-19,35,57-62
+native/evb-djvu/src/conversion.rs
+  ai_agent 5-7,71,73-74,77,113,122,147,154,159,161,173,178,186,208,223,263,272,278-279,293-295,298-301,305-312,314,323-326,331-332
+pnpm-lock.yaml
+  ai_agent 349-351,8772-8774
+tests/integration/native/electron/pageOutputWithoutPoppler.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-230
+desktop/src/updates/tests.rs
+  s_e99045235de072::t_faf4644f6f463e 109,677-682,1238-1285
+desktop/updater/tests/selector/check-builds.sh
+  s_e99045235de072::t_faf4644f6f463e 26,30
+desktop/src/ui/mod.rs
+  s_e99045235de072::t_faf4644f6f463e 390-450,650
+tests/unit/scripts/mcpContractExport.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-12
+native/evb-engine/src/pdf.rs
+  ai_agent 2,106,113,123,126-131,160-162
+native/pdf-page-ops/src/tests/placed_image_raster.rs
+  s_e99045235de072::t_faf4644f6f463e 156-201
+desktop/src/history/tests.rs
+  s_e99045235de072::t_faf4644f6f463e 688,690,693-700,702-703,706-762,829-830,838,840-841,875,924,1182-1244
+desktop/src/store/directory.rs
+  ai_agent 897-921,1093-1098
+  s_e99045235de072::t_faf4644f6f463e 19,29,234,274-275,676-677,682,738,743,934-956,971-984,1307,1371,1374-1378,1411-1418,1492-1493,1513-1519,1656-1658,1684,1695,1699-1702,1710-1714,1725,1764-1773,2001-2009,2075-2081
+desktop/src/workspace/close.rs
+  s_e99045235de072::t_faf4644f6f463e 4,21-34,41-49,56,67,78,90,117,131-148
+desktop/tests/roundtrip/writer.rs
+  s_e99045235de072::t_faf4644f6f463e 6-7,193-194
+  ai_agent 3,17,30-31,54,130-141,169-173,182
+desktop/updater/src/selector.rs
+  s_e99045235de072::t_faf4644f6f463e 7-10,25,38-39,97-111,117,158-166,181,207,219,247,250-257,259-261,271-272,280-286,298-305,419-420,424,429-432,438-442,463-469,479-480,488-497,501,533,551-584,587,616-617,627,632,635-636,638,642,669-681,688-689,703,807-858,889-913,954-965,983,1018-1022,1037-1042,1090,1094-1100,1494-1519
+tests/fixtures/release/roundtrip/hooks.mjs
+  s_e99045235de072::t_faf4644f6f463e 2
+scripts/release/roundtrip/runChild.ts
+  ai_agent 4,7-8,38-43,134
+desktop/build.rs
+  s_e99045235de072::t_faf4644f6f463e 1-5,18-19,32-61
+desktop/scripts/old-reader/generated/app.d.mts
+  ai_agent 13-31,64-107
+  s_e99045235de072::t_faf4644f6f463e 1-12,32-63,108-121
+desktop/src/pilot_edit/ocr.rs
+  s_e99045235de072::t_faf4644f6f463e 14,23,98,107-109,125-127,160-162
+desktop/src/store/kept_notices.rs
+  s_e99045235de072::t_faf4644f6f463e 4,6-9,22-55,115-128,134-143,147-160,163-164,170-174,181-182,184-187,205-207,211,215-247,249-253,266-267
+desktop/src/viewport/controls/combine.rs
+  s_e99045235de072::t_faf4644f6f463e 11,32-35,47-48,75-76,125-167,181,191-203,246,267,279-312,345,358,364-383,427-440,447,1078,1106,1389-1392,1603,1647-1659,1687-1749
+  ai_agent 56,674,707
+resources/third-party-notices/THIRD-PARTY-NOTICES.md
+  s_e99045235de072::t_faf4644f6f463e 218
+scripts/lib/evbEngineBinary.mjs
+  s_e99045235de072::t_faf4644f6f463e 1-56
+desktop/vendor/gpui_platform_linux/src/linux.rs
+  ai_agent 3-4
+packages/contracts/mcp/mcpDefinitionTypes.ts
+  s_e99045235de072::t_faf4644f6f463e 1-52
+scripts/ci/desktop-cargo-cache.mjs
+  s_e99045235de072::t_faf4644f6f463e 59
+desktop/src/viewport/scan/controls.rs
+  s_e99045235de072::t_faf4644f6f463e 8,4504-4505
+electron/features/search/public.ts
+  s_e99045235de072::t_faf4644f6f463e 12
+desktop/src/selection/geometry.rs
+  s_e99045235de072::t_faf4644f6f463e 257-270
+  ai_agent 213-252,406,421-443
+tests/e2e/electron/helpers/fixtures.ts
+  s_e99045235de072::t_faf4644f6f463e 26-27
+electron/features/agent/mcpServer.ts
+  s_e99045235de072::t_faf4644f6f463e 9,29,34
+tests/helpers/croppedPdfFixture.ts
+  s_e99045235de072::t_faf4644f6f463e 1-205
+desktop/Cargo.lock
+  ai_agent 1663,2730
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 11,14-32,73
+desktop/src/jobs/tests.rs
+  s_e99045235de072::t_faf4644f6f463e 20-25,634-725
+desktop/scripts/windows/stable.nsh
+  ai_agent 27-34,36-39,51-52
+desktop/vendor/gpui_platform_windows/src/graphics.rs
+  ai_agent 17
+tests/fixtures/release/roundtrip/legacyReader.ts
+  ai_agent 3,5,10,13,16,18-19,41,53-109,131,134,144-146,151,156-160,166-187,192,194
+  s_e99045235de072::t_faf4644f6f463e 48
+desktop/src/workspace/session/tests/ahead.rs
+  s_e99045235de072::t_faf4644f6f463e 231-313
+scripts/lib/evbEngineBinary.d.mts
+  s_e99045235de072::t_faf4644f6f463e 1-14
+desktop/src/field.rs
+  ai_agent 424-428
+desktop/src/output/annotations.rs
+  s_e99045235de072::t_faf4644f6f463e 1-97
+scripts/release/rehearsal/hostedRunner.ts
+  s_e99045235de072::t_faf4644f6f463e 2,37
+packages/contracts/mcp/mcpRequestParams.ts
+  s_e99045235de072::t_faf4644f6f463e 1-24
+tests/unit/electron/piInstanceRuntime.test.ts
+  s_e99045235de072::t_faf4644f6f463e 7
+desktop/src/ocr/session.rs
+  s_e99045235de072::t_faf4644f6f463e 9,43-44,46-47,65-80,87-90
+desktop/src/workspace/session/tests.rs
+  ai_agent 10627-10652
+  s_e99045235de072::t_faf4644f6f463e 2-6,1390-1395,1431-1433,1437-1438,1440,1448,2041-2087,3076-3077,3143,3375,7694-7902,8754-8801,10009,11045-11274
+packages/contracts/mcp/mcpPageSelection.ts
+  s_e99045235de072::t_faf4644f6f463e 1
+desktop/src/workspace/window.rs
+  s_e99045235de072::t_faf4644f6f463e 28,41,330-331,366-367,768-773,830-886,1712,1734,1752,1754,1756-1759,1763,1774,1788,1937-1958,2036,2053-2056,2078,2080,2084,2325-2328,2497-2499,2566,2609,3713,3872-3873,4741,5309,5319-5325,5436
+  ai_agent 32,50,658,1743-1748,2519,2522,2524-2525,5134-5157,5160-5161,5527-5528
+.oxlintrc.json
+  s_e99045235de072::t_faf4644f6f463e 16
+desktop/src/probe/teardown.rs
+  s_e99045235de072::t_faf4644f6f463e 23,84-91,120-121,131,142-184
+tests/integration/native/nativePdfSave.test.ts
+  s_e99045235de072::t_faf4644f6f463e 2,10-11,34-35,59,82,101,104
+tests/helpers/enginePdf.ts
+  s_e99045235de072::t_faf4644f6f463e 1-135
+desktop/src/pilot_edit/combine.rs
+  ai_agent 148-196,215,218,226,250,256,259,264,266,270-271,284-285,329,332-353
+tests/integration/native/electron/windowsAtomicPdfPublicationHarnessMain.ts
+  s_e99045235de072::t_faf4644f6f463e 1-91
+desktop/src/selection/layer.rs
+  s_e99045235de072::t_faf4644f6f463e 1050,1177-1193,1390,1515
+  ai_agent 72,195-198,307-309,339,353,397,401-404,452-453,459,471-481,636,893-903,1088,1288,1293-1295,1550-1557,1577-1578,1581,1610,1621
+tests/integration/native/ocrTextLayerReaders.test.ts
+  s_e99045235de072::t_faf4644f6f463e 12-13,16,214,235
+tests/unit/electron/assistantToolContractInvariants.test.ts
+  s_e99045235de072::t_faf4644f6f463e 2-3
+desktop/vendor/gpui_platform_windows/src/gpui_platform_windows.rs
+  ai_agent 19-20,40-46
+electron/features/agent/piInstanceRuntime.ts
+  s_e99045235de072::t_faf4644f6f463e 11-12
+desktop/src/ui/toast.rs
+  s_e99045235de072::t_faf4644f6f463e 13,19-22,326-330,375-376,380-400,434-439,446,454-457,558,679,838-872,893,1058-1067,1138-1145,1151,1173-1178,1457-1478,1565-1575,1639-1724
+packages/contracts/mcp/createMcpToolResult.ts
+  s_e99045235de072::t_faf4644f6f463e 2
+desktop/src/workspace/document_protected.rs
+  s_e99045235de072::t_faf4644f6f463e 6-10,15-17,19-26,32,35,39-58
+desktop/scripts/notices.test.mjs
+  s_e99045235de072::t_faf4644f6f463e 55,87,89
+desktop/src/application.rs
+  s_e99045235de072::t_faf4644f6f463e 8-10,52-54,65-68,357-369,612-638,643-644,647-648,659-666,673-676,681-682,704-705,707,709,712,739,758-762,814-818,829-831,833-834,836-843,901,903,909-910,933-935,937
+electron/features/agent/assistantService.ts
+  s_e99045235de072::t_faf4644f6f463e 56
+packages/i18n-app/messages/ptBr.ts
+  s_e99045235de072::t_faf4644f6f463e 967-973,1091-1108,1329-1335,1455,1849,1878-1881,1984-1987,2026-2028,2057,2059-2061,2345,2460,2511-2512,2672-2674,2717-2718,2747-2753,2898-2901
+  ai_agent 1341-1345,2532-2533,2712-2716
+tests/integration/native/pdfPageCountParity.test.ts
+  s_e99045235de072::t_faf4644f6f463e 5-7,110
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_e99045235de072::t_faf4644f6f463e 459,630
+desktop/src/application/shutdown.rs
+  s_e99045235de072::t_faf4644f6f463e 498-499
+tests/integration/native/desktopViewerDataAndLabels.test.ts
+  s_e99045235de072::t_faf4644f6f463e 9,12,88,264,399
+tests/helpers/nonEmbeddedCjkSearchFixture.ts
+  s_e99045235de072::t_faf4644f6f463e 1-77
+.github/workflows/release.yml
+  ai_agent 1390,1392-1395
+desktop/vendor/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+  ai_agent 1-145
+native/evb-engine/tests/jobs.rs
+  ai_agent 4-9,88,91-94,96-100,109,127,133-219,409-423
+desktop/scripts/package.test.mjs
+  s_e99045235de072::t_faf4644f6f463e 533-534,538,574-603
+  ai_agent 153,165-166,168,174-177,180-182,184,216-226,273-277,295-306,311-322,326-347,351-355,365-367,377,383,535-537
+tests/unit/scripts/ocrQualityEngine.test.ts
+  s_e99045235de072::t_faf4644f6f463e 23
+electron/features/agent/documentText.ts
+  s_e99045235de072::t_faf4644f6f463e 4-8
+desktop/src/viewport/annotations_panel.rs
+  s_e99045235de072::t_faf4644f6f463e 16,294,630,767,812,1159
+native/pdf-page-ops/src/structure.rs
+  s_e99045235de072::t_faf4644f6f463e 16
+tests/integration/native/desktopPdfRasterEngine.test.ts
+  s_e99045235de072::t_faf4644f6f463e 4,6,9,13,233,265,415,459,584,793,929,994,1002,1009,1051,1058
+desktop/src/history/document.rs
+  s_e99045235de072::t_faf4644f6f463e 18,24-31,34,58-60,62,65-77,80,82-83,87,92-104,136-144,207-216,298-301,304-305,315-318,320,323,326-328,338-344,349-379,387,389,392-397,414-417,428,434-437,439,441,444-445,448
+  ai_agent 202-206
+desktop/updater/src/version.rs
+  s_e99045235de072::t_faf4644f6f463e 61-62,65-71
+tests/integration/native/electron/optimizePdfRasterCutoverHiddenElectron.test.ts
+  s_e99045235de072::t_faf4644f6f463e 16-17
+tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
+  s_e99045235de072::t_faf4644f6f463e 42-43
+desktop/Cargo.toml
+  s_e99045235de072::t_faf4644f6f463e 8,14,18-19,79,105,108-109,120-123
+desktop/src/pilot_edit/protected.rs
+  s_e99045235de072::t_faf4644f6f463e 20,24-27,117,140-141,151,153,156,159,171-181,214,271-295
+native/pdf-page-ops/src/lib.rs
+  ai_agent 170
+desktop/src/viewport/export/annotations.rs
+  s_e99045235de072::t_faf4644f6f463e 1-351
+desktop/scripts/notices.mjs
+  s_e99045235de072::t_faf4644f6f463e 21,23
+scripts/release/roundtrip/README.md
+  s_e99045235de072::t_faf4644f6f463e 14
+  ai_agent 18-19,40,47-51
+tests/integration/native/pdfimagesReplacementParity.test.ts
+  s_e99045235de072::t_faf4644f6f463e 12,368,638,659,680,723,752,807,818,829,890
+packages/contracts/engine.generated.ts
+  ai_agent 41-45,71,79-87
+build/installer.nsh
+  s_e99045235de072::t_1489d669f30df0 69-70,179-190,1446-1449,1454
+  s_e99045235de072::t_c1f7aae2d7bc02 50-54,129-146,159-160,266-271,367,416-418,487-534,716-717,758-760,860,924,927-928,931-933,937-942,944-956,1091-1099,1182-1186,1188,1275-1276,1278-1279,1290-1293,1307,1311,1382,1384
+  s_e99045235de072::t_1e1a2f58c58eda 55-60,65-68,118-126,161,163,175,195-202,207-217,222-223,400,425-426,535-715,718-757,761-859,889-896,899-923,959,973-975,978,980-991,999-1022,1055-1069,1112-1114,1134-1135,1190-1204,1206,1208-1237,1277,1280-1282,1299,1303-1305,1308-1310,1313-1314,1319,1321-1359,1385-1416,1421-1434
+native/evb-native-support/src/allocator.rs
+  s_e99045235de072::t_faf4644f6f463e 1-14
+tests/integration/native/electron/ocrRasterCutoverHiddenElectron.test.ts
+  s_e99045235de072::t_faf4644f6f463e 21,27
+desktop/updater/src/transport.rs
+  s_e99045235de072::t_faf4644f6f463e 21-22,29-32,40,48-53,61,65-66,109-110,178-181,187,213
+desktop/src/viewport/editor/note.rs
+  s_e99045235de072::t_faf4644f6f463e 4,455-460,734
+desktop/src/assistant/workspace.rs
+  ai_agent 39-40,392
+desktop/src/application/startup.rs
+  s_e99045235de072::t_faf4644f6f463e 2-9,30-38,48-217,242-243,245-248,251-262,342-377
+desktop/src/viewport/controls/settings_page.rs
+  s_e99045235de072::t_faf4644f6f463e 13,16,72,127-130,264-265,388-389,702-703,778,956,962-981,1007-1024,1077-1078,1122-1138,1140,1217,1235,1551,1861,1863-1867,1869-1870,1872-1873,1876-1891,1893,1897-1902,1905-1929,1934,2025,2027,2341-2349,2355,2395-2401,2693-2723,2957-2985,3175-3181,3252-3256
+scripts/release/roundtrip/roundtrip.ts
+  ai_agent 11,60-69,108
+native/pdf-page-ops/src/ocr_layer.rs
+  ai_agent 26-27
+desktop/src/updates.rs
+  s_e99045235de072::t_faf4644f6f463e 15-16,41,239-240,243,245-258,757-779
+desktop/src/viewport/pages.rs
+  ai_agent 326,328-329,985,998,1021-1024
+  s_e99045235de072::t_faf4644f6f463e 4-7,202-203,208-218,284-286,613-614
+tests/integration/native/electron/printRasterFallbackHiddenElectron.test.ts
+  s_e99045235de072::t_faf4644f6f463e 20-21
+desktop/src/viewport/controls/output.rs
+  s_e99045235de072::t_faf4644f6f463e 3-4,502-513,534-538,635,1324-1325,1329,1412,1415,1427,1434,1442,2144-2182
+desktop/src/viewport/controls/view.rs
+  s_e99045235de072::t_faf4644f6f463e 6,13,60,490-491,1676,2805-2807,2842,2853-2876,2933-2938,2964,3071,3102,3205,3271,3584-3596,3682,3736,3738-3742,3744-3770,3810,3838-3881,3903-3914,3937-3938
+  ai_agent 2510-2532
+packages/contracts/mcp/assistantPresetWorkflows.ts
+  s_e99045235de072::t_faf4644f6f463e 1-66
+tests/integration/native/desktopPdfLargeFileEngine.test.ts
+  s_e99045235de072::t_faf4644f6f463e 12,15-16,163,185,208,210,214,232,234,245,247,254-258,264-268,272-273,278,281-282,296,306,354,362
+tests/unit/app/platform/browserDjvuPublication.test.ts
+  ai_agent 14
+tests/integration/native/nativePlacedImageLifecycle.test.ts
+  s_e99045235de072::t_faf4644f6f463e 30,161,178
+desktop/tests/roundtrip/adapter.rs
+  ai_agent 11-12
+desktop/src/viewport/find.rs
+  ai_agent 32,285-289,291,1075-1077,1091,1510,1625,1654-1657,1794
+desktop/src/viewport/controls/protected.rs
+  s_e99045235de072::t_faf4644f6f463e 7-8,21-22,339-351,578,580,582-590,662-663,746
+desktop/src/app_log.rs
+  s_e99045235de072::t_faf4644f6f463e 502
+desktop/src/selection/copy.rs
+  ai_agent 1,7-13,16,25-26,326-375,386,388-393,428,438,440,446-448,450,460-461,464-470,472-473,483-487,489-490,494,519,528
+  s_e99045235de072::t_faf4644f6f463e 382,387,420-427,429,431-434,437,439,441-445,449,451-459,462-463,471,474-482,507-511,515,520-527,529-543
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 35,271-286,294-295,322,362-363,394-401,430-431,451,455,459,609,660-686,704-707,709-714,772-778,1226,1651-1652,1676-1680,1764,1774-1775,2045-2077,2086,2297-2334
+desktop/vendor/gpui_platform_windows/src/window_tests.rs
+  ai_agent 1-208
+desktop/vendor/gpui_platform_macos/src/gpui_platform_macos.rs
+  ai_agent 47-48,50-51
+tests/integration/native/electron/windowsAtomicPdfPublicationHarness.cjs
+  s_e99045235de072::t_faf4644f6f463e 38
+desktop/src/ui/dialog.rs
+  s_e99045235de072::t_faf4644f6f463e 367-396,412-414,477,494-497,577-580,589,591-593,595,753,773-783,1010-1027,1477-1503
+packages/contracts/mcp/mcpJsonRpc.ts
+  s_e99045235de072::t_faf4644f6f463e 1-39
+desktop/src/store/installed.rs
+  ai_agent 136-137,175-179,227
+desktop/src/viewport/context_menu.rs
+  s_e99045235de072::t_faf4644f6f463e 8-11,72,105,400,408-415,597-598,672-676,955-957
+  ai_agent 387-394
+desktop/src/workspace/recent.rs
+  s_e99045235de072::t_faf4644f6f463e 3-5,17,27-29,60-95,104,123-126,170-190,199,218,229,242-243,247,249,258,340,344,346,352-414,424,452,454,488,520,537-542,546-548,576-607,700,703-714,754-756,774,784,788-863,893,900-901,953-996,1238-1275
+  ai_agent 191-198,200-217,219-228,237-238,248,252-257,260-261,263-291,293-296,298-302,421,425-439,441-451,453,455-460,997-1237
+packages/contracts/package.json
+  s_e99045235de072::t_faf4644f6f463e 9
+desktop/src/viewport/controls/more_tools.rs
+  s_e99045235de072::t_faf4644f6f463e 8,1036,1253,1347,1365,1429
+native/pdf-page-ops/src/tests/page_tree_ops.rs
+  s_e99045235de072::t_faf4644f6f463e 324,1907,1964-2184,2289
+  ai_agent 3175-3183,4128-4258
+desktop/src/assistant/mcp/contract.json
+  s_e99045235de072::t_faf4644f6f463e 2,7811
+scripts/ocrQualityEngine.mjs
+  s_e99045235de072::t_faf4644f6f463e 5
+desktop/src/scan/completed.rs
+  ai_agent 1-162
+desktop/src/ui/select.rs
+  s_e99045235de072::t_faf4644f6f463e 361,1159-1170
+desktop/src/store/tests.rs
+  s_e99045235de072::t_faf4644f6f463e 7-8,11-12,311-312,328,975-1137,1464-1526,1899,1926,1928,1930,1933,1969
+packages/contracts/mcp/mcpCapabilitySchemas.ts
+  s_e99045235de072::t_faf4644f6f463e 1-469
+packages/release-selection/index.ts
+  s_e99045235de072::t_faf4644f6f463e 30
+.github/workflows/ci.yml
+  s_e99045235de072::t_faf4644f6f463e 1845
+  ai_agent 1345-1383
+desktop/scripts/old-reader/register.mjs
+  s_e99045235de072::t_faf4644f6f463e 1
+tests/integration/native/desktopImageCombineEngine.test.ts
+  s_e99045235de072::t_faf4644f6f463e 12-13,293,295,337,339-340,342,370-372,388,402,457,509,511-512,525,532,555,568,614,625,640-642,677
+desktop/src/engine.rs
+  s_e99045235de072::t_faf4644f6f463e 25-26,70-72,250,282,296-297,303-313,338,506-510,699-712,1129-1148,1225-1246
+desktop/src/shell/commands.rs
+  ai_agent 779
+  s_e99045235de072::t_faf4644f6f463e 110,166-167,315-316,378,567,727-737,739,741-749,751-752,777,853-854,923,1085-1086,1183,1369,1696,1793,2044,2116
+.github/workflows/offload.yml
+  s_e99045235de072::t_faf4644f6f463e 59-63,546-560,562,565,787
+  ai_agent 413-448
+desktop/updater/src/bin/evb-update-helper.rs
+  s_e99045235de072::t_faf4644f6f463e 112,186-191
+desktop/src/store/publication.rs
+  ai_agent 71,87
+  s_e99045235de072::t_faf4644f6f463e 280,285,341-342,401-402,409,414-415,498-508
+packages/contracts/release.ts
+  s_e99045235de072::t_faf4644f6f463e 39-45,49-53
+desktop/src/workspace/document_pages.rs
+  s_e99045235de072::t_faf4644f6f463e 5-6,12,207-253,614-754
+tests/integration/native/electron/optimizePdfRasterCutoverHarness.ts
+  s_e99045235de072::t_faf4644f6f463e 1-262
+desktop/updater/src/bin/evb-update-launcher.rs
+  s_e99045235de072::t_faf4644f6f463e 30,41
+desktop/src/search/tests.rs
+  ai_agent 878-880,883-884
+desktop/src/store/installed/tests.rs
+  ai_agent 7,137-141,219-293,321,348-387,412,418,426,476,481,519-532,537-634,644-645,714-1033
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 55-58
+desktop/vendor/gpui_renderer_d3d11/src/directx_devices.rs
+  ai_agent 1-214
+desktop/vendor/gpui_platform_macos/src/pasteboard.rs
+  ai_agent 30-47,132-134
+tests/unit/scripts/releaseRoundtrip.test.ts
+  ai_agent 119-136
+THIRD_PARTY_NOTICES.md
+  s_e99045235de072::t_faf4644f6f463e 47
+desktop/src/viewport/controls/stop_ocr.rs
+  s_e99045235de072::t_faf4644f6f463e 1-595
+desktop/vendor/gpui_platform_linux/src/linux/graphics_fallback.rs
+  ai_agent 1-59
+desktop/src/viewport/agent.rs
+  ai_agent 27-28,53-61,161
+  s_e99045235de072::t_faf4644f6f463e 384-399,401-408
+desktop/src/output.rs
+  s_e99045235de072::t_faf4644f6f463e 2,38
+  ai_agent 202-203,402,410-411,423,425,450
+desktop/src/viewport/review.rs
+  ai_agent 117-119,147,834-835,845,861,2579-2621
+  s_e99045235de072::t_faf4644f6f463e 12,2021,2177
+tests/integration/native/electron/engineExecutableResolution.test.ts
+  s_e99045235de072::t_faf4644f6f463e 1-47
+desktop/src/pilot_edit/page_process_tests.rs
+  s_e99045235de072::t_faf4644f6f463e 3594-4246
+  ai_agent 3060
+scripts/lib/runEngine.ts
+  s_e99045235de072::t_faf4644f6f463e 1-119
+app/modules/agent-panel/utils/assistantWorkPresentation.ts
+  s_e99045235de072::t_faf4644f6f463e 12
+desktop/src/viewport/editor.rs
+  ai_agent 271-273,1915-1918,1922-1926,1945,1973
+  s_e99045235de072::t_faf4644f6f463e 8,11,728-733,735-738,740,745-803,1635-1638,1839,1867-1869
+packages/contracts/mcp/mcpCapabilityDescriptors.ts
+  s_e99045235de072::t_faf4644f6f463e 12-14
+desktop/src/viewport/controls.rs
+  ai_agent 667,719-724,726,737,1041-1042,2327,2339-2363,2554,2556,3256-3340
+  s_e99045235de072::t_faf4644f6f463e 7,33-34,46,49,98-99,147-148,200-208,253-254,304,357,460,465-473,582-617,644-665,670-682,697,707,752-758,1047-1054,1064-1068,1114,1316,1318,1335,1379,1405,1555-1560,1692,2111,2619-2622,2661,2811-2812,2821-2823,2830,2833,2881,2883,3247,3346-3380,3536-3541
+electron/features/agent/assistantModelManifest.ts
+  s_e99045235de072::t_faf4644f6f463e 3
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 4,292,801,869,1917
+desktop/src/store/manifest.rs
+  s_e99045235de072::t_faf4644f6f463e 167-179
+desktop/src/history/annotations.rs
+  s_e99045235de072::t_faf4644f6f463e 294,306-328,772-775,778,780-781,784,930-934,1075-1086
+electron/features/agent/codexInstanceRuntime.ts
+  s_e99045235de072::t_faf4644f6f463e 5
+packages/i18n-app/messages/pt.ts
+  ai_agent 1342-1346,2538-2539,2718-2722
+  s_e99045235de072::t_faf4644f6f463e 969-975,1092-1109,1330-1336,1456,1852,1881-1884,1987-1990,2030-2032,2061,2063-2065,2349,2465,2516-2517,2678-2680,2723-2724,2753-2759,2904-2907
+tests/e2e/electron/viewer/viewerSmoke.e2e.test.ts
+  s_e99045235de072::t_faf4644f6f463e 25
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1-2,30-31,45,177,179-183,186-200,204-206,209-210,333,356,475,487,940,1221,1235-1236,1565-1578,1720-1729,1740-1745,1747
+scripts/release/roundtrip/scenarios.ts
+  ai_agent 3,19,35-36,39-43,71-83,89-90
+desktop/src/viewport_djvu.rs
+  ai_agent 1-2,9,11-12,22,90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "54cb5d052af9a375a1b03ad830d245d2cd7ba302",
+  "prompts": {},
+  "sessions": {
+    "s_e99045235de072": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08889cb6-3913-45bf-b46a-861fb2698c5a",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
