@@ -2490,6 +2490,8 @@ export default {
             chooseName: 'Wählen Sie einen neuen Dateinamen, um eine Kopie zu speichern.',
             noPendingEdits: 'Es gibt keine ausstehenden Änderungen zu speichern.',
             reopenFailed: 'Die Datei wurde gespeichert, konnte aber nicht erneut geöffnet werden. Ihre Änderungen sind weiterhin geöffnet.',
+            savedLostRights:
+                'Gespeichert. Die Zugriffsrechte dieser Datei konnten nicht beibehalten werden. Sie hat jetzt die Zugriffsrechte ihres Ordners.',
             savedOtherKept:
                 'Gespeichert. Ein anderes Programm hat die Datei zwischenzeitlich geändert. Seine Version wurde als {fileName} beibehalten.',
             savedUnacknowledged:

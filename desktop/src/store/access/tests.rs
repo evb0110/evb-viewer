@@ -6,8 +6,8 @@ use std::path::PathBuf;
 const OLD: &[u8] = b"old";
 const NEW: &[u8] = b"new bytes";
 
-/// Replaces `destination` as a Save does.
-fn save(destination: &Path) {
+/// Replaces `destination` as a Save does. Answers whether it lost rights of its own.
+fn save(destination: &Path) -> bool {
     let source = destination.with_extension("source");
     fs::write(&source, NEW).unwrap();
     let fact = crate::store::witness::path_fact(destination)
@@ -26,20 +26,56 @@ fn save(destination: &Path) {
             stage: &mut |_| Ok(()),
         },
     );
-    assert!(matches!(
-        outcome,
-        Ok(publication::Outcome::Published {
-            kept_original: None,
-            ..
-        })
-    ));
+    let Ok(publication::Outcome::Published {
+        kept_original: None,
+        lost_rights,
+        ..
+    }) = outcome
+    else {
+        panic!("the Save did not replace the file");
+    };
     assert_eq!(fs::read(destination).unwrap(), NEW);
+    lost_rights
 }
 
 fn book(dir: &tempfile::TempDir) -> PathBuf {
     let book = fs::canonicalize(dir.path()).unwrap().join("Book.pdf");
     fs::write(&book, OLD).unwrap();
     book
+}
+
+#[test]
+fn rights_from_the_folder_are_not_the_files_own() {
+    const PROTECTED: u16 = 0x9004;
+    /// A self-relative descriptor with entries of these flags. The second byte pair is its control word.
+    fn descriptor(control: u16, entries: &[u8]) -> Vec<u64> {
+        let mut bytes = vec![1, 0];
+        bytes.extend(control.to_le_bytes());
+        bytes.extend([0; 12]);
+        bytes.extend(20u32.to_le_bytes());
+        let size = 8 + 20 * entries.len() as u16;
+        bytes.extend([2, 0]);
+        bytes.extend(size.to_le_bytes());
+        bytes.extend((entries.len() as u16).to_le_bytes());
+        bytes.extend([0; 2]);
+        for flags in entries {
+            bytes.extend([0, *flags, 20, 0]);
+            bytes.extend([0; 16]);
+        }
+        bytes.resize(bytes.len().next_multiple_of(8), 0);
+        let (parts, _) = bytes.as_chunks::<8>();
+        parts.iter().copied().map(u64::from_ne_bytes).collect()
+    }
+    for (control, entries, own) in [
+        (0x8404, &[0x10, 0x10][..], false),
+        (0x8404, &[0x10, 0x00], true),
+        (0x8404, &[], false),
+        (PROTECTED, &[0x10], true),
+        // No list at all: open to everyone.
+        (0x8000, &[], false),
+    ] {
+        assert_eq!(has_own_rights(&descriptor(control, entries)), own);
+    }
 }
 
 #[cfg(unix)]
@@ -77,7 +113,7 @@ mod unix {
         };
         chown(&book, None, Some(group)).unwrap();
         set_mode(&book, 0o640);
-        save(&book);
+        assert!(!save(&book));
         assert_eq!(fs::metadata(&book).unwrap().gid(), group);
         assert_eq!(mode(&book), 0o640);
     }
@@ -140,14 +176,14 @@ mod unix {
         // Made before the folder's list: only the owner may read it.
         set_mode(&book, 0o600);
         assert_eq!(list(&book), "");
-        save(&book);
+        assert!(!save(&book));
         assert_eq!(list(&book), "");
         assert_eq!(mode(&book), 0o600);
 
         chmod(&["+a", "group:daemon deny read"], &book);
         let restricted = list(&book);
         assert!(restricted.contains("deny read"), "{restricted}");
-        save(&book);
+        assert!(!save(&book));
         assert_eq!(list(&book), restricted);
     }
 
@@ -200,7 +236,7 @@ mod unix {
             let file = fs::File::open(&book).unwrap();
             sys::get(&file, c"system.posix_acl_access").ok()
         };
-        save(&book);
+        assert!(!save(&book));
         assert_eq!(read(), None);
         assert_eq!(mode(&book), 0o600);
 
@@ -208,7 +244,7 @@ mod unix {
         let file = fs::File::open(&book).unwrap();
         sys::set(&file, c"system.posix_acl_access", &named(0)).unwrap();
         assert_eq!(mode(&book), 0o640);
-        save(&book);
+        assert!(!save(&book));
         assert_eq!(read(), Some(named(0)));
         assert_eq!(mode(&book), 0o640);
     }
@@ -225,6 +261,34 @@ mod windows {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
+    }
+
+    /// The Save goes on where a server refuses the list, and tells only of rights the file had of its own.
+    #[test]
+    fn a_refused_access_list_is_told_only_for_rights_of_the_file() {
+        use crate::store::drill::{Forced, testing as hooks};
+        for own in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut book = book(&dir);
+            if own {
+                icacls(&book, &["/deny", "*S-1-5-32-546:(R)"]);
+            } else {
+                // It brings the inherited rights of the folder it was made in.
+                let other = tempfile::tempdir().unwrap();
+                icacls(other.path(), &["/grant", "*S-1-1-0:(OI)(R)"]);
+                let made = other.path().join("Moved.pdf");
+                fs::write(&made, OLD).unwrap();
+                book = book.with_file_name("Moved.pdf");
+                fs::rename(&made, &book).unwrap();
+            }
+            let sibling = book.with_extension("other");
+            fs::write(&sibling, OLD).unwrap();
+            assert_ne!(list::read(&book).unwrap(), list::read(&sibling).unwrap());
+            hooks::on("access-list", || Err(io::Error::other(Forced)));
+            let lost = save(&book);
+            hooks::clear();
+            assert_eq!(lost, own);
+        }
     }
 
     /// One with entries of its own, one cut off from its folder, and one moved in from another folder.
@@ -255,7 +319,7 @@ mod windows {
             fs::write(&sibling, OLD).unwrap();
             let before = list::read(&book).unwrap();
             assert_ne!(before, list::read(&sibling).unwrap(), "{case}");
-            save(&book);
+            assert!(!save(&book));
             assert_eq!(list::read(&book).unwrap(), before, "{case}");
         }
     }

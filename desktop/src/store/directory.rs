@@ -131,6 +131,8 @@ pub enum SaveResult {
         revision: Option<Revision>,
         /// Bytes another program wrote around the publication, kept beside the destination.
         kept_original: Option<PathBuf>,
+        /// The destination's volume refused the access rights the replaced file had of its own.
+        lost_rights: bool,
         /// The destination was written but the acknowledgement failed; the record stays for recovery.
         acknowledgment_error: Option<String>,
         pending_publish: Option<PendingPublish>,
@@ -1351,6 +1353,7 @@ impl DocumentDirectory {
             publication::Outcome::Published {
                 witness: published,
                 kept_original,
+                lost_rights,
             } => {
                 drill::point("s5-before-acknowledge")?;
                 let revision = Revision {
@@ -1372,6 +1375,7 @@ impl DocumentDirectory {
                     return Ok(SaveResult::Saved {
                         revision: Some(revision),
                         kept_original,
+                        lost_rights,
                         acknowledgment_error: Some(error.to_string()),
                         pending_publish,
                     });
@@ -1379,6 +1383,7 @@ impl DocumentDirectory {
                 Ok(SaveResult::Saved {
                     revision: Some(revision),
                     kept_original,
+                    lost_rights,
                     acknowledgment_error: None,
                     pending_publish: None,
                 })
@@ -1938,6 +1943,7 @@ fn saved_result(revision: Option<Revision>) -> SaveResult {
     SaveResult::Saved {
         revision,
         kept_original: None,
+        lost_rights: false,
         acknowledgment_error: None,
         pending_publish: None,
     }

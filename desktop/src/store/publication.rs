@@ -23,6 +23,8 @@ pub enum Outcome {
     Published {
         witness: String,
         kept_original: Option<PathBuf>,
+        /// The volume refused the access rights the replaced file had of its own.
+        lost_rights: bool,
     },
     Conflict {
         kept_original: Option<PathBuf>,
@@ -100,9 +102,7 @@ pub fn with_content(destination: &Path, expected: Expected) -> io::Result<Expect
         return Ok(expected);
     }
     if let Some(fact) = witness::approved_fact(version) {
-        let is_approved = || -> io::Result<bool> {
-            Ok(witness::approval(destination)?.as_deref() == Some(version))
-        };
+        let is_approved = || witness::is_approved(destination, Some(version));
         if !is_approved()? {
             return Ok(expected);
         }
@@ -459,15 +459,15 @@ pub fn publish(
             }
             Ok(())
         });
-        match replaced {
+        let lost_rights = match replaced {
             Err(error) if replace::is_changed(&error) => {
                 return Ok(Outcome::Conflict {
                     kept_original: None,
                 });
             }
             Err(error) => return Err(error.into()),
-            Ok(()) => {}
-        }
+            Ok(lost_rights) => lost_rights,
+        };
         drill::point("s4-replaced")?;
         let after = witness::path_fact(destination)?;
         let installed = after.as_deref() == Some(fact.as_str())
@@ -489,6 +489,7 @@ pub fn publish(
             Some(witness) if installed => Outcome::Published {
                 witness,
                 kept_original,
+                lost_rights,
             },
             _ => Outcome::Conflict { kept_original },
         })

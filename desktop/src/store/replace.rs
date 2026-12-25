@@ -373,17 +373,17 @@ pub fn recover(destination: &Path) -> io::Result<bool> {
 
 // ---- Replacement.
 
-/// Gives the staged copy the replaced file's permissions and makes its bytes durable.
-fn prepare(temp: &Path, destination: &Path, target: &Target<'_>) -> io::Result<()> {
-    if !matches!(target, Target::Cache) {
-        access::keep(destination, temp)?;
-    }
+/// Gives the staged copy the replaced file's permissions and makes its bytes durable. Answers as
+/// `access::keep`.
+fn prepare(temp: &Path, destination: &Path, target: &Target<'_>) -> io::Result<bool> {
+    let lost_rights = !matches!(target, Target::Cache) && access::keep(destination, temp)?;
     let file = if cfg!(windows) {
         fsio::retry_windows(|| OpenOptions::new().read(true).write(true).open(temp))?
     } else {
         File::open(temp)?
     };
-    file.sync_all()
+    file.sync_all()?;
+    Ok(lost_rights)
 }
 
 /// Swaps two names in one step. False, with nothing moved, where the system has no such call or it failed.
@@ -450,19 +450,20 @@ pub enum Target<'a> {
 }
 
 /// `atomicReplace`: installs `temp` at `destination`. `BackUp` retains the replaced file.
-/// `assert_current` runs after the staged bytes are durable and before anything is displaced.
+/// `assert_current` runs after the staged bytes are durable and before anything is displaced. Answers whether
+/// the file lost access rights of its own, which its volume refused to keep.
 pub fn atomic_replace(
     temp: &Path,
     destination: &Path,
     target: Target<'_>,
     assert_current: &mut dyn FnMut() -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     fsio::assert_no_symlink(temp)?;
     fsio::assert_no_symlink(destination)?;
     if cfg!(windows) {
         recover(destination)?;
     }
-    prepare(temp, destination, &target)?;
+    let lost_rights = prepare(temp, destination, &target)?;
     assert_current()?;
     drill::point("s4-checked")?;
     if matches!(target, Target::Missing) {
@@ -471,7 +472,7 @@ pub fn atomic_replace(
             result => result?,
         }
         fsio::sync_parent(destination);
-        return Ok(());
+        return Ok(lost_rights);
     }
     if let Target::BackUp(backup) = target {
         fsio::assert_no_symlink(backup)?;
@@ -491,27 +492,28 @@ pub fn atomic_replace(
             }
             fsync_path(backup);
             fsio::sync_parent(destination);
-            return Ok(());
+            return Ok(lost_rights);
         }
         retry_before_displacement(|| fs::rename(destination, backup), assert_current)?;
         fsync_path(backup);
         drill::point("s4-displaced")?;
         fsio::move_to_missing(temp, destination, false)?;
         fsio::sync_parent(destination);
-        return Ok(());
+        return Ok(lost_rights);
     }
     let in_place = drill::point("s4-in-place")
         .and_then(|()| retry_before_displacement(|| fs::rename(temp, destination), assert_current));
     match in_place {
         Ok(()) => {
             fsio::sync_parent(destination);
-            Ok(())
+            Ok(lost_rights)
         }
         Err(error)
             if (is_windows_fallback(&error) || drill::is_forced(&error))
                 && inspect(destination) == PathState::File =>
         {
-            journaled_replace(temp, destination, assert_current, error)
+            journaled_replace(temp, destination, assert_current, error)?;
+            Ok(lost_rights)
         }
         Err(error) => Err(error),
     }

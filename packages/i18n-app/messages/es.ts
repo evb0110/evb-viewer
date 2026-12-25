@@ -2457,6 +2457,8 @@ export default {
             chooseName: 'Elige un nuevo nombre de archivo para guardar una copia.',
             noPendingEdits: 'No hay cambios pendientes de guardar.',
             reopenFailed: 'Se guardó el archivo, pero no se pudo volver a abrir. Tus cambios siguen disponibles en el editor.',
+            savedLostRights:
+                'Guardado. No se pudieron conservar los derechos de acceso de este archivo. Ahora tiene los derechos de acceso de su carpeta.',
             savedOtherKept: 'Guardado. Otro programa modificó el archivo mientras tanto; su versión se conservó como {fileName}.',
             savedUnacknowledged: 'Guardado. No se pudo registrar el guardado; se volverá a comprobar en el próximo inicio.',
             savedUnadopted: 'Se guardó la copia, pero no se pudo abrir en esta pestaña. La pestaña sigue usando el archivo original.',

@@ -149,6 +149,8 @@ fn compact_reference(pdf_ref: &str) -> Option<String> {
 #[derive(Debug, PartialEq)]
 pub enum Saved {
     Done,
+    /// Written, but the volume refused the access rights the file had of its own: it has its folder's now.
+    LostRights,
     /// Written; another program changed the file meanwhile, and its bytes were kept here.
     KeptOriginal(PathBuf),
     /// Written, but recording it failed; recovery settles it on the next start.
@@ -585,7 +587,7 @@ pub struct PilotEdit {
     author: Option<String>,
     /// Test-only: completes `SaveTicket::run` in-process as published without spawning `evb-engine`.
     #[cfg(test)]
-    fake_publish: bool,
+    fake_publish: Option<fn() -> Saved>,
 }
 
 /// A FreeText note checked by the engine off the UI thread, before it joins the history.
@@ -633,7 +635,7 @@ pub struct SaveTicket {
     /// W25 `optimizePdfOnSaveAs`: force lossless Save As rewrite when true.
     optimize_lossless: bool,
     #[cfg(test)]
-    fake_publish: bool,
+    fake_publish: Option<fn() -> Saved>,
 }
 
 /// A saved annotation a Save deletes, found again in the bytes by `/NM`, else by its bound object.
@@ -1085,7 +1087,7 @@ impl PilotEdit {
             untitled: Arc::from("Untitled Bookmark"),
             author: None,
             #[cfg(test)]
-            fake_publish: false,
+            fake_publish: None,
         }
     }
 
@@ -1159,7 +1161,12 @@ impl PilotEdit {
 
     #[cfg(test)]
     pub(crate) fn set_fake_publish_for_test(&mut self) {
-        self.fake_publish = true;
+        self.fake_publish_as_for_test(|| Saved::Done);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fake_publish_as_for_test(&mut self, saved: fn() -> Saved) {
+        self.fake_publish = Some(saved);
     }
 
     /// Sets the author name stamped on annotations created through this snapshot (W25).
@@ -2660,12 +2667,12 @@ impl SaveTicket {
             fake_publish,
         } = self;
         #[cfg(test)]
-        if fake_publish {
+        if let Some(saved) = fake_publish {
             return SaveDone {
                 pending,
                 history_revision: None,
                 outcome: Outcome::Published(Vec::new()),
-                result: Ok(Saved::Done),
+                result: Ok(saved()),
                 kept_originals: Vec::new(),
             };
         }
@@ -2956,6 +2963,7 @@ fn publish(
     match saved {
         Ok(SaveResult::Saved {
             kept_original,
+            lost_rights,
             acknowledgment_error,
             ..
         }) => {
@@ -2965,7 +2973,9 @@ fn publish(
             }
             (
                 Outcome::Published(bindings),
+                // The window also shows `kept_originals`, so that notice is not lost.
                 Ok(match (kept_original, acknowledgment_error) {
+                    _ if lost_rights => Saved::LostRights,
                     (Some(kept), _) => Saved::KeptOriginal(kept),
                     (None, Some(_)) => Saved::Unacknowledged,
                     (None, None) => Saved::Done,

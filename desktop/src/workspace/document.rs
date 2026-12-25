@@ -39,7 +39,7 @@ const CONTENT_AT_OPEN_BYTES: u64 = 64 << 20;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailedSave {
     Save,
-    /// `fact`: the `approval` of the file the reader chose to replace.
+    /// `fact`: the `approval` or `file_witness` of the file the reader chose to replace.
     SaveAs {
         path: PathBuf,
         fact: Option<String>,

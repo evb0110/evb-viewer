@@ -314,6 +314,124 @@ fn retry_after_failed_save_as_prompts_again_after_an_unseen_change(cx: &mut gpui
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Some volumes cannot tell when a file last changed, and on some that time moves by itself. The reader is
+/// asked again at most once.
+#[gpui::test]
+fn save_as_does_not_ask_for_ever_without_a_usable_change_time(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::{Forced, testing as hooks};
+    use crate::viewport::tab::tests::{install, test_tab};
+    use crate::workspace::{document::SharedDocument, session::Session};
+    use gpui::AppContext as _;
+    use std::io;
+
+    let dir = crate::store::testing::scratch("save-as-change-time");
+    let source = dir.join("sample.pdf");
+    let original = crate::whiteboard::build_blank_pdf(4);
+    fs::write(&source, &original).unwrap();
+    let revision = crate::engine::file_revision(&source).unwrap();
+    let store = crate::store::Store::open(&dir.join("store")).unwrap();
+    install(cx, None, Some(store.clone()));
+    cx.update(crate::field::install);
+    cx.update(|cx| {
+        let settings = cx.global_mut::<crate::shell::settings::Settings>();
+        settings.active.optimize_pdf_on_save_as = false;
+    });
+    for moves in [false, true] {
+        let copy = dir.join(format!("copy-{moves}.pdf"));
+        fs::write(&copy, b"approved").unwrap();
+        let grant = crate::application::grant::Grant::acquire(source.clone()).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        edits.import(vec![], &revision).unwrap();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let shared =
+                cx.new(|cx| SharedDocument::new(source.clone(), revision.clone(), Some(edits), cx));
+            let view = cx.new(|cx| {
+                let mut viewer = test_tab("save-as-change-time", shared, &grant, window, cx);
+                viewer.document.as_mut().unwrap().revision = revision.clone().into();
+                viewer
+            });
+            crate::viewport::chrome::ChromeViewerHost::new(view, window, cx)
+        });
+        let view = cx.update(|_, cx| host.read(cx).viewer());
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let gate = cx.update(|_, cx| cx.global::<Session>().readers.push_open_gate());
+
+        let target = copy.clone();
+        hooks::on("change-time", move || {
+            if !moves {
+                return Err(io::Error::other(Forced));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let file = fs::File::options().write(true).open(&target)?;
+            file.set_modified(file.metadata()?.modified()?)
+        });
+        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.save_as(cx)));
+        cx.run_until_parked();
+        cx.simulate_new_path_selection(|_| Some(copy.clone()));
+        cx.run_until_parked();
+        assert_eq!(cx.did_prompt_for_new_path(), moves);
+        if moves {
+            assert_eq!(fs::read(&copy).unwrap(), b"approved");
+            cx.simulate_new_path_selection(|_| Some(copy.clone()));
+            cx.run_until_parked();
+            assert!(!cx.did_prompt_for_new_path());
+        }
+        hooks::clear();
+        assert_eq!(fs::read(&copy).unwrap(), original);
+        drop(gate);
+        cx.run_until_parked();
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_save_that_lost_the_files_own_rights_says_so(cx: &mut gpui::TestAppContext) {
+    use crate::shell::catalog::{LANGUAGES, Strings};
+    let (views, cx) = linked(cx, "save-lost-rights");
+    let (view, shared, dir) = cx.read(|cx| {
+        let views = views.read(cx);
+        (views.a.clone(), views.shared.clone(), views.dir.clone())
+    });
+    cx.update(|_, cx| {
+        shared.update(cx, |doc, cx| {
+            let edits = doc.edits.as_mut().unwrap();
+            edits.fake_publish_as_for_test(|| crate::pilot_edit::Saved::LostRights);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        view.update(cx, |viewer, cx| {
+            let mut edits = viewer.edit_snapshot().unwrap().1;
+            edits
+                .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
+                .unwrap();
+            viewer.commit_edits(edits, cx);
+            viewer.save(cx);
+        });
+    });
+    cx.run_until_parked();
+    let key = "errors.save.savedLostRights";
+    cx.update(|_, cx| {
+        let viewer = view.read(cx);
+        assert_eq!(viewer.editor.feedback_state().map(|n| n.key()), Some(key));
+        // It stays until the reader closes it.
+        assert!(viewer.editor.feedback_persistent_warning());
+        let toasts = viewer.collect_toasts("tab-1", &view, cx);
+        let shown = toasts
+            .iter()
+            .filter(|t| t.id.as_ref() == "viewer-editor-tab-1");
+        assert_eq!(shown.count(), 1);
+    });
+    let texts: std::collections::HashSet<_> = (0..LANGUAGES.len())
+        .map(|index| Strings::new(index).text(key).to_owned())
+        .collect();
+    assert_eq!(texts.len(), LANGUAGES.len());
+    assert!(!texts.contains(key));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn sticky(text: &str) -> NoteDraft {
     let mut draft = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
     draft.text = text.into();

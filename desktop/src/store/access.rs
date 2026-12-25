@@ -1,7 +1,8 @@
 //! Who may open a saved file. A Save puts a new file in place, which starts with the rights its folder gives
 //! and the reader's own group. It gets the rights of the file it replaces before it takes the name, and where
 //! one of them cannot be kept, fewer people may open it, never more. Windows is the exception: a server can
-//! refuse any change of an access list, and there the Save goes on with the rights of the folder and a log line.
+//! refuse any change of an access list. There the Save goes on with the rights of the folder, and the reader is
+//! told if the file had rights of its own.
 //!
 //! The owner becomes the reader who saved, as only an administrator may give a file away.
 
@@ -37,13 +38,14 @@ pub fn assert_removable(destination: &Path) -> io::Result<()> {
 }
 
 /// Gives the staged file at `temp` the group, access list and mode of the file at `destination`, if there is
-/// one. Refuses when `temp` would stay open to more people.
+/// one. Refuses when `temp` would stay open to more people, so it never answers that rights were lost.
 #[cfg(unix)]
-pub fn keep(destination: &Path, temp: &Path) -> io::Result<()> {
+pub fn keep(destination: &Path, temp: &Path) -> io::Result<bool> {
     keep_with(destination, temp, |file, mode| {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(mode))
-    })
+    })?;
+    Ok(false)
 }
 
 #[cfg(unix)]
@@ -203,22 +205,69 @@ mod list {
 
 /// Gives the staged file at `temp` the access list of the file at `destination`, if there is one, exactly as
 /// it is: also entries it inherited from a folder it was moved out of. A volume that refuses the list does not
-/// fail the Save.
+/// fail the Save. Answers whether the file lost rights of its own that way and has those of its folder.
 #[cfg(windows)]
-pub fn keep(destination: &Path, temp: &Path) -> io::Result<()> {
+pub fn keep(destination: &Path, temp: &Path) -> io::Result<bool> {
     if !destination.exists() {
-        return Ok(());
+        return Ok(false);
     }
-    let kept = list::read(destination).and_then(|wanted| {
-        if list::read(temp)? == wanted {
+    let mut own = false;
+    let kept = (|| {
+        let wanted = list::read(destination)?;
+        let given = list::read(temp)?;
+        if given == wanted {
             return Ok(());
         }
-        list::set(temp, wanted)
-    });
-    if let Err(error) = kept {
+        own = has_own_rights(&wanted);
+        crate::store::drill::point("access-list")?;
+        list::set(temp, wanted)?;
+        // Some servers accept a list and ignore it.
+        if list::read(temp).is_ok_and(|found| found == given) {
+            return Err(io::Error::other("the volume ignored the access list"));
+        }
+        Ok(())
+    })();
+    if let Err(error) = &kept {
         log::warn!("Cannot keep the access list of a saved file: {error}");
     }
-    Ok(())
+    Ok(kept.is_err() && own)
+}
+
+/// Whether a self-relative security descriptor holds rights that do not come from a folder: entries set on the
+/// file itself, or a list cut off from its folder.
+#[cfg(any(windows, test))]
+fn has_own_rights(descriptor: &[u64]) -> bool {
+    const PRESENT: usize = 0x4;
+    const PROTECTED: usize = 0x1000;
+    const INHERITED: u8 = 0x10;
+    let bytes: Vec<u8> = descriptor
+        .iter()
+        .flat_map(|part| part.to_ne_bytes())
+        .collect();
+    let short = |at: usize| {
+        let pair = bytes.get(at..at + 2)?;
+        Some(usize::from(u16::from_le_bytes([pair[0], pair[1]])))
+    };
+    let control = short(2).unwrap_or(0);
+    if control & PROTECTED != 0 {
+        return true;
+    }
+    // The offset of the list, its number of entries behind its size, and the flags and size of each entry.
+    let own = || {
+        let start = short(16)? | (short(18)? << 16);
+        if control & PRESENT == 0 || start == 0 {
+            return None;
+        }
+        let mut entry = start + 8;
+        for _ in 0..short(start + 4)? {
+            if bytes.get(entry + 1)? & INHERITED == 0 {
+                return Some(true);
+            }
+            entry += short(entry + 2)?;
+        }
+        None
+    };
+    own().unwrap_or(false)
 }
 
 #[cfg(windows)]
