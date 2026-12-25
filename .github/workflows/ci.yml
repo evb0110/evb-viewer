@@ -1335,8 +1335,9 @@ jobs:
 
       # The patched GPUI crates are outside the workspace, so --workspace never
       # runs their tests. evb-desktop is named for its features and has no library.
+      # They also run after a red test above, so neither hides the other.
       - name: Tests of the patched GPUI platform
-        if: ${{ matrix.mode == 'tests' || matrix.mode == 'full' }}
+        if: ${{ !cancelled() && (matrix.mode == 'tests' || matrix.mode == 'full') }}
         run: |
           case "$TARGET" in
             *-linux-*) platform=gpui_platform_linux ;;
