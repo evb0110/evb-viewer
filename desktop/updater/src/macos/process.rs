@@ -5,6 +5,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,8 @@ pub(crate) struct ToolOutput {
 }
 
 /// Runs an absolute-path system tool with no stdin and kills it at the
-/// deadline. Its output is drained on threads so a full pipe cannot stall it.
+/// deadline, which also ends the wait for something it started that keeps its
+/// output open. The output is drained on threads so a full pipe cannot stall it.
 pub(crate) fn run_tool(
     program: &str,
     args: &[&OsStr],
@@ -31,19 +33,30 @@ pub(crate) fn run_tool(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    fn drain(pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<String>> {
+    fn drain(pipe: impl Read + Send + 'static) -> Receiver<io::Result<String>> {
+        let (send, text) = mpsc::channel();
         thread::spawn(move || {
             let mut text = Vec::new();
-            pipe.take(32 * 1024 * 1024).read_to_end(&mut text)?;
-            if text.len() == 32 * 1024 * 1024 {
-                return Err(io::Error::other("system tool output too large"));
-            }
-            Ok(String::from_utf8_lossy(&text).into_owned())
-        })
+            let read = pipe.take(32 * 1024 * 1024).read_to_end(&mut text);
+            let _ = send.send(match read {
+                Err(error) => Err(error),
+                Ok(_) if text.len() == 32 * 1024 * 1024 => {
+                    Err(io::Error::other("system tool output too large"))
+                }
+                Ok(_) => Ok(String::from_utf8_lossy(&text).into_owned()),
+            });
+        });
+        text
     }
     let stdout = drain(child.stdout.take().expect("piped stdout"));
     let stderr = drain(child.stderr.take().expect("piped stderr"));
     let deadline = Instant::now() + timeout;
+    let late = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{program} did not finish in {timeout:?}"),
+        )
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -51,17 +64,13 @@ pub(crate) fn run_tool(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("{program} did not finish in {timeout:?}"),
-            ));
+            return Err(late());
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let read = |thread: thread::JoinHandle<io::Result<String>>| {
-        thread
-            .join()
-            .map_err(|_| io::Error::other("tool reader failed"))?
+    let read = |text: Receiver<io::Result<String>>| {
+        text.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| late())?
     };
     Ok(ToolOutput {
         status,
@@ -227,5 +236,11 @@ mod tests {
         let output = run_tool("/bin/echo", &[OsStr::new("ok")], Duration::from_secs(5)).unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, "ok\n");
+        // It ends at once, but what it started keeps its output open.
+        let start = Instant::now();
+        let left = [OsStr::new("-c"), OsStr::new("/bin/sleep 20 & echo ok")];
+        let error = run_tool("/bin/sh", &left, Duration::from_millis(500)).err();
+        assert_eq!(error.unwrap().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
 }

@@ -1,6 +1,8 @@
 use super::*;
 use crate::store::drill::testing;
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::{cell::Cell, rc::Rc};
 use tempfile::TempDir;
 
 struct Batch {
@@ -642,6 +644,49 @@ fn recovery_undoes_only_uncommitted_batches_and_refuses_a_foreign_temp() {
         );
         assert!(!abandoned.exists());
     }
+}
+
+#[test]
+fn a_plan_that_cannot_be_removed_keeps_its_commit_mark() {
+    let b = Batch::new();
+    let (journal, _files) = b.prepare();
+    let folder = journal.path().to_owned();
+    fs::write(folder.join(COMMIT), b"1").unwrap();
+    // Stands in for a plan that another program holds: a folder cannot be removed as a file.
+    fs::remove_file(folder.join(PLAN)).unwrap();
+    fs::create_dir(folder.join(PLAN)).unwrap();
+    close(journal);
+    assert!(folder.join(COMMIT).is_file() && folder.join(scratch::OWNER_FILE).is_file());
+
+    let (journal, _files) = b.prepare();
+    let folder = journal.path().to_owned();
+    close(journal);
+    assert!(!folder.exists());
+}
+
+/// A power cut can lose what was not brought to the disk, in any order.
+#[cfg(unix)]
+#[test]
+fn the_commit_mark_goes_only_after_the_disk_has_lost_the_plan() {
+    let b = Batch::new();
+    let close_with = |answer: fn() -> io::Result<()>| {
+        let (journal, _files) = b.prepare();
+        let folder = journal.path().to_owned();
+        fs::write(folder.join(COMMIT), b"1").unwrap();
+        let synced = Rc::new(Cell::new(false));
+        let (at, seen) = (folder.clone(), synced.clone());
+        testing::on("full-sync", move || {
+            seen.set(!at.join(PLAN).exists() && at.join(COMMIT).is_file());
+            answer()
+        });
+        close(journal);
+        testing::clear();
+        assert!(synced.get(), "the folder is synced between the two");
+        folder
+    };
+    assert!(!close_with(|| Ok(())).exists());
+    let folder = close_with(|| Err(io::Error::from_raw_os_error(testing::EIO)));
+    assert!(folder.join(COMMIT).is_file() && folder.join(scratch::OWNER_FILE).is_file());
 }
 
 const CHILD: &str = "EVB_TEST_EXPORT_BATCH";

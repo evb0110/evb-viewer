@@ -174,6 +174,7 @@ pub fn start(start: Start, events: Events) -> Result<Pi, String> {
             args,
             env,
             cwd: start.cwd,
+            within: Some(start.within),
         },
         lines,
     )
@@ -461,6 +462,7 @@ pub fn probe(launch: super::Launch, cwd: &Path) -> Result<super::Report, String>
             args,
             env: launch.env.clone(),
             cwd,
+            within: None,
         },
         lines,
     )

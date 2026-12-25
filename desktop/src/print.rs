@@ -679,18 +679,17 @@ mod platform {
         fn page(&self, png: &[u8], size: &raster::PageSize, dpi: u32) -> Result<bool, Error> {
             let place = raster::place(size, &self.paper());
             let page = raster::bitmap(png, place.turned)?;
-            let areas = page.areas();
-            if dpi > raster::LEAST_DPI && page.queued(&areas) > raster::QUEUE {
+            let areas = page.areas(&place);
+            if dpi > raster::LEAST_DPI && raster::Bitmap::queued(&areas) > raster::QUEUE {
                 return Ok(false);
             }
             let header = BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biPlanes: 1,
-                biBitCount: if page.grey { 8 } else { 24 },
                 biCompression: BI_RGB,
                 ..Default::default()
             };
-            // The colours that the bytes of a grey page stand for.
+            // The colours that the bytes of a grey strip stand for.
             let mut bitmap = Greys {
                 header,
                 colors: std::array::from_fn(|level| RGBQUAD {
@@ -707,21 +706,18 @@ mod platform {
                 SetStretchBltMode(self.0, HALFTONE);
                 SetBrushOrgEx(self.0, 0, 0, ptr::null_mut());
                 for area in &areas {
-                    let (across_paper, down_paper) = page.on_paper(area, &place);
-                    if across_paper.is_empty() || down_paper.is_empty() {
-                        continue;
-                    }
                     let (across, count) = (area.columns.len() as i32, area.rows.len() as i32);
                     let bytes = page.cut(area);
+                    bitmap.header.biBitCount = if area.grey { 8 } else { 24 };
                     bitmap.header.biWidth = across;
                     // Negative: rows run top-down, as the engine writes them.
                     bitmap.header.biHeight = -count;
                     let drawn = StretchDIBits(
                         self.0,
-                        across_paper.start,
-                        down_paper.start,
-                        across_paper.end - across_paper.start,
-                        down_paper.end - down_paper.start,
+                        area.across.start,
+                        area.down.start,
+                        area.across.len() as i32,
+                        area.down.len() as i32,
                         0,
                         0,
                         across,

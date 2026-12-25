@@ -47,9 +47,14 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn recover(&self) -> Result<bool, String> {
         Ok(true)
     }
+    /// An app that was at this place and could not go back.
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
     /// Installs the verified stage. Until this succeeds an EVB Viewer that was
     /// there before still works. `proceed` is asked once, just before the first
     /// step that cannot be taken back, and `false` ends the installation there.
+    /// `cancelled` can be asked at any time and ends a long wait before that.
     /// Where the system lets us, the last such step is part of [`Open`] and the
     /// previous app is kept until the new one has drawn a page.
     fn install(
@@ -58,6 +63,7 @@ pub trait Place: PublisherVerifier + Send + Sync {
         cohort: Option<&str>,
         policy: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked>;
     /// Only asks the system to start `app`. It says nothing about whether it runs.
     fn launch(&self, app: &Path) -> Result<(), String>;

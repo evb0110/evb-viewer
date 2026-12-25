@@ -771,6 +771,47 @@ fn page_operation_keeps_view_and_store_in_step_after_directory_sync_fails() {
     assert_eq!(numbers(&reopened.lease_current().unwrap().path), ["2", "3"]);
 }
 
+/// The disk stops answering while the new manifest gets its name: the reader must not hear that nothing
+/// changed. Closing then keeps the changed pages if they are there, and only then.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn a_page_operation_the_disk_no_longer_shows_is_uncertain() {
+    use crate::store::{directory::DocumentDirectory, drill::testing};
+
+    for landed in [true, false] {
+        let mut check = check(&format!("page-manifest-lost-{landed}"), 4);
+        // The first operation gives the document its directory; undone, nothing is unsaved.
+        run(&mut check, PageOp::Delete { pages: vec![0] }).unwrap();
+        assert!(check.edits.undo());
+        let clean = {
+            let slot = check.edits.document.directory.lock().unwrap();
+            !slot.as_ref().unwrap().state().dirty
+        };
+        assert!(clean);
+        let store = check.edits.document.store.clone().unwrap();
+        let id = check.edits.directory_id().unwrap();
+        let folder = store.root().join("documents").join(&id);
+        let access = testing::lose_change(folder.join("manifest.json"), landed);
+        let lost = run(&mut check, PageOp::Delete { pages: vec![0] });
+        testing::clear();
+        assert_eq!(
+            lost.unwrap_err().user_reason,
+            Some(engine::UserReason::ChangeUncertain)
+        );
+        access();
+        check.edits.retire(false).unwrap();
+        assert_eq!(folder.exists(), landed);
+        if landed {
+            let reopened = DocumentDirectory::open(&store, &id).unwrap();
+            assert!(reopened.state().dirty);
+            assert_eq!(
+                numbers(&reopened.lease_current().unwrap().path),
+                ["2", "3", "4"]
+            );
+        }
+    }
+}
+
 /// As above for Undo and Redo of a page change, which restore a kept revision.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
@@ -4756,6 +4797,67 @@ fn changed_bookmarks_labels_and_opening_page_survive_a_cut_save_and_an_undo_past
     );
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(opened.len(), 4, "a start with and without each");
+}
+
+/// One session edits, saves, undoes, saves as a copy and saves again. Each Save must reach the file, on every
+/// kind of volume the documents' folder can be on, and leave nothing beside it. Someone else holds each
+/// version of the file open, as a second window or another program does.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn saves_of_one_session_follow_each_other_on_this_volume() {
+    let mut check = check("one-session", 6);
+    let folder = check.source.parent().unwrap().to_owned();
+    let copy = check.source.with_file_name("one-session copy.pdf");
+    let (mut failed, mut held, mut wanted) = (Vec::new(), Vec::new(), Vec::new());
+    for step in [
+        "first",
+        "second",
+        "third",
+        "undo",
+        "save as",
+        "after save as",
+    ] {
+        let on_copy = step.ends_with("save as");
+        let target = if on_copy { &copy } else { &check.source }.clone();
+        if step == "undo" {
+            assert!(check.edits.undo());
+            wanted.pop();
+        } else {
+            highlight(&mut check, wanted.len() as u32);
+            wanted.push(wanted.len() as u32);
+        }
+        held.extend(fs::File::open(&target));
+        let pages = boxes(&check);
+        let to = (step == "save as").then_some(copy.as_path());
+        let saved = check.edits.save(to, &check.revision, &pages);
+        let answer = match &saved {
+            Ok(saved) => format!("{saved:?}"),
+            Err(error) => format!("REFUSED [{}] {}", error.code, error.message),
+        };
+        let found = target.exists().then(|| highlighted(&target));
+        let mut beside: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !["one-session.pdf", "one-session copy.pdf"].contains(&name.as_str()))
+            .collect();
+        beside.sort();
+        println!("VOLUME SAVE {step}: {answer}, marks {found:?}, beside {beside:?}");
+        if saved.is_err() || found.as_ref() != Some(&wanted) {
+            failed.push(step);
+        }
+        if saved.is_ok() {
+            reread(&mut check);
+        }
+    }
+    drop((check, held));
+    let mut left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    println!("VOLUME SAVE after the session: {left:?}, refused {failed:?}");
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(left, ["one-session copy.pdf", "one-session.pdf"]);
 }
 
 /// A draft as the released Electron app leaves it, saved here into the real file: what the reader changed or

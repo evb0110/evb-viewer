@@ -41,6 +41,10 @@ pub(crate) enum NoticeText {
     Count(&'static str, usize),
     CountTotal(&'static str, usize, usize),
     FileName(&'static str, String),
+    /// A page operation that failed, with the word that the document is as it was.
+    Unchanged(&'static str),
+    /// A Save that failed, with the word that the reader's edits are still open.
+    EditsOpen(&'static str),
     Picture {
         key: &'static str,
         page: usize,
@@ -58,6 +62,8 @@ impl NoticeText {
             | Self::CountTotal(key, _, _)
             | Self::Page(key, _)
             | Self::FileName(key, _)
+            | Self::Unchanged(key)
+            | Self::EditsOpen(key)
             | Self::Picture { key, .. } => key,
         }
     }
@@ -77,6 +83,18 @@ impl NoticeText {
             Self::FileName(key, name) => strings
                 .text(key)
                 .replace("{fileName}", &format!("\u{2068}{name}\u{2069}")),
+            Self::Unchanged(key) => format!(
+                "{}. {}",
+                strings.text(key).trim_end_matches('.'),
+                strings.text("errors.pageOps.unchanged")
+            ),
+            Self::EditsOpen(key) => {
+                format!(
+                    "{} {}",
+                    strings.text(key),
+                    strings.text("errors.save.editsOpen")
+                )
+            }
             Self::Picture {
                 key,
                 page,
@@ -95,6 +113,32 @@ impl NoticeText {
             .as_ref()
             .map(Self::for_reason)
             .unwrap_or(Self::Key(fallback))
+    }
+    /// This refusal of a Save, for a document with or without `unsaved` edits: a Save As or a Repair also
+    /// runs without any, and then no edits are still open. Stable's messages name them in one text.
+    pub(crate) fn for_save(self, unsaved: bool) -> Self {
+        let Self::Key(key) = self else {
+            return self;
+        };
+        if unsaved {
+            return match key {
+                "errors.save.publicationUncertain"
+                | "errors.save.publicationNotWritten"
+                | "errors.save.signedOriginal"
+                | "errors.save.incompleteOriginal"
+                | "errors.save.reservedTarget"
+                | "errors.save.reopenFailed"
+                | "errors.save.otherFailure" => Self::EditsOpen(key),
+                _ => self,
+            };
+        }
+        Self::Key(match key {
+            "errors.save.nativeFailure" => "errors.save.notCompleted",
+            "errors.save.tooLargeForEdit" => "errors.save.tooLarge",
+            "errors.save.originalChanged" => "errors.save.fileChanged",
+            "errors.save.workingCopyMissing" => "errors.save.workingCopyGone",
+            key => key,
+        })
     }
     fn for_reason(reason: &crate::engine::UserReason) -> Self {
         use crate::engine::UserReason;
@@ -141,6 +185,7 @@ impl NoticeText {
             }
             UserReason::RecoveryNoteTooLong => Self::Key("errors.workspace.recoveryNoteTooLong"),
             UserReason::PublicationUncertain => Self::Key("errors.save.publicationUncertain"),
+            UserReason::ChangeUncertain => Self::Key("errors.pageOps.uncertain"),
             UserReason::CapturePixels(limit) => Self::Limit("errors.capture.smallerPixels", *limit),
             UserReason::CaptureMiB(limit) => Self::Limit("errors.capture.smallerFile", *limit),
         }
@@ -608,6 +653,7 @@ mod tests {
             UserReason::BookmarkDepth(128),
             UserReason::RecoveryNoteTooLong,
             UserReason::PublicationUncertain,
+            UserReason::ChangeUncertain,
             UserReason::CapturePixels(4096),
             UserReason::CaptureMiB(16),
         ];
@@ -648,8 +694,14 @@ mod tests {
                     "errors.workspace.pagesMissingDescription",
                     "sample.pdf".into(),
                 ),
-                NoticeText::Count("errors.file.renderMemoryTiles", 7),
-                NoticeText::Count("errors.file.renderUndrawnTiles", 7),
+                NoticeText::Key("errors.file.renderMemoryTiles"),
+                NoticeText::Key("errors.file.renderUndrawnTiles"),
+                NoticeText::Key("errors.save.otherFailure"),
+                NoticeText::Unchanged("errors.pageOps.delete"),
+                NoticeText::EditsOpen("errors.save.otherFailure"),
+                NoticeText::Key("errors.save.tooLarge"),
+                NoticeText::Key("errors.save.fileChanged"),
+                NoticeText::Key("errors.save.workingCopyGone"),
                 NoticeText::Count("errors.copy.partial", 3),
                 NoticeText::Count("errors.copy.unreadable", 3),
                 NoticeText::Key("errors.copy.notLoaded"),
@@ -663,6 +715,12 @@ mod tests {
             .collect::<Vec<_>>();
         for (index, (code, _)) in LANGUAGES.iter().enumerate() {
             let strings = Strings::new(index);
+            assert!(
+                strings
+                    .text("errors.pageOps.uncertain")
+                    .contains(strings.text("pageOps.extractPages")),
+                "{code}: the advice names the command as the menu does"
+            );
             for notice in &notices {
                 let rendered = notice.render(&strings);
                 assert!(
@@ -681,6 +739,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An error says what could not be done, in one form of words for the whole app.
+    #[test]
+    fn no_english_error_starts_with_failed_to_or_unable_to() {
+        let strings = Strings::new(language("en"));
+        let old = strings
+            .entries
+            .iter()
+            .filter(|(_, value)| {
+                value.as_str().is_some_and(|text| {
+                    text.starts_with("Failed to") || text.starts_with("Unable to")
+                })
+            })
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        assert!(old.is_empty(), "{old:?}");
     }
 
     #[test]

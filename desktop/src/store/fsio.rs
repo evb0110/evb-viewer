@@ -33,6 +33,13 @@ pub fn is_missing(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || is_name_refused(error)
 }
 
+/// What stands at `path` itself, a link not followed.
+pub fn entry(path: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(path)?;
+    fs::symlink_metadata(path)
+}
+
 /// The volume takes no such name (`ENAMETOOLONG`, or `ERROR_INVALID_NAME` for a long one on Windows).
 pub fn is_name_refused(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::InvalidFilename
@@ -292,12 +299,51 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
+/// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
+pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    let moved = {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(source.as_os_str().as_bytes())?;
+        let to = CString::new(target.as_os_str().as_bytes())?;
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        unsafe {
+            #[cfg(target_os = "linux")]
+            {
+                let cwd = libc::AT_FDCWD;
+                libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), libc::RENAME_NOREPLACE) == 0
+            }
+            #[cfg(target_vendor = "apple")]
+            {
+                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
+            }
+        }
+    };
+    #[cfg(windows)]
+    let moved = {
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+        let from = wide(source)?;
+        let to = wide(target)?;
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
+    };
+    if moved {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// `moveFileToMissingPath`: a hard link that refuses an existing entry, then the source's unlink, whose
 /// failure `keep_source_on_error` tolerates. Volumes refuse a hard link or an exclusive rename with many
 /// different errors, so any failure but an existing entry goes on to the next way. The last one, a plain
 /// rename, checks the target immediately before: it is what moved a replaced file aside, so a Save that got
 /// that far can finish or be undone.
 pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool) -> io::Result<()> {
+    #[cfg(test)]
+    super::drill::testing::takes_name(target)?;
     let linked = super::drill::point("move-hard-link")
         .and_then(|()| retry_windows(|| fs::hard_link(source, target)));
     match linked {
@@ -305,47 +351,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {
             return retry_windows(|| {
-                let exclusive = super::drill::point("move-exclusive-rename").and_then(|()| {
-                    #[cfg(unix)]
-                    let moved = {
-                        use std::ffi::CString;
-                        use std::os::unix::ffi::OsStrExt;
-                        let from = CString::new(source.as_os_str().as_bytes())?;
-                        let to = CString::new(target.as_os_str().as_bytes())?;
-                        // SAFETY: both paths are NUL-terminated and outlive the call.
-                        unsafe {
-                            #[cfg(target_os = "linux")]
-                            {
-                                let cwd = libc::AT_FDCWD;
-                                libc::renameat2(
-                                    cwd,
-                                    from.as_ptr(),
-                                    cwd,
-                                    to.as_ptr(),
-                                    libc::RENAME_NOREPLACE,
-                                ) == 0
-                            }
-                            #[cfg(target_vendor = "apple")]
-                            {
-                                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
-                            }
-                        }
-                    };
-                    #[cfg(windows)]
-                    let moved = {
-                        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-
-                        let from = wide(source)?;
-                        let to = wide(target)?;
-                        // SAFETY: both paths are NUL-terminated and outlive the call.
-                        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
-                    };
-                    if moved {
-                        Ok(())
-                    } else {
-                        Err(io::Error::last_os_error())
-                    }
-                });
+                let exclusive = super::drill::point("move-exclusive-rename")
+                    .and_then(|()| rename_to_missing(source, target));
                 match exclusive {
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
                     result => return result,

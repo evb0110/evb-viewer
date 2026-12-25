@@ -2245,6 +2245,39 @@ impl Viewer {
         self.finish_rename_with(true, false, window, cx);
     }
 
+    /// Commits a rename as it stands, composition included.
+    pub(super) fn keep_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_rename_with(true, false, window, cx);
+    }
+
+    /// Opens the first bookmark for renaming and types over its title.
+    #[cfg(test)]
+    pub(crate) fn type_bookmark_title(
+        &mut self,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::EntityInputHandler as _;
+        self.toggle_sidebar(window, cx);
+        self.show_sidebar_panel(crate::viewport::tab::Panel::Bookmarks, window, cx);
+        self.toggle_bookmark_edit_mode(window, cx);
+        let _ = self.sync_outline();
+        self.outline().expect("outline").selection = Selection::single(Some(vec![0]));
+        self.start_rename(window, cx);
+        let rename = self.outline().and_then(|outline| outline.rename.as_ref());
+        let field = rename.expect("the title is open").field.clone();
+        field.update(cx, |field, cx| {
+            field.replace_text_in_range(None, title, window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_typing_bookmark_title(&self) -> bool {
+        let sidebar = self.tab.sidebar.as_ref();
+        sidebar.is_some_and(|sidebar| sidebar.outline.rename.is_some())
+    }
+
     fn finish_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_rename_with(commit, true, window, cx);
     }
@@ -4738,6 +4771,35 @@ mod tests {
             frames[0][0] && frames.last().unwrap()[0],
             "expected Bookmarks controls present across every frame: {frames:?}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The system ends the app while an input method still composes a title.
+    #[gpui::test]
+    fn a_title_in_composition_is_kept_when_the_system_ends_the_app(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let items = vec![json!({"title": "Original", "pageIndex": 0, "items": []})];
+        let (dir, view, cx) = outline_tab("bookmark-composition", items, cx);
+        set_editing(&view, cx);
+        select_path(&view, &[0], cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.start_rename(window, cx);
+                let rename = viewer.outline().and_then(|outline| outline.rename.as_ref());
+                let field = rename.expect("rename active").field.clone();
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "Chapter ", window, cx);
+                    field.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                    assert!(field.is_composing());
+                });
+                viewer.commit_rename_on_leave(window, cx);
+                assert!(viewer.is_typing_bookmark_title());
+                viewer.keep_typed_values(window, cx);
+                let (_, edits) = viewer.edit_snapshot().unwrap();
+                let bookmarks = edits.metadata().bookmarks.as_ref().unwrap();
+                assert_eq!(bookmarks[0]["title"], "Chapter ni");
+            });
+        });
         let _ = std::fs::remove_dir_all(dir);
     }
 
