@@ -254,6 +254,9 @@ pub fn format_notice(notice: &KeptOriginal, strings: &Strings) -> String {
 }
 
 #[cfg(test)]
+mod stable_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
