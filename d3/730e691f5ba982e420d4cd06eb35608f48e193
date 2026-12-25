@@ -1,0 +1,209 @@
+packages/i18n-app/messages/de.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2450-2471
+desktop/src/updates/linux.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 113,124,126,129,131,140,155,158,234-240,247,249,259-260,307,328
+desktop/src/viewport/controls/status_bar.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 431
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 75-77
+desktop/updater/src/identity.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 82-84,86-87,142-143
+desktop/updater/src/linux/system.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 12-13,15,40,61-63,89-95,97-98,483
+desktop/updater/tests/selector/build.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 35
+packages/i18n-app/messages/ptBr.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2434-2455
+desktop/updater/src/macos/successor.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 21-22,32-35,116-117,189-198,211,213-214,220,226,228-231,235-237,290-296,299,323-325,328-330,343-346,352-358,366,407,409,415,477-479,492,496,618-678,682-692,700-703,714,721,726,741,750,760,811,816
+tests/unit/scripts/releasePublicationOrder.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-115
+tests/unit/scripts/finalReleaseAssets.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 5-17,19-20,22-23,25-42,44-49,51-90,93-105,108-146,149-169,171,173-178,181-185,188-196
+desktop/src/updates/macos.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 5,69-72,77,85-90,115,126,129-130,137
+.github/workflows/release.yml
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1971-1972,2141,2272-2290,2298-2302,2351-2362
+scripts/release/desktopReleaseFiles.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-140
+scripts/release/nativeFeed.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 9-10
+desktop/updater/src/successor.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 10,34,43-44,61
+desktop/src/updates.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 14,17-19,87-88,102-113,127-132,135-138,153,160-161,168,245-247,252-255,259,270,277,303-312,358,363,430,533-536,538,543,545-548,551-555,559,578-582,584-587,639-644,650,702,738-739,756,762,767,774,790,862,913,937,941,971-975,981-982,991,993-995,997,1089,1091,1100,1102,1110,1130-1133,1144,1165-1167,1171,1209-1215,1241,1244,1246-1247
+desktop/updater/src/windows/successor.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 14-15,22-23,26-28,31,60-96,102-109,112-146,150-181,183-203,242,250-258,267-268,276,288-299,301,305-307,349-514
+desktop/src/viewport/controls/settings_page.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2012
+tests/unit/scripts/cutRelease.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 45-46,502
+desktop/updater/src/problem.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-125
+packages/i18n-app/messages/nl.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2431-2451
+desktop/src/updates/tests.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 144-145,150-151,166,169,217-218,223-227,245,247,306,335,410,461,499,530-552,576,578-579,581-583,587-590,893-894,931,957-958,977,1078,1591,1638-1640,1653,1670-1674,1820-1822,1870-1873,1888-1891,1903-1906,1915-1929,2063-2275,2284
+packages/i18n-app/messages/pt.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2439-2460
+desktop/updater/src/macos/install.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 20,124,154-168,309-374,405-407,413
+desktop/src/viewport/annotations_panel.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1568-1631
+desktop/updater/tests/windows_handoff.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 13-15,17,68,125,147,211-214,405,422,454,469,756-814,911,929,946,964,979,1009-1106,1118,1153,1161,1166,1367,1412,1606
+desktop/updater/src/macos.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 44-46,54,95-96,113-114,118-136,151-156,167-172
+scripts/ci/classify-changed-areas.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 948-949,986-990,1003-1006,1508-1511
+desktop/updater/tests/macos_handoff.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 6,8,983-1018
+desktop/updater/src/version.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 62,69-71,228,230-231,234
+scripts/release/publish-release-mirror.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 294-306,1841-1850,1863,1866-1875
+scripts/release/release-status.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 9,35
+tests/unit/packages/releaseChannels.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 5,70-89,97,99-101
+tests/unit/scripts/publishReleaseMirror.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 882-885,925-927
+tests/unit/scripts/verifyUpdateDelivery.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-170
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 23,90-91,292-295,817-821,877-878,922-941,1406-1407,2214-2299,2312-2327
+desktop/scripts/package-plan.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 11-12,86
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 32,963,967,977-985,991-993,1000,1003,1021-1028
+desktop/src/scan/preferences.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 3,30-31,618-619,675-680,722-724,726,862,1156,1173,1188,1202,1262,1303,1420-1450,1469-1470
+scripts/release/assert-final-release-assets.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 3,5,7-15,21-27,32-50,52-56
+desktop/updater/src/macos/swap.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 23,54,56,66,146-162,165,180,252
+scripts/release/release-hash.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 4-6,10
+desktop/updater/src/linux.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 32-33,132,141,169-172,174,177,179,183-184,188,197-199,201,215-218,228-229,234,244,251,255,261,265-267,272,335-344,351-356,436-447,454,456,459-460
+desktop/src/application/update.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 15,17,52,305,366-367,369,371,468,471-484,491,509-514,541,543-546,551,554,559-562,596-608,619-620,628-631,846,853-854,858-868,871-875,879-888,902,933,943-946,1313-1322,1561,1741,1804-1810,1931,2068,2362,2369,2373,2406-2410,2468,2497,2499,2643,2647-2650,2652,2656-2660,2662-2668,2679,2690,2700-2710,2714-2751,2762-2764,2777,2792,2794,2807,2817,3005-3015,3647,3723,3774
+desktop/updater/src/windows/rights.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-108
+packages/i18n-app/messages/fr.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2441-2462
+desktop/updater/src/lib.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 21,33
+desktop/src/updates/windows.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 5,12-29,33,52-58,91-94,99,117-139,142-143,153,155,162,214
+desktop/updater/tests/selector/linux.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 4,220,228-233,237,464-468,473,492
+desktop/src/viewport/controls/view.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2669,2675
+patches/app-builder-lib@26.15.3.patch
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 124-140
+scripts/release/verify-update-delivery.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2-10,12-16,18-29,32-34,36-51,53,56-66,68,70-76,78-80,82-93,95-101,103-105,107-111,114-126,128-142,144-147
+tests/unit/contracts/androidBridge.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 13-15,33
+packages/contracts/releaseChannels.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 45-47,53-54
+scripts/release/rehearsal/predecessorFeedConfig.d.mts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 9-21
+tests/unit/scripts/releaseMirrorRetention.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-160
+desktop/updater/src/windows.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 35-36,39-40,48-50,101-102,201-202,252,254,256-262,286,295,306-321,324-367,369-385,388,444-449,494-498,501,510,518,569,574-575,646,662,669,675,779,795-798,800-801,815-824,827,850,857,874,904,931,937,970,994
+.github/workflows/ci.yml
+  ai_agent 344,1114-1115,1365-1383,1882-1892,1913-2062,2768,2866
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 44-47
+pnpm-lock.yaml
+  ai_agent 94,9087,9688,9757,9766
+tests/unit/scripts/changedAreaClassifier.test.ts
+  ai_agent 1307-1309,1317-1319,1399,1405,1857-1862,1966-1974,2171,2832
+scripts/release/desktopReleaseFiles.d.mts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-20
+desktop/updater/tests/selector/check-builds.sh
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 26,30
+tests/unit/scripts/runDesktopEngineTests.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-82
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 39-60,329,433-435,437-440,445-446
+packages/i18n-app/messages/ru.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2490-2510
+desktop/src/updates/successor.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 55,63-68,72,74,89-95,100-101,110,115-118,123,135,140-144
+desktop/src/viewport/tab.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 45-50,2328-2435,2471-2482
+scripts/release/rehearsal/frozenClientProcess.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-146
+desktop/updater/tests/selector.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 13-15
+scripts/release/verify-native-stable.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 7,17
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 130-132,620,635-636,661-682,1339-1346,1486,1509,1720
+scripts/ci/lanes.ts
+  ai_agent 85,277-285,836
+desktop/src/shell/placement.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 9-10
+scripts/release/ensure-github-release-assets.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 23,93-119,272-274,285,306-307,314-316,346,369-370,372
+tests/unit/scripts/releaseStatus.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 75-81
+desktop/src/viewport/controls/more_tools.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 32-33,1377-1379,1760-1766
+desktop/scripts/package.test.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 622,636,802-805,811
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 37-41
+packages/i18n-app/messages/en.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2395-2415
+scripts/ci/apt-install.sh
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 22
+scripts/release/rehearsal/stableSwitchRehearsal.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-206
+packages/i18n-app/messages/es.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2420-2441
+desktop/src/workspace/document_scan.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 579,1604,1886,2172
+desktop/updater/src/bin/evb-update-helper.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 88-92
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 43-50,676,925-943,1205,1276,1447-1459,3622
+packages/i18n-app/messages/it.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 2427-2447
+tests/unit/scripts/ensureGithubReleaseAssets.test.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 10-77
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1638
+docs/release-channels.md
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 125-128,136-141,148-194,198-200,206,210,217-218,308-309
+scripts/release/cut-release.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 24,424
+desktop/updater/src/windows/sys.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 17,42-43,45,259,263,385-388,404,408
+scripts/ci/run-desktop-engine-tests.mjs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-126
+scripts/release/rehearsal/frozenClient.ts
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 1-126
+desktop/updater/src/health.rs
+  s_dd2d4ad2f18bf9::t_373e267cd1aaf7 432-433,435-450
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d3730e691f5ba982e420d4cd06eb35608f48e193",
+  "prompts": {},
+  "sessions": {
+    "s_dd2d4ad2f18bf9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "066dddaf-f30f-4676-9d95-1c0749c2ce76",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
