@@ -1,9 +1,8 @@
 import { generateOcrLanguageProfiles } from '@scripts/build-ocr-language-profiles.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
+import { assertOcrRegistryMatchesResources } from '@scripts/assertOcrRegistryMatchesResources';
 import { generateFirstUnsupportedAnnotationCharacter } from '@scripts/generateFirstUnsupportedAnnotationCharacter';
-import { generateReleaseTargetManifest } from '@scripts/generateReleaseTargetManifest';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -18,18 +17,16 @@ export async function generateBuildArtifacts({
         return false;
     }
     const isVercelBuild = env.VERCEL === '1' || env.NOW_BUILDER === '1';
+    if (isVercelBuild) {
+        return false;
+    }
+    // Release builds stage no OCR models: every model downloads on demand.
+    if (env.EVB_RELEASE_BUNDLED_TESSDATA !== '1') {
+        await assertOcrRegistryMatchesResources(targetRoot);
+    }
     const changed = await Promise.all([
-        ...(isVercelBuild
-            ? []
-            : [
-                  generateElectronBuilderResources({
-                      projectRoot: targetRoot,
-                      releasePackaging: env.EVB_RELEASE_BUNDLED_TESSDATA === '1',
-                  }),
-                  generateFirstUnsupportedAnnotationCharacter({ projectRoot: targetRoot }),
-                  generateOcrLanguageProfiles({ projectRoot: targetRoot }),
-                  generateReleaseTargetManifest({ projectRoot: targetRoot }),
-              ]),
+        generateFirstUnsupportedAnnotationCharacter({ projectRoot: targetRoot }),
+        generateOcrLanguageProfiles({ projectRoot: targetRoot }),
     ]);
     return changed.some(Boolean);
 }

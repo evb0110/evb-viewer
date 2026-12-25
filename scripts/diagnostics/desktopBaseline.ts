@@ -6,14 +6,11 @@
  * replays the case's fixed input script and samples process-tree memory. Five
  * warm runs per case follow one discarded warm-up launch (D20, W11).
  *
- *   pnpm diag:desktop-baseline --out DIR [--app electron] [--cases P01,P02,P04,P05] [--runs 5] [--warmup 1]
+ *   pnpm diag:desktop-baseline --binary PATH --out DIR [--cases P01,P02,P04,P05] [--runs 5] [--warmup 1] [--renderer default|lavapipe|llvmpipe]
  *   pnpm diag:desktop-baseline --installers --out DIR
- *   pnpm diag:desktop-baseline --app evb-viewer-next --cycles --binary PATH --out DIR
- *   pnpm diag:desktop-baseline --app evb-viewer-next --teardown --binary PATH --out DIR
- *   pnpm diag:desktop-baseline --app evb-viewer-next --reader-teardown --binary PATH --out DIR
- *
- *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --cases P01,P02,P04 --runs 1 --warmup 0 --out DIR
- *   pnpm diag:desktop-baseline --app evb-viewer-next --binary PATH --paired [--renderer default|lavapipe|llvmpipe] --out DIR
+ *   pnpm diag:desktop-baseline --cycles --binary PATH --out DIR
+ *   pnpm diag:desktop-baseline --teardown --binary PATH --out DIR
+ *   pnpm diag:desktop-baseline --reader-teardown --binary PATH --out DIR
  *
  * Native measurement runs on Linux x64 (X11 or Wayland, whichever the
  * session names), Windows 11 x64 and macOS arm64, with EVB_ENGINE_PATH
@@ -33,13 +30,8 @@ import { delay } from 'es-toolkit/promise';
 import * as v from 'valibot';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { assertNever } from '@contracts/assertNever';
-import { projectRoot } from '@scripts/electron-run/projectRoot';
-import {
-    electronAppUnderTest,
-    type IAppSession,
-    type IAppUnderTest,
-    type IVisualSample,
-} from '@scripts/diagnostics/desktopBaselineElectronApp';
+import { projectRoot } from '@scripts/lib/projectRoot';
+import type { IAppSession, IAppUnderTest, IVisualSample } from '@scripts/diagnostics/desktopBaselineSession';
 import { matchCaptureToEnginePage, type IPageMatchResult } from '@scripts/diagnostics/pageCaptureMatch';
 import {
     memoryMethodForPlatform,
@@ -51,10 +43,8 @@ import { nativeAppUnderTest } from '@scripts/diagnostics/desktopBaselineNativeAp
 import { measureDesktopCycles, measureDesktopTeardown } from '@scripts/diagnostics/desktopBaselineCycles';
 import {
     collectNativeGraphics,
-    comparePilotPairs,
     currentPilotLane,
     invalidObservation,
-    formatPilotTable,
     pilotLane,
     median,
     METRICS,
@@ -125,11 +115,6 @@ interface IBlankSummary {
     longestAtMs: number | null;
     /** Scroll travel during the trace; zero means the input script did not move the view. */
     scrollRange: { top: number; left: number };
-}
-
-function laneName() {
-    const os = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : process.platform;
-    return `${os}-${arch()}`;
 }
 
 /**
@@ -475,8 +460,7 @@ export function summarize(runs: readonly IRunRecord[]) {
 }
 
 function formatSummaryMarkdown(lane: string, app: string, summary: ReturnType<typeof summarize>) {
-    const label = app === 'evb-viewer-next' ? 'M07 native only' : 'M01 baseline';
-    const lines = [`# ${label} · ${app} · ${lane}`, '', '| Case | Metric | Median | Raw (run order) |', '|---|---|---:|---|'];
+    const lines = [`# Desktop baseline · ${app} · ${lane}`, '', '| Case | Metric | Median | Raw (run order) |', '|---|---|---:|---|'];
     for (const entry of summary) {
         for (const metric of entry.metrics) {
             lines.push(
@@ -542,39 +526,40 @@ async function recordLaunch(caseDir: string, options: Parameters<typeof measureR
     return record;
 }
 
-/** Same process, host and fixture for each A/E block. Never zip separate historical summaries. */
-export async function runDesktopPilot(outDir: string, target: TPilotLane, native: IAppUnderTest, caseIds: readonly TCaseId[] = CASE_IDS) {
-    if (native.name !== 'evb-viewer-next') {
-        throw new Error('M07 requires evb-viewer-next');
-    }
+/** Runs each case with its warm-ups. A failed launch keeps its run number. */
+export async function measureDesktopCases(options: {
+    outDir: string;
+    target: TPilotLane;
+    app: IAppUnderTest;
+    caseIds?: readonly TCaseId[];
+    warmups?: number;
+    runsToKeep?: number;
+}) {
+    const { outDir, target, app, caseIds = CASE_IDS, warmups = 1, runsToKeep = WARM_RUNS } = options;
     const lane = pilotLane(target);
     const laneDir = join(outDir, lane);
     mkdirSync(outDir, { recursive: true });
     mkdirSync(laneDir); // A new batch must never overwrite earlier attempts.
-    const cases = [];
+    const runs: IRunRecord[] = [];
     for (const caseId of caseIds) {
         const caseDir = join(laneDir, caseId);
         const documentPath = prepareDocument(caseDir, caseId);
-        const referenceDir = join(caseDir, 'reference');
-        const pairs = [];
-        for (let block = 0; block <= WARM_RUNS; block += 1) {
-            const warmup = block === 0;
-            const launch = (app: IAppUnderTest) => {
-                const dir = join(caseDir, app.name);
-                mkdirSync(dir, { recursive: true });
-                return recordLaunch(dir, { app, lane, caseId, run: block || 1, warmup, documentPath, referenceDir });
-            };
-            // Alternate which process starts first. Neither is alive during the other's run.
-            const baselineFirst = warmup || block % 2 === 1;
-            const first = await launch(baselineFirst ? electronAppUnderTest : native);
-            const second = await launch(baselineFirst ? native : electronAppUnderTest);
-            pairs.push(baselineFirst ? { baseline: first, candidate: second } : { baseline: second, candidate: first });
+        for (let index = 0; index < warmups + runsToKeep; index += 1) {
+            const warmup = index < warmups;
+            const run = warmup ? index + 1 : index - warmups + 1;
+            runs.push(
+                await recordLaunch(caseDir, { app, lane, caseId, run, warmup, documentPath, referenceDir: join(caseDir, 'reference') }),
+            );
         }
-        cases.push(comparePilotPairs(pairs, target));
-        writeFileSync(join(laneDir, 'paired.md'), formatPilotTable(lane, cases));
-        writeFileSync(join(laneDir, 'paired.json'), `${JSON.stringify({ lane, cases }, null, 2)}\n`);
     }
-    return cases;
+    const summary = summarize(runs);
+    writeFileSync(join(laneDir, 'summary.json'), `${JSON.stringify({ lane, app: app.name, summary }, null, 2)}\n`);
+    writeFileSync(join(laneDir, 'summary.md'), formatSummaryMarkdown(lane, app.name, summary));
+    const invalid = runs.flatMap((run) => {
+        const reason = invalidObservation(run, target);
+        return reason ? [{ caseId: run.caseId, run: run.run, warmup: run.warmup, reason }] : [];
+    });
+    return { runs, summary, invalid, markdown: formatSummaryMarkdown(lane, app.name, summary) };
 }
 
 function readCases(value: string) {
@@ -584,32 +569,10 @@ function readCases(value: string) {
     );
 }
 
-export function pairedHasFailure(
-    results: readonly Pick<ReturnType<typeof comparePilotPairs>, 'caseId' | 'attempts' | 'failures' | 'metrics'>[],
-) {
-    return results.some(
-        (result) =>
-            result.failures.length > 0 ||
-            result.metrics.some((metric) => {
-                if (metric.status !== 'incomplete') {
-                    return false;
-                }
-                // Electron emits no DjVu first-page signal (P05): treat that one-sided pair as N/A
-                // while still failing if native missed any measured P05 startup sample.
-                if (result.caseId === 'P05' && metric.key === 'firstSignalMs') {
-                    return metric.raw.some((entry) => entry.e === null);
-                }
-                return true;
-            }),
-    );
-}
-
 async function main() {
     const { values } = parseArgs({
         options: {
-            app: { type: 'string', default: 'electron' },
             cases: { type: 'string' },
-            paired: { type: 'boolean', default: false },
             renderer: { type: 'string' },
             runs: { type: 'string', default: String(WARM_RUNS) },
             warmup: { type: 'string', default: '1' },
@@ -629,8 +592,8 @@ async function main() {
     const reader = values['reader-teardown'];
     const checks = [values.cycles, values.teardown, reader].filter(Boolean).length;
     if (checks) {
-        if (values.app !== 'evb-viewer-next' || values.paired || values.renderer || !values.binary || values.installers || checks !== 1) {
-            throw new Error('Use --app evb-viewer-next --cycles|--teardown|--reader-teardown --binary PATH for G09 or a teardown check');
+        if (values.renderer || !values.binary || values.installers || checks !== 1) {
+            throw new Error('Use --cycles|--teardown|--reader-teardown --binary PATH for G09 or a teardown check');
         }
         const laneDir = join(outDir, pilotLane(currentPilotLane('default')));
         mkdirSync(laneDir, { recursive: true });
@@ -649,10 +612,6 @@ async function main() {
         }
         return;
     }
-    const native = values.app === 'evb-viewer-next';
-    if (native !== Boolean(values.binary) || ((values.paired || values.renderer) && !native) || (values.installers && native)) {
-        throw new Error('Native measurements require --app evb-viewer-next --binary PATH');
-    }
     if (values.installers) {
         mkdirSync(outDir, { recursive: true });
         const installers = await collectInstallerBytes();
@@ -660,56 +619,23 @@ async function main() {
         console.log(JSON.stringify(installers, null, 2));
         return;
     }
-    if (!native && values.app !== 'electron') {
-        throw new Error(`Unknown --app '${values.app}'`);
+    if (!values.binary) {
+        throw new Error('Pass --binary PATH for the native executable');
     }
-    const target = native ? currentPilotLane(renderer) : null;
-    const app = values.binary && target ? nativeAppUnderTest(resolve(values.binary), target) : electronAppUnderTest;
-    const cases = readCases(values.cases ?? CASE_IDS.join(','));
-    const warmups = v.parse(v.pipe(v.number(), v.integer(), v.minValue(0)), Number(values.warmup));
-    const runsToKeep = v.parse(v.pipe(v.number(), v.integer(), v.minValue(1)), Number(values.runs));
-    if (values.paired) {
-        if (warmups !== 1 || runsToKeep !== WARM_RUNS) {
-            throw new Error('Paired measurements require one warm-up and five measured runs');
-        }
-        const results = await runDesktopPilot(outDir, target!, app, cases);
-        if (pairedHasFailure(results)) {
-            process.exitCode = 1;
-        }
-        return;
+    const target = currentPilotLane(renderer);
+    const { invalid, markdown } = await measureDesktopCases({
+        outDir,
+        target,
+        app: nativeAppUnderTest(resolve(values.binary), target),
+        caseIds: readCases(values.cases ?? CASE_IDS.join(',')),
+        warmups: v.parse(v.pipe(v.number(), v.integer(), v.minValue(0)), Number(values.warmup)),
+        runsToKeep: v.parse(v.pipe(v.number(), v.integer(), v.minValue(1)), Number(values.runs)),
+    });
+    for (const { caseId, run, reason } of invalid) {
+        console.error(`${caseId} run ${run}: ${reason}`);
+        process.exitCode = 1;
     }
-    const lane = target ? pilotLane(target) : laneName();
-    const laneDir = join(outDir, lane);
-    if (native) {
-        mkdirSync(outDir, { recursive: true });
-        mkdirSync(laneDir);
-    }
-    const runs: IRunRecord[] = [];
-    for (const caseId of cases) {
-        const caseDir = join(laneDir, caseId);
-        const documentPath = prepareDocument(caseDir, caseId);
-        const total = warmups + runsToKeep;
-        for (let index = 0; index < total; index += 1) {
-            const warmup = index < warmups;
-            const run = warmup ? index + 1 : index - warmups + 1;
-            runs.push(
-                await recordLaunch(caseDir, { app, lane, caseId, run, warmup, documentPath, referenceDir: join(caseDir, 'reference') }),
-            );
-        }
-    }
-    if (target) {
-        for (const run of runs) {
-            const reason = invalidObservation(run, target);
-            if (reason) {
-                console.error(`${run.caseId} run ${run.run}: ${reason}`);
-                process.exitCode = 1;
-            }
-        }
-    }
-    const summary = summarize(runs);
-    writeFileSync(join(laneDir, 'summary.json'), `${JSON.stringify({ lane, app: app.name, summary }, null, 2)}\n`);
-    writeFileSync(join(laneDir, 'summary.md'), formatSummaryMarkdown(lane, app.name, summary));
-    console.log(formatSummaryMarkdown(lane, app.name, summary));
+    console.log(markdown);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

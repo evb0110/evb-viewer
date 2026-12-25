@@ -9,13 +9,10 @@ inputs:
     description: Exact Node version to install (workflows pass their pinned env.NODE_VERSION).
     required: true
   install-dependencies:
-    description: Run scripts/ci-install-dependencies.mjs --frozen-lockfile and verify the Electron install.
+    description: Run scripts/ci-install-dependencies.mjs --frozen-lockfile.
     default: 'true'
   skip-install-scripts:
-    description: Skip pnpm lifecycle scripts (nuxi prepare, Electron postinstall, husky) when packaging from a restored shared build.
-    default: 'true'
-  electron-cache:
-    description: Restore ~/.cache/electron for electron-builder even when skip-install-scripts skips extracting node_modules/electron/dist.
+    description: Skip pnpm lifecycle scripts (nuxi prepare, husky) when packaging from a restored shared build.
     default: 'true'
   bundled-tessdata:
     description: >-
@@ -48,43 +45,16 @@ runs:
         node-version: ${{ inputs.node-version }}
         install-dependencies: ${{ inputs.install-dependencies }}
         skip-install-scripts: ${{ inputs.skip-install-scripts }}
-        electron: ${{ inputs.skip-install-scripts != 'true' && 'true' || 'false' }}
         runtime-data-cache: ${{ inputs.bundled-tessdata != 'true' }}
 
     - name: Configure release script environment
       if: inputs.skip-install-scripts == 'true'
       shell: bash
       run: |
-        electron_cache="$HOME/.cache/electron"
-        if [ "$RUNNER_OS" = Windows ]; then
-          electron_cache=$(cygpath -am "$electron_cache")
-        fi
         {
           echo "TSX_TSCONFIG_PATH=tsconfig.scripts.json"
           echo "ELECTRON_SKIP_BINARY_DOWNLOAD=1"
-          echo "EVB_ELECTRON_CACHE_DIR=$electron_cache"
-          echo "electron_config_cache=$electron_cache"
         } >> "$GITHUB_ENV"
-
-    - name: Identify cached Electron version
-      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.electron-cache == 'true'
-      id: electron-version
-      shell: bash
-      run: |
-        node -e '
-          const fs = require("node:fs");
-          const lock = fs.readFileSync("pnpm-lock.yaml", "utf8");
-          const versions = new Set([...lock.matchAll(/^  electron@(\d+\.\d+\.\d+):/gm)].map((match) => match[1]));
-          const electron = versions.size === 1 ? [...versions][0] : "";
-          fs.appendFileSync(process.env.GITHUB_OUTPUT, `electron=${electron}\n`);
-        '
-
-    - name: Restore Electron binary archives for packaging
-      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.electron-cache == 'true'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/electron
-        key: electron-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-version.outputs.electron || hashFiles('pnpm-lock.yaml') }}
 
     - name: Install Rust targets
       if: inputs.rust-targets != ''

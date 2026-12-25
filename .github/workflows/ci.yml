@@ -25,7 +25,7 @@ on:
     # commits it cannot release from.
   schedule:
     # Daily full cross-product run on main (ignores DESKTOP_FOCUS): verifies
-    # Android Build + AOSP E2E, Electron E2E, Browser Integration, Scan Cleanup
+    # Android Build + AOSP E2E, Browser Integration, Scan Cleanup
     # Oracles, Windows Atomic PDF Replacement, WASM, Rust, and Desktop Native.
     - cron: '15 3 * * *'
   workflow_dispatch:
@@ -37,10 +37,9 @@ on:
 # - on every other event, the complete set passed. The gate itself refuses a
 #   reduced set there, and a release is cut only from a commit whose push run
 #   has a green gates_ok.
-# strict_build produces the desktop/native bundle and prebuilt Nitro server
-# consumed by Electron E2E shards, Browser Integration UI shards and
-# scan-cleanup oracles.
-# Slow, heavy or large-fixture checks, timing budgets and the macOS E2E run live
+# strict_build produces the web app and prebuilt Nitro server consumed by
+# Browser Integration UI shards and scan-cleanup oracles.
+# Slow, heavy or large-fixture checks, and timing budgets live
 # in the reporting-only ci-nightly.yml. A dispatched run selects every gated job.
 
 permissions:
@@ -127,14 +126,11 @@ jobs:
       wasm_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_cache_lookup.outputs.cache-primary-key || steps.wasm_pr_cache_lookup.outputs.cache-primary-key }}
       wasm_simd_cache_key: ${{ (steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_simd_lookup.outputs.cache-primary-key || steps.wasm_pr_simd_lookup.outputs.cache-primary-key }}
       wasm_cache_fast_pr: ${{ !(steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true') && steps.wasm_pr_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_pr_simd_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
-      native_cache_hit: ${{ steps.electron_native_cache_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
-      native_cache_key: ${{ steps.electron_native_cache_lookup.outputs.cache-primary-key }}
-      lanes: ${{ steps.classify.outputs.lanes }}
-      selected_lanes: ${{ steps.classify.outputs.selected_lanes }}
+      native_cache_hit: ${{ steps.native_tools_cache_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
+      native_cache_key: ${{ steps.native_tools_cache_lookup.outputs.cache-primary-key }}
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
       browser_esbuild_shards: ${{ steps.classify.outputs.browser_esbuild_shards }}
       browser_nuxt_shards: ${{ steps.classify.outputs.browser_nuxt_shards }}
-      packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
@@ -156,7 +152,6 @@ jobs:
             /*
             !/app/
             !/docs/
-            !/electron/
             !/landing/public/films/
             !/resources/
             !/tests/fixtures/
@@ -231,8 +226,8 @@ jobs:
           path: .tmp/wasm-tests
           key: wasm-simd-oracle-pr-v1-${{ runner.os }}-${{ steps.wasm_pr_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-scan-primitives-simd-oracle.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs') }}
 
-      - name: Check staged Electron native cache
-        id: electron_native_cache_lookup
+      - name: Check staged native cache
+        id: native_tools_cache_lookup
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: true
@@ -241,7 +236,7 @@ jobs:
             .tmp/evb-engine
           # The runner image is part of the key: native tools built on one Ubuntu
           # image must not be restored on another. Update it with runs-on.
-          key: electron-native-v3-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
+          key: native-tools-v1-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/*/src/**', 'native/evb-djvu/vendor/**', 'native/evb-ml/models/**', 'native/hayro-jpeg2000/assets/**', 'native/*/Cargo.toml', 'native/*/build.rs', 'public/fonts/annotation/**', 'packages/contracts/annotationFontCoverage.json', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
       - name: Classify changed areas
         id: classify
@@ -334,7 +329,7 @@ jobs:
           if-no-files-found: error
 
   # Compiles the Linux CI native tools (`evb-engine`, `windows-job-launcher`) in
-  # Wave 1 in parallel with `build_wasm` whenever `electron-native-v3` misses,
+  # Wave 1 in parallel with `build_wasm` whenever `native-tools-v1` misses,
   # using fast no-LTO release codegen + Swatinem/rust-cache so `strict_build`
   # stays ~1.5 min on both app and Rust PRs. Shipped releases keep thin LTO in release.yml.
   build_native_linux:
@@ -385,7 +380,7 @@ jobs:
           EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
         run: node scripts/build-native-tool.mjs --all
 
-      - name: Save staged Electron native binaries on main
+      - name: Save staged native binaries on main
         if: ${{ github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -520,8 +515,7 @@ jobs:
 
           # shellcheck disable=SC2329
           run_policy_checks() {
-            pnpm run check:electron-builder:asar-unpack \
-              && pnpm run check:static:assets \
+            pnpm run check:static:assets \
               && pnpm run check:locales
           }
 
@@ -534,7 +528,7 @@ jobs:
               }
           }
 
-          run_check oxlint pnpm exec oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives
+          run_check oxlint pnpm exec oxlint app packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives
           run_check architecture pnpm run check:architecture
           run_check stylelint pnpm exec stylelint 'app/**/*.{vue,css}' 'landing/app/**/*.{vue,css}' --cache --cache-location .devkit/cache/stylelint --cache-strategy content
           run_check prettier pnpm run format:check
@@ -598,9 +592,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .devkit/cache/typecheck
-          key: typecheck-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: typecheck-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            typecheck-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}-
+            typecheck-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}-
 
       - name: Typecheck
         env:
@@ -664,7 +658,7 @@ jobs:
           key: vitest-modules-unit-app-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'vitest.config.ts', 'vitest.shared.config.ts') }}-${{ github.sha }}
 
   unit:
-    name: Unit Electron & Scripts
+    name: Unit Scripts
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: changed_areas
@@ -708,10 +702,6 @@ jobs:
           path: ~/.cache/pip
           key: ${{ steps.pip_pillow_cache.outputs.cache-primary-key }}
 
-      - name: Build Electron bundle
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run build:electron
-
       - name: Restore Vitest module cache
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -724,9 +714,9 @@ jobs:
       - name: Setup native raster fixture codec
         uses: ./.github/actions/setup-fixture-codec
 
-      - name: Unit electron and script tests
+      - name: Unit script tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: node scripts/ci/staged-wasm-tests.mjs without --project unit-electron --project unit-scripts
+        run: node scripts/ci/staged-wasm-tests.mjs without --project unit-scripts
 
       - name: Save Vitest module cache on main
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.setup.outcome == 'success' }}
@@ -760,7 +750,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: pdf
-          electron: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           stage-tessdata: 'true'
@@ -826,9 +815,9 @@ jobs:
 
       # A staged tool is reused only when its build receipt matches the exact
       # source inputs, so a stale restore costs a rebuild, never a wrong binary.
-      - name: Restore staged Electron native binaries
+      - name: Restore staged native binaries
         if: ${{ needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true' }}
-        id: electron_native_cache
+        id: native_tools_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           fail-on-cache-miss: true
@@ -1464,11 +1453,10 @@ jobs:
           target: x86_64-pc-windows-msvc
           profile: release
 
-  # The one desktop production build of a run: the strict build, held to the
-  # warning allowlist, of the renderer the packaged app loads, the Nitro server
-  # for Browser Integration UI shards, the Electron bundle, and the Linux native
-  # tools. Electron E2E shards, Browser Integration UI shards, native PDF
-  # integration, and scan-cleanup oracles all download and unpack it.
+  # The one web production build of a run: the strict build, held to the
+  # warning allowlist, of the web app, the Nitro server for Browser Integration
+  # UI shards, and the Linux native tools. Browser Integration UI shards and
+  # scan-cleanup oracles download and unpack it.
   strict_build:
     name: Strict Build
     if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && (needs.build_native_linux.result == 'success' || (needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
@@ -1491,10 +1479,8 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          electron: ${{ needs.changed_areas.outputs.packaged_smoke }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
-          stage-tessdata: ${{ needs.changed_areas.outputs.packaged_smoke }}
           runtime-data-cache: 'false'
 
       - name: Restore cached browser WASM
@@ -1553,9 +1539,9 @@ jobs:
 
       # A staged tool is reused only when its build receipt matches the exact
       # source inputs, so a stale restore costs a rebuild, never a wrong binary.
-      - name: Restore staged Electron native binaries
+      - name: Restore staged native binaries
         if: ${{ needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true' }}
-        id: electron_native_cache
+        id: native_tools_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           fail-on-cache-miss: true
@@ -1581,27 +1567,24 @@ jobs:
             export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
             export CARGO_PROFILE_RELEASE_OPT_LEVEL=2
           fi
-          node scripts/run-build-strict.mjs --steps build build:electron
+          node scripts/run-build-strict.mjs --steps build
 
       - name: Setup native raster fixture codec
         uses: ./.github/actions/setup-fixture-codec
 
-      - name: Electron bundle static integrity
-        run: pnpm run test:electron-bundle-static-integrity:no-build
-
       # Source-based tests need the WASM map and the Nuxt config Vitest extends.
       - name: Pack build
         run: >-
-          tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm
+          tar -cf app-build.tar nuxt-output/public public/wasm
           .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/evb-engine app/platform/browser/browserWasmAssets.generated.json
           .nuxt/tsconfig.json native/target/test-fast/examples/fixture-codec
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: electron-e2e-build
+          name: app-build
           retention-days: 1
-          path: electron-e2e-build.tar
+          path: app-build.tar
 
       - name: Pack prebuilt Nitro server for Browser Integration
         if: ${{ fromJSON(needs.changed_areas.outputs.browser_nuxt_shards)[0] != null }}
@@ -1618,15 +1601,6 @@ jobs:
           retention-days: 1
           path: browser-prebuilt-nuxt.tar
 
-      # Last, because it stages release tessdata over the packed build.
-      - name: Smoke test unpacked Linux app
-        if: ${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}
-        run: |
-          out="$RUNNER_TEMP/packaged-linux-smoke"
-          EVB_RELEASE_BUNDLED_TESSDATA=1 pnpm run generate:build-artifacts
-          pnpm exec electron-builder --publish never --linux --x64 --dir --config.directories.output="$out"
-          node scripts/release/assert-packaged-app-contents.mjs "$out"
-          bash scripts/verify-packaged-native-tools.sh linux x64 "$out"
 
   native_pdf_integration:
     name: Native PDF Save Integration
@@ -1651,7 +1625,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           ubuntu-package-group: pdf
-          electron: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           stage-tessdata: 'true'
@@ -1668,9 +1641,9 @@ jobs:
 
       # A staged tool is reused only when its build receipt matches the exact
       # source inputs, so a stale restore costs a rebuild, never a wrong binary.
-      - name: Restore staged Electron native binaries
+      - name: Restore staged native binaries
         if: ${{ needs.build_native_linux.result == 'skipped' && needs.changed_areas.outputs.native_cache_hit == 'true' }}
-        id: electron_native_cache
+        id: native_tools_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           fail-on-cache-miss: true
@@ -1685,9 +1658,6 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
         run: node scripts/build-native-tool.mjs --all
-
-      - name: Build Electron bundle
-        run: pnpm run build:electron
 
       - name: Setup native raster fixture codec
         uses: ./.github/actions/setup-fixture-codec
@@ -1727,7 +1697,6 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          electron: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
           runtime-data-cache: 'false'
@@ -1792,18 +1761,10 @@ jobs:
 
       - name: Run document publication and save witness unit tests
         run: >-
-          pnpm exec vitest run --project unit-electron --project unit-core
-          tests/unit/electron/atomicReplace.test.ts
-          tests/unit/electron/atomicReplaceRealFilesystem.test.ts
-          tests/unit/electron/documentStore.test.ts
-          tests/unit/electron/pageOpsInsert.test.ts
-          tests/unit/electron/pageOpsRecovery.test.ts
-          tests/unit/electron/utils/nativeChildProcess.test.ts
+          pnpm exec vitest run --project unit-core
           tests/unit/packages/appTempNamespace.test.ts
           tests/unit/packages/documentStore.test.ts
 
-      - name: Run real Windows filesystem acceptance
-        run: pnpm exec vitest run --project native-integration tests/integration/native/electron/windowsAtomicPdfReplacement.test.ts
 
   # Lean esbuild-only browser acceptance specs (no Nuxt server, no tessdata,
   # no djvulibre-bin). Runs immediately in Wave 1 without waiting on strict_build.
@@ -2060,10 +2021,10 @@ jobs:
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: electron-e2e-build
+          name: app-build
 
       - name: Unpack build
-        run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
+        run: tar -xf app-build.tar && rm app-build.tar
 
       - name: Restore Rust dependency cache for stroke calibration
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -2147,67 +2108,6 @@ jobs:
           EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
           EVB_LANDING_REUSE_BUILD: '1'
         run: pnpm exec vitest run --project browser-integration --reporter=default --reporter=./vitest.shared.config.ts tests/integration/browser/landingBrowserEntry.test.ts
-
-  electron_e2e:
-    name: Electron E2E (${{ matrix.label }})
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'electron_e2e') }}
-    needs:
-      - changed_areas
-      - strict_build
-    runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    env:
-      EVB_E2E_MAX_WORKERS: '3'
-      PRIMARY_LANE: ${{ matrix.primaryLane }}
-      SHARD_SPEC: ${{ matrix.shardSpec }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changed_areas.outputs.lanes) }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: |
-            /*
-            !/landing/public/films/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: ${{ matrix.aptGroup }}
-          chromium: 'false'
-          electron: 'true'
-          skip-install-scripts: 'true'
-          stage-tessdata: ${{ matrix.needsTessdata }}
-          runtime-data-cache: 'false'
-
-      - name: Download build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: electron-e2e-build
-
-      - name: Unpack build
-        run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
-
-      - name: Electron E2E ${{ matrix.label }}
-        env:
-          EVB_REQUIRE_PASS_PER_FILE: '1'
-        run: >-
-          exec bash scripts/test-electron-e2e-headless.sh --no-build "$PRIMARY_LANE"
-          --lane-shard "$SHARD_SPEC" --reporter verbose
-          --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
-
-      - name: Upload Electron E2E artifacts
-        if: ${{ failure() }}
-        uses: ./.github/actions/upload-electron-e2e-artifacts
-        with:
-          artifact-name: electron-e2e-${{ matrix.id }}-${{ github.run_attempt }}
 
   android_build:
     name: Android Build
@@ -2518,7 +2418,6 @@ jobs:
       - browser_integration
       - scan_cleanup_oracles
       - landing
-      - electron_e2e
       - android_build
       - android_e2e
     runs-on: ubuntu-26.04
@@ -2540,7 +2439,6 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             scripts
-            tests/e2e/electron
             tests/integration/browser
             tests/unit/app
             native
@@ -2594,7 +2492,6 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
           SELECTED_JSON: ${{ needs.changed_areas.outputs.selected }}
-          LANES_JSON: ${{ needs.changed_areas.outputs.lanes }}
           BROWSER_SPECS_JSON: ${{ needs.changed_areas.outputs.browser_specs }}
           REUSED_BASELINE: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' && 'true' || 'false' }}
           REUSED_WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt }}
@@ -2618,7 +2515,6 @@ jobs:
             }
             console.log(JSON.stringify([...passed].sort()));
           ')"
-          lanes_json="$(node -e 'console.log(JSON.stringify([...new Set(JSON.parse(process.env.LANES_JSON || "[]").flatMap((e) => (typeof e === "string" ? [e] : Array.isArray(e?.lanes) ? e.lanes : e?.lane ? [e.lane] : [])).filter(Boolean))].sort()));')"
           node scripts/ci/exact-head-receipt.mjs --write "$RUNNER_TEMP/ci-exact-head-receipt.json" \
             --repo "$GITHUB_REPOSITORY" \
             --workflow ci.yml \
@@ -2632,7 +2528,6 @@ jobs:
             --node-version "$NODE_VERSION" \
             --selected-json "$SELECTED_JSON" \
             --passed-json "$passed_json" \
-            --lanes-json "$lanes_json" \
             --browser-specs-json "$BROWSER_SPECS_JSON" \
             --wasm-run-id "$WASM_RUN_ID" \
             --wasm-attempt "$WASM_ATTEMPT"

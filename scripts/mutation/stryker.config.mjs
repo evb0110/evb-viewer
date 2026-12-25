@@ -62,7 +62,6 @@ const config = {
         '.output',
         'coverage',
         'dist',
-        'dist-electron',
         'landing',
         'native',
         'public',

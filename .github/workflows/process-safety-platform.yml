@@ -6,19 +6,14 @@ on:
       acceptance:
         description: Focused acceptance selection for the platform runner
         required: false
-        default: cli
+        default: gpui-probe
         type: choice
         options:
-          - cli
           - gpui-probe
           - gpui-m10
           - gpui-m24
           - gpui-w42
           - gpui-c10
-      paired:
-        description: Include the five paired Electron runs at the performance checkpoints (D27)
-        type: boolean
-        default: false
       source_branch:
         description: Native candidate branch (leave both source fields blank for the workflow revision)
         type: string
@@ -35,59 +30,8 @@ env:
   NODE_VERSION: 26.13.0
 
 jobs:
-  unix-cli:
-    name: CLI process safety (${{ matrix.os }})
-    if: ${{ inputs.acceptance == 'cli' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-24.04
-          - macos-15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Run CLI process-safety acceptance
-        run: >-
-          pnpm exec vitest run --project unit-scripts
-          tests/unit/scripts/electronRunStopAllOwnership.test.ts
-          tests/unit/scripts/electronRunTH2AutomaticPruning.test.ts
-
-  windows-identity:
-    name: Windows process identity representation
-    if: ${{ inputs.acceptance == 'cli' }}
-    runs-on: windows-2022
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Run Windows identity acceptance
-        run: >-
-          pnpm exec vitest run --project unit-scripts
-          tests/unit/scripts/electronRunProcessIdentity.test.ts
-          -t "Windows controller|Windows process ancestry"
-
   gpui-macos:
     name: Hosted macOS native acceptance (${{ inputs.acceptance }})
-    if: ${{ inputs.acceptance == 'gpui-probe' || inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-m24' || inputs.acceptance == 'gpui-w42' || inputs.acceptance == 'gpui-c10' }}
     runs-on: macos-15
     timeout-minutes: 180
     defaults:
@@ -226,44 +170,36 @@ jobs:
         run: |
           "$RUNNER_TEMP/probe" --terminate 2>&1 | tee "$PILOT_OUT/terminate.log"
 
-      - name: Prepare the engine, Electron and WASM
+      - name: Prepare the engine build
         if: ${{ inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-c10' }}
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
-          prepare-nuxt: 'true'
-          electron: 'true'
-          wasm: 'true'
 
-      - name: Stage one engine for both applications
+      - name: Stage the reader, print helper and engine
         if: ${{ inputs.acceptance == 'gpui-m10' || inputs.acceptance == 'gpui-c10' }}
         run: |
           bash scripts/build-macos-pdf-print-dialog.sh
-          EVB_BUILD_ARTIFACTS_PREPARED=1 pnpm run build:strict
+          node scripts/build-native-tool.mjs evb-engine
           mkdir "$RUNNER_TEMP/bin"
           cp "$PILOT_BIN" "$RUNNER_TEMP/bin/"
           cp .tmp/pdf-print-dialog/darwin-arm64/bin/pdf-print-dialog "$RUNNER_TEMP/bin/"
           engine=.tmp/evb-engine/darwin-arm64/bin/evb-engine
           cp "$engine" "$RUNNER_TEMP/bin/"
-          cmp "$RUNNER_TEMP/bin/evb-engine" "$engine"
           shasum -a 256 "$RUNNER_TEMP"/bin/* "$engine" > "$PILOT_OUT/engines.txt"
 
           printf 'PILOT_BIN=%s/bin/evb-viewer-next\nEVB_ENGINE_PATH=%s/bin/evb-engine\nPILOT_INPUTS=%s/fixtures\n' \
             "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
-      - name: Capture C10 light and dark macOS visual pairs (Next and Stable)
+      - name: Capture C10 light and dark macOS visuals
         if: ${{ inputs.acceptance == 'gpui-c10' }}
         timeout-minutes: 15
         run: |
-          driver=.devkit/driver/desktop/scripts/hosted-macos
           mkdir -m 700 "$PILOT_INPUTS"
           cp desktop/tests/fixtures/print/marked-two-page.pdf "$PILOT_INPUTS/"
           shasum -a 256 "$PILOT_INPUTS"/* > "$PILOT_OUT/inputs.txt"
-          result=0
-          "$RUNNER_TEMP/probe" --visual 2>&1 | tee "$PILOT_OUT/next-visual.log" || result=1
-          pnpm exec tsx "$driver/capture-stable-c10.ts" "$PILOT_INPUTS/marked-two-page.pdf" "$PILOT_OUT" 2>&1 | tee "$PILOT_OUT/stable-visual.log" || result=1
-          exit "$result"
+          "$RUNNER_TEMP/probe" --visual 2>&1 | tee "$PILOT_OUT/next-visual.log"
 
       - name: Exercise first paint, zoom, edit, save, accessibility and print
         if: ${{ inputs.acceptance == 'gpui-m10' }}
@@ -284,15 +220,12 @@ jobs:
           "$RUNNER_TEMP/probe" --print 2>&1 | tee "$PILOT_OUT/print.log" || result=1
           exit "$result"
 
-      - name: Measure document cycles, both teardown paths and optional paired cases
+      - name: Measure document cycles and both teardown paths
         if: ${{ !cancelled() && inputs.acceptance == 'gpui-m10' && steps.reader.outcome != 'skipped' }}
         timeout-minutes: 95
         run: |
-          pilot=(pnpm diag:desktop-baseline --app evb-viewer-next --binary "$PILOT_BIN")
+          pilot=(pnpm diag:desktop-baseline --binary "$PILOT_BIN")
           result=0
-          if [[ "${{ inputs.paired }}" == true ]]; then
-            "${pilot[@]}" --paired --out "$PILOT_OUT/paired" 2>&1 | tee "$PILOT_OUT/paired.log" || result=1
-          fi
           "${pilot[@]}" --cycles --out "$PILOT_OUT/checks" 2>&1 | tee "$PILOT_OUT/g09.log" || result=1
           # Hosted macOS uses Apple Paravirtual graphics, where upstream GPUI 0.3.0 retains
           # footprint across window closes even in standalone hello_world (docs/gpui-migration.md

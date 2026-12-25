@@ -2,21 +2,13 @@ const NATIVE_RESOURCE_PLATFORMS = ['darwin', 'linux', 'win32'] as const;
 
 const NATIVE_RESOURCE_ARCHES = ['x64', 'arm64'] as const;
 
-export const ELECTRON_BUILDER_PLATFORM_KEYS = {
-    darwin: 'mac',
-    linux: 'linux',
-    win32: 'win',
-} as const satisfies Record<TNativeResourcePlatform, string>;
-
 export type TNativeResourcePlatform = (typeof NATIVE_RESOURCE_PLATFORMS)[number];
 export type TNativeResourceArch = (typeof NATIVE_RESOURCE_ARCHES)[number];
 export type TNativeResourcePlatformArch = `${TNativeResourcePlatform}-${TNativeResourceArch}`;
-type TNativeResourcePathType = 'directory' | 'file';
 
-export const NATIVE_TOOL_RESOURCE_FAMILY_IDS = ['pdf-print-dialog', 'windows-job-launcher', 'evb-engine'] as const;
+export const NATIVE_TOOL_RESOURCE_FAMILY_IDS = ['windows-job-launcher', 'evb-engine'] as const;
 
 export type TNativeToolResourceFamilyId = (typeof NATIVE_TOOL_RESOURCE_FAMILY_IDS)[number];
-type TGeneratedNativeToolResourceFamilyId = Exclude<TNativeToolResourceFamilyId, 'pdf-print-dialog'>;
 
 export interface INativeResourceTarget {
     arch: TNativeResourceArch;
@@ -25,37 +17,10 @@ export interface INativeResourceTarget {
     platformArch: TNativeResourcePlatformArch;
 }
 
-export interface INativeToolResourceFamily {
-    id: TNativeToolResourceFamilyId;
-    label: string;
-    packagedEntries: readonly IPackagedNativeResourceEntry[];
-    packageFiltersByPlatform?: Partial<Record<TNativeResourcePlatform, readonly string[]>>;
-    sourceRootSegments: readonly string[];
-    stagedRootSegments: readonly string[];
-}
-
-interface IPackagedNativeResourceEntry {
-    id: string;
-    label: string;
-    pathSegments: readonly string[];
-    platforms?: readonly TNativeResourcePlatform[];
-    type: TNativeResourcePathType;
-}
-
-export interface IGlobalPackagedResource {
-    filters?: readonly string[];
-    id: string;
-    label: string;
-    requiredFiles?: readonly string[];
-    sourceSegments: readonly string[];
-    stagedSegments: readonly string[];
-    type: TNativeResourcePathType;
-}
-
 export interface IGeneratedNativeToolResource {
     binaryName: string;
     crateName: string;
-    familyId: TGeneratedNativeToolResourceFamilyId;
+    familyId: TNativeToolResourceFamilyId;
     stagingName: string;
 }
 
@@ -72,62 +37,15 @@ const NATIVE_TOOLS = [
     {
         crateName: 'windows-job-launcher',
         binaryName: 'evb-windows-job-launcher',
-        label: 'Windows native process Job Object launcher',
     },
     {
         crateName: 'evb-engine',
         binaryName: 'evb-engine',
-        label: 'Document engine',
     },
 ] as const satisfies ReadonlyArray<{
     readonly binaryName: string;
-    readonly crateName: TGeneratedNativeToolResourceFamilyId;
-    readonly label: string;
+    readonly crateName: TNativeToolResourceFamilyId;
 }>;
-
-function packagedBinary(id: string, platforms?: readonly TNativeResourcePlatform[]): IPackagedNativeResourceEntry {
-    return {
-        id,
-        label: `${id} binary`,
-        pathSegments: ['bin', `${id}{exeSuffix}`],
-        ...(platforms ? { platforms } : {}),
-        type: 'file',
-    };
-}
-
-export const NATIVE_TOOL_RESOURCE_FAMILIES: readonly INativeToolResourceFamily[] = [
-    {
-        id: 'pdf-print-dialog',
-        label: 'macOS PDF print dialog helper',
-        packagedEntries: [packagedBinary('pdf-print-dialog', ['darwin'])],
-        sourceRootSegments: ['.tmp', 'pdf-print-dialog'],
-        stagedRootSegments: ['pdf-print-dialog'],
-    },
-    ...NATIVE_TOOLS.map((tool) => ({
-        id: tool.crateName,
-        label: tool.label,
-        packagedEntries: [packagedBinary(tool.binaryName)],
-        sourceRootSegments: ['.tmp', tool.crateName],
-        stagedRootSegments: [tool.crateName],
-    })),
-] as const;
-
-export const GLOBAL_PACKAGED_RESOURCES: readonly IGlobalPackagedResource[] = [
-    {
-        id: 'application-resource-icon',
-        label: 'application resource icon',
-        sourceSegments: ['resources', 'icon.png'],
-        stagedSegments: ['icon.png'],
-        type: 'file',
-    },
-    {
-        id: 'third-party-notices',
-        label: 'third-party license notices',
-        sourceSegments: ['resources', 'third-party-notices'],
-        stagedSegments: ['third-party-notices'],
-        type: 'directory',
-    },
-] as const;
 
 export const GENERATED_NATIVE_TOOL_RESOURCES = NATIVE_TOOLS.map((tool) => ({
     binaryName: tool.binaryName,
@@ -142,21 +60,6 @@ export function getGeneratedNativeToolResource(toolId: string) {
         throw new Error(`Unknown generated native tool: ${toolId}`);
     }
     return resource;
-}
-
-export function getPackagedNativeToolFamilies() {
-    return NATIVE_TOOL_RESOURCE_FAMILIES.map((family) => {
-        const generated = GENERATED_NATIVE_TOOL_RESOURCES.find((tool) => tool.familyId === family.id);
-        return {
-            binaryName: generated?.binaryName ?? null,
-            id: family.id,
-            label: family.label,
-            packagedEntries: family.packagedEntries,
-            ...('packageFiltersByPlatform' in family ? { packageFiltersByPlatform: family.packageFiltersByPlatform } : {}),
-            sourceRootSegments: family.sourceRootSegments,
-            stagedRootSegments: family.stagedRootSegments,
-        };
-    });
 }
 
 export function isNativeResourcePlatform(value: string): value is TNativeResourcePlatform {

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { renderElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
 import {
     GENERATED_NATIVE_TOOL_RESOURCES,
     NATIVE_RESOURCE_PLATFORM_ARCHES,
@@ -8,25 +7,14 @@ import {
 } from '@scripts/nativeResourceManifest';
 
 describe('native resource manifest', () => {
-    it('omits deleted tool families and includes maintained Rust binaries across platforms in Electron Builder extraResources', () => {
-        expect(NATIVE_TOOL_RESOURCE_FAMILY_IDS).toEqual(['pdf-print-dialog', 'windows-job-launcher', 'evb-engine']);
+    it('names the Rust binaries that builds stage', () => {
+        expect(NATIVE_TOOL_RESOURCE_FAMILY_IDS).toEqual(['windows-job-launcher', 'evb-engine']);
         expect(GENERATED_NATIVE_TOOL_RESOURCES.map(({ binaryName, crateName, familyId }) => ({ binaryName, crateName, familyId }))).toEqual(
             [
                 { binaryName: 'evb-windows-job-launcher', crateName: 'windows-job-launcher', familyId: 'windows-job-launcher' },
                 { binaryName: 'evb-engine', crateName: 'evb-engine', familyId: 'evb-engine' },
             ],
         );
-        const renderedResources = renderElectronBuilderResources();
-        for (const removed of ['poppler', 'scan-cleanup', 'pdf-page-ops', 'pdf-image-combine', 'evb-raster-io']) {
-            expect(renderedResources).not.toContain(removed);
-        }
-        expect(renderedResources).toContain('.tmp/pdf-print-dialog/darwin-${arch}');
-        expect(renderedResources).not.toContain('.tmp/pdf-print-dialog/linux-${arch}');
-        expect(renderedResources).not.toContain('.tmp/pdf-print-dialog/win32-${arch}');
-        expect(renderedResources).toContain('.tmp/evb-engine/darwin-${arch}');
-        expect(renderedResources).toContain('.tmp/evb-engine/linux-${arch}');
-        expect(renderedResources).toContain('.tmp/evb-engine/win32-${arch}');
-        expect(renderedResources).toContain('.tmp/windows-job-launcher/win32-${arch}');
     });
 
     it('parses every supported platform/arch tag with executable suffix and rejects invalid tags', () => {

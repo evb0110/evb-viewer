@@ -21,7 +21,7 @@ export type TCiPolicyMode = 'desktop-focus' | 'full';
 export type TCiTier = 'push' | 'breakpoint' | 'daily' | 'release';
 export type TCiPlatform = 'linux-x64' | 'linux-arm64' | 'macos-arm64' | 'windows-x64' | 'windows-arm64';
 export type TCiWorkflowFile = 'ci.yml' | 'platform-breakpoint.yml' | 'ci-nightly.yml';
-export type TReleaseGateChannel = 'stable' | 'nightly-electron' | 'android' | 'nightly-next';
+export type TReleaseGateChannel = 'stable' | 'android' | 'nightly-next';
 
 export interface ICiWorkflowJobRef {
     readonly file: TCiWorkflowFile;
@@ -68,6 +68,7 @@ export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
     'public/fonts/annotation/**',
     ...shellInputs,
     'packages/contracts/t3ModelManifest.json',
+    'electron-builder.yml',
     'scripts/win-system-dll-pattern.sh',
     'scripts/release/windows-pe-dependencies.mjs',
 ] as const satisfies readonly string[];
@@ -109,7 +110,12 @@ export const WEB_APP_OWN_INPUTS = [
     'tests/integration/browser/**',
 ] as const satisfies readonly string[];
 
-export const ELECTRON_OWN_INPUTS = ['electron/**', 'electron-builder.yml', 'tests/e2e/electron/**'] as const satisfies readonly string[];
+/** What the shared engine runner needs besides the Rust sources, which NATIVE_RUST_INPUTS covers. */
+export const ENGINE_RUNNER_INPUTS = [
+    'packages/node-runtime/**',
+    'packages/document-store/**',
+    'tests/integration/native/**',
+] as const satisfies readonly string[];
 
 export const LANDING_OWN_INPUTS = [
     'landing/**',
@@ -340,20 +346,20 @@ export const CI_LANES = [
         id: 'unit',
         workflows: [{ file: 'ci.yml', jobId: 'unit' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
-        inputs: ['electron/**', 'scripts/**', 'tests/unit/**'],
+        inputs: ['scripts/**', 'tests/unit/**'],
         platform: 'linux-x64',
-        reason: 'Unit tests for Electron main code and repository/CI scripts',
+        reason: 'Unit tests for repository and CI scripts',
     },
     {
         id: 'unit_wasm',
         workflows: [{ file: 'ci.yml', jobId: 'unit_wasm' }],
         tier: { full: 'push', 'desktop-focus': 'push' },
-        inputs: ['app/**', 'electron/**', 'packages/**', 'scripts/**', 'tests/unit/**', 'tests/integration/wasm/**'],
+        inputs: ['app/**', 'packages/**', 'scripts/**', 'tests/unit/**', 'tests/integration/wasm/**'],
         platform: 'linux-x64',
         reason: 'Tests that load the staged browser WASM (scripts/ci/staged-wasm-tests.mjs), split out so the other unit tests do not wait for it',
     },
 
-    // --- Cross-product Web/Electron/Android lanes (own sources per push; daily + pre-Stable/Android under desktop-focus) ---
+    // --- Cross-product Web/Android lanes (own sources per push; daily + pre-Stable/Android under desktop-focus) ---
     {
         id: 'build_wasm',
         workflows: [{ file: 'ci.yml', jobId: 'build_wasm' }],
@@ -366,34 +372,34 @@ export const CI_LANES = [
         id: 'build_native_linux',
         workflows: [{ file: 'ci.yml', jobId: 'build_native_linux' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...ELECTRON_OWN_INPUTS, 'scripts/build-native-tool.mjs'],
+        inputs: [...ENGINE_RUNNER_INPUTS, 'scripts/build-native-tool.mjs'],
         platform: 'linux-x64',
-        reason: 'Staged Linux evb-engine for Electron E2E and native PDF save integration',
+        reason: 'Staged Linux evb-engine for native PDF integration and scan cleanup oracles',
     },
     {
         id: 'strict_build',
         workflows: [{ file: 'ci.yml', jobId: 'strict_build' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...WEB_APP_OWN_INPUTS, ...ELECTRON_OWN_INPUTS],
+        inputs: [...WEB_APP_OWN_INPUTS],
         platform: 'linux-x64',
-        reason: 'Renderer + Electron production bundle; on main pushes for app/Electron sources, daily full CI, and before Stable releases',
+        reason: 'Production build of the web app; on main pushes for app sources, daily full CI, and before Stable releases',
         afterMerge: true,
     },
     {
         id: 'native_pdf_integration',
         workflows: [{ file: 'ci.yml', jobId: 'native_pdf_integration' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...ELECTRON_OWN_INPUTS],
+        inputs: [...ENGINE_RUNNER_INPUTS],
         platform: 'linux-x64',
-        reason: 'Native PDF save round-trip integration; per push on Electron sources, daily full CI, and before Stable releases',
+        reason: 'Native PDF save round-trip integration; per push on engine runner sources, daily full CI, and before Stable releases',
     },
     {
         id: 'windows_atomic_pdf_replacement',
         workflows: [{ file: 'ci.yml', jobId: 'windows_atomic_pdf_replacement' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: ['electron/utils/atomicReplace.ts', 'electron/file-access/**', 'native/windows-job-launcher/**'],
+        inputs: ['native/evb-native-support/**', 'native/windows-job-launcher/**', 'packages/document-store/**'],
         platform: 'windows-x64',
-        reason: 'Windows atomic PDF save replacement witness; on main pushes for Electron save code, daily full CI, and before Stable releases',
+        reason: 'Windows atomic PDF save replacement witness; on main pushes for the shared save code, daily full CI, and before Stable releases',
         afterMerge: true,
     },
     {
@@ -418,9 +424,9 @@ export const CI_LANES = [
         id: 'scan_cleanup_oracles',
         workflows: [{ file: 'ci.yml', jobId: 'scan_cleanup_oracles' }],
         tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: ['app/modules/scan-cleanup/**', 'packages/scan-cleanup/**', 'electron/features/scan-cleanup/**'],
+        inputs: ['app/modules/scan-cleanup/**', 'packages/scan-cleanup/**'],
         platform: 'linux-x64',
-        reason: 'Scan cleanup PDF/OCR export oracles; on main pushes for scan-cleanup web/Electron sources, daily full CI, and before Stable releases',
+        reason: 'Scan cleanup PDF/OCR export oracles; on main pushes for scan-cleanup sources, daily full CI, and before Stable releases',
         afterMerge: true,
     },
     {
@@ -430,15 +436,6 @@ export const CI_LANES = [
         inputs: LANDING_OWN_INPUTS,
         platform: 'linux-x64',
         reason: 'Landing site build and browser smoke; per push on landing sources and daily full CI',
-    },
-    {
-        id: 'electron_e2e',
-        workflows: [{ file: 'ci.yml', jobId: 'electron_e2e' }],
-        tier: { full: 'push', 'desktop-focus': 'daily' },
-        inputs: [...WEB_APP_OWN_INPUTS, ...ELECTRON_OWN_INPUTS],
-        platform: 'linux-x64',
-        reason: 'Electron real-app E2E shards; on main pushes for app/Electron sources, daily full CI, and before Stable releases',
-        afterMerge: true,
     },
     {
         id: 'android_build',
@@ -507,46 +504,6 @@ export const CI_LANES = [
         inputs: [],
         platform: 'linux-x64',
         reason: 'Native parser fuzz canaries',
-    },
-    {
-        id: 'nightly_browser_wasm',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_browser_wasm' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Browser WASM producer for the nightly macOS build',
-    },
-    {
-        id: 'electron_e2e_macos_build',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'electron_e2e_macos_build' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'macos-arm64',
-        reason: 'macOS Electron bundle producer for nightly macOS E2E lanes',
-    },
-    {
-        id: 'nightly_electron_e2e_macos',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_electron_e2e_macos' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'macos-arm64',
-        reason: 'macOS Electron real-app E2E matrix',
-    },
-    {
-        id: 'nightly_electron_e2e_search_match_scroll',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_electron_e2e_search_match_scroll' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'linux-x64',
-        reason: 'Electron search-match scroll regression witness',
-    },
-    {
-        id: 'nightly_electron_e2e_macos_extended',
-        workflows: [{ file: 'ci-nightly.yml', jobId: 'nightly_electron_e2e_macos_extended' }],
-        tier: { full: 'daily', 'desktop-focus': 'daily' },
-        inputs: [],
-        platform: 'macos-arm64',
-        reason: 'macOS Electron large-PDF and visible-window extended suite',
     },
     {
         id: 'warm_windows_arm64_cache',
@@ -857,7 +814,7 @@ function runCli(argv = process.argv.slice(2)) {
     const reqArg = argv.find((arg) => arg.startsWith('--release-requirements='));
     if (reqArg) {
         const channel = reqArg.slice('--release-requirements='.length);
-        if (channel !== 'stable' && channel !== 'nightly-electron' && channel !== 'android' && channel !== 'nightly-next') {
+        if (channel !== 'stable' && channel !== 'android' && channel !== 'nightly-next') {
             throw new Error(`Unknown release gate channel: ${channel}`);
         }
         const modeArg = argv.find((arg) => arg.startsWith('--mode='))?.slice('--mode='.length);

@@ -49,7 +49,6 @@ export function getReceiptArtifactName(attempt) {
  *   nodeVersion: string,
  *   selectedJobs: string[],
  *   passedJobs: string[],
- *   lanes: string[],
  *   browserSpecs: string[],
  *   wasmProducerRunId: string,
  *   wasmProducerAttempt: string,
@@ -186,7 +185,6 @@ export function isValidExactHeadReceipt(value) {
         candidate.nodeVersion.length > 0 &&
         isStringArray(candidate.selectedJobs) &&
         isStringArray(candidate.passedJobs) &&
-        isStringArray(candidate.lanes) &&
         isStringArray(candidate.browserSpecs) &&
         hasWasmProducer &&
         typeof candidate.createdAt === 'string' &&
@@ -215,7 +213,6 @@ export function createExactHeadReceipt(params) {
         nodeVersion: params.nodeVersion,
         selectedJobs: [...params.selectedJobs],
         passedJobs: [...params.passedJobs],
-        lanes: [...(params.lanes ?? [])],
         browserSpecs: [...(params.browserSpecs ?? [])],
         wasmProducerRunId: String(params.wasmProducerRunId),
         wasmProducerAttempt: String(params.wasmProducerAttempt),
@@ -526,7 +523,6 @@ function parseReceiptCliArgs(argv) {
             'node-version': { type: 'string', default: process.env.NODE_VERSION ?? '' },
             'selected-json': { type: 'string', default: '[]' },
             'passed-json': { type: 'string', default: '[]' },
-            'lanes-json': { type: 'string', default: '[]' },
             'browser-specs-json': { type: 'string', default: '[]' },
             'wasm-run-id': { type: 'string', default: '' },
             'wasm-attempt': { type: 'string', default: '' },
@@ -564,7 +560,6 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
             nodeVersion: values['node-version'],
             selectedJobs: JSON.parse(values['selected-json']),
             passedJobs: JSON.parse(values['passed-json']),
-            lanes: JSON.parse(values['lanes-json']),
             browserSpecs: JSON.parse(values['browser-specs-json']),
             wasmProducerRunId: values['wasm-run-id'],
             wasmProducerAttempt: values['wasm-attempt'],
