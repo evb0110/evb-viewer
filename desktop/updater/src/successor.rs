@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
+use crate::{Blocked, PublisherPolicy, PublisherVerifier, ReleaseTag, VerifiedStage};
 
 /// An installed EVB Viewer that is the native app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub enum NextApp {
 
 /// Starts the app that was installed. It only asks the system to: the answer
 /// says nothing about whether the app runs. Dropped, nothing starts.
-pub type Open = Box<dyn FnOnce() -> Result<(), String> + Send>;
+pub type Open = Box<dyn FnOnce() -> Result<(), Blocked> + Send>;
 
 /// Where EVB Viewer belongs on this system.
 pub trait Place: PublisherVerifier + Send + Sync {
@@ -40,6 +40,8 @@ pub trait Place: PublisherVerifier + Send + Sync {
     fn native(&self) -> Option<Native>;
     /// Whether an EVB Viewer that runs is in the way.
     fn occupied(&self) -> Result<bool, String>;
+    /// What stays in the way of [`Self::install`], known without a download.
+    fn obstacle(&self) -> Option<Blocked>;
     /// Settles a move that was cut, with the previous EVB Viewer back if the new
     /// one never got as far as a page. `false` while that one may still get there.
     fn recover(&self) -> Result<bool, String> {
@@ -56,7 +58,7 @@ pub trait Place: PublisherVerifier + Send + Sync {
         cohort: Option<&str>,
         policy: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
-    ) -> Result<Open, String>;
+    ) -> Result<Open, Blocked>;
     /// Only asks the system to start `app`. It says nothing about whether it runs.
     fn launch(&self, app: &Path) -> Result<(), String>;
 }
