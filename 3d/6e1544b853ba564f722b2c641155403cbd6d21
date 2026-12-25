@@ -1,0 +1,131 @@
+packages/i18n-app/messages/ptBr.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2630-2632
+desktop/updater/src/macos/install.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 43-56,366,389,400-401,736-753,841,956-959,1109,1199-1214
+desktop/updater/src/windows/sys.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 17,34,256,259,263,361-370,377-401,413,425,429
+packages/i18n-app/messages/es.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2614-2616
+desktop/src/output.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 15-16
+desktop/updater/src/bin/evb-update-helper.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 15-17,91,121-122,134-136,170,203-207,216-226,233-235,238,242-246
+packages/i18n-app/messages/it.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2625-2627
+desktop/updater/src/windows/successor.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 24,68-78,138-149,152-157,174-180,185,189,193-196
+desktop/updater/src/lib.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 177
+desktop/updater/src/macos.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 26-29,47-48
+packages/i18n-app/messages/de.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2658-2660
+.github/workflows/offload.yml
+  s_fb7e263c258a8e::t_989e18a6db595c 597-639
+packages/i18n-app/messages/nl.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2629-2631
+packages/i18n-app/messages/en.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2581-2583
+docs/release-channels.md
+  s_fb7e263c258a8e::t_989e18a6db595c 131-134
+packages/i18n-app/messages/pt.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2635-2637
+desktop/updater/tests/macos_handoff.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 6,155-156,202,206-236,249,910-981
+desktop/src/store/installed/next_tests.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 3,116-123,125,954-1115,2178-2180
+desktop/updater/src/macos/handoff.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 23,25-26,30-31,99,131-144,150,197-199,216-229,267-271,273,356-358
+packages/i18n-app/messages/ru.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2682-2684
+native/evb-raster-io/src/lib.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 1807-1825,2021,2554-2571,2573-2574
+desktop/src/updates/macos.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 105
+build/installer.nsh
+  s_fb7e263c258a8e::t_989e18a6db595c 35-1418,1422-1425,1428-1431,1435-1436,1471
+native/pdf-image-combine/src/job.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 114-115,127-150,159-160,209,214,243
+desktop/src/workspace/session.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 317-318,386,429-432,2247,2259-2260,2481-2495,2530-2534
+desktop/updater/tests/windows_sys.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 121-158
+desktop/src/updates/windows.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 101
+desktop/src/output/publication.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 20-21,245-246,308-310,313-315,420-442,475-478,539-569,576-593,596-603,631-681,687-691,694-696,699-730,738,763-777,783,795-806,808,810-811,814,830,840,848,853,855-872,874-875,877-882,887
+desktop/src/store/installed/next.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 11,13,49-50,476-479,541-547,553-571,580,582-586,655,660,1317-1319,1864
+desktop/ARCHITECTURE.md
+  s_fb7e263c258a8e::t_989e18a6db595c 65,92
+desktop/src/output/publication/tests.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 3,398-428,559-742,747,749,779,781,784-911,913-930,932-980,982-1186
+desktop/src/updates.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 8,135-137,152-222,260,268,321,337-338,350-357,398-399,452,495,593,682,684-698,713-720,776,876-879,986-995,1002-1007,1034-1039,1042,1044,1053,1057-1060,1083,1116,1122
+desktop/updater/src/identity.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 82-90,140-144
+desktop/updater/src/windows.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 198-199,205,303-305,307-312,316,732
+build/package-files.cjs
+  s_fb7e263c258a8e::t_989e18a6db595c 1-50
+desktop/src/default_app/macos.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 113-114,222-237,253-257,272,274-276,350-388
+desktop/updater/src/successor.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 32-35,43-47,49-59,64-66
+native/evb-raster-io/tests/png.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 528-639
+desktop/scripts/windows/stable.nsh
+  s_fb7e263c258a8e::t_989e18a6db595c 18,27-39,50-52
+desktop/scripts/package-windows.mjs
+  s_fb7e263c258a8e::t_989e18a6db595c 1,30-49,51
+native/evb-engine/tests/jobs.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 134-179
+desktop/src/viewport/controls/combine.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 1519,1528-1529,2651-2658
+desktop/updater/src/macos/swap.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 56,93-108,118-119,126-127
+packages/i18n-app/messages/fr.ts
+  s_fb7e263c258a8e::t_989e18a6db595c 2641-2643
+pnpm-lock.yaml
+  ai_agent 94,9087,9688,9757,9766
+desktop/scripts/package.test.mjs
+  s_fb7e263c258a8e::t_989e18a6db595c 3,17,107-439,581-583
+desktop/src/updates/linux.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 257,293,314
+patches/app-builder-lib@26.15.3.patch
+  s_fb7e263c258a8e::t_989e18a6db595c 51-123
+desktop/updater/tests/windows_handoff.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 124,134,146,196-200,218,237,256,427,1032-1048,1052-1055,1059
+desktop/scripts/windows/setup-test.ps1
+  s_fb7e263c258a8e::t_989e18a6db595c 1-553
+desktop/src/application.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 687,692,760
+desktop/src/workspace/session/tests.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 7934-7953
+desktop/updater/tests/selector/server.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 117-123,156-159
+desktop/src/updates/successor.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 3-5,7,53-74,91,97,99,107-110,122-124,126-127
+desktop/updater/src/macos/successor.rs
+  ai_agent 3-5,11,16-23,26-31,34-36,47,49,69-70,72,78-148,185-208,212-214,217-218,221-224,228,232-240,244,248,250-252,258-260,265-267,269-271,277-312,344,494-499,518-519,522-523,525,531-591,597,668-675
+desktop/src/updates/tests.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 7,15,237,1504,1549-1555,1594-1606,1608-1616,1621-1624,1654-1657,1660-1661,1666,1738-1749,1774,1813,1820,1823,1831,1834,1882-1996
+desktop/src/application/update.rs
+  s_fb7e263c258a8e::t_989e18a6db595c 354-360,1606-1608,1674-1688,2109,2272-2281,2959-2991
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "3d6e1544b853ba564f722b2c641155403cbd6d21",
+  "prompts": {},
+  "sessions": {
+    "s_fb7e263c258a8e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1ec2fa15-42b3-4a2e-8d9a-bbcdfd3e2c5d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
