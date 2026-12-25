@@ -1,0 +1,38 @@
+scripts/ci/classify-changed-areas.mjs
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 937-938,975-979,1492-1495
+  s_82d9e1180e1f86::t_45a33740fd231a 987-990
+.github/workflows/ci.yml
+  s_82d9e1180e1f86::t_0238734c3835d3 1996
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 343,1084-1085,1334-1352,1850-1860,1881-1995,1997-2030,2736,2833
+tests/unit/scripts/runDesktopEngineTests.test.ts
+  s_82d9e1180e1f86::t_825136624eab50 1-5,12-66,73-82
+  s_82d9e1180e1f86::t_45a33740fd231a 6-11,67-72
+scripts/ci/apt-install.sh
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 22
+scripts/ci/run-desktop-engine-tests.mjs
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 1-126
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_82d9e1180e1f86::t_0238734c3835d3 1304-1306
+  s_82d9e1180e1f86::t_825136624eab50 1313-1315,1394,1786-1791,1895-1903,2099,2756
+  s_82d9e1180e1f86::t_0ab6001442ec29 1399
+scripts/ci/lanes.ts
+  s_82d9e1180e1f86::t_a0b2de4717f6d4 253-262,803
+docs/release-channels.md
+  s_82d9e1180e1f86::t_825136624eab50 252-253
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "da7f356b38ba4738f193078bc92eed9cc72d5bf2",
+  "prompts": {},
+  "sessions": {
+    "s_82d9e1180e1f86": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c9a97621-9b0d-4611-a0f0-91dbc82713c5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
