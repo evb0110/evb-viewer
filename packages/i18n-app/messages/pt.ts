@@ -2904,6 +2904,7 @@ export default {
     nextImport: {
         movedTitle: 'O EVB Viewer Next é agora o EVB Viewer',
         movedDescription: 'Os seus documentos abertos, alterações não guardadas, quadros brancos e definições estão aqui.',
+        leftDescription: 'Alguns itens ficaram na pasta antiga e são mantidos lá: {path}',
         laterTitle: 'O EVB Viewer Next ainda não foi transferido',
         laterDescription: 'Nada se perdeu. O EVB Viewer tenta novamente no próximo arranque.',
     },

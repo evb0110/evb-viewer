@@ -2936,6 +2936,7 @@ export default {
     nextImport: {
         movedTitle: 'EVB Viewer Next ist jetzt EVB Viewer',
         movedDescription: 'Ihre geöffneten Dokumente, ungespeicherten Änderungen, Whiteboards und Einstellungen sind hier.',
+        leftDescription: 'Einige Elemente blieben im alten Ordner und werden dort aufbewahrt: {path}',
         laterTitle: 'EVB Viewer Next wurde noch nicht übernommen',
         laterDescription: 'Es ist nichts verloren. EVB Viewer versucht es beim nächsten Start erneut.',
     },

@@ -1801,17 +1801,22 @@ impl WorkspaceWindow {
         use crate::store::installed::next::Notice;
         let strings = &cx.global::<Settings>().active.strings;
         let (title, description) = match notice {
-            Notice::Moved => (
-                strings.text("nextImport.movedTitle"),
-                strings.text("nextImport.movedDescription"),
-            ),
+            Notice::Moved(left) => {
+                let mut description = strings.text("nextImport.movedDescription").to_owned();
+                if let Some(folder) = left {
+                    let folder = format!("\u{2068}{}\u{2069}", folder.display());
+                    let kept = strings.text("nextImport.leftDescription");
+                    description = format!("{description} {}", kept.replace("{path}", &folder));
+                }
+                (strings.text("nextImport.movedTitle"), description)
+            }
             Notice::Later => (
                 strings.text("nextImport.laterTitle"),
-                strings.text("nextImport.laterDescription"),
+                strings.text("nextImport.laterDescription").to_owned(),
             ),
         };
         let item = ui::ToastItem::new("next-import-notice", ui::ToastTone::Info, title.to_owned())
-            .description(description.to_owned())
+            .description(description)
             .lifetime(ui::ToastLifetime::Persistent);
         self.toasts.update(cx, |host, cx| host.push(item, cx));
         cx.notify();
