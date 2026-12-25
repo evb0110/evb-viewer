@@ -1994,6 +1994,7 @@ export default {
         incompleteCoverageHint:
             'Pour continuer, extrayez les pages {nextPage}–{total} dans un nouveau PDF et effectuez la recherche dans celui-ci.',
         noResultsHint: 'Essayez un autre terme ou lancez l’OCR si le texte visible sur les pages numérisées est introuvable.',
+        noTextHint: 'Ces pages ne contiennent aucun texte dans lequel chercher. La reconnaissance de texte (OCR) peut l’ajouter.',
         error: 'Erreur de recherche',
         invalidRegex: 'Vérifiez votre expression régulière et réessayez.',
         regexTooComplex: 'Cette expression régulière est trop complexe. Simplifiez-la et réessayez.',

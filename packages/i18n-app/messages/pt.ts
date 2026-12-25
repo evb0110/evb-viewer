@@ -1986,6 +1986,7 @@ export default {
         incompleteCoverage: 'Apenas {processed} de {total} páginas foram pesquisadas porque o índice de texto atingiu o limite de tamanho.',
         incompleteCoverageHint: 'Para continuar, extraia as páginas {nextPage}–{total} para um novo PDF e pesquise nesse ficheiro.',
         noResultsHint: 'Experimente outro termo ou execute OCR se o texto visível em páginas digitalizadas não for encontrado.',
+        noTextHint: 'Estas páginas não contêm texto pesquisável. O reconhecimento de texto (OCR) pode adicioná-lo.',
         error: 'Erro de pesquisa',
         invalidRegex: 'Verifique a expressão regular e tente novamente.',
         regexTooComplex: 'Esta expressão regular é demasiado complexa. Simplifique-a e tente novamente.',
