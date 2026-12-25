@@ -70,6 +70,20 @@ impl PilotEdit {
         })
     }
 
+    /// Whether the document is still the one the run read, for a result that commits nothing.
+    /// `adopt_ocr` asks the same of a copy, under the directory lock. Call it on a worker.
+    pub fn ocr_holds(&self, basis: &OcrBasis) -> bool {
+        let slot = self.document.directory.lock().unwrap();
+        let current = slot
+            .as_ref()
+            .and_then(|document| document.state().current)
+            .map_or(1, |current| current.id);
+        current == basis.expected.unwrap_or(1)
+            && basis.file_revision.as_ref().is_none_or(|read| {
+                engine::file_revision(&basis.input).is_ok_and(|now| now == *read)
+            })
+    }
+
     /// Commits `candidate` as the working revision. `revision` is the file revision the document's
     /// first view read, which a new directory checks. Runs on a worker; `stopped` is asked last.
     pub fn adopt_ocr(

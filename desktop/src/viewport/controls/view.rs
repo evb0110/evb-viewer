@@ -3703,8 +3703,9 @@ impl Viewer {
                     );
                 Some(modal.into_any_element())
             }
-            Panel::ConfirmClose { .. } | Panel::ClearRecent => {
-                let clear = matches!(dialog.panel, Panel::ClearRecent);
+            Panel::ConfirmClose { .. } | Panel::ClearRecent | Panel::AgentSave(_) => {
+                // Cancel and one answer that cannot be taken back.
+                let clear = !matches!(dialog.panel, Panel::ConfirmClose { .. });
                 let (title, description, rows) = match &dialog.panel {
                     Panel::ConfirmClose { scope, .. } => {
                         let (t, d) = self.confirm_close_copy(*scope, cx);
@@ -3726,6 +3727,7 @@ impl Viewer {
                             text(cx, "emptyState.clearHistoryConfirmAction"),
                         ],
                     ),
+                    Panel::AgentSave(question) => question.copy(cx),
                     _ => unreachable!(),
                 };
                 let row = |index: usize| {

@@ -50,6 +50,33 @@ impl Binding {
     }
 }
 
+/// The turn a request belongs to. An external request has none, and none ends for it.
+#[derive(Clone, Default)]
+pub struct Turn(Option<(Scopes, String, u64)>);
+
+impl Turn {
+    pub fn of(scopes: &Scopes, binding: &Binding) -> Self {
+        Self(Some((
+            scopes.clone(),
+            binding.session.clone(),
+            binding.turn,
+        )))
+    }
+
+    pub fn over(&self) -> bool {
+        self.0.as_ref().is_some_and(|(scopes, session, turn)| {
+            scopes
+                .current(session)
+                .is_none_or(|live| live.turn != *turn)
+        })
+    }
+
+    /// An embedded turn's: it never brings its tab to the front.
+    pub fn scoped(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 fn hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }

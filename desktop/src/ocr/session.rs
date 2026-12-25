@@ -1,14 +1,18 @@
 //! A document's OCR: its chosen settings and its one run, which every view of the document shows
 //! and none of them owns (Electron's "The document's OCR run: views show it, none of them owns it").
 use super::{
-    chooser::Settings,
+    chooser::{Pages, Settings},
     models::{Models, State},
     registry,
     run::{Handle, Outline, Phase},
 };
-use crate::shell::catalog::Strings;
+use crate::{pilot_edit::Commit, shell::catalog::Strings};
 use gpui::{App, Global};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock, Weak},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
@@ -37,11 +41,43 @@ pub enum Status {
     Finished(Outcome),
 }
 
+/// One admitted run: what it was asked for, its own stop and its own ending. Whoever
+/// started it keeps it, so a later run of the document never answers for it.
+pub struct Run {
+    pub settings: Settings,
+    pub pages: Pages,
+    /// What applying its result changed.
+    pub commit: Commit,
+    handle: Handle,
+    outcome: OnceLock<Outcome>,
+}
+
+impl Run {
+    pub fn new(settings: Settings, pages: Pages, handle: Handle) -> Arc<Self> {
+        Arc::new(Self {
+            settings,
+            pages,
+            commit: Commit::default(),
+            handle,
+            outcome: OnceLock::new(),
+        })
+    }
+
+    /// How this run ended, or none while it goes on.
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.outcome.get()
+    }
+}
+
 #[derive(Default)]
 pub struct Session {
+    /// What the dialog edits: the next run's settings, never the last one's.
     pub settings: Settings,
     pub status: Status,
-    pub handle: Option<Handle>,
+    /// The last admitted run, running or finished.
+    pub run: Option<Arc<Run>>,
+    /// The run an assistant request still waits for; its cancel means that one.
+    pub awaited: Weak<Run>,
     /// A stop was asked for and the run has not ended yet.
     pub stopping: bool,
     /// The run's outcome has not been shown in a dialog yet.
@@ -64,11 +100,38 @@ impl Session {
 
     /// Stops a run before its result is committed; a committed result stays and says so.
     pub fn cancel(&mut self) {
-        if let (Status::Running(_) | Status::Applying, Some(handle)) = (&self.status, &self.handle)
+        if self.active()
+            && let Some(run) = &self.run
         {
-            handle.cancel();
+            run.handle.cancel();
             self.stopping = true;
         }
+    }
+
+    /// Whether an assistant's cancel has a run to stop: the one its request waits
+    /// for, or else whichever goes on.
+    pub fn assistant_may_cancel(&self) -> bool {
+        let ended = |run: Arc<Run>| run.outcome().is_some();
+        self.active() && !self.awaited.upgrade().is_some_and(ended)
+    }
+
+    /// Admits a run and shows it from its first phase.
+    pub fn begin(&mut self, run: Arc<Run>) {
+        self.run = Some(run);
+        self.stopping = false;
+        self.unseen = false;
+        self.status = Status::Running(Phase::Preparing);
+    }
+
+    /// Ends the current run on its receipt and in the document's status.
+    pub fn end(&mut self, outcome: Outcome) {
+        if let Some(run) = &self.run {
+            let _ = run.outcome.set(outcome.clone());
+        }
+        self.unseen = true;
+        self.status = Status::Finished(outcome);
+        self.stopping = false;
+        self.generation += 1;
     }
 
     /// Models whose download failed in the last run, for the picker's error state.

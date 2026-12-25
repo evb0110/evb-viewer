@@ -39,7 +39,7 @@ mod scrollbar;
 mod stretched;
 mod styles;
 pub(crate) use chrome::SharedChrome;
-pub(crate) use controls::{ChoiceRow, RestartState};
+pub(crate) use controls::{AgentSaveAnswer, ChoiceRow, RestartState};
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;

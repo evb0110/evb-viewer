@@ -157,7 +157,7 @@ pub struct Request {
 }
 
 /// A running OCR. Dropping it does not stop the run; `cancel` does.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Handle {
     cancel: Cancel,
     job: jobs::Stop,

@@ -3,6 +3,7 @@ use crate::{field, shell::settings::Settings};
 use gpui::AppContext;
 
 mod ahead;
+mod assistant_save;
 mod pictures;
 
 pub(in crate::workspace) fn test_session(cx: &mut App) -> Options {
