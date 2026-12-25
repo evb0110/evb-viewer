@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -54,4 +55,41 @@ test('Python and Rust use the same half-away rounding at 312.5 DPI', async () =>
         minimumWidth: 2,
         maximumWidth: 208,
     });
+});
+
+test('calibration cannot pass when the measured ink vanishes', async () => {
+    const reference = resolve(scriptDirectory, 'calibration/s5-line-stroke-budget-green.json');
+    const report = JSON.parse(await readFile(reference, 'utf8'));
+    for (const page of report.pages) {
+        Object.assign(page, {
+            eligibleComponentCount: 0,
+            subFloorComponentCount: 0,
+            measuredLineCount: 0,
+            sparseLineCount: 0,
+            pageMedianWidthMm: null,
+            pageFallbackMeasuredLineCount: 0,
+            pageFallbackTrusted: false,
+            offenderCount: 0,
+            maxLineP95P50Ratio: 0,
+            lines: [],
+        });
+    }
+    Object.assign(report.summary, {
+        subFloorComponentCount: 0,
+        offenderCount: 0,
+        offendingPageCount: 0,
+        corpusMaxP95P50Ratio: 0,
+        gatePass: true,
+    });
+    const root = await mkdtemp(resolve(tmpdir(), 'evb-stroke-calibration-'));
+    const current = resolve(root, 'no-ink.json');
+    const guard = (path) =>
+        execFileAsync(process.execPath, [resolve(scriptDirectory, 'assert-calibration.mjs'), '--report', path, '--reference', reference]);
+    try {
+        await writeFile(current, JSON.stringify(report));
+        await guard(reference);
+        await assert.rejects(guard(current), /lost its calibration ink evidence/u);
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
 });
