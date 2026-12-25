@@ -65,6 +65,17 @@ fn installed(root: HKEY, key: &str, identity: Identity) -> Option<PathBuf> {
     (app.is_absolute() && app.is_file()).then_some(app)
 }
 
+/// The scope of the EVB Viewer that the setup is to replace. This user's own
+/// comes first, and a first installation is for this user too.
+fn setup_scope() -> &'static str {
+    let there = |root| installed(root, STABLE_KEY, Identity::Stable).is_some();
+    if !there(HKEY_CURRENT_USER) && there(HKEY_LOCAL_MACHINE) {
+        "/allusers"
+    } else {
+        "/currentuser"
+    }
+}
+
 /// The setup records the version after it has replaced the files.
 fn version(root: HKEY, key: &str) -> Option<ReleaseTag> {
     let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{key}");
@@ -127,7 +138,12 @@ impl Place for Successor {
     fn install(&self, stage: &VerifiedStage, policy: &PublisherPolicy) -> Result<PathBuf, String> {
         // Without a folder the setup takes the one EVB Viewer already has, or
         // its default.
-        let arguments = ["--updated".to_owned(), "/S".to_owned(), String::new()];
+        let arguments = [
+            "--updated".to_owned(),
+            "/S".to_owned(),
+            setup_scope().to_owned(),
+            String::new(),
+        ];
         let exit = WindowsPlatform
             .run_installer(
                 stage.artifact_path(),
