@@ -155,12 +155,6 @@ pub(crate) fn validate_bookmark_items(items: &[BookmarkEntry], depth: usize) -> 
         ));
     }
     for item in items {
-        if item.title.len() > 4_096 {
-            return Err(domain_error(
-                NativeErrorCode::TooLarge,
-                "Bookmark title exceeds the 4096-byte admission ceiling",
-            ));
-        }
         if let Some(color) = item.color.as_deref() {
             if parse_pdf_color(Some(color)).is_none() {
                 return Err("Invalid bookmark color".into());
@@ -1353,6 +1347,15 @@ mod bounded_input_tests {
         fs::write(&path, source).unwrap();
         assert!(read_native_mutations(&path).is_ok());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_long_bookmark_title_of_the_file_does_not_stop_a_save() {
+        let source = format!(
+            r#"{{"bookmarks":{{"totalPages":1,"untitledLabel":"Untitled","items":[{{"title":"{}","pageIndex":0,"items":[]}}]}}}}"#,
+            "a".repeat(100_000)
+        );
+        read_native_mutations_bytes(source.as_bytes()).unwrap();
     }
 
     #[test]
