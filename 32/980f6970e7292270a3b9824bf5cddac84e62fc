@@ -1,0 +1,29 @@
+desktop/src/updates/tests.rs
+  ai_agent 1586-1587,1631-1634,2020,2024-2032,2110-2120
+desktop/updater/src/macos/successor.rs
+  ai_agent 27-29,111,212-214,219,229-230,251-253,257,261,263-265,271-273,278-280,282-283,297-327,357,508-513,539,545-605,611,627
+desktop/updater/tests/selector/server.rs
+  s_1f15482e47b125::t_ad939a18c84736 117-123,156-159
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_ad939a18c84736 1618-1620,1686-1700,3053-3085
+desktop/updater/src/macos/swap.rs
+  s_1f15482e47b125::t_ad939a18c84736 59,97-112,122-123,130-131
+desktop/src/updates.rs
+  ai_agent 157-159,352-353,710,712,715,719,737-744,897-900
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "32980f6970e7292270a3b9824bf5cddac84e62fc",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
