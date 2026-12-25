@@ -2599,6 +2599,9 @@ export default {
             originalKept: '{file} changed during the export, so it was kept. Its earlier version is next to it as {kept}.',
             restoredOnNextStart:
                 'Some files the export replaced could not be put back yet. EVB Viewer puts them back the next time it starts.',
+            stillHidden:
+                'An interrupted export left earlier versions of your files under hidden names in {folder}: {files}. EVB Viewer tries again at each start. You can also rename them back yourself.',
+            settledOnStart: 'An interrupted export has now been cleaned up. You do not need to do anything.',
         },
         browser: {
             documentTooLarge:
