@@ -1354,9 +1354,7 @@ impl DocumentDirectory {
     pub fn remove(mut self) -> Result<Vec<KeptOriginal>, StoreError> {
         self.resolve_pending()?;
         if self.is_unsettled() && !self.manifest.is_discarded() {
-            let mut next = self.manifest.discarding();
-            self.replace_meanwhile(&mut next);
-            self.commit(next)?;
+            self.commit(self.manifest.discarding())?;
         }
         self.remove_recorded(|root, id| next::let_go(root, DOCUMENTS_DIR, id))
     }
