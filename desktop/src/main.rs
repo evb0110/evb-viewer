@@ -100,6 +100,13 @@ fn in_markdown_parser(file: &str) -> bool {
         .any(|part| part.starts_with("markdown-1."))
 }
 
+/// Whether an argument is a switch and not a file, as in the Electron app: it starts with a dash, or
+/// on Windows with a slash and names nothing on the disk. A file with such a name opens by a path
+/// (`./-a.pdf`) or after "--".
+fn is_switch(option: &str, cwd: &std::path::Path, windows: bool) -> bool {
+    option.starts_with('-') || (windows && option.starts_with('/') && !cwd.join(option).exists())
+}
+
 /// The name of a switch for the log, without its value and without anything a path could hold.
 fn switch_name(option: &str) -> String {
     option
@@ -284,7 +291,7 @@ fn main() {
             }
             // A shortcut can still carry a switch of the Electron app or of
             // Chromium, such as "--disable-gpu". It names no file.
-            Some(option) if option.starts_with("--") => {
+            Some(option) if is_switch(option, &cwd, cfg!(windows)) => {
                 unknown.push(switch_name(option));
             }
             _ => paths.push(application::argument(arg, &cwd)),
@@ -346,7 +353,26 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{in_markdown_parser, switch_name};
+    use super::{in_markdown_parser, is_switch, switch_name};
+
+    #[test]
+    fn a_switch_is_not_a_file_but_a_path_to_a_dashed_name_is() {
+        let folder = std::env::temp_dir().join(format!("evb-switches-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("-a.pdf");
+        std::fs::write(&file, b"").unwrap();
+        for windows in [false, true] {
+            for option in ["--disable-gpu", "-psn_0_12345", "-n", "-"] {
+                assert!(is_switch(option, &folder, windows), "{option}");
+            }
+            for path in ["./-a.pdf", "a.pdf", "a-b.pdf", file.to_str().unwrap()] {
+                assert!(!is_switch(path, &folder, windows), "{path}");
+            }
+        }
+        assert!(is_switch("/evb-no-such-switch", &folder, true));
+        assert!(!is_switch("/evb-no-such-switch", &folder, false));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn an_unknown_switch_is_named_without_its_value_or_a_path() {
