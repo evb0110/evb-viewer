@@ -3,6 +3,7 @@
 //! save state (saving -> failed -> dirty -> clean) with failed-save retry, and
 //! app version / update pill on the right (C5, W44).
 use super::{Action, Command, Origin, Settings, Status, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::update,
     shell::{
@@ -440,10 +441,14 @@ impl Viewer {
                 // so focus stays anchored without entering the tab order, and
                 // announces stage transitions only (never per percent tick).
                 control = control
-                    .role(Role::Status)
-                    .aria_label(SharedString::from(
+                    .message(
+                        if status.announcement.is_some() {
+                            Voice::Status
+                        } else {
+                            Voice::Quiet
+                        },
                         status.announcement.unwrap_or(status.label),
-                    ))
+                    )
                     .tab_stop(false);
             }
 
@@ -461,7 +466,7 @@ impl Viewer {
         div()
             .id("status-bar")
             .debug_selector(|| "status-bar".to_owned())
-            .role(Role::Status)
+            .role(Role::Group)
             .w_full()
             .flex_none()
             .flex()

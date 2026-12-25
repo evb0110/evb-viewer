@@ -3,6 +3,7 @@
 //! matches under page headers that fold. Rows have one height per kind, so
 //! only the ones in view are built.
 use super::{Viewer, find::Found};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     search::{self, Hit},
     shell::{catalog::Strings, settings::Settings, theme::Theme},
@@ -308,15 +309,11 @@ impl Viewer {
         let active = &cx.global::<Settings>().active;
         let theme = Theme::new(active.dark);
         let (scale, strings) = (active.scale(), active.strings.clone());
-        let status = |label: String| {
-            div()
-                .id("search-status")
-                .role(Role::Status)
-                .aria_label(label)
-        };
-        let empty = |icon, title: &str, description: String| {
+        let empty = |voice, icon, title: &str, description: String| {
             Some(
-                status(title.to_owned())
+                div()
+                    .id("search-status")
+                    .message(voice, format!("{title}. {description}"))
                     .debug_selector(|| "search-status".into())
                     .flex_1()
                     .min_h_0()
@@ -327,6 +324,7 @@ impl Viewer {
         };
         let Some(found) = found else {
             return empty(
+                Voice::Quiet,
                 "ph:magnifying-glass",
                 strings.text("searchResults.enterSearchTerm"),
                 strings.text("searchResults.enterSearchHint").to_owned(),
@@ -336,6 +334,7 @@ impl Viewer {
             && let Some(error) = &found.error
         {
             return empty(
+                Voice::Alert,
                 "ph:warning",
                 strings.text("searchResults.error"),
                 error.clone(),
@@ -353,6 +352,7 @@ impl Viewer {
                 "searchResults.noResults"
             };
             return empty(
+                Voice::Status,
                 "ph:magnifying-glass",
                 strings.text(title),
                 incomplete
@@ -398,7 +398,16 @@ impl Viewer {
                     .replace("{start}", &(first.match_index + 1).to_string())
                     .replace("{end}", &(last.match_index + 1).to_string())
             });
-        let header = status(summary.clone())
+        // The count grows while the search runs. Only the final one is spoken, and its own
+        // id makes it a new message on every system.
+        let (id, voice) = if found.searching {
+            ("search-status-running", Voice::Quiet)
+        } else {
+            ("search-status", Voice::Status)
+        };
+        let header = div()
+            .id(id)
+            .message(voice, summary.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -458,8 +467,7 @@ impl Viewer {
                     panel.child(
                         div()
                             .id("search-incomplete")
-                            .role(Role::Status)
-                            .aria_label(text.clone())
+                            .message(Voice::Status, text.clone())
                             .debug_selector(|| "search-incomplete".into())
                             .child(caption(text, theme.muted)),
                     )
@@ -1029,10 +1037,26 @@ mod tests {
             });
             cx.run_until_parked();
         };
+        let status = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let nodes = cx.update(|window, _| crate::ui::a11y_nodes(window));
+            let ids: Vec<_> = nodes
+                .values()
+                .filter(|node| node["aria"]["role"] == "Status")
+                .map(|node| node["element_id"].to_string())
+                .filter(|id| id.contains("search-status"))
+                .collect();
+            ids.concat()
+        };
+        cx.simulate_accessibility_activation();
         // Not while the search still runs.
         show(cx, coverage, true);
         assert!(cx.debug_bounds("search-incomplete").is_none());
+        assert!(status(cx).contains("search-status-running"));
         show(cx, coverage, false);
+        // The final count is a new message, so Linux speaks it too.
+        let settled = status(cx);
+        assert!(settled.contains("search-status") && !settled.contains("running"));
         let warning = cx.debug_bounds("search-incomplete").expect("the warning");
         let list = cx.debug_bounds("search-results-rows").unwrap();
         assert!(warning.bottom() <= list.top());
