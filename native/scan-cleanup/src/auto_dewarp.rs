@@ -136,16 +136,25 @@ pub fn detect_curves_at_dpi_with_depth(
     }
 
     let identity_score = score_identity(&lines, &geometry);
-    let Some((working_options, model_score)) = select_model(&lines, &geometry, fixed_depth) else {
+    let Some((working_options, _)) = select_model(&lines, &geometry, fixed_depth) else {
         return no_model(0.0);
     };
     // Model straightness alone cannot tell whether select_model chose a narrow
     // pair of lines. Keep the guard in working-raster coordinates so every
     // component used to build the envelope is checked before publication.
     let plausible_components = plausible_text_components(&text, geometry.width);
-    if !contains_text_components(&working_options, &plausible_components)
-        || !contains_non_text_foreground(&working_options, &text, geometry.width)
-    {
+    if !contains_text_components(&working_options, &plausible_components) {
+        return no_model(0.0);
+    }
+    // The output shows only what lies between the ends of the curves.
+    let working_options = reach_line_ends(working_options, &plausible_components, &geometry);
+    let Some(model_score) = DewarpModel::from_options(&working_options)
+        .ok()
+        .and_then(|model| score_model(&model, &lines))
+    else {
+        return no_model(0.0);
+    };
+    if !contains_non_text_foreground(&working_options, &text, geometry.width) {
         return no_model(0.0);
     }
     let absolute_improvement = identity_score - model_score;
@@ -1222,6 +1231,34 @@ fn expand_directrix(line: &TracedLine, geometry: &ContentGeometry, top: bool) ->
     curve
 }
 
+/// Moves the ends of both curves out to the outermost letters. `geometry.left` and `geometry.right`
+/// are medians over the pixel rows, so some letters at the line ends lie outside them.
+fn reach_line_ends(
+    mut options: DewarpOptions,
+    components: &[Component],
+    geometry: &ContentGeometry,
+) -> DewarpOptions {
+    const MARGIN: f64 = 2.0;
+    let (mut left, mut right) = (0.0f64, 0.0f64);
+    for component in components {
+        for y in [component.top as f64, component.bottom as f64] {
+            left = left.min(component.left as f64 - geometry.left.x_at(y));
+            right = right.max(component.right as f64 + 1.0 - geometry.right.x_at(y));
+        }
+    }
+    for curve in [&mut options.top_curve, &mut options.bottom_curve] {
+        if let Some(first) = curve.first_mut() {
+            let end = geometry.left.x_at(first.y) + left - MARGIN;
+            first.x = first.x.min(end).max(0.0);
+        }
+        if let Some(last) = curve.last_mut() {
+            let end = geometry.right.x_at(last.y) + right + MARGIN;
+            last.x = last.x.max(end).min(geometry.raster_width);
+        }
+    }
+    options
+}
+
 fn envelope_at(samples: &[f64], x: f64, content_width: f64) -> f64 {
     let normalized = (x / content_width.max(1.0)).clamp(0.0, 1.0);
     let position = normalized * (samples.len() - 1) as f64;
@@ -1411,6 +1448,28 @@ mod tests {
             first.model.unwrap().top_curve,
             second.model.unwrap().top_curve
         );
+    }
+
+    #[test]
+    fn the_model_holds_every_letter_at_the_line_ends() {
+        for image in [text_page(20.0, 7), curled_harness_page()] {
+            let model = detect_curves_at_dpi(&image, 200.0).model.unwrap();
+            let last_ink = (0..image.width())
+                .rev()
+                .find(|&x| (0..image.height()).any(|y| image.get(x, y) < 128))
+                .unwrap();
+            let first_ink = (0..image.width())
+                .find(|&x| (0..image.height()).any(|y| image.get(x, y) < 128))
+                .unwrap();
+            for curve in [&model.top_curve, &model.bottom_curve] {
+                assert!(curve.first().unwrap().x <= first_ink as f64);
+                assert!(
+                    curve.last().unwrap().x >= last_ink as f64 + 1.0,
+                    "the curve ends at {}, the ink at {last_ink}",
+                    curve.last().unwrap().x
+                );
+            }
+        }
     }
 
     #[test]
