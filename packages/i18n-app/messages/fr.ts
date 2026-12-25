@@ -2648,6 +2648,8 @@ export default {
                 'EVB Viewer ne peut pas écrire dans le dossier de ce PDF, qui n’a donc pas été enregistré. Choisissez « Enregistrer sous » pour enregistrer vos modifications dans un autre dossier.',
             fileReadOnly:
                 'Ce PDF est en lecture seule ou verrouillé, EVB Viewer n’a donc pas pu l’enregistrer. Retirez au fichier l’attribut lecture seule ou le verrouillage et enregistrez de nouveau, ou choisissez « Enregistrer sous » pour enregistrer vos modifications dans un nouveau fichier.',
+            takesLong:
+                'L’enregistrement de {fileName} prend du temps. Son lecteur ne répond peut-être pas. En attendant, cet onglet ne peut rien enregistrer, même sous un autre nom. Pour continuer, quittez l’application et relancez-la : vos modifications sont conservées sur cet ordinateur et reviendront.',
             driveSilent:
                 'Le lecteur de ce fichier ne répond pas ; rien n’a été écrit. Vos modifications sont toujours ouvertes. Réessayez lorsqu’il répondra, ou utilisez « Enregistrer sous » sur un autre disque.',
             fileBusy:

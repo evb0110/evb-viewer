@@ -2623,6 +2623,8 @@ export default {
                 'EVB Viewer no puede escribir en la carpeta de este PDF, así que no se guardó. Elige «Guardar como» para guardar los cambios en otra carpeta.',
             fileReadOnly:
                 'Este PDF es de solo lectura o está bloqueado, así que EVB Viewer no pudo guardarlo. Quita al archivo la opción de solo lectura o de bloqueo y vuelve a guardar, o elige «Guardar como» para guardar los cambios en un archivo nuevo.',
+            takesLong:
+                'Guardar {fileName} está tardando mucho. Puede que su unidad no responda. Hasta entonces, esta pestaña no puede guardar, ni siquiera con otro nombre. Para continuar, cierra la aplicación y vuelve a abrirla: tus cambios están guardados en este ordenador y volverán.',
             driveSilent:
                 'La unidad de este archivo no responde, así que no se ha escrito nada. Tus cambios siguen abiertos. Inténtalo de nuevo cuando responda o usa «Guardar como» en otro disco.',
             fileBusy:

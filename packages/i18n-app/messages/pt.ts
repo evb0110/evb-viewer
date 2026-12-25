@@ -2642,6 +2642,8 @@ export default {
                 'O EVB Viewer não consegue escrever na pasta deste PDF, por isso não foi gravado. Escolha «Guardar como» para guardar as alterações noutra pasta.',
             fileReadOnly:
                 'Este PDF é só de leitura ou está bloqueado, por isso o EVB Viewer não o conseguiu gravar. Desative a opção só de leitura ou o bloqueio do ficheiro e grave novamente, ou escolha «Guardar como» para guardar as alterações num novo ficheiro.',
+            takesLong:
+                'Guardar {fileName} está a demorar. A unidade pode não estar a responder. Até lá, este separador não pode guardar, nem com outro nome. Para continuar, saia da aplicação e inicie-a de novo: as suas alterações estão guardadas neste computador e voltam a aparecer.',
             driveSilent:
                 'A unidade deste ficheiro não responde, por isso nada foi escrito. As suas alterações continuam abertas. Tente novamente quando ela responder ou use «Guardar como» noutro disco.',
             fileBusy:

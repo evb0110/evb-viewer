@@ -727,7 +727,15 @@ fn quit_ends_the_app_beside_a_save_that_never_ends(cx: &mut TestAppContext) {
         cx.update(quit);
         disk.settle(cx);
         assert_eq!(cx.read(|cx| workspaces(cx).len()), 1, "{case}");
+        // From then on the tab names the way out.
+        let says = |cx: &mut TestAppContext| {
+            let tab = cx.read(|cx| handle.read(cx).unwrap().agent_tabs().1[0].3.clone());
+            let notice = cx.update(|cx| tab.update(cx, |viewer, cx| viewer.notice(cx)));
+            notice.is_some_and(|notice| notice.title.contains("start the app again"))
+        };
+        assert!(!says(cx), "{case}");
         cx.update(|cx| shared.update(cx, |shared, _| shared.age_save_for_test()));
+        assert!(says(cx), "{case}");
         if case == "window" {
             let mut view = VisualTestContext::from_window(handle.window(), cx);
             view.simulate_close();

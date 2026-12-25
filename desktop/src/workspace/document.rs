@@ -182,6 +182,9 @@ fn with_pictures(edits: &PilotEdit, pictures: &[Annotation], cx: &App) -> (Pilot
     (edits, complete)
 }
 
+/// A Save that takes longer may wait for a drive that never answers.
+pub const LONG_SAVE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long a refused draft write waits: a full disk may have room again.
 const DRAFTS_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -275,8 +278,7 @@ impl SharedDocument {
     /// Whether a Save has run for so long that its drive may never answer. A Quit goes on without it and asks
     /// nothing: `DuringSave` keeps the unsaved work, and the next start finds out what became of the file.
     pub fn save_hangs(&self) -> bool {
-        const LONG: std::time::Duration = std::time::Duration::from_secs(10);
-        self.saving && self.saving_since.elapsed() > LONG
+        self.saving && self.saving_since.elapsed() >= LONG_SAVE
     }
 
     #[cfg(test)]

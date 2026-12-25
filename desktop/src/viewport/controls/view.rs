@@ -2246,6 +2246,13 @@ impl Viewer {
             items.push(item);
         }
 
+        if self.save_hangs(cx) {
+            let notice = text(cx, "errors.save.takesLong").replace("{fileName}", &self.title(cx));
+            let id = format!("viewer-long-save-{tab_id}");
+            let item = ToastItem::new(id, ToastTone::Warning, notice);
+            items.push(item.lifetime(ToastLifetime::Persistent).dismissible(false));
+        }
+
         // Stable's XFA notice: it stays until closed or the document goes.
         if let Some(document) = &self.document
             && let Some(form) = document.xfa_form()

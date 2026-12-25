@@ -2024,6 +2024,15 @@ impl Viewer {
             });
             (done, is_changed)
         });
+        let slow = shared.downgrade();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(crate::workspace::document::LONG_SAVE)
+                .await;
+            // Its views say so from now on (`notice_toasts`).
+            let _ = slow.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let (done, is_changed) = work.await;
             let (result, partial) = shared.update(cx, |shared, cx| {
