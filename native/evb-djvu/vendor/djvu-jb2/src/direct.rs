@@ -71,6 +71,13 @@ pub(crate) const REFINE_PIXEL_WORK: usize = if cfg!(target_arch = "wasm32") { 4 
 pub(super) const MAX_TOTAL_BLIT_PIXELS: usize = 256 * 1024 * 1024; // 256 MP total blit work — prevents type-7 DoS
 pub(super) const MAX_RECORDS: usize = 65_536; // 64 K records per stream — prevents DoS via record-loop spin on exhausted ZP input
 
+/// Record limit of one shared dictionary stream. A comment octet costs one record.
+///
+/// A dictionary holds one record per symbol, and a long bundle can share more
+/// than 64 K of them. The stream has no page size to scale by and equal small
+/// symbols shrink to a few bytes, so the limit is fixed.
+pub(super) const MAX_DICT_RECORDS: usize = 1 << 20;
+
 /// Record budget of one page stream. A comment octet costs one record.
 ///
 /// ZP decodes a skewed record type from a fraction of a bit, so a stream of

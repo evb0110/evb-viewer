@@ -132,12 +132,12 @@ pub(super) fn decode_dictionary_with_pool(
             // synthetic `0xFF` fill: every record decoded past this point comes
             // from padding, including types that decode no symbol (7/9/10) and
             // so never reach `check_symbol_decode_budget`. Bail well before
-            // MAX_RECORDS so corrupt/truncated streams stop fast. A valid stream
+            // MAX_DICT_RECORDS so corrupt/truncated streams stop fast. A valid stream
             // reaches its type-11 end record while `synthetic_bytes` is still
             // within the look-ahead slack, so this never rejects a good page.
             return Err(Jb2Error::Truncated);
         }
-        if record_count >= MAX_RECORDS {
+        if record_count >= MAX_DICT_RECORDS {
             return Err(Jb2Error::TooManyRecords);
         }
         record_count += 1;
@@ -201,7 +201,7 @@ pub(super) fn decode_dictionary_with_pool(
             10 => {
                 let length = decode_num(&mut zp, &mut comment_length_ctx, 0, 262142) as usize;
                 record_count += length;
-                if record_count > MAX_RECORDS {
+                if record_count > MAX_DICT_RECORDS {
                     return Err(Jb2Error::TooManyRecords);
                 }
                 // Consume ALL `length` octets: decode_num is ZP-stateful, so
