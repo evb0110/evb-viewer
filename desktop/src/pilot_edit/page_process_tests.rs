@@ -220,6 +220,47 @@ fn save_names_a_draft_picture_it_cannot_write_and_keeps_the_other_changes() {
     assert_eq!(saved.len(), 2, "the note and the whole picture");
 }
 
+/// An animated PNG is placed and saved as its first frame, like every other picture.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
+    let mut doc = check("animated-picture", 1);
+    let mut animated = Vec::new();
+    let mut encoder = png::Encoder::new(&mut animated, 60, 40);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_animated(2, 0).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    for colour in [[255_u8, 0, 0], [0, 0, 255]] {
+        writer.write_image_data(&colour.repeat(60 * 40)).unwrap();
+    }
+    writer.finish().unwrap();
+    assert!(animated.windows(4).any(|chunk| chunk == b"fdAT"));
+
+    let pages = boxes(&doc);
+    let prepared = super::prepare_image(&animated).unwrap();
+    let draft = PilotEdit::image_draft_from_prepared(0, pages[0], prepared, None);
+    doc.edits.accept_image(draft).unwrap();
+    let saved = doc.edits.save(None, &doc.revision, &pages);
+    assert_eq!(saved.err().map(|error| error.message), None);
+
+    let saved = PilotEdit::read_annotations(&doc.source).unwrap();
+    assert_eq!(saved.len(), 1);
+    let object = |key: &str| saved[0].fields["image"][key].as_u64().unwrap();
+    let pixels = crate::viewport::read_saved_picture(
+        doc.source.clone(),
+        engine::file_revision(&doc.source).unwrap(),
+        1,
+        (object("objectNumber"), object("generationNumber")),
+        8_000_000.,
+    )
+    .unwrap();
+    assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
+    // BGRA: red, the first frame.
+    let first = pixels.as_bytes(0).unwrap();
+    assert!(first.chunks_exact(4).all(|pixel| pixel == [0, 0, 255, 255]));
+}
+
 /// A saved picture reads back with its colours and its clear parts, and is still whole after a move.
 #[test]
 #[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
