@@ -1059,7 +1059,9 @@ impl Viewer {
             document: self.shared().and_then(|shared| {
                 let shared = shared.read(cx);
                 let edits = shared.edits.as_ref()?;
-                (!survives && edits.dirty() && !shared.leaves_waiting())
+                // The next start brings back what was read back from the disk, still unsaved.
+                let kept = scope == Scope::UpdateRestart && shared.unsaved_work_proven();
+                (!survives && !kept && edits.dirty() && !shared.leaves_waiting())
                     .then_some((shared.key, edits.generation()))
             }),
             note: self
@@ -1951,6 +1953,13 @@ impl Viewer {
     /// values keep the previous value; open notes/labels keep their own lifecycle.
     pub(crate) fn commit_inline_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_inline_editors_except(false, window, cx);
+    }
+
+    /// Applies what every inline editor shows before the system ends the app, even the part of a bookmark title
+    /// an input method still composes: nobody can finish it.
+    pub(crate) fn keep_typed_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_rename(window, cx);
+        self.commit_inline_editors(window, cx);
     }
 
     /// Whether a field that changes the document holds a value `commit_inline_editors` would apply.
