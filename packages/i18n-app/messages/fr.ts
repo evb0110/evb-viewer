@@ -2720,6 +2720,11 @@ export default {
                 'L’application a rencontré une erreur inattendue et peut ne pas fonctionner correctement tant qu’elle n’est pas rechargée.',
             startupTitle: 'Le démarrage de l’application a échoué',
             startupDescription: 'L’application n’a pas pu terminer son démarrage. Rechargez-la puis réessayez.',
+            startupOtherComputer:
+                'Ce profil est indiqué comme ouvert sur un autre ordinateur, « {name} ». Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
+            startupSameNameComputer:
+                'Ce profil est indiqué comme ouvert, peut-être sur un autre ordinateur portant le même nom que celui-ci. Si EVB Viewer y est encore ouvert, fermez-le d’abord. Utiliser le profil sur deux ordinateurs à la fois peut endommager le travail enregistré.',
+            startupOpenAnyway: 'Ouvrir quand même',
             cannotDraw:
                 'L’application n’a pas pu afficher sa fenêtre, avec ou sans le pilote graphique. Redémarrez l’ordinateur. Si cela ne suffit pas, installez le dernier pilote graphique et les mises à jour de Windows, puis relancez l’application.',
             reload: 'Recharger l’application',

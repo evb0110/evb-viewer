@@ -173,40 +173,194 @@ fn write_object_streams(
     Ok(())
 }
 
-fn write_raw_stream_object<S: ByteSource>(
+/// Writes a stream whose data `source` holds at `offset`.
+fn write_raw_stream_object<'s, S: ByteSource>(
     out: &mut impl Write,
     id: ObjectId,
     dict: &Dictionary,
-    reals: &Reals,
+    spelling: impl Fn(&[u8], f32) -> Option<&'s str>,
     source: &S,
     offset: u64,
     len: u64,
 ) -> Result<()> {
     let mut dict = dict.clone();
     dict.set("Length", i64::try_from(len)?);
-    if reals.contains_key(&id) {
-        let mut header = Vec::new();
-        write_indirect_object_with_spelling(
-            &mut header,
-            id,
-            &Object::Dictionary(dict),
-            |path, value| lookup_real_spelling(reals, id, path, value),
-        )?;
-        let prefix = header
-            .strip_suffix(b"\nendobj\n")
-            .or_else(|| header.strip_suffix(b"endobj\n"))
-            .ok_or("Unexpected dictionary serialization")?;
-        out.write_all(prefix)?;
-    } else {
-        writeln!(out, "{} {} obj", id.0, id.1)?;
-        crate::write_direct_dictionary(out, &dict)?;
-    }
+    writeln!(out, "{} {} obj", id.0, id.1)?;
+    out.write_all(&direct_object(id, &Object::Dictionary(dict), spelling)?)?;
     out.write_all(b"\nstream\n")?;
     source
         .copy_range(offset, len, out)
         .map_err(io_domain_error)?;
     out.write_all(b"\nendstream\nendobj\n")?;
     Ok(())
+}
+
+/// `object` as it stands between `obj` and `endobj`.
+fn direct_object<'s>(
+    id: ObjectId,
+    object: &Object,
+    spelling: impl Fn(&[u8], f32) -> Option<&'s str>,
+) -> Result<Vec<u8>> {
+    let mut written = Vec::new();
+    write_indirect_object_with_spelling(&mut written, id, object, spelling)?;
+    let head = format!("{} {} obj\n", id.0, id.1);
+    written
+        .strip_prefix(head.as_bytes())
+        .and_then(|object| object.strip_suffix(b"\nendobj\n"))
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| "Unexpected object serialization".into())
+}
+
+/// The most decoded bytes of an object stream. Readers decode one whole, and
+/// this crate's own refuses one above `MAX_DECOMPRESSED_PDF_STREAM_BYTES`.
+const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
+/// The most bytes a member adds besides its own: its number and offset in the
+/// header, and a line end.
+const MAX_PACK_ENTRY_BYTES: usize = 24;
+/// Decoded bytes of the object streams that are held to be compressed together.
+const PACK_BATCH_BYTES: usize = 32 * 1024 * 1024;
+
+/// An object stream being filled.
+#[derive(Default)]
+struct Pack {
+    ids: Vec<ObjectId>,
+    header: Vec<u8>,
+    members: Vec<u8>,
+}
+
+impl Pack {
+    fn len(&self) -> usize {
+        self.header.len() + self.members.len()
+    }
+
+    fn add(&mut self, id: ObjectId, member: &[u8]) -> Result<()> {
+        write!(self.header, "{} {} ", id.0, self.members.len())?;
+        self.members.extend(member);
+        self.members.push(b'\n');
+        self.ids.push(id);
+        Ok(())
+    }
+
+    fn compressed(mut self) -> lopdf::Result<Stream> {
+        let dictionary = dictionary! {
+            "Type" => "ObjStm",
+            "N" => self.ids.len() as i64,
+            "First" => self.header.len() as i64,
+        };
+        self.header.append(&mut self.members);
+        let mut stream = Stream::new(dictionary, self.header);
+        stream.compress()?;
+        Ok(stream)
+    }
+}
+
+/// Compresses and writes `packs`, and leaves it empty.
+fn write_packs(
+    packs: &mut Vec<Pack>,
+    last: &mut u32,
+    entries: &mut Vec<XrefRow>,
+    out: &mut Count<impl Write>,
+) -> Result<()> {
+    let mut numbers = Vec::with_capacity(packs.len());
+    for pack in packs.iter() {
+        *last = last.checked_add(1).ok_or("PDF object id overflow")?;
+        numbers.push(*last);
+        for (index, &id) in pack.ids.iter().enumerate() {
+            entries.push((id, (2, u64::from(*last), u16::try_from(index)?)));
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let streams = {
+        use rayon::prelude::*;
+
+        packs
+            .par_drain(..)
+            .map(Pack::compressed)
+            .collect::<lopdf::Result<Vec<_>>>()?
+    };
+    #[cfg(target_family = "wasm")]
+    let streams = packs
+        .drain(..)
+        .map(Pack::compressed)
+        .collect::<lopdf::Result<Vec<_>>>()?;
+    for (number, stream) in numbers.into_iter().zip(streams) {
+        entries.push(((number, 0), (1, out.offset, 0)));
+        crate::write_indirect_object(out, (number, 0), &stream.into())?;
+    }
+    Ok(())
+}
+
+/// Writes `document` as `write_document` does, but with every object that may
+/// go there packed into compressed object streams.
+/// An object too large for one stays loose.
+pub(crate) fn write_packed_document<'a, 's, S: ByteSource + 'a, W: Write>(
+    document: &Document,
+    raw: impl Fn(ObjectId) -> Option<(&'a S, u64, u64)>,
+    spelling: impl Fn(ObjectId, &[u8], f32) -> Option<&'s str>,
+    output: W,
+) -> Result<W> {
+    let mut out = Count {
+        sink: output,
+        offset: 0,
+    };
+    writeln!(out, "%PDF-{}", document.version.as_str().max("1.5"))?;
+    out.write_all(b"%\xE2\xE3\xCF\xD3\n")?;
+    let mut entries = Vec::new();
+    let mut packed = Vec::new();
+    for (&id, object) in &document.objects {
+        if ObjectStream::can_be_compressed(id, object, document) {
+            packed.push((id, object));
+            continue;
+        }
+        entries.push((id, (1, out.offset, id.1)));
+        let spelling = |path: &[u8], value| spelling(id, path, value);
+        let source = object
+            .as_stream()
+            .ok()
+            .filter(|stream| stream.content.is_empty())
+            .and_then(|stream| Some((&stream.dict, raw(id)?)));
+        match source {
+            Some((dict, (source, offset, len))) => {
+                write_raw_stream_object(&mut out, id, dict, spelling, source, offset, len)?;
+            }
+            None => write_indirect_object_with_spelling(&mut out, id, object, spelling)?,
+        }
+    }
+    let mut last = document
+        .objects
+        .keys()
+        .next_back()
+        .map_or(document.max_id, |id| id.0.max(document.max_id));
+    let max_members = ObjectStream::builder().get_max_objects();
+    let mut packs = Vec::new();
+    let mut waiting = 0;
+    let mut pack = Pack::default();
+    for (id, object) in packed {
+        let spelling = |path: &[u8], value| spelling(id, path, value);
+        let member = direct_object(id, object, spelling)?;
+        if member.len() + MAX_PACK_ENTRY_BYTES > MAX_PACK_BYTES {
+            entries.push((id, (1, out.offset, id.1)));
+            write_indirect_object_with_spelling(&mut out, id, object, spelling)?;
+            continue;
+        }
+        if pack.ids.len() == max_members
+            || pack.len() + member.len() + MAX_PACK_ENTRY_BYTES > MAX_PACK_BYTES
+        {
+            waiting += pack.len();
+            packs.push(std::mem::take(&mut pack));
+            if waiting >= PACK_BATCH_BYTES {
+                write_packs(&mut packs, &mut last, &mut entries, &mut out)?;
+                waiting = 0;
+            }
+        }
+        pack.add(id, &member)?;
+    }
+    if !pack.ids.is_empty() {
+        packs.push(pack);
+    }
+    write_packs(&mut packs, &mut last, &mut entries, &mut out)?;
+    write_xref(document, entries, last, out.offset, &mut out)?;
+    Ok(out.sink)
 }
 
 pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
@@ -325,7 +479,15 @@ pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
                                 |path, value| lookup_real_spelling(reals, id, path, value),
                             )?;
                         } else {
-                            write_raw_stream_object(out, id, dict, reals, source, offset, raw_len)?;
+                            write_raw_stream_object(
+                                out,
+                                id,
+                                dict,
+                                |path, value| lookup_real_spelling(reals, id, path, value),
+                                source,
+                                offset,
+                                raw_len,
+                            )?;
                         }
                     }
                     PendingItem::RecompressLoaded { id, stream, .. } => {
@@ -354,7 +516,15 @@ pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
                         raw_len,
                     } => {
                         entries.push((id, (1, out.offset, id.1)));
-                        write_raw_stream_object(out, id, dict, reals, source, offset, raw_len)?;
+                        write_raw_stream_object(
+                            out,
+                            id,
+                            dict,
+                            |path, value| lookup_real_spelling(reals, id, path, value),
+                            source,
+                            offset,
+                            raw_len,
+                        )?;
                     }
                     PendingItem::Direct { id, obj } => {
                         entries.push((id, (1, out.offset, id.1)));
@@ -446,7 +616,7 @@ pub(super) fn save_modern_indexed<S: ByteSource, W: Write>(
                     &mut out,
                     id,
                     &stream.dict,
-                    reals,
+                    |path, value| lookup_real_spelling(reals, id, path, value),
                     source,
                     offset,
                     raw_len,
