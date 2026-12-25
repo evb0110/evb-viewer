@@ -309,14 +309,17 @@ pub fn pending_file(cx: &App) -> Option<&std::ffi::OsStr> {
 }
 
 /// The files still being read for their first view, which no tab names yet: each with its target and
-/// whether it takes a tab of its own. An image is left out, since it opens as a new document.
+/// whether it takes a tab of its own. An image is left out, since it opens as a new document, and a path
+/// that is not Unicode, since no file opens by one.
 pub(crate) fn unpresented(cx: &App) -> Vec<(PathBuf, Option<OpenTarget>, bool)> {
     let Some(workspace) = cx.try_global::<Workspace>() else {
         return Vec::new();
     };
     let items = workspace.queue.items.iter();
     items
-        .filter(|item| !crate::pilot_edit::combine::is_image(&item.path))
+        .filter(|item| {
+            item.path.to_str().is_some() && !crate::pilot_edit::combine::is_image(&item.path)
+        })
         .map(|item| (item.path.clone(), item.target.clone(), item.new_tab))
         .collect()
 }

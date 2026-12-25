@@ -20,7 +20,8 @@
 //! - A claimed checkpoint is rewritten marked `restoring` until its documents
 //!   opened. Found marked, the last start ended while it was restoring: its
 //!   clean shown documents are not reopened (`closeRestoreDocuments`), so a
-//!   document that stops the viewer cannot do it again on every start.
+//!   document that stops the viewer cannot do it again on every start. With
+//!   no such document in front, those that were opening behind it stay closed.
 use super::layout::Node;
 use crate::{
     layout::Anchor,
@@ -89,6 +90,9 @@ pub struct TabState {
     /// `reader` or `scan-cleanup`: the workspace the tab shows (M21, `workspaceCheckpoint.ts`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_mode: Option<String>,
+    /// Native: this tab was still opening in a checkpoint marked `restoring`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opening: bool,
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -729,7 +733,15 @@ fn plan(
         let mut not_reopened = stored.workspace.not_reopened.take().unwrap_or_default();
         let directories = &stored.directories;
         let tabs = std::mem::take(&mut stored.workspace.tabs);
+        let clean = |tab: &TabState| {
+            tab.has_document() && !directories.get(&tab.tab_id).is_some_and(|d| unsaved(d))
+        };
+        // The one in front first. Without one, a file behind it stopped the start: it must not stop each.
+        let front = tabs
+            .iter()
+            .any(|tab| shown.contains(&tab.tab_id) && clean(tab));
         for mut tab in tabs {
+            let opening = std::mem::take(&mut tab.opening) && !front;
             let directory = directories.get(&tab.tab_id);
             let returns = tab.transfer_from.take().is_some() && stays(&tab);
             if returns || newest[&tab.tab_id] > tab.holders {
@@ -744,8 +756,7 @@ fn plan(
                 // The orphan, if still on disk, is offered separately by its directory.
                 tab = TabState::blank(tab.tab_id, tab.pane_id);
             }
-            let dirty = directory.is_some_and(|d| unsaved(d));
-            if restoring && !dirty && tab.has_document() && shown.contains(&tab.tab_id) {
+            if restoring && clean(&tab) && (opening || shown.contains(&tab.tab_id)) {
                 let entry = NotReopened {
                     file_name: tab.file_name.clone(),
                     source_ref: tab.source_ref.clone(),

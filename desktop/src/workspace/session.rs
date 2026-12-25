@@ -349,8 +349,7 @@ pub struct Session {
     /// Pages being written to a file of their own. They go on after their tab closes, and only the
     /// end of the app stops them.
     extracting: Vec<Extraction>,
-    /// The session was kept for an orderly end, so a file still opening then did not stop the app. This
-    /// stays set after an end that was called off: a start marks its files again by itself.
+    /// The session is kept for an orderly end, so a file still opening then does not stop the app.
     orderly_end: bool,
     closed_tabs: Vec<ClosedTab>,
     /// The window most recently in front: where activations open.
@@ -1833,7 +1832,7 @@ fn continue_quit(cx: &mut App) {
                 return;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return;
             }
         }
@@ -1930,10 +1929,11 @@ fn settle_quit_preservation(
             Ok(Decision::Prompted) => {
                 quitting.preserving = false;
                 cx.global_mut::<Session>().quitting = Some(quitting);
+                end_called_off(cx);
                 return QuitPreserve::Reconfirm;
             }
             Ok(Decision::Blocked) | Err(_) => {
-                crate::application::shutdown::quit_cancelled();
+                quit_stopped(cx);
                 return QuitPreserve::Reconfirm;
             }
         }
@@ -1956,7 +1956,7 @@ pub(crate) fn quit_held(attempt: u64, cx: &mut App) {
         _ => return,
     }
     cx.global_mut::<Session>().quitting = None;
-    crate::application::shutdown::quit_cancelled();
+    quit_stopped(cx);
     log(json!({"event": "quit-held"}), cx);
     let (title, description, quit_label) = {
         let strings = &cx
@@ -2028,9 +2028,22 @@ pub(crate) fn finish_quit(clean: bool, cx: &mut App) {
     }
 }
 
+fn quit_stopped(cx: &mut App) {
+    crate::application::shutdown::quit_cancelled();
+    end_called_off(cx);
+}
+
+/// The end the session was kept for does not come: from now on only what the windows show counts.
+pub(crate) fn end_called_off(cx: &mut App) {
+    if std::mem::take(&mut cx.global_mut::<Session>().orderly_end) {
+        // The answer can come from a window, which cannot be written while it runs.
+        cx.defer(write_checkpoints);
+    }
+}
+
 pub fn cancel_quit(cx: &mut App) {
     cx.global_mut::<Session>().quitting = None;
-    crate::application::shutdown::quit_cancelled();
+    quit_stopped(cx);
 }
 
 /// Starts update-restart preservation (W45): checks that no window or tab is

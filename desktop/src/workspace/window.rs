@@ -4205,6 +4205,7 @@ impl WorkspaceWindow {
                 model.remove(&tab);
             }
         }
+        let restoring = !self.restoring.is_empty() && !session::ends_in_order(cx);
         let mut opening = HashMap::new();
         for (pane, new_tab, state) in session::unpresented(self.window, cx) {
             let known = |tab: &String| {
@@ -4267,6 +4268,7 @@ impl WorkspaceWindow {
                 if let Some(incoming) = self.incoming.get(tab) {
                     state.transfer_from = Some(incoming.from.clone());
                 }
+                state.opening = restoring && self.restoring.contains(tab);
                 tabs.push(state);
             }
         }
@@ -4293,7 +4295,7 @@ impl WorkspaceWindow {
                     .collect(),
                 tabs,
                 not_reopened: None,
-                restoring: !self.restoring.is_empty() && !session::ends_in_order(cx),
+                restoring,
             },
         }
     }

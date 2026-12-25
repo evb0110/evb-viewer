@@ -536,8 +536,11 @@ fn system_end(disk: &Disk, cx: &mut TestAppContext) {
     end(cx);
 }
 
-/// The name, page zoom and answer of every tab, and what the windows tell the reader.
-fn reopened(cx: &TestAppContext) -> (Vec<(String, Option<f64>, bool)>, Vec<String>) {
+/// A tab's name, its zoom, and whether its file opened.
+type ReopenedTab = (String, Option<f64>, bool);
+
+/// Every tab, and what the windows tell the reader.
+fn reopened(cx: &TestAppContext) -> (Vec<ReopenedTab>, Vec<String>) {
     cx.read(|cx| {
         let mut tabs = Vec::new();
         let mut notices = Vec::new();
@@ -670,6 +673,96 @@ fn files_still_being_read_at_a_system_end_open_at_the_next_start(cx: &mut TestAp
         tabs.iter().position(|tab| Some(tab.0) == active)
     });
     assert_eq!(front, Some(1), "the last one opened is in front");
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The file that takes the app down stands behind another tab. It is not opened at every start for ever.
+#[gpui::test]
+fn a_file_behind_the_tab_in_front_does_not_stop_every_start(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("crash-behind");
+    let disk = Disk::open(&root, cx);
+    cx.update(|cx| {
+        let seeds = ["Behind.pdf", "Front.pdf"].map(|name| disk.seed(name, None, cx));
+        window::open(disk.options.clone(), seeds.into(), None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let window = workspaces(cx)[0];
+        window
+            .update(cx, |workspace, window, cx| {
+                let tab = workspace.agent_tabs().1[1].0.clone();
+                assert!(workspace.activate_tab(&tab, window, cx));
+            })
+            .unwrap();
+    });
+    system_end(&disk, cx);
+    let mut names = Vec::new();
+    for _ in 0..3 {
+        crate::viewport::SLOW_FILES.set(true);
+        disk.restore(cx);
+        crate::viewport::SLOW_FILES.set(false);
+        let (tabs, _) = reopened(cx);
+        names.push(tabs.into_iter().map(|tab| tab.0).collect::<Vec<_>>());
+        end(cx);
+    }
+    assert_eq!(names[0], ["Behind.pdf", "Front.pdf"]);
+    assert_eq!(names[1], ["Behind.pdf", ""]);
+    assert_eq!(names[2], ["", ""]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The reader takes back a quit and then the file that was opening. A crash after that does not bring the
+/// file back.
+#[gpui::test]
+fn a_file_cancelled_after_a_quit_was_called_off_stays_closed(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("called-off");
+    let disk = Disk::open(&root, cx);
+    let path = root.join("Unwanted.pdf");
+    std::fs::write(&path, b"%PDF-1.4\n").unwrap();
+    cx.update(|cx| {
+        window::open(disk.options.clone(), vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    let kept = |disk: &Disk| {
+        let files = disk.ledger.checkpoints.read_all().unwrap();
+        files.into_iter().any(|(_, file)| {
+            let stored = file.unwrap().unwrap();
+            stored.workspace.tabs.iter().any(|tab| tab.has_document())
+        })
+    };
+    cx.update(|cx| {
+        crate::application::submit(vec![path], cx);
+        preserve(cx).detach();
+    });
+    disk.settle(cx);
+    assert!(kept(&disk));
+    cx.update(cancel_quit);
+    cx.update(crate::application::cancel);
+    disk.settle(cx);
+    assert!(!kept(&disk));
+    end(cx);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// No file opens by a name that is not Unicode, and its nearest spelling can be another file.
+#[cfg(unix)]
+#[gpui::test]
+fn a_name_that_is_not_unicode_brings_no_other_file_back(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let root = crate::store::testing::scratch("end-not-unicode");
+    let disk = Disk::open(&root, cx);
+    std::fs::write(root.join("Plan\u{fffd}.pdf"), b"%PDF-1.4\n").unwrap();
+    let path = root.join(std::ffi::OsStr::from_bytes(b"Plan\xff.pdf"));
+    cx.update(|cx| {
+        window::open(disk.options.clone(), vec![Seed::blank()], None, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| crate::application::submit(vec![path], cx));
+    system_end(&disk, cx);
+    disk.restore(cx);
+    let (tabs, _) = reopened(cx);
+    assert!(tabs.iter().all(|tab| tab.0.is_empty()), "{tabs:?}");
     end(cx);
     std::fs::remove_dir_all(root).unwrap();
 }

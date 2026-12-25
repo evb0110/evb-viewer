@@ -1150,8 +1150,9 @@ impl Viewer {
                 };
             }
             // A file chosen in a Start tab, or read again, is named by its open alone.
-            let opening = self.options.file.as_ref().filter(|_| {
+            let opening = self.options.file.as_ref().filter(|path| {
                 matches!(self.status, Status::Opening)
+                    && path.to_str().is_some()
                     && (self.tab.settled || self.tab.restoring.is_none())
             });
             let state = match opening {
