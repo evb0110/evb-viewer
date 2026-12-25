@@ -2610,6 +2610,7 @@ export default {
             documentNotEditable: 'Não é possível editar o documento no momento.',
             historyBusy: 'O documento está ocupado. Tente novamente em instantes.',
             historyAfterSave: 'Esta alteração não pode ser desfeita nem refeita depois de salvar.',
+            historyFileChanged: 'O arquivo foi alterado ou movido fora do aplicativo. Use “Salvar como” e tente novamente.',
             bookmarkDepth: 'Esta edição ultrapassaria o limite de profundidade da estrutura de marcadores ({limit}).',
             update: 'Não foi possível atualizar esta anotação.',
             history: 'Não foi possível desfazer ou refazer esta alteração.',

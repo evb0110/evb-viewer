@@ -685,42 +685,81 @@ fn a_refused_save_does_not_retain_an_undone_creation() {
     assert!(!history.dirty());
 }
 
-/// M20: a file entry is one step of the same timeline; its inverse is the caller's store restore.
+/// M20: a file entry is one step of the same timeline: Undo and Redo name the revision to make current.
 #[test]
-fn file_entries_replay_through_the_store_and_keep_twenty_states() {
+fn file_entries_swap_the_revision_and_keep_twenty_states() {
     use super::document::{DocumentHistory, MAX_FILE_STATES};
-    use super::ledger::{Direction, Outcome};
     let mut history = DocumentHistory::default();
-    history.record_file(1, 2);
-    assert!(history.can_undo());
-    let mut seen = Vec::new();
-    assert!(
-        history.step_with(Direction::Undo, &mut |checkpoint, direction| {
-            seen.push((checkpoint.before, checkpoint.after, direction));
-            Outcome::Done
-        })
-    );
-    assert!(history.can_redo());
-    assert!(
-        history.step_with(Direction::Redo, &mut |checkpoint, direction| {
-            seen.push((checkpoint.before, checkpoint.after, direction));
-            Outcome::Done
-        })
-    );
-    assert_eq!(seen, [(1, 2, Direction::Undo), (1, 2, Direction::Redo)]);
-    // Bytes another change replaced: the entry finds no work and leaves.
-    assert!(!history.step_with(Direction::Undo, &mut |_, _| Outcome::NoWork));
-    assert!(!history.can_undo() && !history.can_redo());
+    assert_eq!(history.revision(), 1);
+    history.record_file(2);
+    assert_eq!(history.revision(), 2);
+    assert!(history.undo());
+    assert_eq!(history.revision(), 1);
+    assert_eq!(history.file_revisions(), BTreeSet::from([2]));
+    assert!(history.redo());
+    assert_eq!(history.revision(), 2);
     // 20 file states at most: the oldest goes, and the store is told what to keep.
-    for after in 2..=30 {
-        history.record_file(after - 1, after);
+    for after in 3..=30 {
+        history.record_file(after);
     }
     let kept = history.file_revisions();
-    assert_eq!(kept.len(), MAX_FILE_STATES);
-    assert_eq!(kept.first(), Some(&11));
-    assert_eq!(kept.last(), Some(&30));
-    // The plain step, which has no store, never replays a file entry.
-    assert!(!history.undo());
+    assert_eq!(kept.len() + 1, MAX_FILE_STATES);
+    assert_eq!((kept.first(), kept.last()), (Some(&11), Some(&29)));
+}
+
+/// An annotation written after new bytes is not on their other side, and a Save of it under a new
+/// revision leaves that side as it was: the step after the Save finds both sides whole.
+#[test]
+fn a_save_under_a_new_revision_changes_only_the_live_side() {
+    use super::pages::PageMap;
+    let mut history = DocumentHistory::default();
+    history
+        .read(
+            vec![on_page("a", 0), on_page("b", 1)],
+            false,
+            None,
+            &[],
+            false,
+        )
+        .unwrap();
+    let mut patch = Map::new();
+    patch.insert("contents".into(), "before".into());
+    history.update("b", patch, 1).unwrap();
+    let mut read = on_page("b", 0);
+    read.fields.insert("contents".into(), "before".into());
+    history
+        .record_pages(
+            2,
+            PageMap::delete(2, &[0]).unwrap(),
+            vec![read],
+            Default::default(),
+            None,
+            &[],
+        )
+        .unwrap();
+    history
+        .create(note(&json!({"id": "later", "contents": "later"}), false))
+        .unwrap();
+    let save = history.begin_save(None);
+    history.settle(save, Settled::Published(&[])).unwrap();
+    history.set_revision(3);
+    assert!(!history.dirty());
+
+    assert!(history.undo() && history.undo());
+    assert_eq!(history.revision(), 1);
+    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
+    assert!(history.dirty());
+    // The published file holds the older edit, but revision 1 does not: redone, it must still be written.
+    assert!(history.undo());
+    assert_eq!(contents_of(&history, "b"), "b");
+    assert!(history.redo());
+    assert!(history.annotations().get("b").unwrap().is_dirty());
+    assert_eq!(history.annotations().pending_changes().len(), 1);
+
+    assert!(history.redo() && history.redo());
+    assert_eq!(history.revision(), 3);
+    assert_eq!(pages_of(&history), [("b".into(), 0), ("later".into(), 0)]);
+    assert!(!history.dirty(), "the file holds exactly this");
 }
 
 fn on_page(id: &str, page_index: u32) -> Entity {
@@ -747,7 +786,6 @@ fn pages_of(history: &DocumentHistory) -> Vec<(String, u32)> {
 #[test]
 fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numbering() {
     use super::document::DocumentHistory;
-    use super::ledger::{Direction, Outcome};
     use super::pages::PageMap;
     let mut history = DocumentHistory::default();
     history
@@ -775,7 +813,6 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
     };
     history
         .record_pages(
-            1,
             2,
             map,
             vec![on_page("a", 0), read],
@@ -789,9 +826,8 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
         history.annotations().pending_changes().is_empty(),
         "the result's bytes hold every edit"
     );
-    assert_eq!(history.file_revisions(), BTreeSet::from([1, 2]));
-    let mut restore = |_: &super::document::FileCheckpoint, _| Outcome::Done;
-    assert!(history.step_with(Direction::Undo, &mut restore));
+    assert_eq!(history.file_revisions(), BTreeSet::from([1]));
+    assert!(history.undo());
     assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 2)]);
     assert_eq!(contents_of(&history, "b"), "edited");
     assert!(
@@ -799,14 +835,10 @@ fn a_page_operation_swaps_its_sides_and_older_edits_replay_on_their_own_numberin
         "unsaved again"
     );
     // The edit before the operation undoes in the numbering it was made in.
-    assert!(history.step_with(Direction::Undo, &mut restore));
+    assert!(history.undo());
     assert_eq!(contents_of(&history, "b"), "b");
-    assert!(history.step_with(Direction::Redo, &mut restore));
-    assert!(history.step_with(Direction::Redo, &mut restore));
-    assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
-    // A Save since: the entry finds no work, leaves, and takes the older edit with it.
-    assert!(!history.step_with(Direction::Undo, &mut |_, _| Outcome::NoWork));
-    assert!(!history.can_undo() && !history.can_redo());
+    assert!(history.redo());
+    assert!(history.redo());
     assert_eq!(pages_of(&history), [("a".into(), 0), ("b".into(), 1)]);
 }
 
@@ -830,7 +862,6 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
     for after in 2..=21 {
         history
             .record_pages(
-                after - 1,
                 after,
                 PageMap::touch(1, &[0]).unwrap(),
                 vec![on_page("a", 0)],
@@ -841,9 +872,7 @@ fn the_oldest_page_operation_leaves_with_everything_older() {
             .unwrap();
     }
     let mut undone = 0;
-    while history.step_with(super::ledger::Direction::Undo, &mut |_, _| {
-        super::ledger::Outcome::Done
-    }) {
+    while history.undo() {
         undone += 1;
     }
     assert_eq!(undone, 19, "19 page operations, and nothing older");
@@ -877,7 +906,6 @@ fn saving_a_page_operation_leaves_the_document_clean() {
     };
     history
         .record_pages(
-            1,
             2,
             PageMap::delete(3, &[1]).unwrap(),
             vec![renamed, on_page("b", 1)],
@@ -893,7 +921,7 @@ fn saving_a_page_operation_leaves_the_document_clean() {
     let save = history.begin_save(Some("r2".into()));
     history.settle(save, Settled::Published(&[])).unwrap();
     assert!(!history.dirty());
-    assert!(history.step_with(Direction::Undo, &mut |_, _| Outcome::Done));
+    assert!(history.undo());
     assert!(
         history.dirty(),
         "Undo after the Save differs from the file again"

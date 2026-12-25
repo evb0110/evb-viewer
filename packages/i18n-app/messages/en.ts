@@ -2562,6 +2562,7 @@ export default {
             documentNotEditable: 'The document cannot be edited now.',
             historyBusy: 'The document is busy. Try again in a moment.',
             historyAfterSave: 'This change cannot be undone or redone after saving.',
+            historyFileChanged: 'The file was changed or moved outside the app. Use Save As, then try again.',
             bookmarkDepth: 'This edit would make the outline deeper than {limit} levels.',
             update: 'Unable to update this annotation.',
             history: 'Unable to undo or redo this change.',

@@ -15,10 +15,7 @@ fn an_open_note_blocks_file_undo_but_allows_annotation_undo(cx: &mut gpui::TestA
     cx.update(|window, cx| {
         a.update(cx, |viewer, cx| {
             let (_, mut edits) = viewer.edit_snapshot().unwrap();
-            edits.ocr_adopted(crate::pilot_edit::Adopted {
-                before: 1,
-                after: 2,
-            });
+            edits.ocr_adopted(crate::pilot_edit::Adopted { after: 2 });
             edits
                 .highlight(0, PAGE, &[[20., 180., 100., 180., 20., 166., 100., 166.]])
                 .unwrap();

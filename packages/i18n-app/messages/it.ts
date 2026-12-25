@@ -2606,6 +2606,7 @@ export default {
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
             historyBusy: 'Il documento è occupato. Riprova tra un momento.',
             historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',
+            historyFileChanged: 'Il file è stato modificato o spostato fuori dall’app. Usa «Salva con nome» e riprova.',
             bookmarkDepth: 'Questa modifica porterebbe la struttura dei segnalibri oltre {limit} livelli.',
             update: 'Impossibile aggiornare questa annotazione.',
             history: 'Impossibile annullare o ripetere questa modifica.',

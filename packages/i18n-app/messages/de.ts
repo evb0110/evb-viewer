@@ -2643,6 +2643,8 @@ export default {
             documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
             historyBusy: 'Das Dokument ist gerade beschäftigt. Versuchen Sie es gleich noch einmal.',
             historyAfterSave: 'Diese Änderung kann nach dem Speichern nicht rückgängig gemacht oder wiederholt werden.',
+            historyFileChanged:
+                'Die Datei wurde außerhalb der App geändert oder verschoben. Verwenden Sie „Speichern unter“ und versuchen Sie es erneut.',
             bookmarkDepth: 'Durch diese Änderung hätte die Lesezeichenstruktur mehr als {limit} Ebenen.',
             update: 'Diese Anmerkung konnte nicht aktualisiert werden.',
             history: 'Diese Änderung konnte nicht rückgängig gemacht oder wiederholt werden.',

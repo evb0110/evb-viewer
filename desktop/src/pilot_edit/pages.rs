@@ -155,7 +155,6 @@ pub struct PageTicket {
 
 /// A committed operation, waiting for the UI thread to record it.
 pub struct Committed {
-    before: u64,
     after: u64,
     map: PageMap,
     parsed: Vec<Entity>,
@@ -284,7 +283,6 @@ impl PilotEdit {
             "an edit ran during a page operation"
         );
         let Committed {
-            before,
             after,
             map,
             parsed,
@@ -296,7 +294,6 @@ impl PilotEdit {
         let map = Arc::new(map);
         let key = Arc::make_mut(&mut self.history)
             .record_pages(
-                before,
                 after,
                 (*map).clone(),
                 parsed,
@@ -306,7 +303,6 @@ impl PilotEdit {
             )
             .map_err(|error| Error::new("history", error))?;
         self.unpublished = true;
-        self.history_revision = after;
         self.generation += 1;
         self.bytes += 1;
         self.moved = Some((self.bytes, super::PageChange::Moved(map, Some(key))));
@@ -327,7 +323,6 @@ impl PilotEdit {
         let after = self.bytes + 2;
         let key = Arc::make_mut(&mut self.history)
             .record_pages(
-                self.bytes + 1,
                 after,
                 (*map).clone(),
                 parsed,
@@ -728,20 +723,18 @@ impl PageTicket {
             // Page numbers and geometry change: search and selection read the text afresh.
             inherit_text_identity: false,
         };
-        let before = expected.unwrap_or(1);
         // A cancel that arrived after the engine finished still leaves the document as it was.
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::new("cancelled", "Cancelled"));
         }
         match directory.mutate(expected, mutation).map_err(store_error)? {
             MutationResult::Committed(committed) => {
-                kept.extend([before, committed.id]);
+                kept.extend([expected.unwrap_or(1), committed.id]);
                 if let Err(error) = directory.retain(&kept.into_iter().collect::<Vec<_>>()) {
                     log::warn!("Could not prune page operation history: {error}");
                 }
                 Ok((
                     Some(Committed {
-                        before,
                         after: committed.id,
                         map,
                         parsed,

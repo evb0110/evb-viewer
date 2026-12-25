@@ -2626,6 +2626,7 @@ export default {
             documentNotEditable: 'Le document ne peut pas être modifié pour le moment.',
             historyBusy: 'Le document est occupé. Réessayez dans un instant.',
             historyAfterSave: 'Cette modification ne peut plus être annulée ni rétablie après l’enregistrement.',
+            historyFileChanged: 'Le fichier a été modifié ou déplacé hors de l’application. Utilisez « Enregistrer sous », puis réessayez.',
             bookmarkDepth: 'Cette modification porterait la profondeur du plan à plus de {limit} niveaux.',
             update: 'Impossible de modifier cette annotation.',
             history: 'Impossible d’annuler ou de rétablir cette modification.',

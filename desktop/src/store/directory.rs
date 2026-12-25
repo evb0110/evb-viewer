@@ -672,15 +672,13 @@ impl DocumentDirectory {
         Ok(MutationResult::Committed(revision))
     }
 
-    /// Makes revision `revision_id` that history keeps current again: undo, or redo after an undo.
-    #[allow(
-        dead_code,
-        reason = "store API for the callers after M14 (page operations, in-place OCR, signed originals)"
-    )]
+    /// Makes revision `revision_id` that history keeps current again, with `drafts` over it in the same
+    /// commit: undo, or redo after an undo.
     pub fn restore(
         &mut self,
         expected: Option<u64>,
         revision_id: u64,
+        drafts: DraftsAfter,
     ) -> Result<RestoreResult, StoreError> {
         self.admit()?;
         if let Some(current) = self.stale(expected) {
@@ -688,9 +686,6 @@ impl DocumentDirectory {
         }
         let manifest = self.manifest.clone();
         let current = manifest.current.clone();
-        if current.as_ref().map_or(1, |current| current.id) == revision_id {
-            return Ok(RestoreResult::Committed(current));
-        }
         let Some(target) = manifest
             .history
             .iter()
@@ -739,11 +734,12 @@ impl DocumentDirectory {
             HistoryRevision::Destination { text_identity, .. } => text_identity.clone(),
             HistoryRevision::File(_) => manifest.destination_text_identity.clone(),
         };
+        let drafts = self.write_drafts(drafts)?;
         self.commit_change(Manifest {
             current: restored.clone(),
             destination_text_identity,
             history,
-            drafts: None,
+            drafts,
             ..manifest
         })?;
         Ok(RestoreResult::Committed(restored))

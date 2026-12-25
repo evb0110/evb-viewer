@@ -97,6 +97,7 @@ impl NoticeText {
             UserReason::DocumentNotEditable => Self::Key("errors.annotation.documentNotEditable"),
             UserReason::HistoryBusy => Self::Key("errors.annotation.historyBusy"),
             UserReason::HistoryAfterSave => Self::Key("errors.annotation.historyAfterSave"),
+            UserReason::HistoryFileChanged => Self::Key("errors.annotation.historyFileChanged"),
             UserReason::SaveReadingAnnotations => Self::Key("errors.save.readingAnnotations"),
             UserReason::SaveApplyingOcr => Self::Key("errors.save.applyingOperation"),
             UserReason::BookmarkDepth(limit) => {
@@ -512,6 +513,7 @@ mod tests {
             UserReason::DocumentNotEditable,
             UserReason::HistoryBusy,
             UserReason::HistoryAfterSave,
+            UserReason::HistoryFileChanged,
             UserReason::SaveReadingAnnotations,
             UserReason::SaveApplyingOcr,
             UserReason::BookmarkDepth(128),

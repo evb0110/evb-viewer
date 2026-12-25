@@ -2595,6 +2595,7 @@ export default {
             documentNotEditable: 'El documento no se puede editar en este momento.',
             historyBusy: 'El documento está ocupado. Inténtelo de nuevo en un momento.',
             historyAfterSave: 'Este cambio no se puede deshacer ni rehacer después de guardar.',
+            historyFileChanged: 'El archivo se modificó o se movió fuera de la aplicación. Use «Guardar como» e inténtelo de nuevo.',
             bookmarkDepth: 'Esta modificación haría que el esquema tuviera más de {limit} niveles.',
             update: 'No se pudo modificar esta anotación.',
             history: 'No se pudo deshacer o rehacer este cambio.',

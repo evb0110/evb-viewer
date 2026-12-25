@@ -22,15 +22,12 @@ use std::{
 /// Electron's `MAX_HISTORY_ENTRIES`: 20 file states, so at most 19 file changes can be undone.
 pub const MAX_FILE_STATES: usize = 20;
 
-/// One change of the document's bytes between two revisions its store keeps (M20; Electron
-/// `createDocumentHistory`'s file command). Undo makes `before` current again and Redo `after`; nothing
-/// is copied. Revision 1 is the destination's own bytes. A page operation's entry (M18) also carries
-/// its page-identity delta, and the annotations of its other side wait in the history (`sides`).
+/// One change of the document's bytes (M20; Electron `createDocumentHistory`'s file command). What lies
+/// across it waits in the history (`sides`): Undo and Redo swap that side with the live one, and nothing
+/// is copied. A page operation's entry (M18) also carries its page-identity delta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileCheckpoint {
-    pub before: u64,
-    pub after: u64,
-    /// The page operation's map from `before`'s pages to `after`'s.
+    /// The page operation's map from the pages before it to those after.
     pub pages: Option<Arc<PageMap>>,
     key: u64,
 }
@@ -54,21 +51,38 @@ pub enum Command {
     Metadata(MetadataCommand),
 }
 
-/// The side of a page operation not current now: its annotations and its metadata.
-#[derive(Clone, Default)]
+/// The side of a file entry not current now: the store revision of its bytes, and the annotations and
+/// metadata over them. A Save changes the live side alone, so a side always fits the bytes it names.
+#[derive(Clone)]
 struct Side {
+    revision: u64,
     annotations: PageState,
     metadata: MetadataSide,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct DocumentHistory {
+    /// The store revision of the bytes the live state is over; 1 is the document as opened.
+    revision: u64,
     ledger: Ledger<Command>,
     annotations: AnnotationStore,
     next_file: u64,
-    /// For each page operation's entry, by key, the live state of the side not current now.
+    /// For each file entry, by key, the side not current now.
     sides: HashMap<u64, Arc<Side>>,
     metadata: MetadataStore,
+}
+
+impl Default for DocumentHistory {
+    fn default() -> Self {
+        Self {
+            revision: 1,
+            ledger: Ledger::default(),
+            annotations: AnnotationStore::default(),
+            next_file: 0,
+            sides: HashMap::new(),
+            metadata: MetadataStore::default(),
+        }
+    }
 }
 
 /// A Save in progress: what it writes, frozen when it started.
@@ -100,6 +114,15 @@ pub enum Settled<'a> {
 impl DocumentHistory {
     pub fn annotations(&self) -> &AnnotationStore {
         &self.annotations
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The live state is now over `revision`: a Save wrote it, or a recovery opened it.
+    pub fn set_revision(&mut self, revision: u64) {
+        self.revision = revision;
     }
 
     pub fn metadata(&self) -> &MetadataStore {
@@ -240,18 +263,20 @@ impl DocumentHistory {
         Ok(())
     }
 
-    /// Records a change of the bytes from revision `before` to `after`.
-    pub fn record_file(&mut self, before: u64, after: u64) {
-        self.record_checkpoint(before, after, None);
+    /// Records new bytes, revision `after`, under the same live state: what is unsaved stays unsaved.
+    pub fn record_file(&mut self, after: u64) {
+        let side = Side {
+            revision: self.revision,
+            annotations: self.annotations.side(),
+            metadata: self.metadata.side(),
+        };
+        self.record_checkpoint(after, None, side);
     }
 
-    /// Records a page operation from revision `before` to `after` (M18). The edits were written into
-    /// `after`'s bytes first; `parsed` is the read of them, and becomes the live state. Undo swaps the
-    /// state before back.
-    #[allow(clippy::too_many_arguments)]
+    /// Records a page operation that made revision `after` (M18). The edits were written into its bytes
+    /// first; `parsed` is the read of them, and becomes the live state. Undo swaps the state before back.
     pub fn record_pages(
         &mut self,
-        before: u64,
         after: u64,
         map: PageMap,
         parsed: Vec<Entity>,
@@ -259,28 +284,20 @@ impl DocumentHistory {
         read_revision: Option<String>,
         pages: &[PageBox],
     ) -> Result<u64, Error> {
-        let annotations = self.annotations.take_pages(parsed, read_revision, pages)?;
-        let metadata = self.metadata.take_pages(metadata);
-        let key = self.record_checkpoint(before, after, Some(Arc::new(map)));
-        self.sides.insert(
-            key,
-            Arc::new(Side {
-                annotations,
-                metadata,
-            }),
-        );
-        Ok(key)
+        let side = Side {
+            revision: self.revision,
+            annotations: self.annotations.take_pages(parsed, read_revision, pages)?,
+            metadata: self.metadata.take_pages(metadata),
+        };
+        Ok(self.record_checkpoint(after, Some(Arc::new(map)), side))
     }
 
-    fn record_checkpoint(&mut self, before: u64, after: u64, pages: Option<Arc<PageMap>>) -> u64 {
+    fn record_checkpoint(&mut self, after: u64, pages: Option<Arc<PageMap>>, side: Side) -> u64 {
         self.next_file += 1;
         let key = self.next_file;
-        let checkpoint = FileCheckpoint {
-            before,
-            after,
-            pages,
-            key,
-        };
+        self.revision = after;
+        self.sides.insert(key, Arc::new(side));
+        let checkpoint = FileCheckpoint { pages, key };
         let registration = Registration {
             source: Source::File,
             bytes: None,
@@ -317,17 +334,17 @@ impl DocumentHistory {
         })
     }
 
-    /// The store revisions the file entries name: what the store must keep.
+    /// The store revisions across the file entries: what the store must keep beside the current one.
     pub fn file_revisions(&self) -> BTreeSet<u64> {
-        self.files()
-            .flat_map(|checkpoint| [checkpoint.before, checkpoint.after])
-            .collect()
+        self.sides.values().map(|side| side.revision).collect()
     }
 
-    /// Reverses the latest transaction, or replays the next undone one. Returns whether it changed
-    /// anything. A file entry has no bytes here, so it finds no work; see `step_with`.
-    pub fn step(&mut self, direction: Direction) -> bool {
-        self.step_with(direction, &mut |_, _| Outcome::NoWork)
+    /// The file entry the next step in `direction` crosses, if that is what it does.
+    pub fn next_file(&self, direction: Direction) -> Option<&FileCheckpoint> {
+        match self.ledger.next_command(direction)? {
+            Command::File(checkpoint) => Some(checkpoint),
+            Command::Annotation(_) | Command::Metadata(_) => None,
+        }
     }
 
     /// Check the metadata target before beginning a ledger inverse. File
@@ -344,12 +361,10 @@ impl DocumentHistory {
         self.metadata.bookmark_target_allowed(next)
     }
 
-    /// As `step`, with `file` making a file entry's revision current in the store.
-    pub fn step_with(
-        &mut self,
-        direction: Direction,
-        file: &mut dyn FnMut(&FileCheckpoint, Direction) -> Outcome,
-    ) -> bool {
+    /// Reverses the latest transaction, or replays the next undone one. Returns whether it changed
+    /// anything. Crossing a file entry changes `revision`: the caller makes that one current in the store
+    /// before it keeps this history (`PilotEdit::step`).
+    pub fn step(&mut self, direction: Direction) -> bool {
         if !self.bookmark_step_allowed(direction) {
             return false;
         }
@@ -360,38 +375,26 @@ impl DocumentHistory {
         let Some((ticket, command)) = begun else {
             return false;
         };
-        let mut page_entry = None;
-        let outcome = match command {
+        match command {
             Command::Annotation(command) => {
                 self.annotations
                     .replay(command, direction == Direction::Undo);
-                Outcome::Done
             }
             Command::File(checkpoint) => {
-                page_entry = checkpoint.pages.is_some().then_some(checkpoint.key);
-                file(checkpoint, direction)
-            }
-            Command::Metadata(command) => {
-                self.metadata.replay(command, direction == Direction::Undo);
-                Outcome::Done
-            }
-        };
-        let done = matches!(outcome, Outcome::Done);
-        let (moved, retired) = self.ledger.finish(ticket, outcome);
-        if let Some(key) = page_entry {
-            if done && let Some(side) = self.sides.get_mut(&key) {
+                let side = self
+                    .sides
+                    .get_mut(&checkpoint.key)
+                    .expect("a file entry has its other side");
                 let side = Arc::make_mut(side);
+                std::mem::swap(&mut self.revision, &mut side.revision);
                 self.annotations.exchange(&mut side.annotations);
                 self.metadata.exchange(&mut side.metadata);
             }
-            // A page operation that left the timeline takes what lies beyond it in the other numbering.
-            if retired.is_some() {
-                let beyond = self.ledger.cut(direction);
-                self.release(beyond);
+            Command::Metadata(command) => {
+                self.metadata.replay(command, direction == Direction::Undo);
             }
         }
-        self.release(retired.into_iter().collect());
-        moved
+        self.ledger.finish(ticket, Outcome::Done).0
     }
 
     pub fn undo(&mut self) -> bool {

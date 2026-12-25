@@ -575,8 +575,6 @@ pub struct PilotEdit {
     baseline: Baseline,
     /// Bumped when a file entry changes which bytes are current: the views read them again (M20).
     bytes: u64,
-    /// The store revision this history belongs to (1 for the originally opened bytes).
-    history_revision: u64,
     /// A page operation runs: editing waits for its result (M18).
     paging: bool,
     /// How the change that made `bytes` current affected page order.
@@ -1081,7 +1079,6 @@ impl PilotEdit {
             kept: 0,
             baseline: Baseline::Fresh,
             bytes: 0,
-            history_revision: 1,
             paging: false,
             moved: None,
             untitled: Arc::from("Untitled Bookmark"),
@@ -1326,7 +1323,7 @@ impl PilotEdit {
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
             notes = recovered.notes;
         }
-        edits.history_revision = history_revision(&directory);
+        Arc::make_mut(&mut edits.history).set_revision(history_revision(&directory));
         *edits.document.directory.lock().unwrap() = Some(directory);
         Ok((edits, notes))
     }
@@ -2358,7 +2355,7 @@ impl PilotEdit {
         let document = ensure_directory(slot, &self.document, &self.source, revision)?;
         // A page or OCR worker may have committed new bytes before the UI
         // has settled its history. Keep the drafts from that transaction.
-        if history_revision(document) != self.history_revision {
+        if history_revision(document) != self.history.revision() {
             return Err(Error::new("drafts-superseded", "the document changed"));
         }
         if document.snapshot().drafts.is_none() && !pending {
@@ -2495,11 +2492,12 @@ impl PilotEdit {
             Outcome::Working(bindings) => Settled::Working(bindings),
             Outcome::Unwritten => Settled::Unwritten,
         };
-        Arc::make_mut(&mut self.history)
+        let history = Arc::make_mut(&mut self.history);
+        history
             .settle(done.pending, settled)
             .map_err(|error| Error::new("history", error))?;
         if let Some(revision) = done.history_revision {
-            self.history_revision = revision;
+            history.set_revision(revision);
         }
         match done.outcome {
             Outcome::Published(_) => self.unpublished = false,

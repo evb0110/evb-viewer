@@ -563,6 +563,83 @@ mod draft_receipts {
         check(recover().unwrap().0);
     }
 
+    /// Undo in one view of a page deletion that a Save, with later ink, already published: every view
+    /// learns of the new bytes and where its pages went, and the file waits for the next Save.
+    #[gpui::test]
+    #[ignore = "requires evb-engine beside the test executable"]
+    fn undo_across_a_save_moves_every_linked_view(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let shared = open_generated(root.path(), cx);
+        let target = root.path().join("Published.pdf");
+        let deleted = delete_second_page(&shared, cx);
+        finish_delete(&shared, deleted, cx);
+        // What a view does after a change of the bytes: read the current ones again.
+        let reread = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                shared.update(cx, |doc, _| {
+                    let edits = doc.edits.as_mut().unwrap();
+                    // After a Save the published file itself holds the current bytes.
+                    let path = edits
+                        .working()
+                        .map_or_else(|| target.clone(), |lease| lease.path.clone());
+                    let count = crate::engine::read_page_sizes(&path).unwrap().page_count;
+                    let revision = doc.revision.clone();
+                    let read = PilotEdit::read_annotations(&path).unwrap();
+                    edits
+                        .import_with_pages(read, &revision, &vec![PAGE; count as usize])
+                        .unwrap();
+                    count
+                })
+            })
+        };
+        assert_eq!(reread(cx), 1);
+        let ticket = cx.update(|cx| {
+            shared.update(cx, |doc, cx| {
+                let mut note = NoteDraft::sticky(0, PAGE, [30., 150.], "#ffd400").unwrap();
+                note.text = "After the page change".into();
+                doc.edits.as_mut().unwrap().accept_sticky(note).unwrap();
+                let revision = doc.revision.clone();
+                let intent = FailedSave::SaveAs {
+                    path: target.clone(),
+                    fact: None,
+                };
+                doc.begin_save(intent, &revision, Arc::from([PAGE]), cx)
+                    .unwrap()
+                    .unwrap()
+            })
+        });
+        let done = ticket.run();
+        cx.update(|cx| shared.update(cx, |doc, cx| doc.finish_save(done, cx).unwrap()));
+        assert_eq!(reread(cx), 1);
+        let published = std::fs::read(&target).unwrap();
+
+        let step = |undo: bool, times: usize, cx: &mut TestAppContext| {
+            let before = cx.read(|cx| shared.read(cx).generation);
+            for _ in 0..times {
+                cx.update(|cx| {
+                    shared.update(cx, |doc, cx| {
+                        let mut edits = doc.edits.clone().unwrap();
+                        assert!(if undo { edits.undo() } else { edits.redo() });
+                        doc.set_edits("left", edits, cx);
+                    })
+                });
+            }
+            cx.run_until_parked();
+            let count = reread(cx);
+            cx.read(|cx| {
+                let doc = shared.read(cx);
+                assert!(doc.generation > before, "the other view reads again");
+                let map = doc.moves_since(before).ok().unwrap().unwrap();
+                (count, map.map(0), map.map(1))
+            })
+        };
+        assert_eq!(step(true, 2, cx).0, 2);
+        assert_eq!(std::fs::read(&target).unwrap(), published);
+        let (count, first, second) = step(false, 1, cx);
+        assert_eq!((count, first, second), (1, Some(0), None));
+        assert_eq!(std::fs::read(&target).unwrap(), published);
+    }
+
     #[gpui::test]
     fn ordinary_draft_receipt_keeps_the_same_generation_and_existing_private_lease(
         cx: &mut TestAppContext,

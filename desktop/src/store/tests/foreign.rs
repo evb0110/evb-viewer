@@ -304,7 +304,7 @@ fn a_restore_committed_before_directory_sync_failed_is_reported() {
     hooks::on("atomic-directory-sync", || {
         Err(io::Error::other(drill::Forced))
     });
-    let result = doc.restore(Some(second.id), first.id);
+    let result = doc.restore(Some(second.id), first.id, DraftsAfter::Clear);
     hooks::clear();
     assert_eq!(
         result.unwrap(),
@@ -325,7 +325,7 @@ fn a_restore_that_did_not_commit_fails_and_changes_nothing() {
     rewrite(&mut doc, EXTERNAL);
     let second = doc.state().current.unwrap();
     hooks::on("commit", || Err(io::Error::other(drill::Forced)));
-    let result = doc.restore(Some(second.id), first.id);
+    let result = doc.restore(Some(second.id), first.id, DraftsAfter::Clear);
     hooks::clear();
     assert!(result.is_err());
     assert_eq!(current_bytes(&doc), EXTERNAL);

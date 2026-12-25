@@ -67,6 +67,7 @@ pub enum UserReason {
     DocumentNotEditable,
     HistoryBusy,
     HistoryAfterSave,
+    HistoryFileChanged,
     SaveReadingAnnotations,
     SaveApplyingOcr,
     BookmarkDepth(usize),

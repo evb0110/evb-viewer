@@ -291,7 +291,7 @@ pub struct AnnotationStore {
     recovered_changes: HashMap<String, BTreeSet<String>>,
 }
 
-/// The live annotations of one side of a page operation (M18): what Undo and Redo of its file entry swap,
+/// The live annotations of one side of a file entry (M18, M20): what Undo and Redo of its file entry swap,
 /// as Electron's `snapshotState` and `exchangeState` do. The saved file's baseline, the Save frontiers and
 /// what history retains are the document's, not a side's, and stay.
 #[derive(Clone, Default)]
@@ -746,15 +746,19 @@ impl AnnotationStore {
                 } else {
                     after.revision
                 };
-                let matches_saved = (after.persisted_revision >= 0
+                // Clean means the working bytes hold it. After Undo across a Save the published file can
+                // hold an edit those bytes lack. A read of bytes without a saved deletion's object leaves no
+                // entry for it there.
+                let written = (after.persisted_revision >= 0
                     || (after.deleted && after.identity.pdf_ref.is_none()))
                     && self
-                        .saved
+                        .working
                         .get(&change.id)
-                        .is_some_and(|saved| saved.matches_entity(&after));
+                        .or_else(|| self.saved.get(&change.id).filter(|saved| saved.deleted()))
+                        .is_some_and(|held| held.matches_entity(&after));
                 let mut next = Entity {
                     revision,
-                    persisted_revision: if matches_saved {
+                    persisted_revision: if written {
                         revision
                     } else {
                         after.persisted_revision
@@ -1045,7 +1049,18 @@ impl AnnotationStore {
         Ok(next)
     }
 
-    /// Swaps the live state with `other`: one side of a page operation for the other.
+    /// A copy of the live state: the side before new bytes that keep it.
+    pub fn side(&self) -> PageState {
+        PageState {
+            order: self.order.clone(),
+            entities: self.entities.clone(),
+            working: self.working.clone(),
+            removed: self.removed.clone(),
+            read_revision: self.read_revision.clone(),
+        }
+    }
+
+    /// Swaps the live state with `other`: one side of a file entry for the other.
     pub fn exchange(&mut self, other: &mut PageState) {
         self.changed.take();
         std::mem::swap(&mut self.order, &mut other.order);
