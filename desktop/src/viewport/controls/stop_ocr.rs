@@ -335,6 +335,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[gpui::test]
+    fn an_answer_about_a_queued_cleanup_is_none_about_the_next_one(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("queued-cleanup-close", cx);
+        let page = crate::layout::PageBox {
+            view_box: [0., 0., 595., 842.],
+            rotation: 0,
+            user_unit: 1.,
+        };
+        // Detection goes on, so each cleanup waits for it.
+        cx.update(|_, cx| {
+            let shared = view.read(cx).shared().unwrap().clone();
+            shared.update(cx, |shared, _| {
+                let (basis, _) = shared.scan_basis().unwrap();
+                shared.scan.begin(basis, 1);
+            });
+        });
+        let mut answers = Confirmations::default();
+        for _ in 0..2 {
+            cx.update(|_, cx| {
+                let shared = view.read(cx).shared().unwrap().clone();
+                shared.update(cx, |shared, cx| {
+                    shared.stop_scan_run(cx);
+                    shared
+                        .start_scan_run(None, [page].into(), view.downgrade(), None, cx)
+                        .unwrap();
+                    assert!(shared.scan.has_queued_run());
+                });
+            });
+            let close = |answers: &Confirmations, cx: &mut VisualTestContext| {
+                view.update_in(cx, |viewer, window, cx| {
+                    viewer.may_close(Scope::Tab, false, answers, window, cx)
+                })
+            };
+            assert_eq!(close(&answers, cx), Decision::Prompted);
+            cx.read(|cx| {
+                let dialog = view.read(cx).controls.dialog.as_ref().unwrap();
+                let Panel::ConfirmClose { changes, .. } = &dialog.panel else {
+                    panic!("the question is open");
+                };
+                answers.record(changes);
+            });
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(close(&answers, cx), Decision::Ready);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// OCR began in another pane while the file picker was open: the chosen destination waits for
     /// the answer.
     #[gpui::test]

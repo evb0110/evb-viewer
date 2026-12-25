@@ -99,7 +99,7 @@ pub enum RunEnd {
 
 /// A cleanup run queued while detection is in flight (PR-S04).
 pub struct QueuedRun {
-    /// Names the run from its acceptance on: the run it becomes keeps it (`Review::next_serial`).
+    /// From `Review::admit_run`; the run keeps it when it starts.
     pub serial: u64,
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
@@ -522,13 +522,13 @@ impl Review {
     pub fn begin(&mut self, basis: Basis, total: u32) -> &Detecting {
         self.stop();
         self.expire_queued_run(basis.generation);
-        let serial = self.next_serial();
+        self.serial += 1;
         self.ended = None;
         let detection = self
             .detection_options(basis.generation)
             .detection_signature();
         self.detecting.insert(Detecting {
-            serial,
+            serial: self.serial,
             basis,
             detection,
             stop: Stop::default(),
@@ -703,20 +703,25 @@ impl Review {
         self.stop_run();
     }
 
-    /// The name of the next run or detection.
-    pub fn next_serial(&mut self) -> u64 {
+    /// The number of a cleanup that was just accepted. It names that run, queued or started.
+    pub fn admit_run(&mut self) -> u64 {
         self.serial += 1;
         self.serial
     }
 
     #[cfg(test)]
     pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
-        let serial = self.next_serial();
-        self.begin_run_as(serial, pages, options)
+        let serial = self.admit_run();
+        self.begin_admitted_run(serial, pages, options)
     }
 
-    /// Starts tracking the accepted cleanup `serial` of `pages` with its frozen `options`.
-    pub fn begin_run_as(&mut self, serial: u64, pages: Vec<u32>, options: Options) -> &Running {
+    /// Starts tracking the admitted cleanup `serial` of `pages` with its frozen `options`.
+    pub fn begin_admitted_run(
+        &mut self,
+        serial: u64,
+        pages: Vec<u32>,
+        options: Options,
+    ) -> &Running {
         self.queued_run = None;
         self.ran = None;
         self.processed_pages.clear();
