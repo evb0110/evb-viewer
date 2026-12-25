@@ -1,0 +1,35 @@
+desktop/src/jobs/eta.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 1-160,162,164,168-195
+desktop/src/scan/review.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 22,45,62,528,537,709,726-732
+desktop/src/viewport/controls/task_manager_page.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 323,330-331
+desktop/src/viewport/export.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 7,54,75-87,113-115,118,120-121,440,450-451,895-896
+desktop/src/viewport/controls/ocr.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 1259-1268,2137-2146
+desktop/src/ocr/session.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 9,44-45
+desktop/src/jobs/mod.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 15,275-276,304,400,451,525,719-722
+desktop/src/viewport/scan/mod.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 1079-1089,1246-1255
+desktop/src/workspace/document_ocr.rs
+  s_8a3809da10e7ee::t_8d5b71d16fc55a 52,77-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "307f05bc651be7525e3901ef249e9b38103a0d7f",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
