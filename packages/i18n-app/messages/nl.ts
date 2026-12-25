@@ -750,7 +750,7 @@ export default {
         resetProviderTitle: 'Provider herstellen',
         resetProviderConfirm: '{name} herstellen naar de standaardinstellingen?',
         deleteProviderTitle: 'Provider verwijderen',
-        deleteProviderConfirm: 'Providerinstantie {name} verwijderen?',
+        deleteProviderConfirm: 'Providerinstantie {name} verwijderen? De gesprekken ervan in deze app worden ook verwijderd.',
         accentColor: 'Accentkleur',
         clearAccentColor: 'Kleur wissen',
         runtime: 'Runtime',

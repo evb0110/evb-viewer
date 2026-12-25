@@ -758,7 +758,7 @@ export default {
         resetProviderTitle: 'Anbieter zurücksetzen',
         resetProviderConfirm: '{name} auf die Standardeinstellungen zurücksetzen?',
         deleteProviderTitle: 'Anbieter löschen',
-        deleteProviderConfirm: 'Anbieterinstanz {name} entfernen?',
+        deleteProviderConfirm: 'Anbieterinstanz {name} entfernen? Ihre Unterhaltungen in dieser App werden ebenfalls entfernt.',
         accentColor: 'Akzentfarbe',
         clearAccentColor: 'Farbe entfernen',
         runtime: 'Laufzeitumgebung',
