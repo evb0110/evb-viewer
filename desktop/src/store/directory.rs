@@ -354,6 +354,22 @@ impl DocumentDirectory {
         Ok(doc)
     }
 
+    /// A new unsaved document of `bytes`, which Save As offers to write as `file`.
+    pub fn generated(
+        store: &Store,
+        file: &str,
+        id: Option<String>,
+        bytes: &Path,
+    ) -> Result<Self, StoreError> {
+        let init = Init::Source {
+            source: Source::Path(bytes),
+            imported: false,
+            open_only: false,
+            destination: None,
+        };
+        Self::create(store, Name::File(file), id, init)
+    }
+
     /// Opens a directory after a crash or a clean close alike: the three recovery steps.
     pub fn open(store: &Store, id: &str) -> Result<Self, StoreError> {
         if !manifest::is_store_id(id) {
@@ -442,7 +458,7 @@ impl DocumentDirectory {
         });
         // The next commit writes it.
         if let Some(path) = resolved.as_deref().and_then(Path::to_str) {
-            self.manifest.destination = Some(path.to_owned());
+            self.manifest.rename_destination(path.to_owned());
         }
     }
 
@@ -468,7 +484,9 @@ impl DocumentDirectory {
             }
         }
         // 2. Delete what the manifest does not name, including drafts and temporary files of unfinished commits.
-        let keep = self.manifest.named_files();
+        // The copy of a takeover that was under way stays: it can be the only one.
+        let mut keep = self.manifest.named_files();
+        keep.extend(self.manifest.taken_file());
         for name in names {
             if name != MANIFEST_NAME && !keep.contains(name) {
                 fsio::remove(&self.dir.join(name))?;
@@ -1069,7 +1087,7 @@ impl DocumentDirectory {
     /// Fails where it cannot, and when the destination no longer holds the baseline.
     pub fn clone_destination(&mut self) -> Result<(), StoreError> {
         self.admit()?;
-        if self.manifest.current.is_some() {
+        if self.manifest.current.is_some() || self.commit_finished_copy(false)?.is_some() {
             return Ok(());
         }
         let name = format!("r1.{}", self.manifest.ext);
@@ -1082,7 +1100,7 @@ impl DocumentDirectory {
     /// As `clone_destination`, with a copy of the baseline's bytes the caller made at `copy_path`.
     pub fn adopt_copy(&mut self, copy: &Path) -> Result<(), StoreError> {
         self.admit()?;
-        if self.manifest.current.is_some() {
+        if self.manifest.current.is_some() || self.commit_finished_copy(false)?.is_some() {
             return Ok(());
         }
         let name = format!("r1.{}", self.manifest.ext);
@@ -1550,6 +1568,139 @@ impl DocumentDirectory {
         }
     }
 
+    /// Makes the document one that only Save As can write, as a generated one is: its destination was never
+    /// the reader's choice. One commit takes the bytes and leaves the destination, so the old file is not
+    /// needed afterwards and a full disk leaves no clean copy in between. A note written before the copy
+    /// lets the next start finish it without the old file. The directory, its current revision and its
+    /// drafts keep their names.
+    pub fn leave_destination(&mut self) -> Result<(), StoreError> {
+        self.admit()?;
+        let Some(destination) = self.manifest.destination.clone() else {
+            return Ok(());
+        };
+        let name = Path::new(&destination)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .ok_or_else(|| StoreError::Invalid("the destination has no file name".into()))?;
+        let current = match &self.manifest.current {
+            Some(current) => current.clone(),
+            None => match self.finished_copy()? {
+                Some(copy) => copy,
+                None => self.copy_noted(Path::new(&destination))?,
+            },
+        };
+        let content = witness::content_of_path(&self.dir.join(&current.file), current.length)?;
+        if self
+            .manifest
+            .being_taken()
+            .is_some_and(|(noted, _)| noted != content)
+        {
+            return Err(StoreError::Invalid(
+                "the destination changed while it was copied".into(),
+            ));
+        }
+        self.commit_change(self.manifest.without_destination(name, current, content))
+    }
+
+    /// The copy an earlier start made and did not commit, if it holds all of the noted bytes. An error when
+    /// it cannot be read now: that says nothing about its bytes, so nothing may replace it.
+    fn finished_copy(&self) -> Result<Option<Revision>, StoreError> {
+        let Some(((noted, opened), file)) =
+            self.manifest.being_taken().zip(self.manifest.taken_file())
+        else {
+            return Ok(None);
+        };
+        let path = self.dir.join(&file);
+        #[cfg(test)]
+        drill::point("taken-copy-read")?;
+        let length = match file_len(&path) {
+            Ok(length) => length,
+            Err(error) if fsio::is_missing(&error) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if witness::content_of_path(&path, length)? != noted {
+            return Ok(None);
+        }
+        let witness = self.manifest.baseline.clone().filter(|_| opened);
+        Ok(Some(self.first_revision(file, Created { length, witness })))
+    }
+
+    /// Refuses to replace the copy a takeover left, unless it was read, does not hold the noted bytes, and
+    /// the destination still does.
+    fn may_replace_taken_copy(&self, name: &str) -> Result<(), StoreError> {
+        let Some((noted, _)) = self.manifest.being_taken() else {
+            return Ok(());
+        };
+        if self.manifest.taken_file().as_deref() != Some(name)
+            || !self.dir.join(name).try_exists()?
+        {
+            return Ok(());
+        }
+        let destination = PathBuf::from(self.manifest.destination.clone().unwrap_or_default());
+        if self.finished_copy()?.is_none()
+            && witness::content_of_path(&destination, file_len(&destination)?)? == noted
+        {
+            return Ok(());
+        }
+        Err(StoreError::Invalid(
+            "the copy of a takeover can be the only one, so it stays".into(),
+        ))
+    }
+
+    /// A document that still waits for its takeover uses that copy where it needs one of the opened bytes.
+    /// `as_it_is`: bytes the destination got after the document was opened serve too. On a failure the copy stays.
+    fn commit_finished_copy(&mut self, as_it_is: bool) -> Result<Option<Revision>, StoreError> {
+        let copy = self
+            .finished_copy()?
+            .filter(|copy| as_it_is || copy.witness.is_some());
+        if let Some(copy) = &copy {
+            self.commit(self.manifest.with_taken_copy(copy.clone()))?;
+        }
+        Ok(copy)
+    }
+
+    /// Copies the destination after a note of its bytes. A destination that cannot be read changes nothing.
+    fn copy_noted(&mut self, destination: &Path) -> Result<Revision, StoreError> {
+        let content = witness::content_of_path(destination, file_len(destination)?)?;
+        // After the read, so bytes that changed meanwhile do not count as the opened ones.
+        let fact = publication::witness(destination, false)?;
+        let opened = witness::same(fact.as_deref(), self.manifest.baseline.as_deref());
+        if self.manifest.being_taken() != Some((content.as_str(), opened)) {
+            self.commit(self.manifest.taking(&content, opened))?;
+            // An earlier copy can hold what the destination holds only now.
+            if let Some(copy) = self.finished_copy()? {
+                return Ok(copy);
+            }
+        }
+        let file = format!("r1.{}", self.manifest.ext);
+        // The destination is not looked at again: it can be gone, and the note alone tells whether the copy
+        // is whole. On a failure the copy stays for the next start.
+        let created = Created {
+            witness: self.manifest.baseline.clone().filter(|_| opened),
+            ..self.create_revision_file(&file, Source::Path(destination), false)?
+        };
+        Ok(self.first_revision(file, created))
+    }
+
+    /// Whether this document without a destination holds all of what the file at `source` gave it: the
+    /// bytes noted when it left that destination, or else the file's own. Reads whole files.
+    pub fn holds_bytes_of(&self, source: &Path) -> io::Result<bool> {
+        let manifest = &self.manifest;
+        let Some(current) = manifest
+            .current
+            .as_ref()
+            .filter(|_| !self.damaged && manifest.destination.is_none())
+        else {
+            return Ok(false);
+        };
+        let path = self.dir.join(&current.file);
+        if let Some(content) = current.taken_content() {
+            return Ok(witness::content_of_path(&path, current.length)? == content);
+        }
+        Ok(file_len(source)? == current.length
+            && witness::same_bytes(&path, source, current.length)?)
+    }
+
     /// Gives revision 1, kept without a file while the destination holds it, a file of its own before a
     /// publish replaces the destination's bytes. Without the opened bytes it keeps none, and the store
     /// refuses to restore that revision afterwards.
@@ -1614,33 +1765,41 @@ impl DocumentDirectory {
             )));
         }
         let name = format!("r1.{}", self.manifest.ext);
+        if let Some(copy) = self.commit_finished_copy(as_it_is)? {
+            return Ok(Some(copy));
+        }
         let Some(created) = self.create_from_destination(&name, as_it_is, false)? else {
             return Ok(None);
         };
         self.commit_first(name, created).map(Some)
     }
 
-    /// Makes the file `name`, the destination's bytes, revision 1.
-    fn commit_first(&mut self, name: String, created: Created) -> Result<Revision, StoreError> {
+    /// Revision 1, the destination's bytes in the file `name`.
+    fn first_revision(&self, name: String, created: Created) -> Revision {
         let text_identity = match created.witness {
             None => Some(manifest::mint_text_identity()),
             Some(_) => {
                 manifest::parse_text_identity(self.manifest.destination_text_identity.as_deref())
             }
         };
-        let current = Revision {
+        Revision {
             foreign: created.witness.is_none().then_some(Foreign::Staged),
             witness: created.witness,
             text_identity,
             ..Revision::new(1, name, created.length)
-        };
+        }
+    }
+
+    /// Makes the file `name`, the destination's bytes, revision 1.
+    fn commit_first(&mut self, name: String, created: Created) -> Result<Revision, StoreError> {
+        let current = self.first_revision(name, created);
         let next = Manifest {
             current: Some(current.clone()),
             ..self.manifest.clone()
         };
         let result = self.commit(next);
         if self.manifest.current.is_none() {
-            let _ = fsio::remove(&self.dir.join(&current.file));
+            self.discard_copy(&current.file);
         }
         result?;
         Ok(current)
@@ -1667,13 +1826,10 @@ impl DocumentDirectory {
             Source::Path(&destination)
         };
         let created = self.create_revision_file(name, source, false)?;
-        let discard = |this: &Self| {
-            let _ = fsio::remove(&this.dir.join(name));
-        };
         let after = match publication::witness(&destination, false) {
             Ok(after) => after,
             Err(error) => {
-                discard(self);
+                self.discard_copy(name);
                 return Err(error.into());
             }
         };
@@ -1684,8 +1840,16 @@ impl DocumentDirectory {
                 witness: if unchanged { baseline } else { None },
             }));
         }
-        discard(self);
+        self.discard_copy(name);
         Ok(None)
+    }
+
+    /// Deletes the unfinished revision file `name`. While a takeover is open its copy stays: it can be the
+    /// only one, and the note tells whether it is whole.
+    fn discard_copy(&self, name: &str) {
+        if self.manifest.taken_file().as_deref() != Some(name) {
+            let _ = fsio::remove(&self.dir.join(name));
+        }
     }
 
     /// Recovery step 3, also run before every Save: settles each publish whose outcome is unknown, adopting
@@ -2081,9 +2245,14 @@ impl DocumentDirectory {
         source: Source<'_>,
         with_witness: bool,
     ) -> Result<Created, StoreError> {
+        self.may_replace_taken_copy(name)?;
         let path = self.dir.join(name);
         let created = (|| -> io::Result<Created> {
             fsio::ensure_dir(&self.dir)?;
+            if self.manifest.has_taking_note() && !self.manifest.named_files().contains(name) {
+                // What a takeover left here is cut short or not the destination's bytes any more.
+                fsio::remove(&path)?;
+            }
             let mut hashed = None;
             match source {
                 Source::Move(file) => move_into_store(file, &path)?,
@@ -2118,6 +2287,8 @@ impl DocumentDirectory {
                     fsio::sync_file(&file)?;
                 }
             }
+            #[cfg(test)]
+            drill::point("revision-directory-sync")?;
             fsio::sync_dir(&self.dir)?;
             let length = file_len(&path)?;
             let witness = match (with_witness, hashed) {
@@ -2128,7 +2299,7 @@ impl DocumentDirectory {
             Ok(Created { length, witness })
         })();
         if created.is_err() {
-            let _ = fsio::remove(&path);
+            self.discard_copy(name);
         }
         Ok(created?)
     }

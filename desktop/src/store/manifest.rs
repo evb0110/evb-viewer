@@ -15,6 +15,8 @@ const PAGES_MISSING: &str = "evbPagesMissing";
 /// Drafts of versions that did not check have neither key.
 const PAGES_COMPLETE: &str = "evbPagesComplete";
 const OPENED_CONTENT: &str = "evbOpenedContent";
+const TAKEN_CONTENT: &str = "evbTakenContent";
+const TAKING: &str = "evbTaking";
 const OPENED_PAGES: &str = "evbOpenedPages";
 
 #[derive(Clone, Copy)]
@@ -110,6 +112,11 @@ impl Revision {
             ocr_applied: false,
             extra: Map::new(),
         }
+    }
+
+    /// The content of these bytes, when `without_destination` made this revision.
+    pub(super) fn taken_content(&self) -> Option<&str> {
+        self.extra.get(TAKEN_CONTENT)?.as_str()
     }
 }
 
@@ -301,9 +308,96 @@ impl Manifest {
         self.destination = Some(destination);
         self.baseline = Some(witness);
         self.extra.remove(DECRYPTED_OPEN);
+        self.extra.remove(TAKING);
         self.extra.remove(PAGES_MISSING);
         self.mark_pages_complete();
         self.forget_opened();
+    }
+
+    /// Notes, before the copy, that the document takes the bytes of its destination as its first revision.
+    /// Until that copy is committed no revision names it, and the destination can be gone by the next start.
+    /// `opened`: these are the bytes the document was opened with.
+    pub(super) fn taking(&self, content: &str, opened: bool) -> Self {
+        let mut next = self.clone();
+        next.extra.insert(
+            TAKING.into(),
+            serde_json::json!({"from": self.destination, "content": content, "opened": opened}),
+        );
+        next
+    }
+
+    /// The same file under its real path. A takeover's note follows it, and so its copy stays known.
+    pub(super) fn rename_destination(&mut self, path: String) {
+        if self.being_taken().is_some() {
+            self.extra[TAKING]["from"] = path.as_str().into();
+        }
+        self.destination = Some(path);
+    }
+
+    /// The `content-v2` fact of the bytes being taken, and whether they are the opened ones.
+    pub(super) fn being_taken(&self) -> Option<(&str, bool)> {
+        let note = self.extra.get(TAKING)?;
+        if self.current.is_some() || note["from"].as_str() != Some(self.destination.as_deref()?) {
+            return None;
+        }
+        Some((note["content"].as_str()?, note["opened"] == true))
+    }
+
+    /// Whether a takeover left a note here, also when an edit gave the document other bytes meanwhile.
+    pub(super) fn has_taking_note(&self) -> bool {
+        self.extra.contains_key(TAKING)
+    }
+
+    /// `current`, the copy a takeover made, is the document's private copy now.
+    pub(super) fn with_taken_copy(&self, current: Revision) -> Self {
+        let mut next = Self {
+            current: Some(current),
+            ..self.clone()
+        };
+        next.extra.remove(TAKING);
+        next
+    }
+
+    /// The file that can hold those bytes. Nothing deletes it for being unnamed.
+    pub fn taken_file(&self) -> Option<String> {
+        self.being_taken().map(|_| format!("r1.{}", self.ext))
+    }
+
+    /// The document of a file the reader never chose: every byte of it is unsaved and only a Save As, to be
+    /// offered `name`, gives it a place. `current` holds those bytes.
+    /// Its `content-v2` fact stays with it, to tell damaged bytes from them.
+    pub(super) fn without_destination(
+        &self,
+        name: String,
+        mut current: Revision,
+        content: String,
+    ) -> Self {
+        current.extra.insert(TAKEN_CONTENT.into(), content.into());
+        let mut next = Self {
+            name: Some(name),
+            current: Some(Revision {
+                witness: None,
+                foreign: None,
+                open_only: false,
+                ..current
+            }),
+            // A version only the destination held goes with it.
+            history: self
+                .history
+                .iter()
+                .filter(|revision| revision.as_file().is_some())
+                .cloned()
+                .collect(),
+            destination: None,
+            baseline: None,
+            destination_text_identity: None,
+            ..self.clone()
+        };
+        next.extra.remove(PREPARED_OPEN);
+        next.extra.remove(DECRYPTED_OPEN);
+        next.extra.remove(TAKING);
+        next.forget_opened();
+        next
     }
 
     /// An open's own decrypted or repaired copy the reader has not edited (M18): only the open made its bytes.

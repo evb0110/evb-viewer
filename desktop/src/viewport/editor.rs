@@ -1660,9 +1660,14 @@ impl Viewer {
             self.save_as(cx);
             return;
         }
-        let failed = self
-            .shared()
-            .and_then(|shared| shared.read(cx).failed_save.clone());
+        let (failed, unplaced) = self.shared().map_or((None, false), |shared| {
+            let shared = shared.read(cx);
+            let edits = shared.edits.as_ref();
+            (
+                shared.failed_save.clone(),
+                edits.is_some_and(PilotEdit::unplaced),
+            )
+        });
         match failed {
             Some(intent @ FailedSave::SaveAs { .. }) => {
                 if let FailedSave::SaveAs { path, fact } = &intent
@@ -1674,6 +1679,8 @@ impl Viewer {
                 }
             }
             Some(FailedSave::PickSaveAs) => self.save_as(cx),
+            // It has no place of its own that a Save could write to.
+            _ if unplaced => self.save_as(cx),
             Some(FailedSave::Repair) => self.publish(FailedSave::Repair, cx),
             Some(FailedSave::Save) | None => self.publish(FailedSave::Save, cx),
         }

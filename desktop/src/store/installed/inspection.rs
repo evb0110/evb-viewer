@@ -138,7 +138,9 @@ pub(super) fn is_without_work(dir: &Path) -> io::Result<bool> {
     let manifest =
         manifest::decode_bytes(&read(&dir.join(MANIFEST_NAME))?).map_err(fsio::invalid)?;
     Ok(manifest.is_unedited_prepared_open()
-        || (!manifest.is_dirty() && manifest.destination.is_some()))
+        || (!manifest.is_dirty()
+            && manifest.destination.is_some()
+            && manifest.taken_file().is_none()))
 }
 
 pub(super) fn window(path: &Path) -> io::Result<(Stored, u64)> {
