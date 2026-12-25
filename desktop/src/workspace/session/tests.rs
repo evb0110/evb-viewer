@@ -11720,9 +11720,13 @@ fn work_typed_during_a_finished_save_comes_back_at_the_next_start() {
             }
             _ => {
                 assert!(recovered.expect(&case).is_err(), "{case}");
+                let mut names = crate::store::fsio::list(&folder).unwrap();
+                // A disk that shares blocks gives the document its private copy at the first edit.
+                names.retain(|name| name != "r1.pdf");
+                names.sort();
                 assert_eq!(
-                    crate::store::fsio::list(&folder).unwrap().len(),
-                    2,
+                    names,
+                    ["drafts-meanwhile-1-r1.json", "manifest.json"],
                     "{case}"
                 );
             }
