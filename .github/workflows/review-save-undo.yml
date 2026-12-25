@@ -1,0 +1,260 @@
+name: Review Save and Undo
+
+# TEST ONLY, this branch: the review tests of Save, failure, crash and Undo. There is no gates_ok here, so
+# the pull request can never pass the merge gate.
+concurrency:
+  group: ${{ format('ci-{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  NODE_VERSION: '26.13.0'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  tools:
+    name: Engine (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        env:
+          EVB_WRAPPER_FILES_HASH: ${{ hashFiles('scripts/lib/cargo-rustc-*') }}
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ runner.os == 'Windows' && '1' || '2' }}
+        with:
+          workspaces: native -> target
+          shared-key: ${{ runner.os == 'Windows' && 'windows-native-ci-v2' || 'review-linux' }}
+          env-vars: EVB_WRAPPER_FILES_HASH EVB_CARGO_RUSTFLAGS EVB_CARGO_APPLE_RUSTFLAGS EVB_CARGO_WASM_RUSTFLAGS
+          cache-directories: .tmp/cargo-wrapper-flags
+          save-if: 'false'
+      - name: Build the engine and the launcher
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ runner.os == 'Windows' && '1' || '2' }}
+          EVB_WRAPPER_FLAGS_MIRROR_DIR: .tmp/cargo-wrapper-flags
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then node scripts/build-native-tool.mjs --all; else node scripts/build-native-tool.mjs evb-engine; fi
+          mkdir -p "$RUNNER_TEMP/tools"
+          find .tmp/evb-engine .tmp/windows-job-launcher -path '*/bin/*' -type f -exec cp {} "$RUNNER_TEMP/tools/" \; || true
+          ls -l "$RUNNER_TEMP/tools"
+          ls "$RUNNER_TEMP/tools" | grep -q evb-engine
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: tools-${{ runner.os }}
+          path: ${{ runner.temp }}/tools
+          retention-days: 3
+
+  build:
+    name: Test program (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, cache: desktop-test }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, cache: desktop-check }
+          - { os: macos-15, target: aarch64-apple-darwin, cache: desktop-debug }
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Linux build libraries
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev lld
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+      - name: Windows speed
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          try { Set-MpPreference -DisableRealtimeMonitoring $true } catch { Write-Host "skipped: $_" }
+          if (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> $env:GITHUB_ENV
+          }
+      - run: rustup toolchain install --profile minimal
+      - uses: ./.github/actions/setup-desktop-cargo-cache
+        with:
+          cache-name: ${{ matrix.cache }}
+          target: ${{ matrix.target }}
+          profile: debug
+      - run: cargo fetch --locked --offline 2>/dev/null || cargo fetch --locked
+      - name: Build the test program
+        run: |
+          cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run 2>&1 | tee "$RUNNER_TEMP/build.txt"
+          mkdir -p "$RUNNER_TEMP/program"
+          exe="$(sed -nE 's/^ *Executable .*\((.*)\)[[:space:]]*$/\1/p' "$RUNNER_TEMP/build.txt" | tr '\\' '/' | head -1)"
+          ls -l "$exe"
+          suffix=""; [ "$RUNNER_OS" = Windows ] && suffix=".exe"
+          cp "$exe" "$RUNNER_TEMP/program/review-tests$suffix"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: program-${{ runner.os }}
+          path: ${{ runner.temp }}/program
+          retention-days: 3
+
+  review:
+    name: Review tests (${{ matrix.os }})
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025, macos-15]
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: program-${{ runner.os }}
+          path: ${{ runner.temp }}/program
+      - name: Prepare
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
+          fi
+          mkdir -p "$RUNNER_TEMP/logs"
+          chmod +x "$RUNNER_TEMP"/program/*
+          suffix=""; [ "$RUNNER_OS" = Windows ] && suffix=".exe"
+          echo "BIN=$RUNNER_TEMP/program/review-tests$suffix" >> "$GITHUB_ENV"
+      - name: Review tests
+        env:
+          EVB_REVIEW_RUNS: '20000'
+        run: |
+          set -o pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=4m,mode=1777 tmpfs /mnt/small
+            export EVB_REVIEW_SMALL_DISK=/mnt/small
+            mkdir -p /dev/shm/review && export TMPDIR=/dev/shm/review
+          fi
+          "$BIN" store::tests::review --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review.txt"
+      - name: Review tests on the real disk
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          EVB_REVIEW_RUNS: '3000'
+        run: |
+          set -o pipefail
+          "$BIN" store::tests::review --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review-real-disk.txt"
+      - name: All store tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          "$BIN" store:: --skip store::tests::review 2>&1 | tee "$RUNNER_TEMP/logs/store.txt" | tail -60
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ always() }}
+        with:
+          name: logs-${{ runner.os }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 14
+
+  pages:
+    name: Engine tests (${{ matrix.os }})
+    needs: [tools, build]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: '*-${{ runner.os }}'
+          path: ${{ runner.temp }}/in
+      - name: PDF readers
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends poppler-utils qpdf libfontconfig1 libfreetype6 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0
+          else
+            choco install qpdf poppler -y --no-progress | tail -5 || true
+          fi
+          command -v pdftotext qpdf pdftoppm pdfinfo || true
+      - name: Page, combine and protected tests with the real engine
+        run: |
+          run="$RUNNER_TEMP/run"; mkdir -p "$run" "$RUNNER_TEMP/logs"
+          cp "$RUNNER_TEMP"/in/program-*/* "$RUNNER_TEMP"/in/tools-*/* "$run/"
+          chmod +x "$run"/*; ls -l "$run"
+          exe="$run/review-tests"; [ "$RUNNER_OS" = Windows ] && exe="$exe.exe"
+          list="$("$exe" --ignored --list pilot_edit::page_process_tests pilot_edit::combine_process_tests pilot_edit::protected_process_tests | tr -d '\r' | sed -n 's/: test$//p')"
+          [ -n "$list" ]
+          pass=0; failed=()
+          n=0
+          for test in $list; do
+            n=$((n+1))
+            work="$RUNNER_TEMP/w/$n"; mkdir -p "$work/docs" "$work/store"
+            [ "$RUNNER_OS" = Windows ] && work="$(cygpath -w "$work")"
+            log="$RUNNER_TEMP/logs/$n.txt"
+            if EVB_PAGES_CHECK_DIR="$work/docs" EVB_NEXT_STORE_DIR="$work/store" timeout 400 "$exe" "$test" --exact --ignored --nocapture > "$log" 2>&1; then
+              pass=$((pass+1)); echo "PASS $test"
+              grep '^H2' "$log" || true
+            else
+              failed+=("$test"); echo "FAIL $test"; tail -25 "$log"
+            fi
+          done
+          echo "ENGINE $pass passed, ${#failed[@]} failed: ${failed[*]}"
+          [ "${#failed[@]}" = 0 ]
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ always() }}
+        with:
+          name: engine-logs-${{ runner.os }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 14
