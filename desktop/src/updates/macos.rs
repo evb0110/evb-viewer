@@ -111,7 +111,7 @@ impl Installer for Mac {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &Attempt,
+        attempt: &Attempt,
     ) -> Result<Release, Blocked> {
         let manifest = HandoffManifest {
             schema: macos::HANDOFF_SCHEMA,
@@ -127,7 +127,7 @@ impl Installer for Mac {
         // The helper takes the selector lock and independently rechecks.
         drop(stage);
         let mut helper = macos::spawn_helper(&self.dir)?;
-        let ready = helper.wait_ready()?;
+        let ready = helper.wait_ready(&|| !attempt.cancelled())?;
         let mut waiting = Waiting(Some(helper));
         if ready != manifest.version {
             return Err("helper prepared a different release".into());

@@ -1650,12 +1650,13 @@ impl Place for Computer {
         _: Option<&str>,
         _: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
         if let Some(meanwhile) = self.preparing.lock().unwrap().take() {
             meanwhile();
         }
-        if !proceed() {
+        if cancelled() || !proceed() {
             return Err("the move was cancelled".into());
         }
         if let Some(meanwhile) = self.setting_up.lock().unwrap().take() {

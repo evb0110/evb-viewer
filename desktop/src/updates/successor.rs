@@ -117,9 +117,13 @@ impl Installer for Successor {
                 "a newer EVB Viewer is installed already",
             ));
         }
-        let open = self
-            .place
-            .install(stage, request.cohort, policy, &|| attempt.proceed())?;
+        let open = self.place.install(
+            stage,
+            request.cohort,
+            policy,
+            &|| attempt.proceed(),
+            &|| attempt.cancelled(),
+        )?;
         self.hand_over(open)
     }
 

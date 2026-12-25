@@ -88,6 +88,7 @@ impl Successor {
         stage: VerifiedStage,
         cohort: Option<&str>,
         proceed: &dyn Fn() -> bool,
+        was_cancelled: &dyn Fn() -> bool,
     ) -> Result<Open, Error> {
         let manifest = HandoffManifest {
             schema: HANDOFF_SCHEMA,
@@ -101,7 +102,7 @@ impl Successor {
         // The helper takes the lock on the directory.
         drop(stage);
         let mut helper = spawn_with(&self.staging, MOVE_FLAG)?;
-        if helper.wait_ready()? != manifest.version {
+        if helper.wait_ready(&|| !was_cancelled())? != manifest.version {
             return Err(Error::new(
                 Reason::Version,
                 "the helper prepared a different release",
@@ -216,6 +217,7 @@ impl Place for Successor {
         cohort: Option<&str>,
         policy: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
+        was_cancelled: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked> {
         // What is there now decides, and only that folder may be replaced.
         let there = Folder::at(&self.target)
@@ -225,7 +227,7 @@ impl Place for Successor {
             .native()
             .is_some_and(|native| native.version.as_ref() == Some(stage.tag()));
         if there.is_some() && !repairs {
-            return Ok(self.replace(stage, cohort, proceed)?);
+            return Ok(self.replace(stage, cohort, proceed, was_cancelled)?);
         }
         // The recheck that sealed `stage` just extracted and verified this
         // bundle, and `stage` still holds the lock on the directory.
