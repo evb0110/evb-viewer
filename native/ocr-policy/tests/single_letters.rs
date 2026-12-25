@@ -99,6 +99,7 @@ fn only_the_letter_of_a_label_may_change() {
         ("u8", "υ8", "u8"),
         ("i7", "ἰ7", "i7"),
         ("w2", "ὦ2", "w2"),
+        ("y", "γ", "y"),
     ] {
         assert_eq!(read(latin, greek), [format!("Καὶ {expected} ζωὴ")]);
     }

@@ -38,7 +38,7 @@ fn alike(a: char, b: char) -> bool {
 }
 
 /// Shapes too different to confuse inside a word, though not on their own.
-const SINGLE: &[&str] = &["aα", "iι", "nη", "tτ", "uμυ", "wω", "yγ"];
+const SINGLE: &[&str] = &["aα", "iι", "nη", "tτ", "uμυ", "wω"];
 
 /// The only letter of a reading, without its accents.
 fn single(s: &[char]) -> Option<char> {
