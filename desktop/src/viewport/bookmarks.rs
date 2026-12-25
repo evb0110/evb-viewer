@@ -36,6 +36,8 @@ use std::{
 
 const BOOKMARK_ROW_HEIGHT: f32 = 42.0;
 const BOOKMARK_DRAG_START: f32 = 4.0;
+/// The longest name the reader can give a bookmark. A longer one that came with the file stays.
+const MAX_TITLE_BYTES: usize = 4_096;
 /// Matches Stable's `BOOKMARK_DROP_EDGE_ZONE_RATIO` (`DocumentBookmarkTreeItem.vue`).
 const BOOKMARK_DROP_EDGE_ZONE_RATIO: f32 = 0.28;
 const BOOKMARK_DRAG_EDGE_ZONE: f32 = 40.0;
@@ -2194,7 +2196,8 @@ impl Viewer {
             return;
         };
         let label = text(cx, "bookmarks.editBookmark");
-        let field = cx.new(|cx| Field::inline_search(&title, label, cx));
+        let field =
+            cx.new(|cx| Field::inline_search(&title, label, cx).with_max_bytes(MAX_TITLE_BYTES));
         field.update(cx, |field, cx| field.select_all_text(window, cx));
         let focus = field.focus_handle(cx);
         let blur = std::rc::Rc::new(cx.on_blur(&focus, window, |viewer, window, cx| {
@@ -4774,6 +4777,24 @@ mod tests {
         // Enter Edit Mode.
         cx.update(|window, _| window.activate_window());
         set_editing(&view, cx);
+
+        // A pasted text that is too long ends at the limit, on a whole letter.
+        start_and_type(&[0], &"я€".repeat(1_000), cx);
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| viewer.finish_rename(true, window, cx));
+        });
+        assert_eq!(title_of(0, cx), "я€".repeat(819));
+        // Where nothing more fits, typing over a selection deletes nothing.
+        cx.update(|window, cx| {
+            let long = "a".repeat(5_000);
+            let field = cx.new(|cx| {
+                Field::inline_search(&long, "Name".into(), cx).with_max_bytes(MAX_TITLE_BYTES)
+            });
+            field.update(cx, |field, cx| {
+                field.replace_text_in_range(Some(0..10), "b", window, cx);
+                assert_eq!(field.text(), long);
+            });
+        });
 
         // 1. Clicking elsewhere (blurring focus to reading surface) commits and closes rename.
         start_and_type(&[0], "After Blur", cx);
