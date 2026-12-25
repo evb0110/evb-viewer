@@ -18,7 +18,7 @@ pub mod fsio;
 pub mod guard;
 pub(crate) mod installed;
 #[cfg(test)]
-pub use installed::space::NO_ROOM;
+pub use installed::space::ROOM;
 pub use installed::space::leaves_room;
 pub mod kept_notices;
 pub mod lease;
