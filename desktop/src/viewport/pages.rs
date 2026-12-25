@@ -25,13 +25,15 @@ use gpui::{
 use serde_json::json;
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
-/// The page list's selection: one-based pages, and the page a Shift range starts from. Its one writer
+/// The page list's selection: one-based pages, the page a Shift range starts from and the page at its
+/// moving end. Its one writer
 /// after a change of the bytes is the view's reopen, which carries it through the change's page map
 /// (`follow`), whichever view or Undo made the change.
 #[derive(Default)]
 pub(super) struct Selection {
     pub pages: BTreeSet<usize>,
     anchor: Option<usize>,
+    end: Option<usize>,
 }
 
 impl Selection {
@@ -55,6 +57,26 @@ impl Selection {
             self.pages.clear();
             self.anchor = Some(page);
         }
+        self.end = Some(page);
+    }
+
+    /// Shift with an arrow: moves the end of the range by one page of `count` and returns it. Without
+    /// a selection the range starts from the page `current`.
+    pub fn extend(&mut self, current: usize, forward: bool, count: usize) -> usize {
+        let (anchor, end) = match (self.pages.first(), self.pages.last()) {
+            (Some(&first), Some(&last)) => (self.anchor.unwrap_or(first), self.end.unwrap_or(last)),
+            _ => (current, current),
+        };
+        let end = if forward {
+            end + 1
+        } else {
+            end.saturating_sub(1)
+        }
+        .clamp(1, count.max(1));
+        self.pages = (anchor.min(end)..=anchor.max(end)).collect();
+        self.anchor = Some(anchor);
+        self.end = Some(end);
+        end
     }
 
     /// Toggles one-based `page` via its checkbox without clearing other selected pages.
@@ -63,6 +85,7 @@ impl Selection {
             self.pages.insert(page);
         }
         self.anchor = Some(page);
+        self.end = Some(page);
     }
 
     /// Selects exactly the pages `first..=last`, or none.
@@ -72,6 +95,7 @@ impl Selection {
             .unwrap_or_default();
         if pages != self.pages {
             self.anchor = pages.first().copied();
+            self.end = pages.last().copied();
             self.pages = pages;
         }
     }
@@ -80,6 +104,7 @@ impl Selection {
     pub fn select_all(&mut self, count: usize) {
         self.pages = (1..=count).collect();
         self.anchor = (count > 0).then_some(1);
+        self.end = (count > 0).then_some(count);
     }
 
     /// Inverts the selection across `1..=count` (SB-T9).
@@ -87,13 +112,15 @@ impl Selection {
         self.pages = (1..=count)
             .filter(|page| !self.pages.contains(page))
             .collect();
-        self.anchor = self.pages.iter().next().copied();
+        self.anchor = self.pages.first().copied();
+        self.end = self.pages.last().copied();
     }
 
     /// Clears the selection (SB-T9 / selection bar Deselect).
     pub fn clear(&mut self) {
         self.pages.clear();
         self.anchor = None;
+        self.end = None;
     }
 
     /// The same pages after a change of the bytes: each where `map` put it. A page the change removed
@@ -105,6 +132,7 @@ impl Selection {
         };
         self.pages = self.pages.iter().filter_map(|&page| place(page)).collect();
         self.anchor = self.anchor.and_then(place);
+        self.end = self.end.and_then(place);
     }
 }
 
@@ -888,6 +916,44 @@ mod tests {
         assert_eq!(selection.pages, (2..=7).collect());
         selection.click(5, Modifiers::default());
         assert!(selection.pages.is_empty());
+    }
+
+    #[test]
+    fn shift_with_an_arrow_moves_the_end_of_the_range() {
+        let mut selection = Selection::default();
+        assert_eq!(
+            selection.extend(1, false, 9),
+            1,
+            "the first page is the end"
+        );
+        assert_eq!(selection.pages, BTreeSet::from([1]));
+        selection.clear();
+        // A page visited since the last click is where a new range starts.
+        selection.click(8, Modifiers::default());
+        assert_eq!(selection.extend(3, true, 9), 4);
+        assert_eq!(selection.pages, BTreeSet::from([3, 4]));
+        selection.extend(4, false, 9);
+        selection.extend(3, false, 9);
+        assert_eq!(selection.pages, BTreeSet::from([2, 3]));
+        // Shift+Click and the arrows share the range.
+        selection.click(
+            6,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        selection.extend(2, true, 9);
+        assert_eq!(selection.pages, (3..=7).collect());
+        // The range starts from the page clicked last, as with Shift+Click.
+        selection.clear();
+        selection.click(2, platform());
+        selection.click(5, platform());
+        selection.extend(1, true, 9);
+        assert_eq!(selection.pages, BTreeSet::from([5, 6]));
+        selection.select_all(9);
+        assert_eq!(selection.extend(1, true, 9), 9);
+        assert_eq!(selection.pages.len(), 9);
     }
 
     /// SB-T9: Select All, Invert, Toggle and Clear operate across `1..=count`.
