@@ -2,21 +2,19 @@
 // The old reader opens native-written copies (docs/gpui-migration.md, D14, M12).
 //
 // Opens every document the Rust store wrote (`cargo test store::tests::writes_copies_for_the_old_reader`
-// with EVB_STORE_COPIES_OUT=DIR) through the TypeScript store and the Electron desktop publication, exactly
-// as the shipping app's main process does, and checks what each reads: revision, bytes, destination, drafts,
+// with EVB_STORE_COPIES_OUT=DIR) through the store and desktop publication of the released Electron app
+// (frozen in old-reader/generated/app.mjs by old-reader/freeze.mjs), exactly as its main process does, and checks what each reads: revision, bytes, destination, drafts,
 // a settled publish, the signed-original record. Then the old reader saves each dirty document, and
 // DIR/returned.json lists the results for `store::tests::reads_copies_the_old_reader_saved`
 // (EVB_STORE_COPIES_RETURNED=DIR/returned.json), which opens them natively again.
 //
-// Run from the repository root, where tsx finds the path aliases:
-//   node --import tsx --import ./desktop/scripts/old-reader/register.mjs desktop/scripts/old-reader-check.mjs DIR
+// Run from the repository root:
+//   node --import ./desktop/scripts/old-reader/register.mjs desktop/scripts/old-reader-check.mjs DIR
 // `--witness-goldens DIR` rewrites the content-witness goldens of desktop/src/store/witness.rs instead.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-
-const { contentWitness } = await import('../../packages/document-store/contentWitness.ts');
 
 /** The deterministic bytes the Rust witness test hashes. */
 function pattern(length) {
@@ -32,6 +30,7 @@ function pattern(length) {
 }
 
 if (process.argv[2] === '--witness-goldens') {
+    const { contentWitness } = await import('./old-reader/generated/app.mjs');
     const dir = process.argv[3];
     for (const length of [1, 65536, 65537, 4194311]) {
         const bytes = pattern(length);
@@ -49,9 +48,7 @@ if (!dir) {
 process.env.EVB_OLD_READER_USER_DATA = path.join(dir, 'old-reader-user-data');
 mkdirSync(process.env.EVB_OLD_READER_USER_DATA, { recursive: true });
 
-const { openDocument } = await import('../../packages/document-store/documentDirectory.ts');
-const { createNodeStorePort } = await import('../../packages/document-store/nodeStorePort.ts');
-const { createDesktopPublication } = await import('../../electron/file-access/documentPublication.ts');
+const { createDesktopPublication, createNodeStorePort, openDocument } = await import('./old-reader/generated/app.mjs');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const cases = JSON.parse(readFileSync(path.join(dir, 'expect.json'), 'utf8'));

@@ -1418,6 +1418,7 @@ export default {
     menu: {
         noRecentFiles: 'Sem Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
+        removeUnavailableRecentFiles: 'Remover Ficheiros Indisponíveis',
         file: 'Ficheiro',
         openFile: 'Abrir Ficheiro...',
         openRecent: 'Abrir Recente',
@@ -1944,6 +1945,10 @@ export default {
         recentFiles: 'Ficheiros Recentes',
         clearRecentFiles: 'Limpar Ficheiros Recentes',
         removeFromRecent: 'Remover dos Recentes',
+        removeUnavailable: 'Remover indisponíveis',
+        removeUnavailableHint:
+            'Remove desta lista os ficheiros que já não existem. Os que não podem ser verificados agora, como os de uma unidade desligada, permanecem.',
+        unavailableRemoved: 'Os ficheiros indisponíveis foram removidos dos ficheiros recentes',
         searchRecentFiles: 'Pesquisar ficheiros recentes',
         noRecentFiles: 'Ainda não há ficheiros recentes',
         noSearchResults: 'Nenhum ficheiro recente correspondente',
@@ -2331,12 +2336,19 @@ export default {
         noNewerVersionWithLatestDescription: 'Não há nenhuma versão mais recente disponível. Última versão publicada: {version}.',
         errorTitle: 'Falha na verificação de atualizações',
         errorDescription: 'Não foi possível verificar atualizações: {message}',
-        checkFailed: 'A procura de atualizações falhou. Tente novamente mais tarde.',
+        checkFailed:
+            'A procura de atualizações falhou, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos.',
         checkTimedOut: 'O tempo de espera da procura de atualizações esgotou-se. Tente novamente mais tarde.',
-        networkUnavailable: 'Não foi possível contactar o serviço de atualizações. Verifique a ligação à Internet e tente novamente.',
+        networkUnavailable:
+            'Não foi possível contactar o serviço de atualizações, mas a sua versão atual continua a funcionar: verifique a ligação à Internet e tente novamente.',
         feedUnavailable: 'A versão {version} não tem um canal de atualização. Transfira esta versão manualmente.',
-        downloadFailed: 'A transferência da atualização falhou. Tente transferi-la novamente.',
+        downloadFailed:
+            'Não foi possível transferir a atualização, mas a sua versão atual continua a funcionar: tente novamente dentro de alguns minutos.',
+        downloadStorageFailed:
+            'Não foi possível guardar a atualização, mas a sua versão atual continua a funcionar: liberte espaço no disco e tente novamente.',
         installFailed: 'Não foi possível instalar a atualização. Transfira a versão manualmente.',
+        installNotConfirmed:
+            'Após o pedido de atualização, foi iniciada uma versão diferente. A instalação não foi confirmada. Tente atualizar novamente ou transfira a versão manualmente.',
         installPermissionDenied:
             'Não tem permissão para atualizar esta aplicação. Peça ao administrador para instalar a atualização ou use uma cópia na sua pasta Aplicações.',
         installPreparationFailed: 'Não foi possível preparar a atualização para instalação. Tente novamente mais tarde.',
@@ -2404,6 +2416,7 @@ export default {
             clear: 'Falha ao limpar ficheiros recentes',
             notFoundTitle: 'O ficheiro recente já não está disponível',
             notFoundDescription: '«{name}» não foi encontrado e foi removido dos ficheiros recentes',
+            restore: 'Falha ao restaurar os ficheiros recentes',
         },
         file: {
             renderFailedDescription: 'Não foi possível apresentar a página. Tente novamente.',
@@ -2474,6 +2487,8 @@ export default {
             chooseName: 'Escolha um novo nome de ficheiro para guardar uma cópia.',
             noPendingEdits: 'Não há alterações pendentes para guardar.',
             reopenFailed: 'O ficheiro foi guardado, mas não foi possível reabri-lo. As suas alterações continuam disponíveis no editor.',
+            savedLostRights:
+                'Guardado. Não foi possível manter os direitos de acesso deste ficheiro. Tem agora os direitos de acesso da respetiva pasta.',
             savedOtherKept: 'Guardado. Entretanto, outro programa alterou o ficheiro; a respetiva versão foi conservada como {fileName}.',
             savedUnacknowledged: 'Guardado. Não foi possível registar a gravação; será verificada novamente no próximo arranque.',
             savedUnadopted:
@@ -2645,6 +2660,8 @@ export default {
                 other: 'A aplicação encerrou inesperadamente. Foram restaurados {count} separadores.',
             }),
             sessionRestoreDescription: 'Não foi possível reabrir os separadores da última sessão. Os dados de recuperação foram mantidos.',
+            documentLeftOut: 'Não foi possível recuperar um documento de uma sessão anterior. Os seus ficheiros foram mantidos em {path}.',
+            windowLeftOut: 'Não foi possível reabrir os separadores de uma janela anterior. Os respetivos dados foram mantidos em {path}.',
             documentNotReopenedTitle: 'Documento não reaberto',
             documentNotReopenedDescription:
                 '{fileName} interrompeu o visualizador durante a abertura, por isso não foi reaberto. Pode abri-lo novamente a partir de Ficheiros Recentes.',

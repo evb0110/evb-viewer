@@ -111,6 +111,25 @@ withdraw a bad release from selection and verify every active delivery path.
 Repair with a strictly newer signed build. A write gate alone does not remove
 a release that users can already download.
 
+## Desktop app of a stable release
+
+`release.yml` has a `desktop` input: `electron` (default) or `native`. Both
+publish the same nine desktop file names, update files, Android files and Store
+inputs. The Store edition stays on Electron.
+
+- Rehearse without publishing: dispatch `release.yml` on protected `main` with
+  `desktop=native`, `dry_run=true`, the `version` to package and optionally an
+  older green `candidate_sha`. It signs five packages, checks all nine files and
+  keeps them for seven days as `native-release-<version>-<attempt>`. It creates
+  no draft or tag and writes nothing to the mirror.
+- Release: `pnpm release -- --native`, or `cut-release.yml` with
+  `desktop=native`. To resume an unpublished native tag, pass `desktop=native`
+  again; the default would rebuild it with Electron.
+- Way back: publish a higher version with `desktop=electron`.
+- Unsigned packages of a topic branch, for layout and Windows or Linux tests:
+  `gh workflow run offload.yml --ref <branch> -f lane=desktop-package -f filter=<version>`.
+  An installed macOS app refuses unsigned updates.
+
 ## Standalone EVB Viewer Next
 
 Next installs alongside the Electron app. It has its own profile and accepts
@@ -208,7 +227,7 @@ again, in one line.
   macOS clippy/tests, Windows clippy/tests, `Desktop Native Windows Exe`
   (`-O1` leaf over `-O2` deps on `windows-2025`, enforcing the Windows DLL
   allowlist), and unsigned `package.mjs --check-only` dry-runs across Linux,
-  macOS, and Windows. Triggered every 2 hours on `main` (skipped when `main`
+  macOS, and Windows. Triggered daily on `main` (skipped when `main`
   HEAD already passed green), started in parallel with Next builds by
   `cut-next.mjs --build` (and required green by `cut-next.mjs --publish`), and via `workflow_dispatch`. A red
   scheduled run syncs a public `ci-breakpoint-failure` GitHub issue and

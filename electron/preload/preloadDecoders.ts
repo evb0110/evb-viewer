@@ -30,6 +30,7 @@ const APP_UPDATE_REASONS = [
     'feed-unavailable',
     'download-failed',
     'install-failed',
+    'install-not-confirmed',
     'install-permission-denied',
     'install-preparation-failed',
     'store-updates',

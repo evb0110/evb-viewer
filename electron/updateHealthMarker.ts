@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
 import { atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace } from '@electron/utils/atomicReplace';
-import { normalizeVersion } from '@electron/updates/versionCompare';
+import { compareComparableVersions, normalizeVersion } from '@electron/updates/versionCompare';
+import { createLogger } from '@electron/utils/createLogger';
+
+const logger = createLogger('updates');
 
 const UPDATE_HEALTH_MARKER_FILENAME = 'update-health.json';
 
@@ -14,6 +17,7 @@ const updateHealthMarkerSchema = v.object({
     pendingVersion: v.string(),
     installRequestedAt: v.number(),
     startupAttempts: v.number(),
+    startupMismatchReported: v.optional(v.boolean()),
 });
 export type TUpdateHealthMarker = v.InferOutput<typeof updateHealthMarkerSchema>;
 
@@ -45,6 +49,9 @@ function parseMarkerContent(content: string): TUpdateHealthMarker | null {
 }
 
 export function readPendingUpdateMarkerSync(userDataDir: string): TUpdateHealthMarker | null {
+    if (process.windowsStore === true) {
+        return null;
+    }
     try {
         return parseMarkerContent(readFileSync(getMarkerPath(userDataDir), 'utf-8'));
     } catch {
@@ -82,9 +89,15 @@ async function writeMarker(marker: TUpdateHealthMarker) {
 }
 
 export async function markUpdateInstallPending(pendingVersion: string) {
+    if (process.windowsStore === true) {
+        return;
+    }
     await runMarkerMutation(async () => {
         const existingMarker = await readMarker();
         if (existingMarker?.pendingVersion === pendingVersion) {
+            if (existingMarker.startupMismatchReported === true) {
+                await writeMarker({ ...existingMarker, startupMismatchReported: false });
+            }
             return;
         }
         await writeMarker({
@@ -96,21 +109,35 @@ export async function markUpdateInstallPending(pendingVersion: string) {
     });
 }
 
+// A newer running build supersedes this attempt; it does not prove the requested build installed.
+async function readCurrentMarker(currentVersion: string) {
+    if (process.windowsStore === true) {
+        return null;
+    }
+    const marker = await readMarker();
+    if (marker && (compareComparableVersions(currentVersion, marker.pendingVersion) ?? 0) > 0) {
+        await removeMarker();
+        logger.info('Running version supersedes pending update marker', { pendingVersion: marker.pendingVersion, currentVersion });
+        return null;
+    }
+    return marker;
+}
+
 export async function recordPendingUpdateStartup(currentVersion: string) {
     return runMarkerMutation(async () => {
-        const marker = await readMarker();
+        const marker = await readCurrentMarker(currentVersion);
         if (!marker) {
             return null;
         }
+        const installationApplied = normalizeVersion(marker.pendingVersion) === normalizeVersion(currentVersion);
+        const shouldReportMismatch = !installationApplied && marker.startupMismatchReported !== true;
         const updated = {
             ...marker,
             startupAttempts: marker.startupAttempts + 1,
+            ...(!installationApplied ? { startupMismatchReported: true } : {}),
         };
         await writeMarker(updated);
-        return {
-            ...updated,
-            installationApplied: normalizeVersion(marker.pendingVersion) === normalizeVersion(currentVersion),
-        };
+        return { ...updated, installationApplied, shouldReportMismatch };
     });
 }
 
@@ -124,7 +151,7 @@ async function removeMarker() {
 
 export async function markPendingUpdateHealthy(currentVersion: string) {
     return runMarkerMutation(async () => {
-        const marker = await readMarker();
+        const marker = await readCurrentMarker(currentVersion);
         if (!marker || normalizeVersion(marker.pendingVersion) !== normalizeVersion(currentVersion)) {
             return false;
         }
@@ -135,7 +162,7 @@ export async function markPendingUpdateHealthy(currentVersion: string) {
 
 export async function getSuppressedUpdateVersion(currentVersion: string) {
     return runMarkerMutation(async () => {
-        const marker = await readMarker();
+        const marker = await readCurrentMarker(currentVersion);
         if (
             !marker ||
             normalizeVersion(marker.pendingVersion) === normalizeVersion(currentVersion) ||

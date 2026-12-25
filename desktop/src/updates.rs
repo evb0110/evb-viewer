@@ -13,7 +13,8 @@ use evb_updater::health::{
 };
 use evb_updater::{
     Candidate, Channel, CheckRequest, Disposition, Distribution, PublisherPolicy,
-    PublisherVerifier, Refusal, ReleaseTag, Selection, Updater, VerifiedStage,
+    PublisherVerifier, Refusal, ReleaseTag, STAGE_LOCK_FILE, Selection, StageLock, Updater,
+    VerifiedStage,
 };
 
 #[cfg(target_os = "macos")]
@@ -60,6 +61,8 @@ pub struct StartupReport {
     pub legacy: Option<LegacyStartup>,
     pub candidate: CandidateStatus,
     pub previous_handoff: Option<PreviousHandoff>,
+    /// For the log: what became of a marker older than this version.
+    pub outdated_marker: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -145,6 +148,10 @@ impl Engine {
     }
 }
 
+/// How often one download may move on to a newer release. After that the
+/// newest one is offered again, so a feed that keeps moving cannot loop.
+const MAX_SWITCHES: usize = 3;
+
 /// Each new attempt invalidates all prior tickets and completions, even
 /// when retrying the very same release.
 #[derive(Clone)]
@@ -164,6 +171,8 @@ pub enum InstallStep {
 
 pub struct Job {
     attempt: Weak<()>,
+    /// Alive until this job has given up everything it holds in staging.
+    staging: Option<Arc<()>>,
     work: Box<dyn FnOnce() -> Result<Done, Refusal> + Send>,
 }
 
@@ -174,24 +183,33 @@ pub struct Completion {
 
 pub struct Progress {
     attempt: Weak<()>,
+    tag: ReleaseTag,
     percent: u8,
 }
 
 enum Done {
     Checked(Box<Selection>),
     Retry(Box<Candidate>, Refusal),
-    Staged,
+    Staged(Box<Candidate>),
+    /// The recheck could not finish. The downloaded update is still good.
+    Kept(Refusal),
     Prepared(Result<Release, String>),
     Cancelled,
 }
 
 impl Job {
     pub fn run(self) -> Completion {
-        let result = if self.attempt.strong_count() == 0 {
-            Ok(Done::Cancelled)
-        } else {
+        let live = || self.attempt.strong_count() != 0;
+        let mut result = if live() {
             (self.work)()
+        } else {
+            Ok(Done::Cancelled)
         };
+        if !live() {
+            // Drops a prepared handoff here, not when the owner gets to it.
+            result = Ok(Done::Cancelled);
+        }
+        drop(self.staging);
         Completion {
             attempt: self.attempt,
             result,
@@ -210,9 +228,9 @@ pub struct Updates {
     engine: Option<Engine>,
     state: State,
     attempt: Arc<()>,
-    /// Tracks the download job until its staging lock can no longer be held.
-    /// Cancelling invalidates attempt but does not end the worker.
-    download_worker: Weak<()>,
+    /// Tracks a download or recheck until it can no longer hold the staging
+    /// lock. Cancelling closes its connections, but the worker ends later.
+    staging: Weak<()>,
 }
 
 impl Updates {
@@ -239,7 +257,7 @@ impl Updates {
                 engine: None,
                 state: State::Disabled(reason),
                 attempt: Arc::new(()),
-                download_worker: Weak::new(),
+                staging: Weak::new(),
             }))
         };
         let running = match admission {
@@ -259,6 +277,27 @@ impl Updates {
         // Let the macOS helper resolve any interrupted exchange before
         // allowing the selector to discard or stage another update.
         let recovery = installer.and_then(|i| i.recover(&running).map(|previous| (i, previous)));
+        if let Ok((_, Some(PreviousHandoff::Windows { outcome, .. }))) = &recovery
+            && outcome == "replaced"
+            && let Err(error) = store.withdraw_install()
+        {
+            return disabled(Disabled::Health(error.to_string()));
+        }
+        let mut outdated_marker = None;
+        if let Ok((installer, _)) = &recovery
+            && let Some(_locks) = handoff_locks(installer.dir())
+        {
+            outdated_marker = match store.remove_outdated(running.version()) {
+                Ok(marker) => marker.map(|marker| {
+                    format!(
+                        "removed an outdated update marker: requested {}, startup attempt {}",
+                        marker.pending_version, marker.startup_attempts
+                    )
+                }),
+                // It is ignored below and can be removed at the next start.
+                Err(error) => Some(error.to_string()),
+            };
+        }
         let startup = match store.record_startup(running.version()) {
             Ok(startup) => startup,
             Err(error) => return disabled(Disabled::Health(error.to_string())),
@@ -291,6 +330,7 @@ impl Updates {
             legacy: startup.legacy,
             candidate: startup.candidate,
             previous_handoff,
+            outdated_marker,
         };
         Launch::Run(Box::new(Self {
             health: Some(Health {
@@ -301,7 +341,7 @@ impl Updates {
             engine,
             state,
             attempt: Arc::new(()),
-            download_worker: Weak::new(),
+            staging: Weak::new(),
         }))
     }
 
@@ -325,14 +365,31 @@ impl Updates {
         )
     }
 
-    /// A cancelled download may still have the staging lock until its
-    /// worker returns. Do not offer a new check during that interval.
-    pub fn download_stopping(&self) -> bool {
-        matches!(self.state, State::Idle) && self.download_worker.strong_count() > 0
+    /// A cancelled download or recheck may still have the staging lock until
+    /// its worker returns. Do not offer a new check during that interval.
+    pub fn stopping(&self) -> bool {
+        matches!(self.state, State::Idle) && self.staging.strong_count() > 0
+    }
+
+    /// Makes every earlier job stale and closes its connections, so that a
+    /// server which has stopped sending cannot keep it alive.
+    fn new_attempt(&mut self) -> Weak<()> {
+        self.attempt = Arc::new(());
+        if let Some(engine) = &mut self.engine {
+            let fresh = Arc::new(engine.updater.reconnected());
+            std::mem::replace(&mut engine.updater, fresh).close();
+        }
+        Arc::downgrade(&self.attempt)
+    }
+
+    fn enter_staging(&mut self) -> Option<Arc<()>> {
+        let staging = Arc::new(());
+        self.staging = Arc::downgrade(&staging);
+        Some(staging)
     }
 
     pub fn check(&mut self) -> Option<Job> {
-        if self.download_stopping()
+        if self.stopping()
             || !matches!(
                 self.state,
                 State::Idle | State::Available(_) | State::Suppressed(_)
@@ -340,13 +397,14 @@ impl Updates {
         {
             return None;
         }
-        let engine = self.engine.clone()?;
         let finalizing =
             self.startup_report()?.previous_handoff == Some(PreviousHandoff::Finalizing);
-        self.attempt = Arc::new(());
+        let attempt = self.new_attempt();
+        let engine = self.engine.clone()?;
         self.state = State::Checking;
         Some(Job {
-            attempt: Arc::downgrade(&self.attempt),
+            attempt,
+            staging: None,
             work: Box::new(move || {
                 if finalizing
                     && engine
@@ -374,7 +432,7 @@ impl Updates {
         if !matches!(self.state, State::Checking | State::Downloading { .. }) {
             return false;
         }
-        self.attempt = Arc::new(());
+        self.new_attempt();
         self.state = State::Idle;
         true
     }
@@ -384,56 +442,87 @@ impl Updates {
         let State::Available(candidate) = &self.state else {
             return None;
         };
+        let mut candidate = candidate.clone();
+        let suppressed = self
+            .health
+            .as_ref()?
+            .store
+            .suppressed_version(self.engine.as_ref()?.running.version());
+        let attempt = self.new_attempt();
         let engine = self.engine.clone()?;
-        let candidate = candidate.clone();
-        self.attempt = Arc::new(());
-        let attempt = Arc::downgrade(&self.attempt);
-        let worker = Arc::new(());
-        self.download_worker = Arc::downgrade(&worker);
+        let staging = self.enter_staging();
         self.state = State::Downloading {
             tag: candidate.tag.clone(),
             percent: 0,
         };
         Some(Job {
             attempt: attempt.clone(),
+            staging,
             work: Box::new(move || {
-                let _worker = worker;
-                match engine.updater.stage(
-                    &engine.request(),
-                    &candidate,
-                    engine.installer.dir(),
-                    engine.installer.verifier(),
-                    |percent| {
-                        if attempt.strong_count() == 0 {
-                            return ControlFlow::Break(());
-                        }
-                        if let Some(percent) = percent {
-                            report(Progress {
-                                attempt: attempt.clone(),
-                                percent,
-                            });
+                let mut switches = 0;
+                loop {
+                    let staged = engine.updater.stage(
+                        &engine.request(),
+                        &candidate,
+                        engine.installer.dir(),
+                        engine.installer.verifier(),
+                        |percent| {
                             if attempt.strong_count() == 0 {
                                 return ControlFlow::Break(());
                             }
+                            if let Some(percent) = percent {
+                                report(Progress {
+                                    attempt: attempt.clone(),
+                                    tag: candidate.tag.clone(),
+                                    percent,
+                                });
+                                if attempt.strong_count() == 0 {
+                                    return ControlFlow::Break(());
+                                }
+                            }
+                            ControlFlow::Continue(())
+                        },
+                    );
+                    // The user asked for the update, not for one build of it.
+                    // Follow a newer release with the same request.
+                    let result = match staged.map(drop) {
+                        Err(refusal) if refusal.replaced() => {
+                            engine.updater.check(&engine.request())
                         }
-                        ControlFlow::Continue(())
-                    },
-                ) {
-                    Ok(_) => Ok(Done::Staged),
-                    Err(Refusal::Cancelled) if attempt.strong_count() == 0 => Ok(Done::Cancelled),
-                    Err(error) if error.disposition() == Disposition::Retry => {
-                        Ok(Done::Retry(candidate, error))
+                        Ok(()) => return Ok(Done::Staged(candidate)),
+                        Err(error) => Err(error),
+                    };
+                    match result {
+                        _ if attempt.strong_count() == 0 => return Ok(Done::Cancelled),
+                        Ok(Selection::Available(next))
+                            if switches < MAX_SWITCHES
+                                && matches!(&suppressed, Ok(version)
+                                    if version.as_deref() != Some(next.tag.version())) =>
+                        {
+                            switches += 1;
+                            *candidate = next;
+                            report(Progress {
+                                attempt: attempt.clone(),
+                                tag: candidate.tag.clone(),
+                                percent: 0,
+                            });
+                        }
+                        Ok(selection) => return Ok(Done::Checked(Box::new(selection))),
+                        Err(error) if error.disposition() == Disposition::Retry => {
+                            return Ok(Done::Retry(candidate, error));
+                        }
+                        Err(error) => return Err(error),
                     }
-                    Err(error) => Err(error),
                 }
             }),
         })
     }
 
     pub fn advance(&mut self, progress: Progress) -> bool {
-        if let State::Downloading { percent, .. } = &mut self.state
+        if let State::Downloading { tag, percent } = &mut self.state
             && progress.attempt.ptr_eq(&Arc::downgrade(&self.attempt))
         {
+            *tag = progress.tag;
             *percent = progress.percent;
             return true;
         }
@@ -496,12 +585,17 @@ impl Updates {
                 self.state = State::Available(candidate);
                 Ok(Event::Refused(refusal))
             }
-            Done::Staged => {
-                let State::Downloading { tag, .. } = &self.state else {
+            Done::Staged(candidate) => {
+                engine.cohort = candidate.cohort;
+                self.state = State::Ready(candidate.tag);
+                Ok(Event::Ready)
+            }
+            Done::Kept(refusal) => {
+                let State::Rechecking(tag) = &self.state else {
                     return Ok(Event::Stale);
                 };
                 self.state = State::Ready(tag.clone());
-                Ok(Event::Ready)
+                Ok(Event::Refused(refusal))
             }
             Done::Prepared(prepared) => {
                 let State::Rechecking(tag) = &self.state else {
@@ -535,8 +629,7 @@ impl Updates {
             return None;
         };
         self.state = State::Preserving(tag.clone());
-        self.attempt = Arc::new(());
-        Some(PreservationTicket(Arc::downgrade(&self.attempt)))
+        Some(PreservationTicket(self.new_attempt()))
     }
 
     pub fn retry_preservation(&mut self) -> Option<PreservationTicket> {
@@ -556,7 +649,7 @@ impl Updates {
             State::Rechecking(_) => self.state = State::Idle,
             _ => return false,
         }
-        self.attempt = Arc::new(());
+        self.new_attempt();
         true
     }
 
@@ -578,15 +671,29 @@ impl Updates {
         }
         self.state = State::Rechecking(tag.clone());
         let attempt = ticket.0;
+        let staging = self.enter_staging();
         InstallStep::Recheck(Job {
             attempt: attempt.clone(),
+            staging,
             work: Box::new(move || {
                 let request = engine.request();
-                let stage = engine.updater.recheck(
+                let stage = match engine.updater.recheck(
                     &request,
                     engine.installer.dir(),
                     engine.installer.verifier(),
-                )?;
+                ) {
+                    Ok(stage) => stage,
+                    // Never install a replaced release: a withdrawn one looks
+                    // the same from here. Offer the current one instead.
+                    Err(refusal) if refusal.replaced() => {
+                        let selection = engine.updater.check(&request)?;
+                        return Ok(Done::Checked(Box::new(selection)));
+                    }
+                    Err(refusal @ (Refusal::Unavailable(_) | Refusal::Busy)) => {
+                        return Ok(Done::Kept(refusal));
+                    }
+                    Err(refusal) => return Err(refusal),
+                };
                 if stage.tag() != &tag {
                     return Err(Refusal::Storage(
                         "the staged release changed during preservation".into(),
@@ -595,11 +702,18 @@ impl Updates {
                 if attempt.strong_count() == 0 {
                     return Ok(Done::Cancelled);
                 }
-                Ok(Done::Prepared(engine.installer.prepare(
-                    stage,
-                    request,
-                    engine.updater.policy(),
-                )))
+                let prepared = engine
+                    .installer
+                    .prepare(stage, request, engine.updater.policy());
+                // The macOS helper checks the release once more. If that is why
+                // it refused, a check now answers with another selection.
+                if prepared.is_err()
+                    && let Ok(selection) = engine.updater.check(&request)
+                    && !selection.selects(&tag)
+                {
+                    return Ok(Done::Checked(Box::new(selection)));
+                }
+                Ok(Done::Prepared(prepared))
             }),
         })
     }
@@ -642,10 +756,24 @@ fn platform_installer() -> Result<Arc<dyn Installer>, String> {
     }
 }
 
+/// Holds the staging lock and the Windows launcher's lock. `None` while a
+/// handoff has either. A lock file that does not exist was never taken.
+fn handoff_locks(dir: &Path) -> Option<Vec<StageLock>> {
+    let mut locks = Vec::new();
+    for name in [STAGE_LOCK_FILE, evb_updater::windows::LOCK_FILE] {
+        match std::fs::File::open(dir.join(name)) {
+            Ok(file) => locks.push(StageLock::try_lock(file).ok()?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(locks)
+}
+
 #[cfg(any(target_os = "macos", windows, test))]
 fn lock_held(path: &Path) -> bool {
     match std::fs::File::open(path) {
-        Ok(file) => evb_updater::StageLock::try_lock(file).is_err(),
+        Ok(file) => StageLock::try_lock(file).is_err(),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }

@@ -201,6 +201,9 @@ pub(in crate::viewport) struct OptimizeDialog {
     custom_open: bool,
     body_scroll: ScrollHandle,
     reveal_max_resolution: Rc<Cell<bool>>,
+    reveal_notice: Rc<Cell<bool>>,
+    notice_detail: Option<String>,
+    notice_details_open: bool,
     /// Whether the "Custom" DPI segment is explicitly selected.
     custom_dpi_chosen: bool,
     /// The PDF/A level the copy would lose, and whether the reader accepted it.
@@ -330,6 +333,9 @@ impl OptimizeDialog {
             custom_open: false,
             body_scroll: ScrollHandle::new(),
             reveal_max_resolution: Rc::new(Cell::new(false)),
+            reveal_notice: Rc::new(Cell::new(false)),
+            notice_detail: None,
+            notice_details_open: false,
             custom_dpi_chosen: false,
             pdfa: None,
             inspection: Kept::new(),
@@ -1119,10 +1125,14 @@ impl Viewer {
 
     /// Optimize: unsaved edits are saved first, then the run starts on the saved bytes.
     fn optimize_start(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, dialog)) = self.optimize_dialog()
-            && !dialog.can_optimize()
-        {
-            return;
+        if let Some((_, dialog)) = self.optimize_dialog() {
+            if !dialog.can_optimize() {
+                return;
+            }
+            // A new Optimize attempt never carries an earlier diagnostic.
+            dialog.notice_detail = None;
+            dialog.notice_details_open = false;
+            dialog.reveal_notice.set(false);
         }
         let dirty = self.shared().is_some_and(|shared| shared.read(cx).dirty());
         if dirty {
@@ -1287,6 +1297,8 @@ impl Viewer {
             return;
         };
         *selected = 0;
+        dialog.notice_detail = None;
+        dialog.notice_details_open = false;
         if result.is_ok()
             && shared.is_some_and(|shared| !dialog.current(generation, shared.read(cx)))
         {
@@ -1385,6 +1397,7 @@ impl Viewer {
             }
             Err(None) => (State::Choosing, json!({"event": "optimize-cancelled"})),
             Err(Some(error)) => {
+                dialog.notice_detail = Some(error.to_string());
                 crate::app_log::error(&format!("optimization failed: {error}"));
                 (
                     State::Notice(
@@ -1397,6 +1410,7 @@ impl Viewer {
             }
         };
         let retain = matches!(state, State::Ready(..) | State::Notice(..));
+        dialog.reveal_notice.set(matches!(state, State::Notice(..)));
         dialog.state = state;
         dialog.save_error = None;
         if let Some(pages) = auto_preview {
@@ -2130,7 +2144,35 @@ impl Viewer {
                                 }),
                             }
                         });
-                        body = body.child(render_alert(
+                        let details = dialog
+                            .notice_detail
+                            .as_ref()
+                            .filter(|_| *title_key == "optimizePdf.notice.failedTitle")
+                            .map(|message| {
+                                let detail_entity = entity.clone();
+                                Disclosure::new(
+                                    "optimize-notice-details",
+                                    strings.text("activity.details").to_owned(),
+                                    dialog.notice_details_open,
+                                    move |open, _, cx| {
+                                        detail_entity.update(cx, |viewer, cx| {
+                                            if let Some((_, dialog)) = viewer.optimize_dialog() {
+                                                dialog.notice_details_open = open;
+                                                dialog.reveal_notice.set(open);
+                                                cx.notify();
+                                            }
+                                        });
+                                    },
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "optimize-detail-text".into())
+                                        .whitespace_normal()
+                                        .child(message.clone()),
+                                )
+                                .into_any_element()
+                            });
+                        let notice = render_alert(
                             "optimize-notice",
                             if is_info {
                                 AlertTone::Info
@@ -2144,11 +2186,41 @@ impl Viewer {
                             },
                             strings.text(title_key).to_owned(),
                             message.clone(),
-                            None,
+                            details,
                             action,
                             dark,
                             scale,
-                        ));
+                        );
+                        let reveal = dialog.reveal_notice.clone();
+                        let scroll = dialog.body_scroll.clone();
+                        body =
+                            body.child(div().relative().child(notice).when(reveal.get(), |row| {
+                                row.child(
+                                    gpui::canvas(
+                                        move |bounds, window, cx| {
+                                            reveal.set(false);
+                                            let viewport = scroll.bounds();
+                                            let delta = if bounds.size.height > viewport.size.height
+                                            {
+                                                bounds.top() - viewport.top()
+                                            } else {
+                                                (bounds.bottom() - viewport.bottom()).max(px(0.))
+                                            };
+                                            if delta != px(0.) {
+                                                window.defer(cx, move |window, _| {
+                                                    let mut offset = scroll.offset();
+                                                    offset.y -= delta;
+                                                    scroll.set_offset(offset);
+                                                    window.refresh();
+                                                });
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                            }));
                     }
                     let close_entity = entity.clone();
                     footer_buttons.push(DialogButton::ghost(
@@ -4374,6 +4446,51 @@ mod tests {
                 );
             });
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn optimize_error_is_revealed_with_technical_details(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) =
+            crate::viewport::tab::tests::editable_tab("optimize-error-reveal", cx);
+        cx.simulate_resize(gpui::size(px(800.), px(480.)));
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.optimize_open(window, cx);
+                let generation = viewer.shared().unwrap().read(cx).generation;
+                let source = viewer.shared().unwrap().read(cx).view_path();
+                let (_, dialog) = viewer.optimize_dialog().unwrap();
+                dialog.inspection.set_ready(
+                    source,
+                    Some(Inspection {
+                        file_bytes: 2_000_000,
+                        page_count: 3,
+                        ..Inspection::default()
+                    }),
+                );
+                dialog.custom_open = true;
+                viewer.optimize_ran(
+                    Err(Some(crate::engine::Error::new(
+                        "protocol",
+                        "OPTIMIZE_SENTINEL",
+                    ))),
+                    Choice::Preset(0),
+                    generation,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let body = cx.debug_bounds("dialog-body").unwrap();
+        let notice = cx.debug_bounds("optimize-notice").unwrap();
+        assert!(notice.top() >= body.top() && notice.bottom() <= body.bottom());
+        let details = cx.debug_bounds("optimize-notice-details-trigger").unwrap();
+        cx.simulate_click(details.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("optimize-detail-text").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 

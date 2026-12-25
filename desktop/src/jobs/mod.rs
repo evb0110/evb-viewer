@@ -16,7 +16,7 @@ pub mod scratch;
 pub mod shutdown;
 
 use crate::engine::{
-    Error, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, job_budget,
+    Error, Progress, RUN_EXIT_TIMEOUT, RunEvent, RunProcess, engine_path, run_budget,
 };
 use checkpoint::{CheckpointStore, DirCheckpoints, Identity, Slot};
 use scratch::OwnedScratch;
@@ -254,25 +254,17 @@ pub fn native_process_capacity_for(
     }
 }
 
-fn host_memory_bytes() -> Option<u64> {
-    env::var("EVB_MEMORY_MIB")
-        .ok()
-        .and_then(|mib| mib.parse::<u64>().ok())
-        .map(|mib| mib.saturating_mul(MIB))
-        .or_else(crate::ledger::host_memory)
-}
-
 /// Current host resource tier from logical cores and physical RAM (`EVB_MEMORY_MIB` aware).
 pub fn host_tier() -> HostTier {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    detect_host_tier(logical_cpus, host_memory_bytes())
+    let host = crate::ledger::resources::Resources::current();
+    detect_host_tier(host.cpus, host.scheduling_memory())
 }
 
 /// Engines that may run at once across all windows, bounded by both cores and
 /// physical memory with BASE `resolveMainJobBrokerCapacity` tier caps and floors.
 pub fn native_process_capacity() -> usize {
-    let logical_cpus = thread::available_parallelism().map_or(1, usize::from);
-    native_process_capacity_for(logical_cpus, host_memory_bytes(), None)
+    let host = crate::ledger::resources::Resources::current();
+    native_process_capacity_for(host.cpus, host.scheduling_memory(), None)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -831,7 +823,7 @@ impl Shared {
         let resumed = slot.as_ref().is_some_and(|slot| slot.resumed);
         let inputs: Vec<&Path> = spec.inputs.iter().map(PathBuf::as_path).collect();
         let events = control;
-        let budget = job_budget(active_jobs);
+        let budget = run_budget(active_jobs);
         let process = match RunProcess::spawn_with_budget(
             &self.config.engine,
             &inputs,

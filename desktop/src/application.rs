@@ -434,6 +434,7 @@ pub(crate) fn open_error_key(code: &str, path: Option<&Path>) -> &'static str {
         "revision" | "stale-revision" => "errors.file.changedWhileOpening",
         "empty-pdf" => "errors.file.emptyPdf",
         "no-pages" => "errors.file.noPages",
+        "invalid-djvu" => "errors.file.invalidDjvu",
         "not-djvu-html" => "errors.file.notDjvuHtml",
         "not-djvu-pdf" => "errors.file.notDjvuPdf",
         "not-djvu-zip" => "errors.file.notDjvuZip",
@@ -640,6 +641,7 @@ pub fn run(
         .as_deref()
         .map(crate::stable_import::run_sync_default);
     let settings = Settings::load(profile.as_deref());
+    crate::ledger::resources::set_start_mode(settings.active.performance_mode);
     let failure = |error| startup::Failure(error, settings.active.strings.clone());
     let recent = crate::workspace::recent::Recent::load(
         profile.as_deref(),
@@ -673,6 +675,14 @@ pub fn run(
     app.run(move |cx| {
         #[cfg(target_os = "macos")]
         dock::refresh();
+        if crate::version::is_packaged() {
+            // The installer's shortcuts carry the same ID, so a pinned icon
+            // and the running window share one taskbar button.
+            cx.set_app_identity(
+                crate::version::Identity::THIS_BUILD.bundle_id(),
+                crate::version::product_name(),
+            );
+        }
         field::install(cx);
         cx.set_global(settings);
         crate::ui::install(cx);

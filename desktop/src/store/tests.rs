@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod foreign;
+
 const ORIGINAL: &[u8] = b"%PDF-1.7\n% original bytes of the person's file\n%%EOF\n";
 const EDIT_A: &[u8] = b"\n% edit A appended by the native app\n%%EOF\n";
 const EDIT_B: &[u8] = b"\n% edit B, made while A was publishing\n%%EOF\n";
@@ -1070,6 +1072,27 @@ fn run_scenario(scenario: &str, fixture: &Fixture) {
             hooks::on("s4-exchange", || Err(io::Error::other(drill::Forced)));
             save(&mut doc);
         }
+        "save-foreign" | "save-foreign-sequence" => {
+            foreign::change_at("s3-staged", &fixture.files.join("Book.pdf"));
+            if scenario == "save-foreign-sequence" {
+                foreign::no_exchange();
+            }
+            save(&mut doc);
+        }
+        "save-as-foreign" | "save-as-approved" => {
+            let target = fixture.files.join("Other.pdf");
+            if scenario == "save-as-foreign" {
+                foreign::change_at("s3-staged", &target);
+            }
+            let fact = witness::path_fact(&target).unwrap().unwrap();
+            doc.save(SaveOptions {
+                expected: doc.state().current.map(|current| current.id),
+                save_as: Some(&target),
+                save_as_expected: super::publication::Expected::Version(fact),
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        }
         "save-as-journaled" => {
             hooks::on("s4-in-place", || Err(io::Error::other(drill::Forced)));
             save_as(&mut doc, &fixture.files.join("Other.pdf")).unwrap();
@@ -1587,13 +1610,19 @@ fn writes_copies_for_the_old_reader() {
             Err(io::Error::other(drill::Forced))
         });
         let state = doc.state();
-        let failed = doc.save(SaveOptions {
+        let saved = doc.save(SaveOptions {
             expected: state.current.map(|current| current.id),
             byte_revision: Some(state.byte_revision),
             ..SaveOptions::default()
         });
         hooks::clear();
-        assert!(failed.is_err());
+        assert!(matches!(
+            saved,
+            Ok(SaveResult::Saved {
+                acknowledgment_error: Some(_),
+                ..
+            })
+        ));
         assert!(doc.snapshot().pending_publish.is_some());
         doc
     });

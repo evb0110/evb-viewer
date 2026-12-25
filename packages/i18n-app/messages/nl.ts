@@ -1416,6 +1416,7 @@ export default {
     menu: {
         noRecentFiles: 'Geen recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
+        removeUnavailableRecentFiles: 'Niet-beschikbare bestanden verwijderen',
         file: 'Bestand',
         openFile: 'Bestand openen...',
         openRecent: 'Recent geopend',
@@ -1943,6 +1944,10 @@ export default {
         recentFiles: 'Recente bestanden',
         clearRecentFiles: 'Recente bestanden wissen',
         removeFromRecent: 'Uit recente bestanden verwijderen',
+        removeUnavailable: 'Niet-beschikbare verwijderen',
+        removeUnavailableHint:
+            'Verwijdert bestanden die niet meer bestaan uit deze lijst. Bestanden die nu niet kunnen worden gecontroleerd, bijvoorbeeld op een losgekoppeld station, blijven staan.',
+        unavailableRemoved: 'Niet-beschikbare bestanden zijn uit recente bestanden verwijderd',
         searchRecentFiles: 'Recente bestanden zoeken',
         noRecentFiles: 'Nog geen recente bestanden',
         noSearchResults: 'Geen overeenkomende recente bestanden',
@@ -2324,12 +2329,18 @@ export default {
         noNewerVersionWithLatestDescription: 'Er is geen nieuwere versie beschikbaar. Nieuwste gepubliceerde versie: {version}.',
         errorTitle: 'Controleren op updates mislukt',
         errorDescription: 'Kan updates niet controleren: {message}',
-        checkFailed: 'Het zoeken naar updates is mislukt. Probeer het later opnieuw.',
+        checkFailed: 'Het zoeken naar updates is mislukt, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
         checkTimedOut: 'Het zoeken naar updates duurde te lang. Probeer het later opnieuw.',
-        networkUnavailable: 'De updateservice is niet bereikbaar. Controleer uw internetverbinding en probeer het opnieuw.',
+        networkUnavailable:
+            'De updateservice is niet bereikbaar, maar uw huidige versie blijft werken: controleer uw internetverbinding en probeer het opnieuw.',
         feedUnavailable: 'Versie {version} heeft geen updatefeed. Download deze versie handmatig.',
-        downloadFailed: 'Het downloaden van de update is mislukt. Probeer de update opnieuw te downloaden.',
+        downloadFailed:
+            'De update kon niet worden gedownload, maar uw huidige versie blijft werken: probeer het over een paar minuten opnieuw.',
+        downloadStorageFailed:
+            'De update kon niet worden opgeslagen, maar uw huidige versie blijft werken: maak schijfruimte vrij en probeer het opnieuw.',
         installFailed: 'De update kon niet worden geïnstalleerd. Download de versie handmatig.',
+        installNotConfirmed:
+            'Na het aanvragen van de update is een andere versie gestart. De installatie is niet bevestigd. Probeer opnieuw bij te werken of download de versie handmatig.',
         installPermissionDenied:
             'U hebt geen toestemming om deze app bij te werken. Vraag uw beheerder de update te installeren of gebruik een kopie in uw eigen map Apps.',
         installPreparationFailed: 'De update kon niet worden voorbereid voor installatie. Probeer het later opnieuw.',
@@ -2398,6 +2409,7 @@ export default {
             clear: 'Kan recente bestanden niet wissen',
             notFoundTitle: 'Recent bestand is niet meer beschikbaar',
             notFoundDescription: '"{name}" is niet gevonden en is verwijderd uit recente bestanden',
+            restore: 'Kan recente bestanden niet herstellen',
         },
         file: {
             renderFailedDescription: 'De pagina kon niet worden weergegeven. Probeer het opnieuw.',
@@ -2468,6 +2480,8 @@ export default {
             chooseName: 'Kies een nieuwe bestandsnaam om een kopie op te slaan.',
             noPendingEdits: 'Er zijn geen wijzigingen die nog moeten worden opgeslagen.',
             reopenFailed: 'Het bestand is opgeslagen, maar kon niet opnieuw worden geopend. Je wijzigingen staan nog open.',
+            savedLostRights:
+                'Opgeslagen. De toegangsrechten van dit bestand konden niet worden behouden. Het heeft nu de toegangsrechten van de map.',
             savedOtherKept: 'Opgeslagen. Een ander programma heeft het bestand intussen gewijzigd. Die versie is bewaard als {fileName}.',
             savedUnacknowledged:
                 'Opgeslagen. Het opslaan kon niet worden geregistreerd. Bij de volgende start wordt dit opnieuw gecontroleerd.',
@@ -2643,6 +2657,8 @@ export default {
             }),
             sessionRestoreDescription:
                 'De tabbladen van je vorige sessie konden niet opnieuw worden geopend. De herstelgegevens zijn bewaard.',
+            documentLeftOut: 'Eén document uit een eerdere sessie kon niet worden overgenomen. De bestanden staan nog in {path}.',
+            windowLeftOut: 'De tabbladen van een eerder venster konden niet opnieuw worden geopend. De gegevens zijn bewaard in {path}.',
             documentNotReopenedTitle: 'Document niet opnieuw geopend',
             documentNotReopenedDescription:
                 '{fileName} liet de viewer stoppen tijdens het openen en is daarom niet opnieuw geopend. Je kunt het opnieuw openen via Recente bestanden.',
