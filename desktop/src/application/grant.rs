@@ -234,6 +234,8 @@ mod tests {
         let (path, other) = (dir.join("sample.pdf"), dir.join("other.pdf"));
         fs::write(&path, b"first").unwrap();
         let opened = Grant::acquire(path.clone()).unwrap();
+        // The system counts changes in steps of a few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         fs::write(&other, b"other").unwrap();
         let time = fs::metadata(&path).unwrap().modified().unwrap();
         let file = File::options().write(true).open(&other).unwrap();
