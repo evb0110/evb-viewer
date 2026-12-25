@@ -76,7 +76,15 @@ pub(crate) fn render_detail_page(
                 options.rotation,
             )
         };
-        normalized_gray = normalize_region_with_reusable_model(source_crop, &model, coordinate);
+        let light_print = grayscale_light_print_levels(
+            &rotated_base,
+            options.output_mode == OutputMode::Grayscale,
+            None,
+        );
+        normalized_gray = match light_print {
+            Some(levels) => apply_luminance_levels(source_crop, &levels),
+            None => normalize_region_with_reusable_model(source_crop, &model, coordinate),
+        };
         normalized_color = color_source_crop.map(|source| {
             normalize_rgb_region_with_reusable_model(source_crop, source, &model, coordinate)
         });
