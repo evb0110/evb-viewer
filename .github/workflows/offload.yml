@@ -611,6 +611,10 @@ jobs:
           - second-administrator
           - one-to-all
           - repair-again
+          - damaged
+          - last-page
+          - mcp-proxy
+          - second-try
           - all-cut
           - all-open-folder
           - both-scopes
@@ -637,6 +641,15 @@ jobs:
           VERSION: ${{ inputs.filter }}
           PART: ${{ matrix.part }}
         run: ./desktop/scripts/windows/setup-test.ps1 -Setup "$env:RUNNER_TEMP/offload-packages/EVB-Viewer-$env:VERSION-x64-setup.exe" -Version $env:VERSION -Part $env:PART
+
+      - name: Upload the pictures of its windows
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: offload-setup-pictures-${{ matrix.part }}
+          path: ${{ runner.temp }}/setup-pictures/
+          if-no-files-found: ignore
+          retention-days: 2
 
   windows_wasm:
     name: Offload Windows WASM Transfer

@@ -605,13 +605,9 @@ impl Updater {
         }
         match fetched.status {
             200 => {}
-            // Nothing is eligible. The Stable answer is a 503 during an outage
-            // too, which must not look like a withdrawal, so it says which.
-            503 if self.channel == Channel::Nightly
-                || fetched.catalog.as_deref() == Some("none-eligible") =>
-            {
-                return Ok(None);
-            }
+            // Nothing is eligible. An outage can be a 503 too, which must not
+            // look like a withdrawal, so the website says which.
+            503 if fetched.catalog.as_deref() == Some("none-eligible") => return Ok(None),
             status => {
                 return Err(Refusal::Unavailable(format!(
                     "{url} answered HTTP {status}"

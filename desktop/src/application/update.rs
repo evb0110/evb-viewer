@@ -345,9 +345,21 @@ struct Owner {
     changing: bool,
     launched: bool,
     empty_start: Option<bool>,
+    /// A card about a file, a question for its password or the Combine page is on
+    /// its way to the screen. Each proves an app that works.
+    card: bool,
+    /// The engine did not answer when a file was opened. It can have answered
+    /// before or since.
+    engine_failed: bool,
+    /// A window has painted, whatever it showed.
+    painted: bool,
 }
 
 impl Owner {
+    fn engine_never_answered(&self) -> bool {
+        self.engine_failed && !crate::engine::answered()
+    }
+
     fn summary(&self) -> StateSummary {
         match &self.source {
             Source::Live(updates) if updates.stopping() => StateSummary::Stopping,
@@ -643,6 +655,9 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
         changing: false,
         launched: false,
         empty_start: None,
+        card: false,
+        engine_failed: false,
+        painted: false,
     };
     if let Some(kind) = initial {
         owner.set_toast(kind);
@@ -651,9 +666,8 @@ pub(super) fn install(updates: Box<Updates>, cx: &mut App) {
     // GPUI has committed to exiting. A dismissed prompt or a cancelled
     // restart never reaches this observer.
     cx.on_app_quit(|cx| {
-        if let Some(updates) = cx.global::<Owner>().source.live()
-            && let Some(Err(error)) = updates.record_clean_shutdown()
-        {
+        let updates = cx.global::<Owner>().source.live();
+        if let Some(Err(error)) = updates.and_then(Updates::record_clean_shutdown) {
             stderr_line!("Cannot record clean update shutdown: {error}");
         }
         std::future::ready(())
@@ -742,8 +756,78 @@ pub(crate) fn empty_start_painted(cx: &mut App) {
     }
 }
 
-/// The one milestone of a usable start: a document's tile plan or an eligible
-/// Start page has painted. Whatever has to wait for a usable start waits here.
+/// `key` is what the card says about a file that did not open. The general text
+/// is about an engine that did not answer. If it never did, that proves nothing.
+pub(crate) fn file_card_shown(key: &str, cx: &mut App) {
+    if key != "errors.file.open" || crate::engine::answered() {
+        card_shown(cx);
+    } else if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().engine_failed = true;
+    }
+}
+
+/// The Combine page works without the engine, so it proves nothing after the
+/// engine has failed.
+pub(crate) fn combine_shown(cx: &mut App) {
+    if cx
+        .try_global::<Owner>()
+        .is_some_and(|owner| !owner.engine_never_answered())
+    {
+        card_shown(cx);
+    }
+}
+
+pub(crate) fn card_shown(cx: &mut App) {
+    if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().card = true;
+    }
+}
+
+/// Whether the next drawn window has to call [`window_painted`].
+pub(crate) fn start_is_open(cx: &App) -> bool {
+    cx.try_global::<Owner>()
+        .is_some_and(|owner| !owner.launched && (owner.card || !owner.painted))
+}
+
+pub(crate) fn window_painted(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    owner.painted = true;
+    if owner.card {
+        page_ready(cx);
+    }
+}
+
+/// The reader quits or has closed the last window, which can no longer be
+/// cancelled. Without a usable page so far, as in a minimised window or while a
+/// file still opens, that shows that the app works, once its engine has
+/// answered. `shutdown::leave` calls this for no other end.
+pub(super) fn confirm_by_quit(cx: &mut App) {
+    if !cx.has_global::<Owner>() {
+        return;
+    }
+    let owner = cx.global_mut::<Owner>();
+    if owner.launched || !owner.painted || !crate::engine::answered() {
+        return;
+    }
+    owner.launched = true;
+    let Some(updates) = owner.source.live() else {
+        return;
+    };
+    if let Err(error) = updates.report_start() {
+        stderr_line!("Cannot confirm the update: {error}");
+    }
+    if let Some(Err(error)) = updates.record_launch() {
+        stderr_line!("Cannot record update launch: {error}");
+    }
+}
+
+/// The one milestone of a usable start: a document's tile plan, an eligible
+/// Start page, the Combine page, or a card about a file or its password has
+/// painted. Whatever has to wait for a usable start waits here. The reader's
+/// quit before that can count too ([`confirm_by_quit`]).
 pub(crate) fn page_ready(cx: &mut App) {
     if cx.try_global::<Owner>().is_none_or(|owner| owner.launched) {
         return;
@@ -978,13 +1062,16 @@ pub(crate) fn is_downloading(cx: &App) -> bool {
 pub(crate) fn format_error_text(
     key: &'static str,
     version: Option<&str>,
+    reason: Option<&str>,
     strings: &Strings,
 ) -> String {
     let template = strings.text(key);
-    match version {
+    let text = match version {
         Some(version) => template.replace("{version}", version),
         None => template.to_owned(),
-    }
+    };
+    // The reason of `updates.copyKept` is the path and nothing else.
+    text.replace("{path}", reason.unwrap_or_default().trim())
 }
 
 pub(crate) fn format_up_to_date_title(status: &UpToDateStatus, strings: &Strings) -> String {
@@ -1258,7 +1345,7 @@ fn project_panel_status(
         StateSummary::Available { version } => {
             if download_failed {
                 Some(PanelStatus {
-                    text: strings.text(error_key).to_owned(),
+                    text: format_error_text(error_key, None, error_detail.as_deref(), strings),
                     detail: error_detail,
                     error: true,
                     percent: None,
@@ -1286,7 +1373,12 @@ fn project_panel_status(
             }) = toast
             {
                 Some(PanelStatus {
-                    text: format_error_text(key, version.as_deref(), strings),
+                    text: format_error_text(
+                        key,
+                        version.as_deref(),
+                        error_detail.as_deref(),
+                        strings,
+                    ),
                     detail: error_detail,
                     error: true,
                     percent: None,
@@ -1300,7 +1392,7 @@ fn project_panel_status(
                 kind: UpdateToastKind::Error { key, version, .. },
                 ..
             }) => Some(PanelStatus {
-                text: format_error_text(key, version.as_deref(), strings),
+                text: format_error_text(key, version.as_deref(), error_detail.as_deref(), strings),
                 detail: error_detail,
                 error: true,
                 percent: None,
@@ -1371,7 +1463,7 @@ fn project_dialog(
             let (title, description, detail, error, download_label) = if download_failed {
                 (
                     strings.text("updates.errorTitle").to_owned(),
-                    strings.text(error_key).to_owned(),
+                    format_error_text(error_key, None, error_detail.as_deref(), strings),
                     error_detail,
                     true,
                     "updates.retryStatus",
@@ -1496,7 +1588,7 @@ fn project_dialog(
             {
                 (
                     strings.text("updates.errorTitle").to_owned(),
-                    format_error_text(key, version.as_deref(), strings),
+                    format_error_text(key, version.as_deref(), error_detail.as_deref(), strings),
                     error_detail,
                     true,
                 )
@@ -1535,7 +1627,7 @@ fn project_dialog(
             {
                 (
                     strings.text("updates.errorTitle").to_owned(),
-                    format_error_text(key, version.as_deref(), strings),
+                    format_error_text(key, version.as_deref(), error_detail.as_deref(), strings),
                     error_detail,
                     true,
                 )
@@ -1615,6 +1707,11 @@ fn event_failure_info(
             };
             Some((UpdateStep::Install, version, reason))
         }
+        Event::CopyKept(copy) => Some((
+            UpdateStep::Install,
+            offered(),
+            format!("a copy of EVB Viewer is kept at {}", copy.display()),
+        )),
         Event::InstallFailed(reason) | Event::Unsettled(reason) => {
             Some((UpdateStep::Install, offered(), reason.clone()))
         }
@@ -1690,6 +1787,20 @@ fn resolve_event(
                 key: "updates.installFailed",
                 version: None,
                 reason: reason.clone(),
+                step: UpdateStep::Install,
+                occurred_at,
+                retry: Some(Command::Check),
+            },
+            close_modal: origin == Origin::Manual,
+            mark_download_failed: false,
+            mark_up_to_date: None,
+        },
+        // Nobody else knows where that copy is.
+        Event::CopyKept(copy) => EventResolution::ShowToast {
+            toast: UpdateToastKind::Error {
+                key: "updates.copyKept",
+                version: None,
+                reason: copy.display().to_string(),
                 step: UpdateStep::Install,
                 occurred_at,
                 retry: Some(Command::Check),
@@ -2130,10 +2241,14 @@ pub(crate) fn perform(command: Command, cx: &mut App) {
 }
 
 fn check(origin: Origin, cx: &mut App) {
+    let skipped = cx.global::<Settings>().skipped_version().map(str::to_owned);
     let owner = cx.global_mut::<Owner>();
     // The running check answers the user, a second one would tell no more.
     let taken_over = origin == Origin::Manual && owner.checking_quietly();
-    let job = owner.source.live_mut().and_then(Updates::check);
+    let job = owner.source.live_mut().and_then(|updates| {
+        updates.set_skipped(skipped);
+        updates.check()
+    });
     if taken_over || job.is_some() {
         let owner = cx.global_mut::<Owner>();
         owner.check_origin = origin;
@@ -2479,6 +2594,9 @@ pub(crate) mod test_support {
             changing: false,
             launched: false,
             empty_start: None,
+            card: false,
+            engine_failed: false,
+            painted: false,
         });
     }
 
@@ -3083,6 +3201,37 @@ mod tests {
             };
             assert_eq!(retry, Some(Command::Check));
             assert!(format_error_details(&told, None, step, "").contains(reason));
+        }
+    }
+
+    #[gpui::test]
+    fn a_kept_copy_is_told_with_its_folder_and_what_to_do(cx: &mut gpui::TestAppContext) {
+        let path = "/Library/Caches/com.evb.viewer.update/displaced-0.app";
+        for origin in [Origin::Auto, Origin::Manual] {
+            cx.update(|cx| {
+                cx.set_global(Settings::load(None));
+                test_support::install_mock(StateSummary::Idle, cx);
+                test_support::simulate_event(
+                    Event::CopyKept(path.into()),
+                    StateSummary::Idle,
+                    origin,
+                    false,
+                    false,
+                    false,
+                    cx,
+                );
+                let toast = toast(cx).expect("the user is told").kind;
+                assert!(matches!(
+                    toast,
+                    UpdateToastKind::Error {
+                        retry: Some(Command::Check),
+                        ..
+                    }
+                ));
+                let text = panel_status(cx).unwrap().text;
+                assert!(text.contains(path) && !text.contains('{'), "{text}");
+                assert!(text.contains("delete it"), "{text}");
+            });
         }
     }
 

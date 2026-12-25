@@ -2447,13 +2447,15 @@ export default {
         installUpdateFolder:
             'EVB Viewer ne peut pas écrire dans le dossier où il conserve les mises à jour, mais votre version actuelle continue de fonctionner : demandez à un administrateur de vous donner accès à ce dossier, ou téléchargez la nouvelle version et installez-la vous-même.',
         installStillRunning:
-            'L’application n’était pas complètement fermée, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : réessayez, et redémarrez votre ordinateur si cela se reproduit.',
+            'Un autre programme utilisait encore les fichiers de l’application, la mise à jour n’a donc pas été installée, mais votre version actuelle continue de fonctionner : fermez les programmes qui travaillent avec EVB Viewer, comme un assistant IA, puis réessayez.',
         installUnverified:
             'La mise à jour n’a pas pu être vérifiée et n’a donc pas été installée, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
         installChanged:
             'Une autre version a été publiée ou installée entre-temps, mais votre version actuelle continue de fonctionner : recherchez à nouveau les mises à jour.',
         installDidNotStart:
             'La nouvelle version n’a pas démarré, mais votre version actuelle continue de fonctionner : redémarrez votre ordinateur, puis recherchez à nouveau les mises à jour.',
+        copyKept:
+            'Un passage précédent à EVB Viewer a laissé une copie de l’application : {path}. Votre version actuelle continue de fonctionner : déplacez cette copie dans un autre dossier ou supprimez-la, puis recherchez à nouveau les mises à jour.',
         installInterrupted:
             'Une mise à jour précédente n’est pas terminée, mais votre version actuelle continue de fonctionner : quittez l’application, rouvrez-la et recherchez les mises à jour.',
         installRestartComputer:

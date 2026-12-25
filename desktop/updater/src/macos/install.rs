@@ -1,7 +1,7 @@
 //! The helper's side: one install transaction per staging directory.
 
 use std::any::Any;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use super::bundle::{self, EXTRACTED_DIR};
 use super::handoff::HandoffManifest;
 use super::journal::{Journal, Phase, SWAP_APP};
-use super::process::{processes_inside, run_tool, shipit_install_running};
+use super::process::{app_processes, run_tool, shipit_install_running};
 use super::signature::{MacVerifier, Trust, code_hash};
-use super::swap::{classify, exchange, sync_exchange, write_durable};
-use super::{ACK_FILE, Error, LOCK_FILE, Reason, SCRATCH_DIR};
+use super::swap::{classify, exchange, sync_dir, sync_exchange, write_durable};
+use super::{ACK_FILE, Error, JOURNAL_FILE, LOCK_FILE, Reason, SCRATCH_DIR};
 use crate::{Blocked, Problem, PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
 #[derive(Clone, Copy, Debug)]
@@ -210,7 +210,7 @@ fn wait_until(timeout: Duration, poll: Duration, mut done: impl FnMut() -> bool)
 
 /// Listing failures count as "still running": never move a bundle blind.
 pub(super) fn bundle_idle(target: &Path) -> bool {
-    processes_inside(target).is_ok_and(|found| found.is_empty())
+    app_processes(target).is_ok_and(|found| found.is_empty())
 }
 
 /// Watches for one process that keeps running the bundle's main executable.
@@ -233,7 +233,7 @@ impl SteadyProcess {
     }
 
     fn has_run_for(&mut self, wanted: Duration) -> bool {
-        let running: Vec<u32> = processes_inside(&self.bundle)
+        let running: Vec<u32> = app_processes(&self.bundle)
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, image)| *image == self.main)
@@ -429,11 +429,13 @@ pub(super) fn check_target(target: &Path, staging: &Path) -> Result<(), Error> {
 
 pub(super) struct Session {
     dir: PathBuf,
-    _stage: Box<dyn Any>,
+    stage: Box<dyn Any>,
     verifier: MacVerifier,
     trust: Trust,
     installed_requirement: String,
     bundle_id: String,
+    /// Another app installs this one and stays open.
+    moves: bool,
     journal: Journal,
 }
 
@@ -530,11 +532,12 @@ impl Session {
             .map_err(|error| Error::io("reserving the swap copy", error))?;
         Ok(Self {
             dir,
-            _stage: rechecked.guard,
+            stage: rechecked.guard,
             verifier,
             trust,
             installed_requirement,
             bundle_id: installed.identifier,
+            moves: policy != own,
             journal,
         })
     }
@@ -581,9 +584,17 @@ impl Session {
         if let Some(launcher) = relaunch
             && self.can_replace()
         {
-            let _ = launcher.launch(&self.journal.target);
+            self.relaunch(launcher);
         }
         Outcome::NotApplied { reason, detail }
+    }
+
+    /// Opens the previous version. At its start it asks whether an installer
+    /// still works here and ends itself if so, so the lock goes first. The
+    /// journal is terminal by now and nothing else needs it.
+    fn relaunch(&mut self, launcher: &dyn Launcher) {
+        self.stage = Box::new(());
+        let _ = launcher.launch(&self.journal.target);
     }
 
     /// A copy that stays here is dealt with, and named, by the next recovery.
@@ -623,11 +634,17 @@ impl Session {
         #[cfg(feature = "fixture")]
         fixture::checkpoint("committed");
         if !wait_until(timeouts.app_exit, timeouts.poll, || bundle_idle(&target)) {
-            return self.not_applied(
-                Reason::AppStillRunning,
-                "a process from the app did not exit".into(),
-                None,
-            );
+            let left = app_processes(&target).unwrap_or_default();
+            let name = left.first().and_then(|(_, image)| image.file_name());
+            let name = name.map_or("a process".into(), |name| name.to_string_lossy());
+            let detail = format!("{name} from the app did not exit");
+            let outcome = self.not_applied(Reason::AppStillRunning, detail, None);
+            // The user asked for a restart. What still runs is a worker, or the
+            // app itself, which then only comes to the front.
+            if !self.moves {
+                self.relaunch(launcher);
+            }
+            return outcome;
         }
         if !wait_until(timeouts.shipit, timeouts.poll, || {
             shipit_install_running(&self.bundle_id).is_ok_and(|active| !active)
@@ -685,6 +702,9 @@ impl Session {
             .flatten();
         let started = Instant::now();
         loop {
+            let elapsed = started.elapsed();
+            // First whether it has ended: it can leave its word right before that.
+            let ended = elapsed >= timeouts.launch_grace && bundle_idle(&target);
             if reported_start(&self.dir, &target)
                 .is_some_and(|started| same_version(&started, &self.journal.new_version))
                 || electron
@@ -693,8 +713,7 @@ impl Session {
             {
                 return self.installed();
             }
-            let elapsed = started.elapsed();
-            if elapsed >= timeouts.launch_grace && bundle_idle(&target) {
+            if ended {
                 let detail = "the new version exited without acknowledging its launch".to_owned();
                 return self.roll_back(Reason::LaunchFailed, detail, launcher, timeouts);
             }
@@ -781,7 +800,7 @@ impl Session {
             };
         }
         self.clean_up();
-        let _ = launcher.launch(&target);
+        self.relaunch(launcher);
         Outcome::RolledBack { reason, detail }
     }
 }
@@ -826,6 +845,22 @@ pub(super) fn recover_move(dir: &Path) -> Result<Recovery, Error> {
         || Ok(own_policy()?.of_product(crate::Identity::Stable)),
         true,
     )
+}
+
+/// Drops the result of a finished transaction, so that it is reported once. It
+/// stays while a copy is left that only the journal can name.
+pub fn forget(dir: &Path) -> Result<(), Error> {
+    let lock = File::open(dir.join(LOCK_FILE))
+        .map_err(|error| Error::io("opening the staging lock", error))?;
+    let _lock = crate::StageLock::try_lock(lock)
+        .map_err(|_| Error::new(Reason::Busy, "the staging directory is in use"))?;
+    let finished = Journal::load(dir)?.is_some_and(|journal| journal.phase.is_terminal());
+    if !finished || is_left(&dir.join(SWAP_APP))? {
+        return Ok(());
+    }
+    fs::remove_file(dir.join(JOURNAL_FILE))
+        .and_then(|()| sync_dir(dir))
+        .map_err(|error| Error::io("removing the update journal", error))
 }
 
 pub(super) fn own_policy() -> Result<PublisherPolicy, Error> {
@@ -1142,6 +1177,25 @@ fn acknowledge_with(
     if !is_left(dir)? {
         return Ok(Recovery::Idle);
     }
+    if report_launch(dir, own_bundle, own_version)? {
+        let deadline = Instant::now() + FINISH_WAIT;
+        loop {
+            let result = recover(dir)?;
+            if result != Recovery::HelperRunning || Instant::now() >= deadline {
+                return Ok(result);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    recover(dir)
+}
+
+/// Leaves the word that this version works, without waiting for the helper. Says
+/// whether anybody needs it.
+pub fn report_launch(dir: &Path, own_bundle: &Path, own_version: &str) -> Result<bool, Error> {
+    if !is_left(dir)? {
+        return Ok(false);
+    }
     if let Some(journal) = Journal::load(dir)?
         && match journal.phase {
             Phase::Verified | Phase::Committed => false,
@@ -1164,16 +1218,9 @@ fn acknowledge_with(
         .map_err(|error| Error::new(Reason::Io, error.to_string()))?;
         write_durable(&dir.join(ACK_FILE), &ack)
             .map_err(|error| Error::io("writing the launch acknowledgement", error))?;
-        let deadline = Instant::now() + FINISH_WAIT;
-        loop {
-            let result = recover(dir)?;
-            if result != Recovery::HelperRunning || Instant::now() >= deadline {
-                return Ok(result);
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
+        return Ok(true);
     }
-    recover(dir)
+    Ok(false)
 }
 
 #[cfg(feature = "fixture")]
@@ -1181,6 +1228,7 @@ pub mod fixture {
     //! Test doubles for ad-hoc signed bundles in temporary directories. Never
     //! LaunchServices, never a window: fixture bundles hold command-line tools.
 
+    use std::io::Write as _;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -1209,6 +1257,8 @@ pub mod fixture {
     /// Set on a helper process to launch the bundle's main executable, which
     /// has to be this crate's helper, for so many milliseconds.
     pub const RUN_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_RUN_MS";
+    /// A file for one line per started app: whether the staging lock was free.
+    pub const LAUNCHES_ENV: &str = "EVB_UPDATE_HELPER_FIXTURE_LAUNCHES";
     pub const RUN_FLAG: &str = "--fixture-run";
 
     pub fn artifact_name(version: &str) -> String {
@@ -1263,6 +1313,13 @@ pub mod fixture {
 
     impl Launcher for FixtureLaunch {
         fn launch(&self, bundle: &Path) -> io::Result<()> {
+            if let Some(log) = std::env::var_os(LAUNCHES_ENV) {
+                let dir = std::env::current_exe()?;
+                let lock = fs::File::open(dir.with_file_name(LOCK_FILE))?;
+                let free = crate::StageLock::try_lock(lock).is_ok();
+                let mut log = fs::OpenOptions::new().create(true).append(true).open(log)?;
+                writeln!(log, "{}", if free { "free" } else { "held" })?;
+            }
             if let Some(time) = std::env::var_os(RUN_ENV) {
                 let _ = Command::new(bundle.join("Contents/MacOS/fixture"))
                     .arg(RUN_FLAG)
