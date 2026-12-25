@@ -1,0 +1,11 @@
+desktop/src/store/fsio.rs
+  ai_agent 115-117,125
+desktop/src/store/directory.rs
+  ai_agent 1186-1192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "22e52d2a17d7a27245f486e62bf2704532c04a26",
+  "prompts": {}
+}
