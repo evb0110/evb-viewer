@@ -576,6 +576,35 @@ fn desktop_cli_summaries() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The renderer takes no page with more than 64 MiB of picture data.
+#[test]
+fn a_page_with_too_much_picture_data_is_named_in_the_error(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("scan-large-page-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    let rgb = vec![224u8; 4_800 * 5_000 * 3];
+    assert!(rgb.len() > 64 * 1024 * 1024);
+    let host = Files {
+        src: dir.join("source.pdf"),
+        dir: dir.clone(),
+    };
+    fs::write(
+        &host.src,
+        build_image_and_text_pdf(&rgb, 4_800, 5_000, 576., 600., None, None),
+    )?;
+    drop(rgb);
+    let detection = DetectOptions {
+        settings: serde_json::json!({"layoutMode":"force-single","outputMode":"color","crop":true,"matchPageSize":false,"marginsMm":{"leftMm":5,"topMm":5,"rightMm":5,"bottomMm":5},"pageOverrides":{}}),
+    };
+    let error = detect(&host, &detection)
+        .err()
+        .expect("the page is refused");
+    assert!(error.to_string().starts_with("Page 1: "), "{error}");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn write_pdf_objects(objects: &[(u32, Vec<u8>)], root_id: u32) -> Vec<u8> {
     let mut pdf = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let max_id = objects.iter().map(|(id, _)| *id).max().unwrap_or(0);
