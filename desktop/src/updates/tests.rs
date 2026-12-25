@@ -2589,6 +2589,7 @@ fn a_mac_result_is_told_once_and_not_to_a_version_that_is_there() {
         for told in [told, false] {
             let mac = Arc::new(macos::Mac {
                 dir: dir.clone(),
+                own_copy: None,
                 verifier: MacVerifier::new(target.clone()),
                 settled: Mutex::default(),
             });
