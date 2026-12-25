@@ -297,7 +297,7 @@ impl Slot {
         };
         (opened.starts_with(&format!("content-v2:{length}:"))
             && content(&mut file).ok()? == opened
-            && holds(path, &fact))
+            && store::witness::holds_version(path, &fact))
         .then_some(fact)
     }
 
@@ -340,7 +340,7 @@ impl Slot {
             });
         // Some systems do not even show the numbers of a file that cannot be read: it is not held.
         let now = store::witness::path_fact(&path).ok().flatten();
-        let held = holds(&path, &baseline);
+        let held = store::witness::holds_version(&path, &baseline);
         // The same bytes copied to a new file, or a volume that renumbers: the store refuses to replace a
         // file with another id, so the contents settle it now and the baseline follows.
         let renumbered = held && !store::witness::same(now.as_deref(), Some(&baseline));
@@ -510,7 +510,8 @@ fn copy_version(
     const SYNC_BYTES: usize = 16 << 20;
     let mut source = File::open(source)?;
     let same = |file: &File| {
-        store::witness::metadata_fact(file).is_ok_and(|fact| is_version(&fact, baseline))
+        store::witness::metadata_fact(file)
+            .is_ok_and(|fact| store::witness::is_version(&fact, baseline))
     };
     let folder = target.parent().unwrap_or(target);
     if !same(&source) || !room(folder, source.metadata()?.len()) {
@@ -667,7 +668,7 @@ fn holds_copy(path: &Path, copy: &store::lease::ReadLease) -> Option<String> {
     let fact = store::witness::metadata_fact(&file).ok()?;
     (file.metadata().ok()?.len() == copy.length
         && store::witness::same_bytes(path, &copy.path, copy.length).ok()?
-        && holds(path, &fact))
+        && store::witness::holds_version(path, &fact))
     .then_some(fact)
 }
 
@@ -675,7 +676,8 @@ fn holds_copy(path: &Path, copy: &store::lease::ReadLease) -> Option<String> {
 fn holds_content(path: &Path, opened: &str) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let fact = store::witness::metadata_fact(&file).ok()?;
-    (content(&mut file).ok()? == opened && holds(path, &fact)).then_some(fact)
+    (content(&mut file).ok()? == opened && store::witness::holds_version(path, &fact))
+        .then_some(fact)
 }
 
 fn content(file: &mut File) -> std::io::Result<String> {
@@ -685,16 +687,6 @@ fn content(file: &mut File) -> std::io::Result<String> {
 
 fn changed() -> Error {
     Error::new("revision", "The source changed. Your edits are still open.")
-}
-
-/// Some volumes renumber files, so the size and time decide where only the file id differs.
-fn is_version(fact: &str, baseline: &str) -> bool {
-    store::witness::same(Some(fact), Some(baseline))
-        || store::witness::renumbered(Some(fact), Some(baseline))
-}
-
-fn holds(path: &Path, baseline: &str) -> bool {
-    matches!(store::witness::path_fact(path), Ok(Some(fact)) if is_version(&fact, baseline))
 }
 
 /// `Slot::base`: a PDF to read, and what keeps its bytes there.
@@ -713,7 +705,9 @@ impl Base {
     /// Asked once the bytes are read: another program can replace the destination meanwhile.
     fn check(&self) -> Result<(), Error> {
         match &self.kept {
-            Kept::Destination(baseline) if !holds(&self.path, baseline) => Err(changed()),
+            Kept::Destination(baseline) if !store::witness::holds_version(&self.path, baseline) => {
+                Err(changed())
+            }
             Kept::Working(_) | Kept::Destination(_) | Kept::Opened(_) => Ok(()),
         }
     }
@@ -1430,7 +1424,7 @@ impl PilotEdit {
             .filter(|_| {
                 slot.fact
                     .as_ref()
-                    .is_some_and(|fact| holds(&self.source, fact))
+                    .is_some_and(|fact| store::witness::holds_version(&self.source, fact))
             });
         let (pages, marks) = described.unzip();
         if let Some(directory) = slot.directory.lock().unwrap().as_mut()
@@ -1600,7 +1594,9 @@ impl PilotEdit {
                 .destination
                 .as_deref()
                 .zip(manifest.baseline.as_deref())
-                .is_some_and(|(path, baseline)| holds(Path::new(path), baseline));
+                .is_some_and(|(path, baseline)| {
+                    store::witness::holds_version(Path::new(path), baseline)
+                });
             *slot.disproved.get_mut() = held;
             *slot.replaced.get_mut() = true;
         } else {
@@ -2656,19 +2652,55 @@ impl PilotEdit {
     }
 
     /// Bind the snapshot to the directory and its byte revision under the Save lock.
-    /// Drafts only change their own manifest pointer. Project the source authority
-    /// only when this very transaction created a directory from the opened bytes.
     pub(crate) fn store_drafts_with_projection(
         self,
         revision: &str,
         notes: &NoteDrafts,
         permit: &std::sync::Weak<()>,
     ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
+        self.on_directory(|edits, slot| edits.store_drafts_locked(slot, revision, notes, permit))
+    }
+
+    /// As `store_drafts_with_projection`, for a restart that asks nothing: the next start must find the
+    /// unsaved work. `stored` says that the store wrote exactly these drafts before. What the disk no
+    /// longer holds is written again, and only what is read back counts.
+    pub(crate) fn prove_drafts_with_projection(
+        self,
+        stored: bool,
+        revision: &str,
+        notes: &NoteDrafts,
+        permit: &std::sync::Weak<()>,
+    ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
+        let unsaved = self.dirty() || !notes.is_empty();
+        let held = |slot: &Option<DocumentDirectory>| {
+            slot.as_ref()
+                .is_some_and(DocumentDirectory::holds_unsaved_work)
+        };
+        self.on_directory(|edits, slot| {
+            if !(stored && held(slot)) {
+                edits.store_drafts_locked(slot, revision, notes, permit)?;
+                if unsaved && !held(slot) {
+                    return Err(Error::new(
+                        "drafts-unproven",
+                        "The unsaved work could not be read back",
+                    ));
+                }
+            }
+            Ok(slot.as_ref().map(|it| it.id().to_owned()))
+        })
+    }
+
+    /// Drafts only change their own manifest pointer. Project the source authority
+    /// only when this very transaction created a directory from the opened bytes.
+    fn on_directory(
+        self,
+        change: impl FnOnce(Self, &mut Option<DocumentDirectory>) -> Result<Option<String>, Error>,
+    ) -> (Result<Option<String>, Error>, Option<DocumentProjection>) {
         let document = self.document.clone();
         let source = self.source.clone();
         let mut slot = document.directory.lock().unwrap();
         let created_here = slot.is_none();
-        let result = self.store_drafts_locked(&mut slot, revision, notes, permit);
+        let result = change(self, &mut slot);
         let projection =
             (created_here && slot.is_some()).then(|| document.projection_locked(&source, &slot));
         (result, projection)

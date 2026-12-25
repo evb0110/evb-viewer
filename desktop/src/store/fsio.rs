@@ -292,18 +292,42 @@ pub fn wide(path: &Path) -> io::Result<Vec<u16>> {
         .collect())
 }
 
+/// Renames `source` in one step, unless something is at `target`. A volume may have no such call.
+///
 /// Asks Windows to write the rename through to the disk (`MOVEFILE_WRITE_THROUGH`:
 /// <https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw>). `FlushFileBuffers` speaks
 /// only of the content. Without `MOVEFILE_REPLACE_EXISTING` it refuses a name that is taken, and without
 /// `MOVEFILE_COPY_ALLOWED` it never copies.
-#[cfg(windows)]
-fn rename_through(source: &Path, target: &Path) -> io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+pub fn rename_to_missing(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    let moved = {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from = CString::new(source.as_os_str().as_bytes())?;
+        let to = CString::new(target.as_os_str().as_bytes())?;
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        unsafe {
+            #[cfg(target_os = "linux")]
+            {
+                let cwd = libc::AT_FDCWD;
+                libc::renameat2(cwd, from.as_ptr(), cwd, to.as_ptr(), libc::RENAME_NOREPLACE) == 0
+            }
+            #[cfg(target_vendor = "apple")]
+            {
+                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
+            }
+        }
+    };
+    #[cfg(windows)]
+    let moved = {
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
-    let from = wide(source)?;
-    let to = wide(target)?;
-    // SAFETY: both paths are NUL-terminated and outlive the call.
-    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        let from = wide(source)?;
+        let to = wide(target)?;
+        // SAFETY: both paths are NUL-terminated and outlive the call.
+        unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) != 0 }
+    };
+    if moved {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
@@ -322,8 +346,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
     // The inner result is final: a share can answer with an error after it moved the file.
     #[cfg(windows)]
     if let Ok(settled) = retry_windows(|| {
-        let renamed =
-            super::drill::point("move-write-through").and_then(|()| rename_through(source, target));
+        let renamed = super::drill::point("move-write-through")
+            .and_then(|()| rename_to_missing(source, target));
         let Err(error) = renamed else {
             return Ok(Ok(()));
         };
@@ -343,42 +367,8 @@ pub fn move_to_missing(source: &Path, target: &Path, keep_source_on_error: bool)
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {
             return retry_windows(|| {
-                let exclusive = super::drill::point("move-exclusive-rename").and_then(|()| {
-                    #[cfg(unix)]
-                    let moved = {
-                        use std::ffi::CString;
-                        use std::os::unix::ffi::OsStrExt;
-                        let from = CString::new(source.as_os_str().as_bytes())?;
-                        let to = CString::new(target.as_os_str().as_bytes())?;
-                        // SAFETY: both paths are NUL-terminated and outlive the call.
-                        unsafe {
-                            #[cfg(target_os = "linux")]
-                            {
-                                let cwd = libc::AT_FDCWD;
-                                libc::renameat2(
-                                    cwd,
-                                    from.as_ptr(),
-                                    cwd,
-                                    to.as_ptr(),
-                                    libc::RENAME_NOREPLACE,
-                                ) == 0
-                            }
-                            #[cfg(target_vendor = "apple")]
-                            {
-                                libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) == 0
-                            }
-                        }
-                    };
-                    #[cfg(windows)]
-                    let renamed = rename_through(source, target);
-                    #[cfg(not(windows))]
-                    let renamed = if moved {
-                        Ok(())
-                    } else {
-                        Err(io::Error::last_os_error())
-                    };
-                    renamed
-                });
+                let exclusive = super::drill::point("move-exclusive-rename")
+                    .and_then(|()| rename_to_missing(source, target));
                 match exclusive {
                     Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {}
                     result => return result,
