@@ -1,0 +1,89 @@
+desktop/updater/tests/windows_handoff.rs
+  s_1f15482e47b125::t_7d6929929760fc 124-127,141-143,153-154,167-168,195-198,207-227,297-300,324-327,600-602,606,1023-1037,1080-1142,1403
+packages/i18n-app/messages/ru.ts
+  s_1f15482e47b125::t_7d6929929760fc 2534
+desktop/updater/src/windows.rs
+  s_1f15482e47b125::t_7d6929929760fc 197-202,217-218,315-347,560-568,618-657,737-739,764-784,804-812,837,935,988-1002,1094,1096-1098,1103-1114
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_7d6929929760fc 206,236,354-359,1340-1358
+packages/i18n-app/messages/it.ts
+  s_1f15482e47b125::t_7d6929929760fc 2471
+desktop/scripts/package.test.mjs
+  s_1f15482e47b125::t_7d6929929760fc 691,693
+desktop/updater/Cargo.toml
+  s_1f15482e47b125::t_7d6929929760fc 36,47
+packages/i18n-app/messages/pt.ts
+  s_1f15482e47b125::t_7d6929929760fc 2483
+desktop/src/viewport/controls/view.rs
+  s_1f15482e47b125::t_7d6929929760fc 2760-2763,5465-5479
+desktop/src/workspace/session/tests.rs
+  s_1f15482e47b125::t_7d6929929760fc 4782-4783,4799-4932,11183-11274
+packages/i18n-app/messages/nl.ts
+  s_1f15482e47b125::t_7d6929929760fc 2475
+desktop/updater/src/bin/evb-update-helper.rs
+  s_1f15482e47b125::t_7d6929929760fc 123-131
+packages/i18n-app/messages/ptBr.ts
+  s_1f15482e47b125::t_7d6929929760fc 2478
+desktop/updater/tests/windows_sys.rs
+  s_1f15482e47b125::t_7d6929929760fc 14,16-19,193-524
+desktop/src/application/shutdown/quit_event.rs
+  s_1f15482e47b125::t_7d6929929760fc 1-85
+desktop/updater/src/mcp_proxy.rs
+  s_1f15482e47b125::t_7d6929929760fc 1-26
+packages/i18n-app/messages/de.ts
+  s_1f15482e47b125::t_7d6929929760fc 2494
+packages/i18n-app/messages/es.ts
+  s_1f15482e47b125::t_7d6929929760fc 2464
+desktop/src/workspace/window.rs
+  s_1f15482e47b125::t_7d6929929760fc 5679,5683
+desktop/updater/src/macos.rs
+  s_1f15482e47b125::t_7d6929929760fc 61
+desktop/updater/src/macos/install.rs
+  ai_agent 16,214,237,446-447,562,661-673,731-733,742,1209-1227,1250,1252
+desktop/src/updates.rs
+  s_1f15482e47b125::t_7d6929929760fc 316-320,1512-1517
+packages/i18n-app/messages/en.ts
+  s_1f15482e47b125::t_7d6929929760fc 2439
+desktop/updater/tests/macos_handoff.rs
+  ai_agent 7,340-352,572-666
+desktop/src/viewport/controls/combine.rs
+  s_1f15482e47b125::t_7d6929929760fc 413
+packages/i18n-app/messages/fr.ts
+  s_1f15482e47b125::t_7d6929929760fc 2487
+desktop/src/workspace/session/tests/recovery.rs
+  s_1f15482e47b125::t_7d6929929760fc 579-585
+desktop/updater/src/lib.rs
+  s_1f15482e47b125::t_7d6929929760fc 21
+desktop/src/application/shutdown.rs
+  s_1f15482e47b125::t_7d6929929760fc 19-20,34,93-94,140,196,206-220,508-514,585-590,593-601,604,610,614-622,629,705,719,761-770,773,1092-1163
+desktop/src/updates/macos.rs
+  s_1f15482e47b125::t_7d6929929760fc 165-170
+desktop/updater/src/windows/sys.rs
+  s_1f15482e47b125::t_7d6929929760fc 4,15-17,20,30-32,41-44,46,48,124,126-251,462-491,525,602,641-656
+desktop/src/application/update.rs
+  s_1f15482e47b125::t_7d6929929760fc 363-364,366-370,374-377,699-700,709-710,800,802-815,826-827,829-864,868-870,2807-2808,2812-2813
+desktop/updater/src/macos/process.rs
+  s_1f15482e47b125::t_7d6929929760fc 3,86-93,146-203,303-323
+desktop/ARCHITECTURE.md
+  ai_agent 100
+desktop/src/engine.rs
+  s_1f15482e47b125::t_7d6929929760fc 613-641,650-652,654-656,1207-1209,1830-1845
+desktop/src/assistant/proxy.rs
+  s_1f15482e47b125::t_7d6929929760fc 22-26,42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "50885611f3e4cee94ef77108406136bad74d18bf",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
