@@ -208,13 +208,15 @@ using System.Threading;
 // Another program that keeps a proxy running, and starts it again without a pause.
 // While setup replaces the app, there is nothing to start.
 public static class Client {
-    public static volatile bool Stop, Running;
+    // Beside: a proxy ran from the new version before setup cleared the old one.
+    public static volatile bool Stop, Running, Beside;
     public static volatile int Starts;
     static Process proxy;
     static Thread thread;
     public static void Start(string file, string argument) {
-        Stop = Running = false;
+        Stop = Running = Beside = false;
         Starts = 0;
+        var folder = System.IO.Path.GetDirectoryName(file);
         thread = new Thread(() => {
             while (!Stop) try {
                 var start = new ProcessStartInfo(file, argument) { UseShellExecute = false, RedirectStandardInput = true };
@@ -224,6 +226,8 @@ public static class Client {
                 proxy = Process.Start(start);
                 Starts++;
                 Running = true;
+                if (System.IO.Directory.GetDirectories(System.IO.Path.GetDirectoryName(folder),
+                    System.IO.Path.GetFileName(folder) + ".old-*").Length > 0) Beside = true;
                 proxy.WaitForExit();
                 Running = false;
             } catch (System.ComponentModel.Win32Exception) { }
@@ -1019,6 +1023,7 @@ switch ($Part) {
         Assert ([Client]::Running) 'the client has no proxy after setup'
         [Client]::End()
         Assert ($starts -gt 1) 'setup ended no proxy of the client'
+        Assert ([Client]::Beside) 'no proxy ran from the new version before the old one was cleared'
         Assert-Installed $app 'The update beside a client'
         Assert-UserFiles $app 'The update beside a client'
         Write-Host "ok: a client that starts its proxy again ($starts times)"
@@ -1210,25 +1215,48 @@ switch ($Part) {
         Assert-Installed $app 'The setup after the app was closed'
         Assert-UserFiles $app 'The setup after the app was closed'
 
-        # The second setup cannot move the damaged version either. The third one is
-        # damaged at once, and still brings the old version back.
+        # The second setup cannot move the damaged version either, and perhaps cannot read
+        # a file of the old one. The third one is damaged at once, and still brings the
+        # old version back.
+        foreach ($unreadable in $false, $true) {
+            Reset-Old
+            Set-Damaged
+            $aside = Value "HKCU:\$record" Aside
+            $known = Value "HKCU:\$record" OldApp
+            Assert $known 'the first try recorded nothing that proves the old version'
+            $lock = if ($unreadable) { [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None') }
+            Invoke-Setup $Setup '--updated /S /currentuser' 32
+            if ($lock) { $lock.Dispose() }
+            [Scanner]::End()
+            Close-Notice 'A second try' 'notice-second-try'
+            Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'the second try forgot the old version'
+            Assert ((Value "HKCU:\$record" OldApp) -eq $known) 'the second try forgot what proves the old version'
+            Assert-OneWhole $whole $app 'a second try'
+            [Scanner]::Start($engine, '', '', '')
+            Invoke-Setup $Setup '--updated /S /currentuser' 2
+            [Scanner]::End()
+            Assert-Old 'The third try'
+            Invoke-Setup $Setup '--updated /S /currentuser'
+            Assert-Installed $app 'The setup after three tries'
+            Assert-UserFiles $app 'The setup after three tries'
+            Write-Host "ok: the old version returns after a second try, unreadable: $unreadable"
+        }
+
+        # A file of the old version that stays unreadable does not stop the update.
         Reset-Old
         Set-Damaged
+        [Scanner]::End()
         $aside = Value "HKCU:\$record" Aside
-        Invoke-Setup $Setup '--updated /S /currentuser' 32
-        [Scanner]::End()
-        Close-Notice 'A second try' 'notice-second-try'
-        Assert ((Value "HKCU:\$record" Aside) -eq $aside) 'the second try forgot the old version'
-        Assert (Value "HKCU:\$record" OldApp) 'the second try forgot what proves the old version'
-        Assert-OneWhole $whole $app 'a second try'
-        [Scanner]::Start($engine, '', '', '')
-        Invoke-Setup $Setup '--updated /S /currentuser' 2
-        [Scanner]::End()
-        Assert-Old 'The third try'
+        $lock = [IO.File]::Open((Join-Path $aside 'ffmpeg.dll'), 'Open', 'Read', 'None')
         Invoke-Setup $Setup '--updated /S /currentuser'
-        Assert-Installed $app 'The setup after three tries'
-        Assert-UserFiles $app 'The setup after three tries'
-        Write-Host 'ok: the old version returns after a second try'
+        Assert (Test-Path -LiteralPath $engine) 'an unreadable old file stopped the update'
+        Assert ((Value "HKCU:\$uninstall" DisplayVersion) -eq $Version) 'the update beside an unreadable old file is not registered'
+        Assert ((Value "HKCU:\$record\Folders" $aside) -eq $app) 'the folder with an unreadable file lost its record'
+        $lock.Dispose()
+        Invoke-Setup $Setup '--updated /S /currentuser'
+        Assert-Installed $app 'The setup after an unreadable file'
+        Assert-UserFiles $app 'The setup after an unreadable file'
+        Write-Host 'ok: an unreadable old file does not stop the update'
     }
 
     'all-cut' {

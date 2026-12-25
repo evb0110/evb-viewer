@@ -398,6 +398,10 @@
     StrCpy $0 0
     ${Do}
       StrCpy $7 "false"
+      !if "${UN}" == ""
+        ; "true" if one that is no proxy surely runs from one of these folders.
+        StrCpy $evbHere "false"
+      !endif
       ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $1
       ${if} $1 != 0
         ${ExitDo}
@@ -433,6 +437,9 @@
               ${endIf}
             !endif
           ${endIf}
+          !if "${UN}" == ""
+            StrCpy $evbFound $8
+          !endif
           ${if} $8 == "true"
             StrCpy $8 "false"
             StrCpy $6 ""
@@ -469,6 +476,11 @@
             Push $5
           ${else}
             StrCpy $7 "true"
+            !if "${UN}" == ""
+              ${if} $evbFound == "true"
+                StrCpy $evbHere "true"
+              ${endIf}
+            !endif
             ${if} $5 != 0
               System::Call 'kernel32::CloseHandle(p r5)'
             ${endIf}
@@ -866,6 +878,10 @@
     Var evbHidden
     Var evbUnproven
     Var evbGone
+    Var evbUnread
+    Var evbFound
+    Var evbHere
+    Var evbKnown
     Var evbStage
     Var evbExit
     Var evbAside
@@ -940,6 +956,8 @@
         ${ifNot} ${errors}
           FileSeek $R4 0 END $R5
           FileClose $R4
+        ${else}
+          StrCpy $evbUnread "true"
         ${endIf}
         ${StdUtils.HashText} $R2 "SHA2-256" "$R2 $R3 $R5"
       ${endIf}
@@ -1027,6 +1045,7 @@
       Push $R3
       Push $R4
       StrCpy $R3 ""
+      StrCpy $evbUnread "false"
       ${if} $R0 != ""
       ${andIf} ${FileExists} "$R0\${APP_EXECUTABLE_FILENAME}"
         StrCpy $R1 0
@@ -1040,6 +1059,7 @@
           StrCpy $R3 "$R1 $R2 $R3"
         ${else}
           StrCpy $R3 ""
+          StrCpy $evbUnread "true"
         ${endIf}
       ${endIf}
       StrCpy $R0 $R3
@@ -1048,6 +1068,73 @@
       Pop $R2
       Pop $R1
       Exch $R0
+    FunctionEnd
+
+    ; Takes a folder and the fingerprint of a version. Returns "same", "other", also if
+    ; there is no version, or "unreadable". A virus scanner can keep a file from being
+    ; read for a moment, so that is tried for some seconds.
+    Function evbJudge
+      Exch $R1
+      Exch
+      Exch $R0
+      Push $R2
+      Push $R3
+      StrCpy $R3 0
+      ${Do}
+        Push "$R0"
+        Call evbFingerprint
+        Pop $R2
+        ${if} $R2 != ""
+        ${andIf} $R2 == $R1
+          StrCpy $R2 "same"
+          ${ExitDo}
+        ${endIf}
+        ${if} $evbUnread == "false"
+          StrCpy $R2 "$R0\${APP_EXECUTABLE_FILENAME}"
+          !insertmacro evbFileType $R2
+          ; A folder without permission looks as if it had no program.
+          ${if} $R2 == "file"
+          ${orIf} $R2 == "none"
+            StrCpy $R2 "other"
+            ${ExitDo}
+          ${endIf}
+        ${endIf}
+        StrCpy $R2 "unreadable"
+        IntOp $R3 $R3 + 1
+        ${if} $R3 >= 5
+          ${ExitDo}
+        ${endIf}
+        Sleep 1000
+      ${Loop}
+      StrCpy $R0 $R2
+      Pop $R3
+      Pop $R2
+      Exch $R0
+      Exch
+      Pop $R1
+    FunctionEnd
+
+    ; Takes two folders. Ends MCP proxies that run from them, and returns "true" if the
+    ; app surely runs from one of them. One in another folder does not count.
+    Function evbRunsIn
+      Exch $R1
+      Exch
+      Exch $R0
+      Push $INSTDIR
+      Push $evbOldFolder
+      Push $evbUserFolder
+      StrCpy $INSTDIR $R0
+      StrCpy $evbOldFolder $R1
+      StrCpy $evbUserFolder ""
+      Call evbIsRunning
+      Pop $R0
+      StrCpy $R0 $evbHere
+      Pop $evbUserFolder
+      Pop $evbOldFolder
+      Pop $INSTDIR
+      Exch $R0
+      Exch
+      Pop $R1
     FunctionEnd
 
     ; Takes the folder of a version that is not complete, and the one set aside for
@@ -1071,12 +1158,12 @@
         IntFmt $R4 "%08X" $R4
         StrCpy $R2 "$R0.new-$R4"
       ${Loop}
-      Push "$R1"
-      Call evbFingerprint
-      Pop $R3
       ReadRegStr $R4 SHELL_CONTEXT "${EVB_REPAIR_KEY}" OldApp
-      ${if} $R3 != ""
-      ${andIf} $R3 == $R4
+      Push "$R1"
+      Push "$R4"
+      Call evbJudge
+      Pop $R3
+      ${if} $R3 == "same"
         StrCpy $evbFlushed "true"
         !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R2" "$R0"
         ; Before the move: a cut after it must not leave the name of the new version.
@@ -1085,16 +1172,19 @@
         ${if} $evbFlushed == "true"
           StrCpy $R4 0
           ${Do}
-            ; Ends an MCP proxy of the version in place. Windows itself refuses to move
-            ; the folder of an app that runs. One in another folder is no reason to
-            ; wait, so the answer does not count here.
-            Call evbIsRunning
+            ; Windows moves the folder of a program that runs, if it holds no file open
+            ; there, as the native app. So nothing moves while the app is open.
+            Push "$R0"
+            Push "$R1"
+            Call evbRunsIn
             Pop $R3
-            ${if} ${FileExists} "$R0"
-              Rename "$R0" "$R2"
-            ${endIf}
-            ${ifNot} ${FileExists} "$R0"
-              Rename "$R1" "$R0"
+            ${if} $R3 != "true"
+              ${if} ${FileExists} "$R0"
+                Rename "$R0" "$R2"
+              ${endIf}
+              ${ifNot} ${FileExists} "$R0"
+                Rename "$R1" "$R0"
+              ${endIf}
             ${endIf}
             ${ifNot} ${FileExists} "$R1"
               StrCpy $R5 "true"
@@ -1856,9 +1946,17 @@
   StrCpy $evbFlushed "true"
   ; What an earlier setup left unproven proves nothing now. If the complete version
   ; from before it is still set aside, that one stays the way back, and the record
-  ; keeps naming it.
+  ; keeps naming it, also if a file of it cannot be read now: nobody can say then that
+  ; it is another one. It is proven before it returns. The update goes on, or a broken
+  ; file would stop it for ever.
   StrCpy $R1 ""
+  StrCpy $evbKnown "false"
   ${if} $evbUnproven == "false"
+    ; Waits a moment for a file that cannot be read.
+    Push "$INSTDIR"
+    Push ""
+    Call evbJudge
+    Pop $R1
     Push "$INSTDIR"
     Call evbFingerprint
     Pop $R1
@@ -1870,10 +1968,23 @@
     ${andIf} $R2 != ""
     ${andIf} $R3 != ""
       Push "$R2"
-      Call evbFingerprint
+      Push "$R3"
+      Call evbJudge
       Pop $R0
-      ${if} $R0 == $R3
+      ${if} $R0 != "other"
         StrCpy $evbAside "$R2"
+        StrCpy $evbKnown "true"
+      ${else}
+        ; It can be back in its place already.
+        Push "$INSTDIR"
+        Push "$R3"
+        Call evbJudge
+        Pop $R0
+        ${if} $R0 != "other"
+          StrCpy $evbKnown "true"
+        ${endIf}
+      ${endIf}
+      ${if} $evbKnown == "true"
         StrCpy $R1 "$R3"
       ${endIf}
     ${endIf}
@@ -1882,7 +1993,7 @@
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbGone" "$INSTDIR"
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" OldApp "$R1"
-  ${if} $evbAside == $evbGone
+  ${if} $evbKnown == "false"
     ; What the list of Windows says of it. Its other entries and its shortcuts name only
     ; the folder and the program, which stay the same.
     !insertmacro evbKeepEntry DisplayName
@@ -2043,7 +2154,9 @@
   evbMoved:
   ; It named the version that has just gone.
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Damaged
-  !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ; Every file was written through before the move. This writes the move itself. Not
+  ; through the program: an MCP proxy can run from it again, and Windows then refuses.
+  !insertmacro evbFlushFile "$INSTDIR\${UNINSTALL_FILENAME}"
   !insertmacro evbAwaitPackage
   !insertmacro evbProve "$INSTDIR"
   ${if} $evbProven == "false"
@@ -2170,7 +2283,6 @@
   ; A shortcut that is not on the disk, for example a read-only one, is no reason to
   ; keep the old version.
   StrCpy $evbFlushed "true"
-  !insertmacro evbFlushFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   !insertmacro evbFlushFile "$INSTDIR\${UNINSTALL_FILENAME}"
   ${if} $installMode == "all"
     !insertmacro evbFlushKey 0x80000002 "${UNINSTALL_REGISTRY_KEY}"
