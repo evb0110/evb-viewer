@@ -2435,6 +2435,8 @@ export default {
             'La mise à jour n’a pas été installée, car le mot de passe n’a pas été accepté ou sa fenêtre a été fermée. Votre version actuelle continue de fonctionner : réessayez, ou téléchargez la version et installez-la vous-même.',
         noPasswordDialog:
             'Ce système n’a aucune fenêtre pour demander le mot de passe administrateur, mais votre version actuelle continue de fonctionner : téléchargez la nouvelle version et installez-la vous-même.',
+        stillInstalling:
+            'La dernière mise à jour n’est pas terminée : votre système est encore en train de l’installer. Attendez quelques minutes, puis rouvrez l’application. Si cela ne se termine pas, redémarrez l’ordinateur.',
         packagesBusy:
             'Un autre programme installe des logiciels en ce moment, mais votre version actuelle continue de fonctionner : réessayez dans quelques minutes, ou téléchargez la version et installez-la vous-même.',
         dependenciesMissing:

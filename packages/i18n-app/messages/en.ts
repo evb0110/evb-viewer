@@ -2389,6 +2389,8 @@ export default {
             'The update was not installed because the password was not accepted or its dialog was closed. Your current version keeps working: try again, or download the version and install it yourself.',
         noPasswordDialog:
             'This system has no dialog that could ask for the administrator password, but your current version keeps working: download the new version and install it yourself.',
+        stillInstalling:
+            'The last update is not finished: your system is still installing it. Wait a few minutes, then open the app again. If this does not end, restart the computer.',
         packagesBusy:
             'Another program is installing software right now, but your current version keeps working: try again in a few minutes, or download the version and install it yourself.',
         dependenciesMissing:
