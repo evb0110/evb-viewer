@@ -1634,7 +1634,7 @@ fn an_unreadable_draft_is_reported_as_kept_with_its_folder(cx: &mut gpui::TestAp
 fn the_reader_ends_the_notice_of_a_document_that_cannot_open(cx: &mut gpui::TestAppContext) {
     let root = crate::store::testing::scratch("unproved-notice");
     let store_dir = root.join("document-store");
-    let folder = store_dir.join("documents/book");
+    let folder = store_dir.join("documents").join("book");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("r1.pdf"), b"work").unwrap();
     std::fs::create_dir(store_dir.join("left-out")).unwrap();
