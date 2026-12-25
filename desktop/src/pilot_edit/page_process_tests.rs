@@ -5031,3 +5031,136 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
         }
     }
 }
+
+/// Without a private copy of the opened version, another program revises the file while the app is away.
+/// The sizes of the pages stay, so only what a page paints tells whether it is the one with the note.
+#[test]
+#[ignore = "requires evb-engine beside the test executable"]
+fn recovered_edits_show_only_on_the_page_they_were_made_on() {
+    use super::{NoteDraft, Unrecovered, recovery};
+    use crate::store::directory::DocumentDirectory;
+    /// The pages another program left, and whether the edits still show.
+    type Revision<'a> = (&'a [usize], bool);
+    // Pages begin alike, as scans do. `own` gives each place a size of its own.
+    let book = |order: &[usize], own: bool| {
+        let mut objects = vec![
+            "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+            format!(
+                "<</Type/Pages/Kids[{}]/Count {}>>",
+                (0..order.len())
+                    .map(|index| format!("{} 0 R ", index * 2 + 3))
+                    .collect::<String>(),
+                order.len()
+            ),
+        ];
+        for (index, page) in order.iter().enumerate() {
+            let height = 792 + if own { index } else { 0 };
+            objects.push(format!(
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 {height}]/Contents {} 0 R>>",
+                index * 2 + 4
+            ));
+            let paint = format!("{}{page} 0 0 rg 10 10 50 50 re f", " ".repeat(4096));
+            objects.push(format!(
+                "<</Length {}>>\nstream\n{paint}\nendstream",
+                paint.len()
+            ));
+        }
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for (index, body) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+        }
+        let start = bytes.len();
+        table += &format!(
+            "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n",
+            objects.len() + 1
+        );
+        bytes.extend_from_slice(table.as_bytes());
+        bytes
+    };
+    let cases: [(&[usize], bool, u32, &[Revision]); 3] = [
+        // The only page of a file has a size no other page has.
+        (&[0], false, 0, &[(&[1], false)]),
+        (
+            &[0, 1, 2],
+            true,
+            1,
+            &[(&[0, 7, 2], false), (&[0, 1, 7], true)],
+        ),
+        (
+            &[0, 1, 2],
+            false,
+            1,
+            &[
+                (&[0, 7, 2], false),
+                (&[1, 0, 2], false),
+                // Two pages look alike now: which of them has the note's place is not known.
+                (&[0, 1, 1], false),
+                (&[0, 1, 7], true),
+            ],
+        ),
+    ];
+    for (opened, own, note_on, revisions) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("book.pdf");
+        fs::write(&source, book(opened, own)).unwrap();
+        let store = Store::open(&root.path().join("store")).unwrap();
+        let mut edits = PilotEdit::new(source.clone(), Some(store.clone()));
+        let revision = engine::file_revision(&source).unwrap();
+        edits.import(vec![], &revision).unwrap();
+        let page = recovery::pages(&source)(note_on).unwrap();
+        let mut note = NoteDraft::sticky(note_on, page, [80., 700.], "#ffd400").unwrap();
+        note.text = "On its page".into();
+        edits.accept_sticky(note).unwrap();
+        let permit = Arc::new(());
+        crate::store::fsio::NO_CLONE.set(true);
+        edits
+            .clone()
+            .store_drafts(&revision, &Default::default(), &Arc::downgrade(&permit))
+            .unwrap();
+        edits.keep_copy_with(|_, _| false, recovery::pages(&source));
+        crate::store::fsio::NO_CLONE.set(false);
+        let id = edits.directory_id().unwrap();
+        drop(edits);
+        let later = |seconds| {
+            let time = std::time::SystemTime::now() + std::time::Duration::from_secs(seconds);
+            let file = fs::File::options().write(true).open(&source).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let recover = || {
+            let directory = DocumentDirectory::open(&store, &id).unwrap();
+            let snapshot = directory.snapshot();
+            assert!(snapshot.current.is_none() && snapshot.opened_marks().is_some());
+            PilotEdit::recover(
+                source.clone(),
+                &store,
+                directory,
+                "tab",
+                recovery::pages(&source),
+            )
+            .map(|(edits, _)| (edits.dirty(), edits.changed_since_crash()))
+        };
+        for (revised, shown) in revisions {
+            fs::write(&source, book(revised, own)).unwrap();
+            later(60);
+            let expected = if *shown {
+                Ok((true, true))
+            } else {
+                Err(Unrecovered::OtherPages)
+            };
+            // The second start says the same.
+            for _ in 0..2 {
+                assert_eq!(
+                    recover(),
+                    expected,
+                    "{opened:?} -> {revised:?}, own size {own}"
+                );
+            }
+        }
+        // The kept draft returns with the opened bytes, whatever their time.
+        fs::write(&source, book(opened, own)).unwrap();
+        later(120);
+        assert_eq!(recover(), Ok((true, false)), "{opened:?}, own size {own}");
+    }
+}

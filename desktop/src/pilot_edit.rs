@@ -588,26 +588,10 @@ fn pages_in_place(opened: &str, now: &str) -> BTreeSet<u32> {
         .collect()
 }
 
-/// The pages whose box no other page has.
-fn pages_of_their_own_size(page: impl Fn(u32) -> Option<PageBox>) -> BTreeSet<u32> {
-    let mut places = HashMap::new();
-    for (index, page) in (0u32..).map_while(|index| Some((index, page(index)?))) {
-        let key = (
-            page.view_box.map(f64::to_bits),
-            page.rotation,
-            page.user_unit.to_bits(),
-        );
-        places
-            .entry(key)
-            .and_modify(|place| *place = None)
-            .or_insert(Some(index));
-    }
-    places.into_values().flatten().collect()
-}
-
 /// Whether every page the recovered edits belong to is known in a file another program changed, where
-/// `manifest` describes the opened version. `recover` has found the same page boxes in the same order.
-/// Without any description the edits show only on a file of the same size and time (`same_version`).
+/// `manifest` describes the opened version. `recover` has found the same page boxes in the same order, but
+/// a revised page keeps its size: only the page marks tell. Without any description the edits show only on
+/// a file of the same size and time (`same_version`).
 fn edits_fit(
     manifest: &store::manifest::Manifest,
     same_version: bool,
@@ -634,12 +618,6 @@ fn edits_fit(
     if !recovered.metadata.is_empty() {
         pages.extend((0..).take_while(|index| page(*index).is_some()));
     }
-    if manifest.opened_pages().is_none() {
-        return pages.is_empty();
-    }
-    let sized = pages_of_their_own_size(&page);
-    pages.retain(|page| !sized.contains(page));
-    // The pages of a scanned book often have one size, which cannot tell them apart.
     pages.is_empty()
         || manifest
             .opened_marks()
