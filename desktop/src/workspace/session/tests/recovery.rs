@@ -314,9 +314,8 @@ fn a_file_changed_while_away_names_what_became_of_the_edits(cx: &mut TestAppCont
             let manifest = place.join("manifest.json");
             let mut record: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-            record["current"] = serde_json::Value::Null;
             let fields = record.as_object_mut().unwrap();
-            fields.retain(|name, _| !name.starts_with("evbOpened"));
+            fields.retain(|name, _| name != "current" && !name.starts_with("evbOpened"));
             std::fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
         }
         std::fs::write(root.join("Book.pdf"), b"%PDF-1.4\nanother version\n").unwrap();
