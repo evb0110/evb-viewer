@@ -1,0 +1,24 @@
+desktop/src/viewport/controls/protected.rs
+  s_8a3809da10e7ee::t_3fbec578202dd0 568-569
+desktop/src/viewport/controls/stop_ocr.rs
+  s_8a3809da10e7ee::t_3fbec578202dd0 8,24-25,51-67,83-96,99-100,106,109-120,123,152,204-215,265-299,308-318,412-415
+  ai_agent 300-307
+desktop/src/viewport/controls.rs
+  s_8a3809da10e7ee::t_3fbec578202dd0 1586
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "eb915c4a04d3c66af59761d0427392ea15378ffb",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
