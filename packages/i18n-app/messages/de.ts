@@ -2725,6 +2725,9 @@ export default {
                 'Die App ist auf einen unerwarteten Fehler gestoßen und funktioniert möglicherweise erst nach einem Neuladen wieder korrekt.',
             startupTitle: 'App-Start fehlgeschlagen',
             startupDescription: 'Die App konnte nicht vollständig gestartet werden. Laden Sie sie neu und versuchen Sie es erneut.',
+            startupOtherComputer:
+                'Dieses Profil ist als auf einem anderen Computer geöffnet markiert: „{name}“. Falls EVB Viewer dort noch geöffnet ist, schließen Sie es zuerst. Wird das Profil gleichzeitig auf zwei Computern verwendet, kann gespeicherte Arbeit beschädigt werden.',
+            startupOpenAnyway: 'Trotzdem öffnen',
             reload: 'App neu laden',
             copy: 'Details kopieren',
             copied: 'Kopiert',

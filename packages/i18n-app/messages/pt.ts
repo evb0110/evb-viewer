@@ -2692,6 +2692,9 @@ export default {
             description: 'A aplicação encontrou um erro inesperado e pode não funcionar corretamente até ser recarregada.',
             startupTitle: 'Falha ao iniciar a aplicação',
             startupDescription: 'A aplicação não conseguiu concluir a inicialização. Recarregue-a e tente novamente.',
+            startupOtherComputer:
+                'Este perfil está marcado como aberto noutro computador, «{name}». Se o EVB Viewer ainda estiver aberto nesse computador, feche-o primeiro. Utilizar o perfil em dois computadores ao mesmo tempo pode danificar o trabalho guardado.',
+            startupOpenAnyway: 'Abrir mesmo assim',
             reload: 'Recarregar aplicação',
             copy: 'Copiar detalhes',
             copied: 'Copiado',

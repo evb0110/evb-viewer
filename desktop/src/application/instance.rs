@@ -141,13 +141,20 @@ impl Instance {
         self.predecessor.as_ref().and(self.ready.parent())
     }
 
+    /// None if the running app took the files, or the user chose to quit.
     pub(super) fn claim(
         profile: &Path,
         paths: &[PathBuf],
         sender: Sender<Activation>,
     ) -> io::Result<Option<Self>> {
         let installed = crate::version::product_name() != crate::version::NEXT_NAME;
-        Self::claim_as(profile, paths, sender, installed)
+        Self::claim_as(
+            profile,
+            paths,
+            sender,
+            installed,
+            &super::startup::open_anyway,
+        )
     }
 
     fn claim_as(
@@ -155,6 +162,7 @@ impl Instance {
         paths: &[PathBuf],
         mut sender: Sender<Activation>,
         installed: bool,
+        open_anyway: &dyn Fn(&str) -> bool,
     ) -> io::Result<Option<Self>> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -192,7 +200,11 @@ impl Instance {
         // The native instance lock serializes native launches. Installed builds
         // must also exclude the outgoing client before loading any settings.
         if installed {
-            owner.predecessor = Some(predecessor::claim(profile, &owner.endpoint)?);
+            let claim = predecessor::claim(profile, &owner.endpoint, open_anyway)?;
+            if claim.is_none() {
+                return Ok(None);
+            }
+            owner.predecessor = claim;
         }
         fsio::write_atomic(&owner.ready, id.as_bytes())?;
         thread::Builder::new()

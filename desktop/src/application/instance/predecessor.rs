@@ -7,7 +7,11 @@ use std::{io, path::Path};
 pub(super) type Claim = std::fs::File;
 
 #[cfg(windows)]
-pub(super) fn claim(profile: &Path, _: &Path) -> io::Result<Claim> {
+pub(super) fn claim(
+    profile: &Path,
+    _: &Path,
+    _: &dyn Fn(&str) -> bool,
+) -> io::Result<Option<Claim>> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
@@ -32,6 +36,7 @@ pub(super) fn claim(profile: &Path, _: &Path) -> io::Result<Claim> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
+        .map(Some)
 }
 
 #[cfg(unix)]
@@ -54,9 +59,9 @@ fn chromium_lockfile_excludes_both_writers_and_disappears_on_close() {
             .open(&path)
     };
     let old = chromium().unwrap();
-    assert!(claim(&profile, &profile).is_err());
+    assert!(claim(&profile, &profile, &|_| false).is_err());
     drop(old);
-    let native = claim(&profile, &profile).unwrap();
+    let native = claim(&profile, &profile, &|_| false).unwrap();
     assert!(chromium().is_err());
     drop(native);
     assert!(!path.exists());
@@ -74,7 +79,7 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
         let together = Barrier::new(2);
         let start = || {
             together.wait();
-            claim(&profile, &profile)
+            claim(&profile, &profile, &|_| false)
         };
         let owners = thread::scope(|scope| {
             let other = scope.spawn(start);
@@ -85,14 +90,14 @@ fn a_lockfile_left_by_a_power_cut_is_taken_over_by_exactly_one_start() {
         assert!(!path.exists());
     }
     fs::create_dir(&path).unwrap();
-    assert!(claim(&profile, &profile).is_err());
+    assert!(claim(&profile, &profile, &|_| false).is_err());
     assert!(path.is_dir());
     fs::remove_dir(&path).unwrap();
     let other = profile.join("other-data");
     fs::write(&other, b"preserve").unwrap();
     // Making a link needs a right that some accounts do not have.
     if std::os::windows::fs::symlink_file(&other, &path).is_ok() {
-        assert!(claim(&profile, &profile).is_err());
+        assert!(claim(&profile, &profile, &|_| false).is_err());
         assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
         assert_eq!(fs::read(&other).unwrap(), b"preserve");
     }
@@ -220,64 +225,119 @@ mod posix {
         }
     }
 
-    /// Another computer can own a profile only where it can reach it.
-    fn may_be_shared(profile: &Path) -> bool {
+    /// Another computer can own a profile only where it can reach it. Only a
+    /// file system known to belong to one computer rules that out.
+    fn is_local(profile: &Path) -> bool {
         let Ok(path) = std::ffi::CString::new(profile.as_os_str().as_bytes()) else {
-            return true;
+            return false;
         };
         let mut volume = std::mem::MaybeUninit::<libc::statfs>::zeroed();
         // SAFETY: a NUL-terminated path and a buffer of the type statfs fills.
         if unsafe { libc::statfs(path.as_ptr(), volume.as_mut_ptr()) } != 0 {
-            return true;
+            return false;
         }
         // SAFETY: statfs succeeded and zeroed memory is valid for its fields.
-        let volume = unsafe { volume.assume_init() };
-        #[cfg(target_os = "macos")]
-        let shared = volume.f_flags & libc::MNT_LOCAL as u32 == 0;
-        // NFS, SMB, CIFS, SMB2, FUSE (sshfs), AFS, Ceph, 9P, Coda.
-        #[cfg(not(target_os = "macos"))]
-        let shared = [
-            0x6969,
-            0x517b,
-            0xff53_4d42,
-            0xfe53_4d42,
-            0x6573_5546,
-            0x5346_414f,
-            0x00c3_6400,
-            0x0102_1997,
-            0x7375_7245,
-        ]
-        .contains(&(volume.f_type as u32));
-        shared
+        is_local_kind(&unsafe { volume.assume_init() })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn is_local_kind(volume: &libc::statfs) -> bool {
+        // SAFETY: statfs ends the name with NUL inside its array.
+        let kind = unsafe { std::ffi::CStr::from_ptr(volume.f_fstypename.as_ptr()) };
+        volume.f_flags & libc::MNT_LOCAL as u32 != 0
+            && matches!(
+                kind.to_bytes(),
+                b"apfs" | b"hfs" | b"msdos" | b"exfat" | b"ntfs"
+            )
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn is_local_kind(volume: &libc::statfs) -> bool {
+        matches!(
+            volume.f_type as u32,
+            0xef53 // ext2, ext3, ext4
+                | 0x5846_5342 // XFS
+                | 0x9123_683e // Btrfs
+                | 0x2fc1_2fc1 // ZFS
+                | 0xf2f5_2010 // F2FS
+                | 0xca45_1a4e // bcachefs
+                | 0x3153_464a // JFS
+                | 0x5265_4973 // ReiserFS
+                | 0x3434 // NILFS2
+                | 0x0102_1994 // tmpfs
+                | 0x8584_58f6 // ramfs
+                | 0x794c_7630 // overlay
+                | 0xf15f // eCryptfs
+                | 0x7366_746e // NTFS3
+                | 0x5346_544e // NTFS
+                | 0x4d44 // FAT
+                | 0x2011_bab0 // exFAT
+                | 0x4244 // HFS
+                | 0x482b // HFS+
+        )
+    }
+
+    enum Owner {
+        /// The lock is a leftover, or there is none.
+        Gone,
+        Running,
+        /// The lock names a computer which this one cannot ask.
+        Elsewhere(String),
     }
 
     /// Chromium's rule: a lock counts while its socket answers or its process
     /// is the app. Unlike Chromium, never stop or wait out a silent owner.
-    fn is_owned(profile: &Path, host: &str, lock: Option<&Path>, socket: Option<&Path>) -> bool {
-        if socket.is_some_and(|socket| UnixStream::connect(profile.join(socket)).is_ok()) {
-            return true;
+    fn owner(host: &str, local: bool, lock: Option<&Path>, socket: Option<&Path>) -> Owner {
+        if socket.is_some_and(|socket| UnixStream::connect(socket).is_ok()) {
+            return Owner::Running;
         }
         let Some((name, pid)) = lock.and_then(Path::to_str).and_then(|s| s.rsplit_once('-')) else {
-            return false;
+            return Owner::Gone;
         };
         let Some(pid) = pid.parse::<libc::pid_t>().ok().filter(|pid| *pid > 0) else {
-            return false;
+            return Owner::Gone;
         };
+        if pid.unsigned_abs() != std::process::id() && is_live_viewer(pid) {
+            return Owner::Running;
+        }
         // A Mac takes another name on another network, with the same disk.
-        (name != host && may_be_shared(profile))
-            || (pid.unsigned_abs() != std::process::id() && is_live_viewer(pid))
+        if name == host || local {
+            Owner::Gone
+        } else {
+            Owner::Elsewhere(name.to_owned())
+        }
     }
 
-    fn retire_dead_owner(profile: &Path, host: &str) -> io::Result<()> {
+    /// Asks before it takes over a lock that may be alive on another computer.
+    /// False if the user leaves the profile to that computer.
+    fn retire_dead_owner(
+        profile: &Path,
+        host: &str,
+        local: bool,
+        ask: &dyn Fn(&str) -> bool,
+    ) -> io::Result<bool> {
         let lock = profile.join(LOCK);
         let socket = profile.join(SOCKET);
         let cookie = profile.join(COOKIE);
-        let old = link_if_present(&lock)?;
-        let endpoint = link_if_present(&socket)?;
-        let token = link_if_present(&cookie)?;
-        if is_owned(profile, host, old.as_deref(), endpoint.as_deref()) {
-            return Err(busy());
-        }
+        let mut allowed = None;
+        let (old, endpoint, token) = loop {
+            let old = link_if_present(&lock)?;
+            let endpoint = link_if_present(&socket)?;
+            let token = link_if_present(&cookie)?;
+            let answers = endpoint.as_ref().map(|socket| profile.join(socket));
+            match owner(host, local, old.as_deref(), answers.as_deref()) {
+                Owner::Running => return Err(busy()),
+                // The answer counts only for the lock in the question. The
+                // profile can change while the question is on the screen.
+                Owner::Elsewhere(computer) if allowed != old => {
+                    if !ask(&computer) {
+                        return Ok(false);
+                    }
+                    allowed = old;
+                }
+                Owner::Elsewhere(_) | Owner::Gone => break (old, endpoint, token),
+            }
+        };
         // Remove only the stale profile links. Never follow them or delete
         // anything in the previous process's temporary directory.
         for (name, expected) in [(socket, endpoint), (cookie, token), (lock, old)] {
@@ -288,10 +348,23 @@ mod posix {
                 fs::remove_file(name)?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
-    pub(in super::super) fn claim(profile: &Path, endpoint: &Path) -> io::Result<Claim> {
+    pub(in super::super) fn claim(
+        profile: &Path,
+        endpoint: &Path,
+        ask: &dyn Fn(&str) -> bool,
+    ) -> io::Result<Option<Claim>> {
+        claim_on(profile, endpoint, is_local(profile), ask)
+    }
+
+    fn claim_on(
+        profile: &Path,
+        endpoint: &Path,
+        local: bool,
+        ask: &dyn Fn(&str) -> bool,
+    ) -> io::Result<Option<Claim>> {
         let directory = endpoint.parent().ok_or_else(busy)?;
         let host = hostname();
         let id = directory
@@ -301,7 +374,9 @@ mod posix {
             .ok_or_else(busy)?;
         let cookie = PathBuf::from(format!("evb-native-{id}"));
         let mut claim = Claim::default();
-        retire_dead_owner(profile, &host)?;
+        if !retire_dead_owner(profile, &host, local, ask)? {
+            return Ok(None);
+        }
         claim.link(directory.join(COOKIE), cookie.clone())?;
         claim.link(profile.join(COOKIE), cookie)?;
         claim.link(profile.join(SOCKET), endpoint.to_owned())?;
@@ -314,7 +389,7 @@ mod posix {
                 return Err(busy());
             }
         }
-        Ok(claim)
+        Ok(Some(claim))
     }
 
     // Electron's feat_add_data_parameter_to_processsingleton.patch puts
@@ -405,10 +480,89 @@ mod posix {
             }
         }
 
+        /// A start on this computer's own disk, where there is nothing to ask.
+        fn start(f: &Fixture) -> io::Result<Claim> {
+            let ask = |_: &str| panic!("asked about a lock on a local disk");
+            claim(&f.profile, &f.endpoint, &ask).map(Option::unwrap)
+        }
+
+        #[test]
+        fn a_lock_of_another_computer_on_a_shared_disk_is_the_users_decision() {
+            let f = Fixture::new();
+            let lock = f.profile.join(LOCK);
+            let shared = |ask: &dyn Fn(&str) -> bool| claim_on(&f.profile, &f.endpoint, false, ask);
+            let never = |_: &str| panic!("asked without need");
+            symlink("study-pc-1", &lock).unwrap();
+            // Quit leaves everything as it was.
+            let asked = std::cell::RefCell::new(Vec::new());
+            let quit = |computer: &str| {
+                asked.borrow_mut().push(computer.to_owned());
+                false
+            };
+            assert!(shared(&quit).unwrap().is_none());
+            assert_eq!(fs::read_link(&lock).unwrap(), Path::new("study-pc-1"));
+            // An answer about one computer does not count for the next.
+            let replaced = |computer: &str| {
+                asked.borrow_mut().push(computer.to_owned());
+                if computer == "study-pc" {
+                    fs::remove_file(&lock).unwrap();
+                    symlink("laptop-1", &lock).unwrap();
+                }
+                true
+            };
+            let owner = shared(&replaced).unwrap().unwrap();
+            assert_eq!(*asked.borrow(), ["study-pc", "study-pc", "laptop"]);
+            assert_eq!(
+                fs::read_link(&lock).unwrap(),
+                PathBuf::from(format!("{}-{}", hostname(), std::process::id()))
+            );
+            drop(owner);
+            // A leftover of this computer needs no question there either.
+            symlink(format!("{}-1", hostname()), &lock).unwrap();
+            assert!(shared(&never).unwrap().is_some());
+            // One that starts to answer during the question keeps its profile.
+            symlink("study-pc-1", &lock).unwrap();
+            let other = Fixture::new();
+            let answers = |_: &str| {
+                symlink(&other.endpoint, f.profile.join(SOCKET)).unwrap();
+                true
+            };
+            assert!(shared(&answers).is_err());
+            assert_eq!(fs::read_link(&lock).unwrap(), Path::new("study-pc-1"));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn only_file_systems_of_one_computer_are_local() {
+            let local = |kind: u32| {
+                // SAFETY: zeroed memory is valid for its fields.
+                let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
+                volume.f_type = kind as _;
+                is_local_kind(&volume)
+            };
+            for kind in [0xef53, 0x5846_5342, 0x9123_683e, 0x794c_7630, 0xf15f] {
+                assert!(local(kind), "{kind:#x}");
+            }
+            // NFS, CIFS, FUSE, Lustre, GPFS, GFS2, OCFS2, Ceph, unknown.
+            for kind in [
+                0x6969,
+                0xff53_4d42,
+                0x6573_5546,
+                0x0bd0_0bd0,
+                0x4750_4653,
+                0x0116_1970,
+                0x7461_636f,
+                0x00c3_6400,
+                0,
+            ] {
+                assert!(!local(kind), "{kind:#x}");
+            }
+        }
+
         #[test]
         fn an_electron_secondary_reaches_only_the_claimed_native_profile() {
             let f = Fixture::new();
-            let owner = claim(&f.profile, &f.endpoint).unwrap();
+            let owner = start(&f).unwrap();
             let socket = fs::read_link(f.profile.join(SOCKET)).unwrap();
             assert_eq!(
                 fs::read_link(f.profile.join(COOKIE)).unwrap(),
@@ -467,7 +621,7 @@ mod posix {
                 .map(|host| PathBuf::from(format!("{host}-{}", viewer.id())));
             let refused = owners.iter().all(|owner| {
                 symlink(owner, &lock).unwrap();
-                let refused = claim(&f.profile, &f.endpoint).is_err();
+                let refused = start(&f).is_err();
                 let kept = fs::read_link(&lock).ok().as_ref() == Some(owner);
                 let _ = fs::remove_file(&lock);
                 refused && kept
@@ -476,7 +630,7 @@ mod posix {
             // Ended, but not yet collected by its parent.
             thread::sleep(std::time::Duration::from_millis(200));
             symlink(&owners[0], &lock).unwrap();
-            let replaced = claim(&f.profile, &f.endpoint).map(drop);
+            let replaced = start(&f).map(drop);
             viewer.wait().unwrap();
             assert!(refused, "a running viewer lost its profile");
             replaced.unwrap();
@@ -484,14 +638,14 @@ mod posix {
             // A socket which answers belongs to a running app, whatever else is there.
             let other = Fixture::new();
             symlink(&other.endpoint, f.profile.join(SOCKET)).unwrap();
-            assert!(claim(&f.profile, &f.endpoint).is_err());
+            assert!(start(&f).is_err());
             symlink("unparseable", &lock).unwrap();
-            assert!(claim(&f.profile, &f.endpoint).is_err());
+            assert!(start(&f).is_err());
             assert_eq!(fs::read_link(&lock).unwrap(), Path::new("unparseable"));
             fs::remove_file(&lock).unwrap();
             fs::remove_file(f.profile.join(SOCKET)).unwrap();
             fs::write(&lock, b"not a link").unwrap();
-            assert!(claim(&f.profile, &f.endpoint).is_err());
+            assert!(start(&f).is_err());
             assert_eq!(fs::read(lock).unwrap(), b"not a link");
         }
 
@@ -521,7 +675,7 @@ mod posix {
                 if let Some(lock) = &lock {
                     symlink(lock, f.profile.join(LOCK)).unwrap();
                 }
-                let start = claim(&f.profile, &f.endpoint).map(drop);
+                let start = start(&f).map(drop);
                 for name in [LOCK, SOCKET, COOKIE] {
                     let _ = fs::remove_file(f.profile.join(name));
                 }
@@ -561,7 +715,7 @@ mod posix {
             symlink(format!("{}-{pid}", hostname()), f.profile.join(LOCK)).unwrap();
             symlink(&old, f.profile.join(SOCKET)).unwrap();
             symlink("123", f.profile.join(COOKIE)).unwrap();
-            let owner = claim(&f.profile, &f.endpoint).unwrap();
+            let owner = start(&f).unwrap();
             assert_eq!(fs::read(&old).unwrap(), b"preserve");
             fs::remove_file(f.profile.join(COOKIE)).unwrap();
             symlink("successor", f.profile.join(COOKIE)).unwrap();
@@ -571,7 +725,7 @@ mod posix {
                 Path::new("successor")
             );
             // A cookie alone belongs to nobody.
-            assert!(claim(&f.profile, &f.endpoint).is_ok());
+            assert!(start(&f).is_ok());
         }
 
         #[test]
@@ -580,7 +734,7 @@ mod posix {
             let id = fsio::random_hex(16);
             symlink(format!("evb-native-{id}"), f.profile.join(COOKIE)).unwrap();
             symlink(activation_path(&id), f.profile.join(SOCKET)).unwrap();
-            let _owner = claim(&f.profile, &f.endpoint).unwrap();
+            let _owner = start(&f).unwrap();
             for payload in [
                 b"T\0relative\x001\0app".as_slice(),
                 b"T\0/tmp\0-1\0app",
