@@ -4009,6 +4009,7 @@ fn page_edits_keep_the_structure_namespaces_their_elements_use() {
     let namespace = doc.add_object(dictionary! {
         "Type" => "Namespace", "NS" => Object::string_literal("http://iso.org/pdf2/ssn"),
     });
+    let missing = doc.new_object_id();
     let root = doc.new_object_id();
     let element = doc.add_object(dictionary! {
         "Type" => "StructElem", "S" => "P", "P" => root, "Pg" => p1, "K" => 0, "NS" => namespace,
@@ -4017,7 +4018,7 @@ fn page_edits_keep_the_structure_namespaces_their_elements_use() {
     doc.set_object(root, dictionary! {
         "Type" => "StructTreeRoot", "K" => element,
         "ParentTree" => dictionary! {"Nums" => nums},
-        "Namespaces" => vec![Object::Reference(namespace)],
+        "Namespaces" => vec![Object::Reference(namespace), Object::Reference(missing)],
     });
     doc.get_dictionary_mut(p1).unwrap().set("StructParents", 0);
     doc.get_dictionary_mut(catalog).unwrap().set("StructTreeRoot", root);

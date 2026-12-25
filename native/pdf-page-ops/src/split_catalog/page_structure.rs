@@ -1520,8 +1520,12 @@ fn plan_source_structure<'a>(
         .ok()
         .and_then(|v| resolve_chain(src.document, v))
         .and_then(|(_, o)| o.as_array().ok())
+        .into_iter()
+        .flatten()
+        // A broken entry must not refuse the whole edit.
+        .filter(|v| resolve_chain(src.document, v).is_some_and(|(_, o)| o.as_dict().is_ok()))
         .cloned()
-        .unwrap_or_default();
+        .collect();
     let mark_info = catalog
         .get(b"MarkInfo")
         .ok()
