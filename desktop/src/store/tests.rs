@@ -2397,7 +2397,7 @@ fn unsaved_work_on_the_persons_file_counts_only_while_its_known_bytes_are_there(
     );
     assert!(doc.holds_unsaved_work());
     let content = witness::content_of_path(&path, ORIGINAL.len() as u64).unwrap();
-    doc.describe_opened(&content, None).unwrap();
+    doc.describe_opened(&content, None, None).unwrap();
     assert!(doc.holds_unsaved_work());
 
     let fact = witness::path_fact(&path).unwrap();

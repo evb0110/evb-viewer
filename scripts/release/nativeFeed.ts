@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import * as v from 'valibot';
 import { parse } from 'yaml';
 import { isReleaseTagForChannel } from '../../packages/contracts/releaseChannels.mjs';
-import { nativeInstallerNames, windowsFloor, type INativeTarget } from './nativeArtifacts';
+import { windowsFloor } from './desktopReleaseFiles.mjs';
+import { nativeInstallerNames, type INativeTarget } from './nativeArtifacts';
 
 export async function verifyNativeFeed(target: INativeTarget, version: string, directory: string) {
     if (target.platform === 'linux') {
