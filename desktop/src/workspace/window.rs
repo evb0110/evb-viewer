@@ -28,6 +28,7 @@ use super::{
     tab_menu::{self, TabCommand},
 };
 use crate::shell::status::{Message as _, Voice};
+use crate::ui::ControlStates as _;
 use crate::{
     bounded_json::shown,
     engine::Error,
@@ -4641,10 +4642,10 @@ impl WorkspaceWindow {
                         tab.bg(theme.tab_quiet)
                             .text_color(theme.muted)
                             .rounded_t(px(tokens::CONTROL_RADIUS))
-                            .hover(move |s| s.bg(theme.chrome).text_color(theme.text))
+                            .control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(!shown, |tab| {
-                        tab.hover(move |s| s.bg(theme.tab_hover).text_color(theme.text))
+                        tab.control_states(theme.strip.lifting(theme.text), false)
                     })
                     .when(moving, |tab| tab.opacity(0.6))
                     .when(divider, |tab| {
@@ -4749,7 +4750,7 @@ impl WorkspaceWindow {
                             .update(cx, |workspace, cx| workspace.activate(&lifted, window, cx));
                         cx.new(|_| dragged.clone())
                     })
-                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.selected))
+                    .drag_over::<DraggedTab>(move |style, _, _, _| style.bg(theme.strip.on))
                     .on_drop(cx.listener({
                         let pane = pane.id.clone();
                         move |workspace, paths: &gpui::ExternalPaths, window, cx| {
@@ -4833,7 +4834,7 @@ impl WorkspaceWindow {
                                 )
                                 .size(close_size)
                                 .radius(px(tokens::RADIUS_XS))
-                                .hover_bg(theme.row_action_hover)
+                                .states(theme.row)
                                 .on_click(cx.listener(
                                     move |workspace, _: &ClickEvent, window, cx| {
                                         cx.stop_propagation();
@@ -4886,7 +4887,7 @@ impl WorkspaceWindow {
                 .icon_size(px(14. * scale))
                 .radius(px(tokens::CONTROL_RADIUS))
                 .icon_color(theme.dimmed)
-                .hover_bg(theme.subtle_hover)
+                .states(theme.strip)
                 .hover_fg(theme.text)
                 .on_click(cx.listener(
                     move |workspace, _: &ClickEvent, window, cx| {
@@ -4915,17 +4916,9 @@ impl WorkspaceWindow {
         .size(px(action_size))
         .icon_size(px(14. * scale))
         .radius(px(tokens::CONTROL_RADIUS))
-        .icon_color(if split_open {
-            theme.primary
-        } else {
-            theme.dimmed
-        })
-        .bg(if split_open {
-            theme.subtle_hover
-        } else {
-            gpui::transparent_black()
-        })
-        .hover_bg(theme.subtle_hover)
+        .icon_color(if split_open { theme.text } else { theme.dimmed })
+        .open(split_open)
+        .states(theme.strip)
         .hover_fg(theme.text)
         .disabled(split_disabled)
         .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
