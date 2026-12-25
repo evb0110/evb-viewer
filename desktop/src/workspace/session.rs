@@ -1170,6 +1170,16 @@ pub fn add_notice(notice: String, cx: &mut App) {
     add_error_notice(notice, None, cx);
 }
 
+/// Adds a notice that stays in the front workspace window until it is dismissed.
+#[cfg(windows)]
+pub fn add_lasting_notice(notice: String, cx: &mut App) {
+    if let Some(handle) = front(cx) {
+        let _ = handle.update(cx, |workspace, _, cx| {
+            workspace.add_persistent_notices(vec![notice], cx)
+        });
+    }
+}
+
 /// Adds a user-visible error notice with optional technical details to the front workspace window.
 pub fn add_error_notice(notice: String, detail: Option<String>, cx: &mut App) {
     if !cx.has_global::<Session>() {

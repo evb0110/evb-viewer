@@ -2,6 +2,7 @@
 //! Read the full page geometry (`mediaBox`, `cropBox`, `rotation`, `userUnit`) for the drawn
 //! page, since the placement describes its visible CropBox.
 use super::{CropDialog, Dialog, Panel, Viewer, text};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     engine::{self, Scratch},
     layout::PageBox,
@@ -500,6 +501,7 @@ impl Viewer {
             .flex()
             .justify_center()
             .items_start()
+            .px(pad(tokens::SPACE_9XL))
             .pt(pad(10.0))
             .on_mouse_down(
                 MouseButton::Left,
@@ -555,8 +557,7 @@ impl Viewer {
                     div()
                         .id("crop-live-dimensions")
                         .debug_selector(|| "crop-live-dimensions".into())
-                        .role(Role::Status)
-                        .aria_label(SharedString::from(label.clone()))
+                        .message(Voice::Quiet, label.clone())
                         .absolute()
                         .left(rel_left)
                         .top(rel_top)
@@ -581,7 +582,8 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .gap(pad(tokens::SPACE_3XL))
-                        .rounded_full()
+                        .max_w_full()
+                        .rounded(pad(tokens::SPACE_12XL))
                         .border_1()
                         .border_color(theme.border)
                         .shadow_sm()
@@ -592,10 +594,11 @@ impl Viewer {
                         .py(pad(tokens::SPACE_SM))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(hint)
+                        .child(div().min_w_0().whitespace_normal().child(hint))
                         .child(
                             div()
                                 .id("cancel-crop")
+                                .flex_none()
                                 .cursor_default()
                                 .debug_selector(|| "cancel-crop".into())
                                 .role(Role::Button)
@@ -777,6 +780,21 @@ mod tests {
         assert!(cx.debug_bounds("crop-hint").is_some());
         assert!(cx.debug_bounds("cancel-crop").is_some());
         assert!(cx.debug_bounds("crop-live-dimensions").is_none());
+
+        // A pane narrower than the hint wraps it; the pill and Cancel stay inside.
+        let wide = cx.update(|window, _| window.viewport_size());
+        let one_line = cx.debug_bounds("crop-hint").unwrap().size;
+        cx.simulate_resize(size(one_line.width * 0.7, wide.height));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let hint = cx.debug_bounds("crop-hint").unwrap();
+        let cancel = cx.debug_bounds("cancel-crop").unwrap();
+        assert!(hint.left() >= px(0.) && hint.right() <= one_line.width * 0.7);
+        assert!(hint.size.height > one_line.height);
+        assert!(cancel.right() <= hint.right());
+        cx.simulate_resize(wide);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // Start drag across page 1: hint hides and live dimensions pill appears.
         let start = page_bounds.origin + point(px(16.), px(16.));
