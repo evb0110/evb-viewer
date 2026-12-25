@@ -4,8 +4,8 @@ use super::{Sandbox, emit, work};
 use crate::store::{
     StoreError,
     directory::{
-        Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, MutationResult, Name,
-        RestoreResult, SaveOptions, SaveResult, Source,
+        Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation,
+        MutationResult, Name, RestoreResult, SaveOptions, SaveResult, Source,
     },
     drill::{self, testing as hooks},
     manifest::DOCUMENTS_DIR,
@@ -239,7 +239,8 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
                 let second = edit(&mut doc, Change::Append(inputs.append_b.as_bytes()));
                 doc.retain(&[first, second]).unwrap();
                 assert!(matches!(
-                    doc.restore(Some(second), first).unwrap(),
+                    doc.restore(Some(second), first, DraftsAfter::Clear)
+                        .unwrap(),
                     RestoreResult::Committed(_)
                 ));
                 // The Rust store splits longer redo prefixes on the next request
