@@ -99,6 +99,8 @@ pub enum RunEnd {
 
 /// A cleanup run queued while detection is in flight (PR-S04).
 pub struct QueuedRun {
+    /// From `Review::admit_run`; the run keeps it when it starts.
+    pub serial: u64,
     pub pages: Option<Vec<u32>>,
     pub source: gpui::WeakEntity<crate::viewport::Viewer>,
     /// Frozen settings snapshot captured when Run was requested.
@@ -701,15 +703,31 @@ impl Review {
         self.stop_run();
     }
 
-    /// Starts tracking a cleanup of `pages` with its frozen `options`.
-    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+    /// The number of a cleanup that was just accepted. It names that run, queued or started.
+    pub fn admit_run(&mut self) -> u64 {
         self.serial += 1;
+        self.serial
+    }
+
+    #[cfg(test)]
+    pub fn begin_run(&mut self, pages: Vec<u32>, options: Options) -> &Running {
+        let serial = self.admit_run();
+        self.begin_admitted_run(serial, pages, options)
+    }
+
+    /// Starts tracking the admitted cleanup `serial` of `pages` with its frozen `options`.
+    pub fn begin_admitted_run(
+        &mut self,
+        serial: u64,
+        pages: Vec<u32>,
+        options: Options,
+    ) -> &Running {
         self.queued_run = None;
         self.ran = None;
         self.processed_pages.clear();
         let total = pages.len() as u32;
         self.run.insert(Running {
-            serial: self.serial,
+            serial,
             stop: Stop::default(),
             done: 0,
             total,

@@ -947,11 +947,14 @@ impl Viewer {
             note: self
                 .unsaved_note_draft(cx)
                 .map(|note| (self.tab.id.clone(), note)),
-            job: self
+            jobs: self
                 .shared()
                 .filter(|_| !survives)
-                .and_then(|shared| shared.read(cx).running_job())
-                .map(|(job, _)| job),
+                .map(|shared| shared.read(cx).running_jobs())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(job, _)| job)
+                .collect(),
         };
         if answers.covers(&changes) {
             return Decision::Ready;
@@ -964,7 +967,7 @@ impl Viewer {
         if self.is_whiteboard(cx)
             && changes.document.is_some()
             && changes.note.is_none()
-            && changes.job.is_none()
+            && changes.jobs.is_empty()
         {
             if self.editor.composing() {
                 self.cancel_note(window, cx);
@@ -1583,7 +1586,7 @@ impl Viewer {
                 Panel::Ocr(_) => self.acknowledge_ocr(cx),
                 Panel::Password(_) => self.password_cancelled(cx),
                 Panel::Unprotected(_) => self.unprotected_cancelled(cx),
-                Panel::StopOcr(question) => self.controls.dialog = question.into_under(),
+                Panel::StopOcr(question) => self.stop_ocr_cancelled(question, cx),
                 Panel::Optimize(ref optimize) if optimize.running() => {
                     self.controls.hidden_optimize = Some(dialog);
                 }
@@ -2694,8 +2697,8 @@ impl Viewer {
                 changes,
             } => {
                 let current = self.next_document == *target;
-                // The question about a job alone has nothing to save: Keep running, or Close.
-                let close = if changes.only_job() { 1 } else { 2 };
+                // The question about jobs alone has nothing to save: Keep running, or Close.
+                let close = if changes.only_jobs() { 1 } else { 2 };
                 if index == 1 && close != 1 && current {
                     // Save, then close: commit any open note draft first, then save before closing.
                     let (scope, changes) = (*scope, changes.clone());
@@ -2706,7 +2709,7 @@ impl Viewer {
                 } else if index == close && current {
                     let event = super::TabEvent::Discarded {
                         scope: *scope,
-                        changes: changes.clone(),
+                        changes: Box::new(changes.clone()),
                     };
                     if let Some(dialog) = self.controls.dialog.take() {
                         window.focus(&dialog.previous, cx);
@@ -2756,7 +2759,7 @@ impl Viewer {
                 Panel::Updates { .. } => return self.updates_key(event, window, cx),
                 Panel::ClearRecent | Panel::StopOcr(_) => 2,
                 Panel::PrintConfirm { .. } => return self.print_confirm_key(event, window, cx),
-                Panel::ConfirmClose { changes, .. } if changes.only_job() => 2,
+                Panel::ConfirmClose { changes, .. } if changes.only_jobs() => 2,
                 Panel::ConfirmClose { .. } => 3,
                 Panel::Crop(_) => return self.crop_key(event, window, cx),
                 Panel::Equalize(_) => {

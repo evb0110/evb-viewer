@@ -3,13 +3,14 @@
 use super::{Action, Command, Origin, Panel, Settings, Status, Viewer, application};
 use crate::application::update;
 use crate::engine::XfaForm;
+use crate::shell::status::{Message as _, Voice};
 use crate::shell::{
     commands::Focus,
     icons, reveal,
     theme::{KeyboardControl, Theme},
 };
 use crate::ui::{ToastAction, ToastItem, ToastLifetime, ToastTone, TooltipExt as _, tokens};
-use crate::workspace::{recent::Entry, session};
+use crate::workspace::{close::JobKind, recent::Entry, session};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Focusable, IntoElement, MouseButton, MouseDownEvent,
     Role, SharedString, Window, anchored, canvas, deferred, div, point, prelude::*, px, svg,
@@ -2899,7 +2900,6 @@ impl Viewer {
             let retry_text = text(cx, "common.retry");
             div()
                 .id("recent-load-error")
-                .role(Role::Alert)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -2911,7 +2911,12 @@ impl Viewer {
                 .border_color(theme.border)
                 .text_sm()
                 .text_color(theme.warning)
-                .child(err_text)
+                .child(
+                    div()
+                        .id("recent-load-error-text")
+                        .message(Voice::Alert, err_text.clone())
+                        .child(err_text),
+                )
                 .child(
                     div()
                         .id("recent-retry")
@@ -2937,7 +2942,7 @@ impl Viewer {
             };
             div()
                 .id("recent-empty")
-                .role(Role::Status)
+                .message(Voice::Status, text(cx, empty_key))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -3557,12 +3562,19 @@ impl Viewer {
                         div()
                             .id("update-dialog-status")
                             .debug_selector(|| "update-dialog-status".into())
-                            .role(if presentation.error {
-                                Role::Alert
-                            } else {
-                                Role::Status
-                            })
-                            .aria_label(SharedString::from(presentation.description.clone()))
+                            .message(
+                                if presentation.error {
+                                    Voice::Alert
+                                } else if update::status_presentation(cx)
+                                    .is_some_and(|status| status.announcement.is_some())
+                                {
+                                    // The status bar speaks this stage, without each percent.
+                                    Voice::Quiet
+                                } else {
+                                    Voice::Status
+                                },
+                                presentation.description.clone(),
+                            )
                             .text_size(px(tokens::FONT_SIZE_SM * scale))
                             .line_height(gpui::relative(tokens::LINE_HEIGHT_SM))
                             .text_color(if presentation.error {
@@ -3648,8 +3660,7 @@ impl Viewer {
                         div()
                             .id("print-warning")
                             .debug_selector(|| "print-warning".into())
-                            .role(Role::Alert)
-                            .aria_label(SharedString::from(format!("{title_text}: {warning}")))
+                            .message(Voice::Alert, format!("{title_text}: {warning}"))
                             .flex()
                             .flex_none()
                             .flex_col()
@@ -3707,7 +3718,7 @@ impl Viewer {
                 let clear = matches!(dialog.panel, Panel::ClearRecent);
                 let stops_job = match &dialog.panel {
                     Panel::StopOcr(_) => true,
-                    Panel::ConfirmClose { changes, .. } => changes.only_job(),
+                    Panel::ConfirmClose { changes, .. } => changes.only_jobs(),
                     _ => false,
                 };
                 let (title, description, rows) = match &dialog.panel {
@@ -3735,7 +3746,7 @@ impl Viewer {
                     }
                     Panel::ConfirmClose { scope, changes, .. } => {
                         let (t, mut d) = self.confirm_close_copy(*scope, cx);
-                        if changes.job.is_some() {
+                        if !changes.jobs.is_empty() {
                             d = format!("{d} {}", self.confirm_stop_copy(changes, cx).1);
                         }
                         (
@@ -3805,40 +3816,48 @@ impl Viewer {
             }
         }
     }
-    /// The question about a job that closing stops: its title, and how far the job is.
+    /// The question about the jobs that closing stops: its title names the first, and its text
+    /// says of each how far it is.
     pub(super) fn confirm_stop_copy(
         &self,
         changes: &crate::workspace::close::Changes,
         cx: &App,
     ) -> (String, String) {
-        use crate::workspace::close::JobKind;
-        let cleanup = changes.job.is_some_and(|job| job.kind == JobKind::Cleanup);
-        let (title, stops) = if cleanup {
-            ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup")
-        } else {
-            ("tabs.stopOcrTitle", "tabs.closeStopsOcr")
+        let words = |kind| match kind {
+            JobKind::Ocr => ("tabs.stopOcrTitle", "tabs.closeStopsOcr"),
+            JobKind::Cleanup => ("tabs.stopCleanupTitle", "tabs.closeStopsCleanup"),
         };
-        let title =
-            text(cx, title).replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)));
-        let body = match self.job_pages_done(cx) {
-            Some(done) => format!("{done} {}", text(cx, stops)),
-            None => text(cx, stops),
-        };
-        (title, body)
+        let title = changes.jobs.first().map_or_else(String::new, |job| {
+            text(cx, words(job.kind).0)
+                .replace("{name}", &format!("\u{2068}{}\u{2069}", self.title(cx)))
+        });
+        let running = self
+            .shared()
+            .map(|shared| shared.read(cx).running_jobs())
+            .unwrap_or_default();
+        let body: Vec<String> = changes
+            .jobs
+            .iter()
+            .flat_map(|job| {
+                let pages = running
+                    .iter()
+                    .find(|(now, _)| now == job)
+                    .and_then(|(_, pages)| *pages);
+                [
+                    pages.map(|pages| pages_done(pages, cx)),
+                    Some(text(cx, words(job.kind).1)),
+                ]
+            })
+            .flatten()
+            .collect();
+        (title, body.join(" "))
     }
 
-    /// "120 of 500 pages are done.", once the running job counts pages.
-    pub(super) fn job_pages_done(&self, cx: &App) -> Option<String> {
-        let (_, pages) = self.shared()?.read(cx).running_job()?;
-        let (done, total) = pages?;
-        let strings = &cx.global::<Settings>().active.strings;
-        Some(crate::ocr::session::fill(
-            strings.text("tabs.jobPagesDone"),
-            &[
-                ("done", strings.format_uint(u64::from(done))),
-                ("total", strings.format_uint(u64::from(total))),
-            ],
-        ))
+    /// What the running OCR has done, once it counts pages.
+    pub(super) fn ocr_pages_done(&self, cx: &App) -> Option<String> {
+        let jobs = self.shared()?.read(cx).running_jobs();
+        let (_, pages) = jobs.into_iter().find(|(job, _)| job.kind == JobKind::Ocr)?;
+        Some(pages_done(pages?, cx))
     }
 
     pub(super) fn confirm_close_copy(
@@ -3862,6 +3881,18 @@ impl Viewer {
     }
 }
 
+/// "120 of 500 pages are done."
+fn pages_done((done, total): (u32, u32), cx: &App) -> String {
+    let strings = &cx.global::<Settings>().active.strings;
+    crate::ocr::session::fill(
+        strings.text("tabs.jobPagesDone"),
+        &[
+            ("done", strings.format_uint(u64::from(done))),
+            ("total", strings.format_uint(u64::from(total))),
+        ],
+    )
+}
+
 /// Spinner, label and, while files are queued, Cancel.
 fn opening_status(
     label: String,
@@ -3876,8 +3907,6 @@ fn opening_status(
         .when(cfg!(test), |el| {
             el.debug_selector(|| "opening-document".into())
         })
-        .role(Role::Status)
-        .aria_label(label.clone())
         .flex()
         .items_center()
         .gap_2()
@@ -3886,6 +3915,8 @@ fn opening_status(
         .child(spinner)
         .child(
             div()
+                .id("opening-document-text")
+                .message(Voice::Status, label.clone())
                 .min_w_0()
                 .truncate()
                 .text_ellipsis_middle()

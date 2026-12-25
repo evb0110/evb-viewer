@@ -277,7 +277,7 @@ pub enum TabEvent {
     /// One affirmative answer. Keep every draft intact until the last answer.
     Discarded {
         scope: Scope,
-        changes: Changes,
+        changes: Box<Changes>,
     },
     Cancelled(Scope),
     /// The view's document opened, or failed to.
@@ -574,6 +574,7 @@ impl Viewer {
                     .as_ref()
                     .filter(|s| s.read(cx).requires_save_as)
                     .map(|_| true),
+                was_encrypted: owner.map(|shared| shared.protected),
                 current_page: view.as_ref().map(|v| v.page as u64),
                 zoom: view.as_ref().map(|v| match v.zoom {
                     Zoom::Manual(z) => z,
@@ -1078,6 +1079,7 @@ impl Viewer {
                         .filter(|s| s.requires_save_as)
                         .map(|_| true),
                     is_djvu: cold.is_djvu,
+                    was_encrypted: shared.map(|shared| shared.protected),
                     current_page: Some(cold.view.page as u64),
                     zoom: Some(cold.zoom_scale),
                     zoom_mode: Some(zoom_mode(cold.view.zoom).to_owned()),
@@ -1108,6 +1110,7 @@ impl Viewer {
                 .map(|path| path.to_string_lossy().into_owned()),
             requires_save_as_on_first_save: shared.filter(|s| s.requires_save_as).map(|_| true),
             is_djvu: matches!(document.source, super::Source::Djvu(_)),
+            was_encrypted: shared.map(|shared| shared.protected),
             current_page: Some(self.page as u64),
             zoom: Some(self.scale(self.viewport)),
             zoom_mode: Some(zoom_mode(self.zoom).to_owned()),

@@ -1633,7 +1633,10 @@ impl Viewer {
         self.optimize_saved(published, cx);
         if let Some((scope, changes)) = self.controls.closing.take() {
             cx.emit(if published {
-                super::TabEvent::Discarded { scope, changes }
+                super::TabEvent::Discarded {
+                    scope,
+                    changes: Box::new(changes),
+                }
             } else {
                 super::TabEvent::Cancelled(scope)
             });
@@ -1834,7 +1837,7 @@ impl Viewer {
         self.publish_with_receipt(intent, None, cx);
     }
 
-    fn publish_with_receipt(
+    pub(super) fn publish_with_receipt(
         &mut self,
         intent: FailedSave,
         mut receipt: Option<SaveAsReceipt>,
@@ -1861,6 +1864,10 @@ impl Viewer {
             self.settle_close(true, cx);
             cx.notify();
             return;
+        }
+        // OCR can have begun in another pane while the reader chose the destination.
+        if self.save_stops_unnamed_ocr(cx) {
+            return self.ask_after_ocr(AfterOcr::Publish(intent, receipt), cx);
         }
         let (revision, pages): (&str, std::sync::Arc<[PageBox]>) = match &self.document {
             Some(doc) => (&doc.revision, doc.pages.as_slice().into()),
