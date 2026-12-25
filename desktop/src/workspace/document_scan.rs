@@ -544,6 +544,11 @@ impl SharedDocument {
                 self.scan.load_state = LoadState::Loading;
             }
         }
+        self.read_choices(pages, cx);
+    }
+
+    /// Reads what is stored for the file of now and puts it below the choices on screen.
+    fn read_choices(&mut self, pages: u32, cx: &mut Context<Self>) {
         let profile = session::profile(cx);
         // The choices belong to the file, also when unsaved changes of it are open.
         let on_disk = self.scan.on_disk.clone();
@@ -604,9 +609,13 @@ impl SharedDocument {
                     hashed.as_ref().is_some_and(|(read, _)| Some(read) != now)
                 });
                 if is_saved {
-                    document.scan.choices_due = None;
-                    document.scan.load_state = LoadState::Unloaded;
-                    document.open_scan(pages, cx);
+                    // After a flush the choices on screen stand on the general preferences it read. That
+                    // base stays, or an edit back to a default would look like none.
+                    if document.scan.load_state != LoadState::Loaded {
+                        document.scan.choices_due = None;
+                        document.scan.load_state = LoadState::Loading;
+                    }
+                    document.read_choices(pages, cx);
                     return;
                 }
                 let due = std::mem::take(&mut document.scan.choices_due);
