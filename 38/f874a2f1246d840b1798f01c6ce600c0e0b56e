@@ -1,0 +1,46 @@
+desktop/src/updates/tests.rs
+  s_1f15482e47b125::t_aa4843a92bccae 144-145,166,223-227,1078,2159-2169,2174-2176,2178-2181,2185,2188,2201-2238
+  s_1f15482e47b125::t_673b1d43a72f93 2091,2096,2101,2112
+desktop/updater/src/linux/system.rs
+  s_1f15482e47b125::t_673b1d43a72f93 61-63,89-95,97-98,483
+  s_1f15482e47b125::t_aa4843a92bccae 12-13
+desktop/updater/src/bin/evb-update-helper.rs
+  s_1f15482e47b125::t_673b1d43a72f93 88-92
+desktop/src/updates/successor.rs
+  s_1f15482e47b125::t_673b1d43a72f93 100-101
+desktop/src/updates/linux.rs
+  s_1f15482e47b125::t_673b1d43a72f93 247,249,307
+desktop/updater/src/health.rs
+  s_1f15482e47b125::t_673b1d43a72f93 438-442,444-450
+desktop/updater/src/windows/successor.rs
+  s_1f15482e47b125::t_673b1d43a72f93 14-15,60-96,112-123,126-146,355,421-426,471-480,482-499,506-507,509,512
+  s_1f15482e47b125::t_aa4843a92bccae 500-505
+desktop/updater/tests/selector/linux.rs
+  s_1f15482e47b125::t_aa4843a92bccae 464-468
+  s_1f15482e47b125::t_673b1d43a72f93 473,492
+desktop/src/updates/windows.rs
+  s_1f15482e47b125::t_aa4843a92bccae 125
+  s_1f15482e47b125::t_673b1d43a72f93 20,25,99,121-123,132,142-143
+desktop/updater/src/linux.rs
+  s_1f15482e47b125::t_673b1d43a72f93 335-344,351-356,436-447,454,456,459-460
+desktop/src/updates/macos.rs
+  s_1f15482e47b125::t_673b1d43a72f93 5,77,85-90
+desktop/src/updates.rs
+  s_1f15482e47b125::t_673b1d43a72f93 245-248,259,533-536,538,545-546,551-555,559,578,738-739
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "38f874a2f1246d840b1798f01c6ce600c0e0b56e",
+  "prompts": {},
+  "sessions": {
+    "s_1f15482e47b125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "22cffb93-993e-4924-922a-fc271ddb7575",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
