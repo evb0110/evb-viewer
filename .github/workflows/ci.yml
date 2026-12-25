@@ -1118,6 +1118,7 @@ jobs:
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
             /desktop/
+            /build/shipped-names.nsh
             /public/fonts/annotation/
             /packages/i18n-app/
             /packages/i18n-core/
@@ -1374,6 +1375,7 @@ jobs:
             /.github/actions/setup-desktop-cargo-cache/
             /.github/actions/save-desktop-cargo-cache/
             /desktop/
+            /build/shipped-names.nsh
             /public/fonts/annotation/
             /packages/i18n-app/
             /packages/i18n-core/

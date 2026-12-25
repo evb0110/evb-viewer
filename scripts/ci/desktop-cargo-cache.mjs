@@ -71,6 +71,8 @@ const LOCK_INPUT_FILES = Object.freeze([
 export const PATH_DEP_INPUT_ROOTS = Object.freeze([
     'desktop/vendor',
     'desktop/updater',
+    // `desktop/updater` includes it.
+    'build/shipped-names.nsh',
     'desktop/Cargo.toml',
     'desktop/Cargo.lock',
     'desktop/.cargo/config.toml',

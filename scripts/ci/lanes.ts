@@ -64,6 +64,7 @@ export const DOCS_INPUTS = ['docs/**', '**/*.md'] as const satisfies readonly st
 export const DESKTOP_NATIVE_OWN_INPUTS = ['desktop/**'] as const satisfies readonly string[];
 
 export const DESKTOP_NATIVE_EXTERNAL_INPUTS = [
+    'build/shipped-names.nsh',
     'packages/contracts/text_markup_stroke.rs',
     'public/fonts/annotation/**',
     ...shellInputs,

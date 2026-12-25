@@ -556,6 +556,49 @@ describe('workflow sparse-checkout and archive import closure', () => {
         ).toEqual([]);
     });
 
+    it('checks out every file that desktop Rust code includes from outside desktop/', () => {
+        const included = new Set<string>();
+        for (const root of ['desktop/src', 'desktop/updater/src']) {
+            for (const name of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+                if (!name.endsWith('.rs')) {
+                    continue;
+                }
+                const file = path.posix.join(root, name.replaceAll('\\', '/'));
+                for (const [, target] of readFileSync(file, 'utf8').matchAll(/include(?:_str|_bytes)?!\(\s*"(\.\.\/[^"]*)"/g)) {
+                    const resolved = path.posix.join(path.posix.dirname(file), target!);
+                    if (!resolved.startsWith('desktop/')) {
+                        included.add(resolved);
+                    }
+                }
+            }
+        }
+        expect(included).toContain('build/shipped-names.nsh');
+
+        const workflows = '.github/workflows';
+        const missing: string[] = [];
+        let checkouts = 0;
+        for (const name of readdirSync(workflows)) {
+            const text = readFileSync(path.join(workflows, name), 'utf8');
+            for (const [, list] of text.matchAll(/sparse-checkout: \|\n((?: {12}\S.*\n)+)/g)) {
+                const entries = list!
+                    .split('\n')
+                    .map((line) => line.trim().replace(/^\//, ''))
+                    .filter(Boolean);
+                if (!entries.includes('desktop/')) {
+                    continue;
+                }
+                checkouts += 1;
+                for (const file of included) {
+                    if (!entries.some((entry) => file === entry || (entry.endsWith('/') && file.startsWith(entry)))) {
+                        missing.push(`${name}: ${file}`);
+                    }
+                }
+            }
+        }
+        expect(checkouts).toBeGreaterThan(0);
+        expect(missing).toEqual([]);
+    });
+
     it('rejects missing transitive imports in git archive helper lists (positive control for #2825 and command-runner.mjs)', () => {
         const reader = createMemoryReader({
             '.github/workflows/release.yml': [
