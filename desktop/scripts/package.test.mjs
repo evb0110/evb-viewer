@@ -185,11 +185,12 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
     for (const macros of setupMacros()) {
         // No recursive delete at all: a folder goes only once it is empty.
         const script = Object.values(macros).join('\n');
-        assert.doesNotMatch(script, /RMDir \/r|RMDir \/REBOOTOK|Delete \/REBOOTOK/u);
+        assert.doesNotMatch(script, /RMDir \/r/u);
         const deletions = Object.entries(macros).flatMap(([name, text]) =>
             [...text.matchAll(/^\s*(Delete .*)/gmu)].map(([, line]) => [name, line]),
         );
         assert.deepEqual(deletions, [
+            ['evbForgetRepair', 'Delete /REBOOTOK "$EXEPATH"'],
             ['evbClearFunctions', 'Delete "$evbClearFrom\\$R3"'],
             ['customRemoveFiles', 'Delete "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'],
         ]);
@@ -267,6 +268,24 @@ test('setup reads its whole record back before it moves anything, and keeps olde
     }
 });
 
+test('Windows starts an all-users repair only from a folder of administrators', () => {
+    for (const macros of setupMacros()) {
+        inOrder(macros.customReplace, [
+            '${if} $installMode == "all"',
+            '$PROGRAMFILES64\\${APP_FILENAME}.setup-$evbSuffix',
+            'evbRecord "${EVB_FOLDERS_KEY}" "$R2"',
+            'kernel32::CreateDirectory(t R2',
+            '${if} $R0 = 0',
+            'Goto evbNotArmed',
+            'kernel32::CopyFile(t "$EXEPATH", t R1, i 1) i .R0',
+            '${if} $R0 = 0\n      Goto evbNotArmed',
+            'evbFlushFile "$evbSetup"',
+            '\'"$evbSetup" ${EVB_REPAIR_ARGUMENTS} $R1\'',
+            'WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}"',
+        ]);
+    }
+});
+
 test('an all-users repair leaves the Combine command of another version alone', () => {
     const [, { customInstall }] = setupMacros();
     inOrder(customInstall, [
@@ -286,7 +305,8 @@ test('a repair restores a moved folder, respects a removal and leaves another us
             '${ifNot} ${FileExists} "$R0\\${APP_EXECUTABLE_FILENAME}"',
             '${orIfNot} ${FileExists} "$R1\\*.*"',
             '!insertmacro quitSuccess',
-            '${andIf} $evbRepair == "false"\n    ReadRegStr $evbUserFolder HKCU',
+            '${if} $R0 == ""\n      StrCpy $R1 "another user"',
+            '${if} $evbRepair == "false"\n    ${orIf} $R0 == $R1\n      ReadRegStr $evbUserFolder HKCU',
         ]);
         assert.match(macros.customReplace, /\$evbUserFolder != ""[\s\S]*uninstallOldVersion HKEY_CURRENT_USER/u);
         assert.match(macros.customUnInstall, /!insertmacro evbCancelRepair\n/u);

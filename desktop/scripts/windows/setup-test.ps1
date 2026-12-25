@@ -168,14 +168,40 @@ $left = @(Get-ChildItem -LiteralPath $first -Recurse -File | ForEach-Object { $_
 Assert (-not (Compare-Object $left $userFiles)) "setup in another folder left: $($left -join ', ')"
 Write-Host 'ok: another folder'
 
-# From one user to all users, then a repair for all users: the Combine command of
-# another version stays.
+# From one user to all users, killed once the entry is there. The entry starts a
+# copy that only administrators can replace, and the repair of the same user also
+# removes the version of that user. The copy itself goes at the next Windows start
+# or with the next setup.
 Add-UserFiles $second
 $third = Join-Path $root 'third'
-Invoke-Setup $Setup "/S /allusers /D=$third"
-Assert-Installed $third 'Setup for all users' 'HKLM:'
-Assert-UserFiles $second 'Setup for all users'
+$process = Start-Setup $Setup "/S /allusers /D=$third"
+$machineOnce = 'HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+$watch = [Diagnostics.Stopwatch]::StartNew()
+while (-not ($entry = [Microsoft.Win32.Registry]::GetValue($machineOnce, "!$id-setup", $null)) -and
+    -not $process.HasExited -and $watch.Elapsed.TotalSeconds -lt 120) { }
+Assert $entry 'setup for all users never wrote its entry'
+$process.Kill($true)
+$process.WaitForExit()
+Assert ($entry -match '^"(.+?)" (.+)$') "unexpected repair entry $entry"
+$copy, $arguments = $Matches[1], $Matches[2]
+Assert ($copy.StartsWith("$env:ProgramFiles\")) "an all-users repair would start $copy"
+Assert ((Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $Setup).Hash) 'the copy of the setup differs'
+$others = (Get-Acl -LiteralPath $copy).Access | Where-Object {
+    $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band 0x500D0156) -and
+    $_.IdentityReference.Value -notmatch '^(NT AUTHORITY\\SYSTEM|BUILTIN\\Administrators|NT SERVICE\\TrustedInstaller)$'
+}
+Assert (-not $others) "others can replace the copy: $($others.IdentityReference -join ', ')"
+Invoke-Setup $copy $arguments
+Remove-ItemProperty -LiteralPath "Registry::$machineOnce" -Name "!$id-setup" -ErrorAction SilentlyContinue
+Assert-UserFiles $second 'The repair for all users'
 Assert (-not (Test-Path -LiteralPath "HKCU:\$uninstall")) 'the version of the user is still registered'
+Assert (-not (Test-Path -LiteralPath (Join-Path $second 'EVB Viewer.exe'))) 'the version of the user is still there'
+Invoke-Setup $Setup '--updated /S /allusers'
+Assert-Installed $third 'Setup for all users' 'HKLM:'
+Assert (-not (Test-Path -LiteralPath (Split-Path $copy))) 'the copy of the setup is still there'
+Write-Host 'ok: one user to all users'
+
+# In a repair for all users, the Combine command of another version stays.
 New-Item -Force $combine | Out-Null
 Set-ItemProperty -LiteralPath $combine -Name '(default)' -Value '"C:\Elsewhere\EVB Viewer.exe" %*'
 New-Item -Force "HKLM:\$record" | Out-Null

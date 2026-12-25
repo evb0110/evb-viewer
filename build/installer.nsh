@@ -112,9 +112,39 @@
   DeleteRegValue SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Folder
   DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Aside
+  ${if} $installMode == "all"
+    ReadRegStr $R3 SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
+    ReadRegStr $R4 HKCU "${EVB_REPAIR_KEY}" User
+    ${if} $R3 == $R4
+      DeleteRegValue HKCU "${EVB_REPAIR_KEY}" User
+      DeleteRegKey /ifempty HKCU "${EVB_REPAIR_KEY}"
+    ${endIf}
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
+  ${endIf}
   !insertmacro evbClearFolders
+  !ifndef BUILD_UNINSTALLER
+    ; A repair cannot delete its own setup file. Windows does at the next start.
+    !insertmacro evbOwnSetup $R3
+    ${if} $R3 == "true"
+      Delete /REBOOTOK "$EXEPATH"
+      RMDir /REBOOTOK "$EXEDIR"
+      SetRebootFlag false
+    ${endIf}
+  !endif
   DeleteRegKey /ifempty SHELL_CONTEXT "${EVB_REPAIR_KEY}"
   !insertmacro evbFlushRegistry
+!macroend
+
+; Is this the copy that setup made for a repair for all users?
+!macro evbOwnSetup RESULT
+  StrCpy ${RESULT} "false"
+  ${if} $installMode == "all"
+    ClearErrors
+    ReadRegStr $R4 SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$EXEDIR"
+    ${ifNot} ${errors}
+      StrCpy ${RESULT} "true"
+    ${endIf}
+  ${endIf}
 !macroend
 
 ; Belongs into customUnInstall. What the user removes must not come back.
@@ -269,6 +299,7 @@
       ${endIf}
       IntOp $R2 $R2 + 1
       ${if} $R3 != $R1
+      ${andIf} $R3 != $EXEDIR
         ReadRegStr $evbClearHome SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R3"
         StrCpy $evbClearFrom $R3
         StrCpy $R0 "$R3"
@@ -318,6 +349,7 @@
     Var packageArch
     Var evbRepair
     Var evbSuffix
+    Var evbSetup
     Var evbStage
     Var evbAside
     Var evbOldFolder
@@ -455,10 +487,18 @@
   ReadRegStr $evbOldFolder SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
   ; Setup for all users also replaces the version of the current user. A repair
   ; can run for another administrator, whose own version is none of its business.
+  ; The user of the interrupted setup has the same mark as its record.
   StrCpy $evbUserFolder ""
   ${if} $installMode == "all"
-  ${andIf} $evbRepair == "false"
-    ReadRegStr $evbUserFolder HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ReadRegStr $R0 SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
+    ReadRegStr $R1 HKCU "${EVB_REPAIR_KEY}" User
+    ${if} $R0 == ""
+      StrCpy $R1 "another user"
+    ${endIf}
+    ${if} $evbRepair == "false"
+    ${orIf} $R0 == $R1
+      ReadRegStr $evbUserFolder HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${endIf}
   ${endIf}
 
   !insertmacro evbTrimFolder $INSTDIR
@@ -518,9 +558,45 @@
   !insertmacro evbRecord "${EVB_REPAIR_KEY}" Aside "$evbAside"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbAside" "$INSTDIR"
   !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$evbStage" ""
+  ; Windows starts a repair for all users with administrator rights and without a
+  ; question. It must not start a file that others can replace, so setup copies
+  ; itself to where only administrators can write. The clearing knows the name.
+  StrCpy $evbSetup "$EXEPATH"
+  !insertmacro evbOwnSetup $R0
+  ${if} $installMode == "all"
+  ${andIf} $R0 == "false"
+    StrCpy $R2 "$PROGRAMFILES64\${APP_FILENAME}.setup-$evbSuffix"
+    StrCpy $evbSetup "$R2\evb-update-launcher.exe"
+    !insertmacro evbRecord "${EVB_FOLDERS_KEY}" "$R2" ""
+  ${endIf}
+  ${if} $evbUserFolder != ""
+    !insertmacro evbRecord "${EVB_REPAIR_KEY}" User "$evbSuffix"
+    WriteRegStr HKCU "${EVB_REPAIR_KEY}" User "$evbSuffix"
+    !insertmacro evbFlushKey 0x80000001 "Software"
+  ${elseif} $evbRepair == "false"
+    DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" User
+  ${endIf}
   !insertmacro evbFlushRegistry
   ${if} $evbFlushed == "false"
     Goto evbNotArmed
+  ${endIf}
+
+  ${if} $evbSetup != $EXEPATH
+    ; Both calls fail if the name exists.
+    System::Call 'kernel32::CreateDirectory(t R2, p 0) i .R0'
+    ${if} $R0 = 0
+      DeleteRegValue SHELL_CONTEXT "${EVB_FOLDERS_KEY}" "$R2"
+      Goto evbNotArmed
+    ${endIf}
+    StrCpy $R1 "$evbSetup"
+    System::Call 'kernel32::CopyFile(t "$EXEPATH", t R1, i 1) i .R0'
+    ${if} $R0 = 0
+      Goto evbNotArmed
+    ${endIf}
+    !insertmacro evbFlushFile "$evbSetup"
+    ${if} $evbFlushed == "false"
+      Goto evbNotArmed
+    ${endIf}
   ${endIf}
 
   !ifdef COMPRESS
@@ -569,10 +645,10 @@
   ${if} $installMode == "all"
     StrCpy $R1 "/allusers"
   ${endIf}
-  StrCpy $R2 '"$EXEPATH" ${EVB_REPAIR_ARGUMENTS} $R1'
+  StrCpy $R2 '"$evbSetup" ${EVB_REPAIR_ARGUMENTS} $R1'
   StrLen $R3 $R2
   ${if} $R3 >= 260
-    GetFullPathName /SHORT $R2 "$EXEPATH"
+    GetFullPathName /SHORT $R2 "$evbSetup"
     StrCpy $R2 '"$R2" ${EVB_REPAIR_ARGUMENTS} $R1'
     StrLen $R3 $R2
   ${endIf}
