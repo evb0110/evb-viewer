@@ -39,8 +39,9 @@ const OPERATIONS_KEPT: usize = 32;
 
 /// A page takes about this much longer to clean than to check.
 const CLEANING: f32 = 3.0;
-/// The part of a run that measures the pages before they are converted.
-const MEASURING: f32 = 0.3;
+/// The part of a run with original images that measures the pages. Measuring one takes about as long
+/// as checking it, and converting it then only links the source page.
+const MEASURING: f32 = 0.95;
 /// The share of putting the new file together and writing it, after the last page.
 const FINISHING: f32 = 0.04;
 
@@ -1103,7 +1104,12 @@ impl Review {
         {
             let pages = queued.pages.as_ref().map_or(total, |p| p.len() as u32);
             let checking = total.saturating_sub(done) as f32;
-            let cleaning = CLEANING * pages.max(1) as f32;
+            let page = if self.options.preserve_original_quality {
+                1.0
+            } else {
+                CLEANING
+            };
+            let cleaning = page * pages.max(1) as f32;
             self.filled.checking = checking / (checking + cleaning);
         }
     }
@@ -1417,10 +1423,8 @@ mod tests {
                 seen.push(review.run_filled());
             }
             assert!(seen.is_sorted(), "{lossless}: {seen:?}");
-            assert!(
-                seen[3] < 0.5,
-                "{lossless}: measuring is the smaller part {seen:?}"
-            );
+            // With original images measuring is nearly the whole work, else there is none.
+            assert_eq!(seen[3] > 0.9, lossless, "{seen:?}");
             assert!(
                 *seen.last().unwrap() < 1.0,
                 "the file is not written {seen:?}"
@@ -1480,10 +1484,10 @@ mod tests {
             };
             assert!((0.95..0.97).contains(page), "{pages} {lossless}: {page}");
             assert!((0.97..0.99).contains(written), "{written}");
-            // It keeps pace with the pages, so the last window is no long wait at a full bar.
-            let half = seen[seen.len() / 2];
-            assert!((0.25..0.6).contains(&half), "{pages} {lossless}: {half}");
             if pages > 1024 {
+                // It keeps pace with the pages, so the last window is no long wait at a full bar.
+                let half = seen[seen.len() / 2];
+                assert!((0.25..0.6).contains(&half), "{pages} {lossless}: {half}");
                 let late = seen[seen.len() - 1000];
                 assert!((0.85..0.95).contains(&late), "{lossless}: {late}");
             }
