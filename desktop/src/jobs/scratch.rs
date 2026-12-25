@@ -175,7 +175,7 @@ pub fn clear(dir: &Path) -> io::Result<()> {
 /// program, such as a virus scanner, holds a file, it marks the rest for the
 /// next sweep. Windows cannot remove a directory with an open handle in it,
 /// so the lock ends before that.
-fn remove(dir: &Path, owner: File) -> io::Result<()> {
+pub fn remove(dir: &Path, owner: File) -> io::Result<()> {
     let cleared = clear(dir);
     release(owner);
     cleared?;

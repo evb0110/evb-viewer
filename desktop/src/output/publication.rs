@@ -698,16 +698,19 @@ fn proven_volume(files: &[Entry]) -> io::Result<Option<u64>> {
     Ok(None)
 }
 
-/// Removes the record of a settled export, the plan first. A plan without its commit mark would make the next
-/// start undo the export, so while another program holds the plan, or its removal is not on the disk yet, the
-/// rest of the record waits for that start.
+/// Takes the plan out of the record of a settled export, which comes first. A plan without its commit mark would
+/// make the next start undo the export, so while another program holds the plan, or its removal is not on the
+/// disk yet, the rest of the record waits for that start.
+fn remove_plan(folder: &Path) -> io::Result<()> {
+    match fsio::retry_windows(|| fs::remove_file(folder.join(PLAN))) {
+        Err(error) if !fsio::is_missing(&error) => Err(error),
+        // An earlier try can have removed it without bringing that to the disk.
+        _ => fsio::sync_dir(folder),
+    }
+}
+
 fn close(journal: OwnedScratch) {
-    let plan = journal.path().join(PLAN);
-    let removed = match fsio::retry_windows(|| fs::remove_file(&plan)) {
-        Err(error) if fsio::is_missing(&error) => Ok(()),
-        result => result.and_then(|()| fsio::sync_dir(journal.path())),
-    };
-    match removed {
+    match remove_plan(journal.path()) {
         Ok(()) => drop(journal),
         Err(_) => journal.retain(),
     }
@@ -975,7 +978,7 @@ fn recover_record(store: &Path, folder: &Path) -> Recovered {
         // A kept original has a notice of its own.
         Ok(()) => {
             recovered.is_wait_over = told.is_some()
-                && matches!(folder.try_exists(), Ok(false))
+                && matches!(folder.join(PLAN).try_exists(), Ok(false))
                 && recovered.kept.is_empty();
         }
         Err(problem) => recovered.problems.push(Problem {
@@ -1006,22 +1009,38 @@ fn recover_one(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), 
     for path in [&owner, &plan, &folder.join(COMMIT)] {
         fsio::assert_no_symlink(path)?;
     }
-    if !owner.is_file() || !plan.is_file() {
+    if !owner.is_file() {
         return Ok(());
     }
     let Some(lock) = scratch::lock_owner(folder)? else {
         return Ok(());
     };
-    let settled = settle_record(store, folder, kept);
-    // A record that waits has no owner either.
-    scratch::release(lock);
-    settled?;
-    fs::remove_file(owner)?;
-    fs::remove_dir(folder)?;
+    // Without a plan it was cut before anything was exported, or after all of it was settled.
+    let settled = if plan.is_file() {
+        settle_record(store, folder, kept)
+    } else {
+        Ok(())
+    };
+    if settled.is_err() {
+        // A record that waits has no owner either.
+        scratch::release(lock);
+        return settled;
+    }
+    let removed = match remove_plan(folder) {
+        Ok(()) => scratch::remove(folder, lock),
+        Err(error) => {
+            scratch::release(lock);
+            Err(error)
+        }
+    };
+    if let Err(error) = removed {
+        // The files are settled, so there is nothing to tell the reader. The next start tries again.
+        log::warn!("the record of a settled export stays: {error}");
+    }
     Ok(())
 }
 
-/// Settles the files of a record that this process has locked, and removes the record itself.
+/// Settles the files of a record that this process has locked.
 fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<(), Problem> {
     let files = plan(folder)?;
     let mut names = BTreeSet::new();
@@ -1113,10 +1132,6 @@ fn settle_record(store: &Path, folder: &Path, kept: &mut Vec<Kept>) -> Result<()
         return Err(absent());
     }
     fsio::remove(&folder.join(TOLD))?;
-    fs::remove_file(folder.join(PLAN))?;
-    if committed {
-        fs::remove_file(folder.join(COMMIT))?;
-    }
     Ok(())
 }
 

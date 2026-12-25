@@ -694,6 +694,40 @@ fn the_commit_mark_goes_only_after_the_disk_has_lost_the_plan() {
     assert!(folder.join(COMMIT).is_file() && folder.join(scratch::OWNER_FILE).is_file());
 }
 
+/// The same for a record that the next start settles.
+#[cfg(unix)]
+#[test]
+fn recovery_removes_the_commit_mark_only_after_the_disk_has_lost_the_plan() {
+    let recover_with = |answer: fn() -> io::Result<()>| {
+        let (b, files, folder) = abandoned();
+        files[1].install().unwrap();
+        fs::write(folder.join(COMMIT), b"1").unwrap();
+        let synced = Rc::new(Cell::new(false));
+        let (at, seen) = (folder.clone(), synced.clone());
+        testing::on("full-sync", move || {
+            if at.join(PLAN).exists() {
+                return Ok(());
+            }
+            seen.set(at.join(COMMIT).is_file());
+            answer()
+        });
+        let recovered = recover([b.store.as_path()]);
+        testing::clear();
+        assert!(recovered.problems.is_empty(), "{:?}", recovered.problems);
+        assert!(synced.get(), "the folder is synced between the two");
+        for file in &files {
+            assert!(file.is_export(&file.target).unwrap());
+        }
+        (b, folder)
+    };
+    let (_batch, folder) = recover_with(|| Ok(()));
+    assert!(!folder.exists());
+    let (batch, folder) = recover_with(|| Err(io::Error::from_raw_os_error(testing::EIO)));
+    assert!(folder.join(COMMIT).is_file() && folder.join(scratch::OWNER_FILE).is_file());
+    assert!(settled(&batch.store).is_empty());
+    assert!(!folder.exists(), "the next start removes the rest");
+}
+
 const CHILD: &str = "EVB_TEST_EXPORT_BATCH";
 const CHILD_STORE: &str = "EVB_TEST_EXPORT_STORE";
 
