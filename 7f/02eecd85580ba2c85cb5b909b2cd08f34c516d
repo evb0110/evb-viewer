@@ -1,0 +1,21 @@
+desktop/src/workspace/session.rs
+  s_b23b612bb230f1::t_27dfecd7ea83c0 1720-1723
+desktop/src/workspace/checkpoint.rs
+  s_b23b612bb230f1::t_27dfecd7ea83c0 300,439,449-451,458-465,1132-1170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "7f02eecd85580ba2c85cb5b909b2cd08f34c516d",
+  "prompts": {},
+  "sessions": {
+    "s_b23b612bb230f1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "91608946-1568-48ca-9b1a-fcd50d53900e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
