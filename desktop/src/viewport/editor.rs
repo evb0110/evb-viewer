@@ -864,7 +864,7 @@ impl Viewer {
                     ];
                     // Marker axes already include intrinsic page rotation. Only the
                     // additional view turn swaps them relative to the screen bounds.
-                    if self.rotation % 180 != 0 {
+                    if !self.rotation.is_multiple_of(180) {
                         size.swap(0, 1);
                     }
                     size
