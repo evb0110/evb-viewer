@@ -1620,6 +1620,14 @@ mod tests {
     }
 
     #[test]
+    fn parent_memory_ceiling_limits_the_engine_request() {
+        let budget = job_budget_for(16, Some(24 << 30), Some(2 << 30), 2);
+        assert_eq!(budget.memory_mb, 1024);
+        let tiny = job_budget_for(4, Some(1 << 30), Some(128 << 20), 1);
+        assert_eq!(tiny.memory_mb, 128);
+    }
+
+    #[test]
     fn job_run_request_carries_cores_and_memory_mb_divided_by_concurrency() {
         let single = job_budget_for(8, Some(8 * 1024 * 1024 * 1024), None, 1);
         assert_eq!(single.cores, 8);
