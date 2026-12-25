@@ -1827,8 +1827,7 @@ export default {
         title: 'Unisci file in PDF',
         pageEyebrow: 'Strumenti PDF',
         dropTitle: 'Trascina i file da unire',
-        dropDescription:
-            'Usa PDF, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF o APNG. Ogni file diventa parte del PDF finale nell’ordine mostrato.',
+        dropDescription: 'Usa PDF, DjVu, PNG, JPG, TIFF, WebP, GIF o BMP. Ogni file diventa parte del PDF finale nell’ordine mostrato.',
         chooseFiles: 'Scegli file',
         addMore: 'Aggiungi altri',
         listTitle: 'Ordine di uscita',
@@ -2303,7 +2302,7 @@ export default {
         performanceDescription: 'Controlla il modo in cui EVB Viewer bilancia reattività e lavoro in background.',
         performanceMode: 'Modalità prestazioni',
         performanceModeDescription:
-            'La modalità automatica si adatta a questo dispositivo. Le modifiche manuali si applicano dopo il riavvio dell’app desktop o il ricaricamento dell’app web.',
+            'La modalità automatica si adatta a questo dispositivo. Le modifiche manuali si applicano al prossimo avvio di EVB Viewer.',
         performanceModeAuto: 'Automatica (consigliata)',
         performanceModeLow: 'Bassa — riduci il lavoro in background',
         performanceModeMedium: 'Media — bilanciata',
@@ -2471,6 +2470,8 @@ export default {
             recoveryKeptOriginalTitle: 'È stata conservata una versione accanto a questo PDF',
             recoveryKeptOriginal:
                 'Un altro programma ha modificato questo PDF dopo che EVB Viewer aveva iniziato a salvarlo, durante il salvataggio o in seguito, quindi la versione di subito prima del salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non chiudi questo avviso.',
+            failedSaveKeptOriginal:
+                'Il salvataggio di questo PDF non è riuscito dopo che il file era già stato sostituito, quindi la versione precedente al salvataggio è stata conservata accanto come {path}. Confronta i due file e tieni quello che ti serve: se questo PDF è corretto, elimina {path}. Questo avviso ricompare a ogni apertura di questo PDF finché non chiudi questo avviso.',
             browserStorageTitle: 'Lo spazio di archiviazione del browser non è disponibile',
             browserStorageDescription: '“{name}” è aperto in memoria, ma non riapparirà dopo il ricaricamento.',
             xfaFormUnsupportedTitle: 'Modulo XFA non supportato',
@@ -2631,6 +2632,9 @@ export default {
             finishPageOperation: 'Completa l’operazione sulle pagine prima di posizionare un’immagine.',
             pictureKept: 'Il documento è cambiato. La tua immagine è stata conservata.',
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
+            historyBusy: 'Il documento è occupato. Riprova tra un momento.',
+            historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',
+            historyFileChanged: 'Il file è stato modificato o spostato fuori dall’app. Usa «Salva con nome» e riprova.',
             bookmarkDepth: 'Questa modifica porterebbe la struttura dei segnalibri oltre {limit} livelli.',
             update: 'Impossibile aggiornare questa annotazione.',
             history: 'Impossibile annullare o ripetere questa modifica.',
@@ -2672,6 +2676,8 @@ export default {
                 'Non è stato possibile recuperare un documento di una sessione precedente. I suoi file sono conservati in {path}.',
             windowLeftOut:
                 'Non è stato possibile riaprire le schede di una finestra precedente. I relativi dati sono conservati in {path}.',
+            graphicsDriverFailed:
+                'Il driver grafico non ha funzionato e ora l’app disegna senza usarlo. I documenti non sono interessati, ma lo scorrimento può essere più lento. Spesso è utile aggiornare il driver grafico.',
             documentNotReopenedTitle: 'Documento non riaperto',
             documentNotReopenedDescription:
                 '{fileName} ha arrestato il visualizzatore durante l’apertura, quindi non è stato riaperto. Puoi riaprirlo da File recenti.',
@@ -2843,7 +2849,10 @@ export default {
         restartTooltip: 'Riavvia questo lettore di pagine alla stessa pagina e zoom',
         restartBusyTooltip: 'Impossibile riavviare durante il salvataggio o la modifica',
         total: 'Totale',
-        processCount: '{count} processi',
+        processCount: plural({
+            one: '{count} processo',
+            other: '{count} processi',
+        }),
         sectionTasks: 'Attività attive',
         sectionCaches: 'Cache memoria e grafica',
         sectionComputer: 'Computer e modalità',
