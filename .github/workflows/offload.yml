@@ -610,6 +610,7 @@ jobs:
           - failing-uninstaller
           - second-administrator
           - one-to-all
+          - repair-again
           - all-cut
           - all-open-folder
           - both-scopes

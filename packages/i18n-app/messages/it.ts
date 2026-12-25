@@ -2832,8 +2832,10 @@ export default {
                 'Le modifiche non salvate a {fileName} sono in una copia di lavoro che manca o non è leggibile su questo computer, quindi il documento è stato aperto com’era all’ultimo salvataggio. Vengono conservate nel caso in cui la copia di lavoro venga trovata a un avvio successivo.',
             changedWhileClosedDescription:
                 '{fileName} è cambiato mentre l’app era chiusa. Le modifiche non salvate sono mostrate sulla nuova versione. Controlla che siano nel punto giusto, poi usa «Salva con nome».',
+            earlierVersionShownDescription:
+                '{fileName} è cambiato mentre l’app era chiusa. Vedi la versione precedente con le modifiche non salvate, non il nuovo file. Per conservare le modifiche, usa «Salva con nome».',
             changesDoNotFitDescription:
-                '{fileName} è cambiato mentre l’app era chiusa e le modifiche non salvate non corrispondono alle sue pagine, quindi non sono mostrate. Vengono conservate. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
+                '{fileName} è cambiato mentre l’app era chiusa e non è stato possibile associare le modifiche non salvate alle sue pagine, quindi non sono mostrate. Sono conservate in {path}. Per recuperarle, rimetti al suo posto la versione precedente del file e riavvia l’app.',
         },
         settings: {
             load: 'Impossibile caricare le impostazioni',

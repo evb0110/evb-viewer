@@ -1263,11 +1263,14 @@ impl Viewer {
         }
     }
 
-    /// True when no preview is shown yet or the shown preview matches `page`'s current rotation.
-    /// Guards source-relative editing against stale retained previews (R2.5).
+    /// True when no preview is shown yet or the shown preview is of the current page in `page`'s
+    /// rotation. The picture of the page before stays until the new one is ready; what is drawn on
+    /// it belongs to no page (R2.5).
     pub(super) fn scan_rotation_matches(&self, page: &PageOverride, cx: &gpui::App) -> bool {
-        self.scan_current_preview(cx)
-            .is_none_or(|sh| sh.rotation == page.rotation_degrees)
+        self.scan.shown_rendered().is_none()
+            || self
+                .scan_current_preview(cx)
+                .is_some_and(|sh| sh.rotation == page.rotation_degrees)
     }
 
     /// Writes `area` as the manual box of `half` on the shown page.
@@ -1823,6 +1826,11 @@ impl Viewer {
         if !line.hit_test(stage, p) {
             return false;
         }
+        let options = self.scan_options(cx);
+        let page = options.page(self.scan.page);
+        if !self.scan_rotation_matches(&page, cx) {
+            return false;
+        }
         if event.click_count == 2 {
             let current_page = self.scan.page;
             self.scan_edit(
@@ -1831,11 +1839,6 @@ impl Viewer {
             );
             self.record(json!({"event": "scan-cutter-reset", "page": current_page}));
             return true;
-        }
-        let options = self.scan_options(cx);
-        let page = options.page(self.scan.page);
-        if !self.scan_rotation_matches(&page, cx) {
-            return false;
         }
         let record = self.scan_page_record(cx);
         let cut_x = self
@@ -2057,7 +2060,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         let options = self.scan_options(cx);
-        if !options.match_page_size {
+        if !options.match_page_size
+            || !self.scan_rotation_matches(&options.page(self.scan.page), cx)
+        {
             return;
         }
         self.scan.active_placement = Some(half);
