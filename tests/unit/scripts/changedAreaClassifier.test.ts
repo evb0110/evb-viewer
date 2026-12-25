@@ -2809,11 +2809,11 @@ describe('changed-area classifier', () => {
         });
 
         it('detects whether evb-desktop has non-Linux integration tests and switches back automatically', () => {
-            // Current repository: desktop/tests/startup.rs is Linux-only.
+            // Current repository: desktop/tests/draw_svg.rs starts the app's drawing process on every system.
             const realDesktopDir = resolve(process.cwd(), 'desktop');
             expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'Linux')).toBe(true);
-            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'macOS')).toBe(false);
-            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'Windows')).toBe(false);
+            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'macOS')).toBe(true);
+            expect(needsDesktopIntegrationTestsForOs(realDesktopDir, 'Windows')).toBe(true);
 
             const tmpDesktop = mkdtempSync(join(tmpdir(), 'evb-desktop-tests-'));
             try {
