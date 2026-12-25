@@ -566,6 +566,7 @@ fn pump(cx: &mut App) {
                         error.code,
                         error.message
                     ));
+                    session::cannot_read_again(&path, cx);
                     session::show_error_with_reason(
                         open_error_key(&error.code, Some(&path)),
                         Some(path),

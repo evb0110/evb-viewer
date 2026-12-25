@@ -2554,6 +2554,8 @@ export default {
             djvuComponentsRequired:
                 'Questo indice DjVu conserva le pagine in file separati. Aprilo di nuovo e seleziona l’indice insieme ai file che si trovano accanto.',
             changedWhileOpening: 'Il file è cambiato durante l’apertura. Aprilo di nuovo.',
+            fewerPages: 'Questo file è cambiato e ora ha meno pagine. Viene mostrata l’ultima pagina.',
+            noLongerReadable: 'Questo file non può più essere letto. Le pagine mostrate sono quelle lette in precedenza.',
             invalid: 'Il file è danneggiato o non è un documento supportato.',
             emptyPdf: 'Il file PDF è vuoto (0 byte)',
             noPages: 'Questo PDF non contiene pagine.',

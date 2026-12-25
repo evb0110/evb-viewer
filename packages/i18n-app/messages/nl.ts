@@ -2559,6 +2559,8 @@ export default {
             djvuComponentsRequired:
                 'Deze DjVu-index bewaart zijn pagina’s in aparte bestanden. Open hem opnieuw en selecteer de index samen met de bestanden ernaast.',
             changedWhileOpening: 'Het bestand is gewijzigd terwijl het werd geopend. Open het opnieuw.',
+            fewerPages: 'Dit bestand is gewijzigd en heeft nu minder pagina’s. De laatste pagina wordt weergegeven.',
+            noLongerReadable: 'Dit bestand kan niet meer worden gelezen. U ziet de pagina’s die eerder zijn gelezen.',
             invalid: 'Het bestand is beschadigd of geen ondersteund document.',
             emptyPdf: 'Het PDF-bestand is leeg (0 bytes)',
             noPages: 'Deze PDF bevat geen pagina’s.',

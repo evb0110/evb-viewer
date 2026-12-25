@@ -6369,6 +6369,7 @@ fn split_open_file_preserves_destination_pane_after_focus_switches(cx: &mut gpui
 fn split_open_file_on_dirty_open_document_shares_unsaved_edits_and_one_save(
     cx: &mut gpui::TestAppContext,
 ) {
+    crate::store::drill::testing::let_time_pass();
     let root = crate::store::testing::scratch("split-open-dirty-shared");
     let pdf = root.join("shared.pdf");
     std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
@@ -6865,6 +6866,7 @@ fn saved_as(
     root: &std::path::Path,
     cx: &mut gpui::TestAppContext,
 ) -> (WorkspaceHandle, Entity<SharedDocument>) {
+    crate::store::drill::testing::let_time_pass();
     let page = crate::layout::PageBox {
         view_box: [0., 0., 612., 792.],
         rotation: 0,
@@ -11300,7 +11302,7 @@ fn full_name(path: &Path) -> PathBuf {
 fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_destination(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::application::grant::Grant;
+    use crate::application::grant::{Grant, Standing};
     let root = tempfile::tempdir().unwrap();
     let user_files = root.path().join("files");
     std::fs::create_dir(&user_files).unwrap();
@@ -11345,7 +11347,9 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
         let doc = shared.read(cx);
         assert_eq!(doc.published_path(), Some(full_name(&target).as_path()));
         assert!(!doc.requires_save_as);
-        assert!(doc.shows(&Grant::acquire(target.clone()).unwrap()));
+        // Just written: a later change could still have the same times.
+        let written = Grant::acquire(target.clone()).unwrap();
+        assert_eq!(doc.standing(&written), Standing::Unproven);
         assert!(!doc.shows(&outside_grant));
     });
     assert_eq!(std::fs::read(&target).unwrap(), bytes);
@@ -11357,6 +11361,7 @@ fn combined_suggestion_never_matches_a_disk_grant_and_save_as_establishes_the_de
 fn signed_published_document_keeps_its_disk_grant(cx: &mut gpui::TestAppContext) {
     use crate::application::grant::Grant;
     use crate::store::directory::{Init, Name};
+    crate::store::drill::testing::let_time_pass();
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
     let source = root.path().join("Signed.pdf");
@@ -11591,6 +11596,7 @@ fn missing_generated_directory_is_reported_instead_of_trying_a_disk_name() {
 /// a password. The new generated document must never take that disk file's place.
 #[gpui::test]
 fn suggested_combine_path_is_not_a_prepared_open_destination(cx: &mut gpui::TestAppContext) {
+    crate::store::drill::testing::let_time_pass();
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(&root.path().join("store")).unwrap();
     let outside = root.path().join("Combined.pdf");
@@ -11840,6 +11846,7 @@ fn answer_password(
 /// joins the document of the first: two working copies of one file would take different edits.
 #[gpui::test]
 fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppContext) {
+    crate::store::drill::testing::let_time_pass();
     let (root, handle, mut view) = window_of("one-file-two-passwords", &[], cx);
     let path = root.join("locked.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
@@ -11854,6 +11861,7 @@ fn two_password_answers_for_one_file_share_its_document(cx: &mut gpui::TestAppCo
 /// the version the first opened, even where only the file itself differs: not its size, not its time.
 #[gpui::test]
 fn a_password_answer_after_a_replacement_opens_the_new_file(cx: &mut gpui::TestAppContext) {
+    crate::store::drill::testing::let_time_pass();
     let (root, handle, mut view) = window_of("replaced-between-passwords", &[], cx);
     let path = root.join("locked.pdf");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();

@@ -3,6 +3,7 @@
 //! pipe. It never holds the queue lock across IO, pixel copies or a restart.
 use super::{Error, Grant, PageBox, Reply, Session, TileKey, TileRequest};
 use crate::{
+    application::grant::Standing,
     djvu::recheck as recheck_djvu,
     pilot_edit::Appearance,
     store::lease::ReadLease,
@@ -145,7 +146,7 @@ impl Readers {
     }
 
     #[cfg(test)]
-    pub(super) fn take_open_gate(&self) -> Option<OpenGate> {
+    pub(crate) fn take_open_gate(&self) -> Option<OpenGate> {
         self.open_gates.lock().unwrap().pop_front()
     }
 
@@ -177,6 +178,7 @@ impl Readers {
         readers.retain(|reader| reader.strong_count() != 0);
         readers
             .iter()
+            .rev()
             .filter_map(Weak::upgrade)
             .find(|reader| reader.matches(grant, revision))
     }
@@ -312,8 +314,18 @@ impl Reader {
         let _ = self.wake.try_send(());
     }
 
+    /// Whether the engine still reads what is in the file of `grant` now.
+    fn has_bytes_of(&self, grant: &Grant) -> bool {
+        // A test writes its files a moment before it opens them.
+        #[cfg(test)]
+        if self.pid.load(Ordering::Acquire) == INERT_PID {
+            return grant.standing(&self.grant) != Standing::Other;
+        }
+        grant.standing(&self.grant) == Standing::Same
+    }
+
     fn matches(&self, grant: &Grant, revision: &str) -> bool {
-        self.revision == revision && self.grant.same_document(grant)
+        self.revision == revision && self.has_bytes_of(grant)
             && self.djvu.is_some() == crate::djvu::is_djvu(&grant.path)
             // An indirect index grants siblings relative to its own directory.
             && (self.djvu.is_none() || self.grant.path == grant.path)

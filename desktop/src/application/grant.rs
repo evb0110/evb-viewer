@@ -14,8 +14,37 @@ pub struct Grant {
     pub path: PathBuf,
     handle: Arc<File>,
     source: witness::Stat,
-    /// The `witness::approval` of the file as it was granted.
-    version: String,
+    seen: Version,
+}
+
+/// A file as one look found it.
+#[derive(Clone, Debug)]
+pub(crate) struct Version {
+    /// Its `witness::approval`, or a witness that names no last change.
+    pub witness: String,
+    /// Whether every later change shows in that version (`witness::Seen::lasting`).
+    pub lasts: bool,
+}
+
+impl Version {
+    pub fn of(file: &File, stat: &witness::Stat) -> Self {
+        let lasting = witness::Seen::at(file, stat).lasting();
+        Self {
+            lasts: lasting.is_some(),
+            witness: lasting.unwrap_or_else(|| witness::approval_of(file, stat)),
+        }
+    }
+}
+
+/// What a chosen file is to one that was seen before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Standing {
+    /// Another file, or changed since.
+    Other,
+    /// The same by all that can be seen, but a change could have left no trace.
+    Unproven,
+    /// The same file, unchanged since.
+    Same,
 }
 
 impl Grant {
@@ -31,12 +60,12 @@ impl Grant {
         }
         let handle = Arc::new(File::open(&path).map_err(acquire_error)?);
         let source = witness::stat(&handle)?;
-        let version = witness::approval_of(&handle, &source);
+        let seen = Version::of(&handle, &source);
         Ok(Self {
             path,
             handle,
             source,
-            version,
+            seen,
         })
     }
 
@@ -49,29 +78,42 @@ impl Grant {
     }
 
     pub(crate) fn version(&self) -> &str {
-        &self.version
+        &self.seen.witness
     }
 
-    /// Whether both name one file, whatever its version.
-    pub fn same_document(&self, other: &Grant) -> bool {
-        if self.source.ino == 0 || other.source.ino == 0 {
-            return self.path == other.path;
+    /// Whether every later change of the file shows in its `version`.
+    pub(crate) fn lasts(&self) -> bool {
+        self.seen.lasts
+    }
+
+    /// What this file is to the one of `other`, granted before.
+    pub(crate) fn standing(&self, other: &Grant) -> Standing {
+        if Arc::ptr_eq(&self.handle, &other.handle) {
+            return Standing::Same;
         }
-        (self.source.dev, self.source.ino) == (other.source.dev, other.source.ino)
+        self.version_of(&other.path, &other.seen)
     }
 
-    /// Whether this file is the `version` (a witness or an `approval`) that was last seen at `path`: the
-    /// same file, whatever its name is now, and unchanged since. A volume without stable file ids proves
-    /// that by the name, size and times.
-    pub fn is_version(&self, path: &Path, version: &str) -> bool {
+    /// What this file is to the one that was `seen` at `path`, whatever its name is now.
+    pub(crate) fn version_of(&self, path: &Path, seen: &Version) -> Standing {
         let fact = self.source.fact();
-        let known = witness::approved_fact(version).unwrap_or(version);
+        let known = witness::approved_fact(&seen.witness).unwrap_or(&seen.witness);
         if self.source.ino != 0 && witness::same(Some(&fact), Some(known)) {
-            return true;
+            // A program can write other bytes and put the size and the time back.
+            return if seen.lasts && witness::proves_unchanged(self.version(), &seen.witness) {
+                Standing::Same
+            } else {
+                Standing::Unproven
+            };
         }
-        witness::same_version(Some(&fact), Some(known))
+        let is_like = witness::same_version(Some(&fact), Some(known))
             && self.is_at(path)
-            && (self.source.ino == 0 || witness::file_id(known).is_none() || self.is_renumbered())
+            && (self.source.ino == 0 || witness::file_id(known).is_none() || self.is_renumbered());
+        if is_like {
+            Standing::Unproven
+        } else {
+            Standing::Other
+        }
     }
 
     /// Whether this file was chosen under the name `path`, spelled another way or through a link.
@@ -166,16 +208,15 @@ mod tests {
         let alias = dir.join("alias.pdf");
         fs::hard_link(&path, &alias).unwrap();
         let grant = Grant::acquire(path.clone()).unwrap();
-        assert!(
-            Grant::acquire(alias.clone())
-                .unwrap()
-                .is_version(&path, grant.version())
+        assert_eq!(
+            Grant::acquire(alias.clone()).unwrap().standing(&grant),
+            Standing::Unproven
         );
         grant.recheck().unwrap();
         fs::remove_file(&path).unwrap();
         fs::write(&path, b"other").unwrap();
         let replacement = Grant::acquire(path).unwrap();
-        assert!(!replacement.is_version(&grant.path, grant.version()));
+        assert_eq!(replacement.standing(&grant), Standing::Other);
         assert_eq!(grant.recheck().unwrap_err().code, "revision");
         assert!(Grant::acquire(dir.clone()).is_err());
         drop((grant, replacement));
@@ -184,7 +225,8 @@ mod tests {
 
     /// A network drive can number no file, or number one file anew each time.
     #[test]
-    fn without_stable_file_ids_the_name_size_and_times_tell_a_version() {
+    fn without_stable_file_ids_the_name_size_and_times_tell_another_version() {
+        use Standing::{Other, Unproven};
         let dir = crate::store::testing::scratch("grant-without-ids");
         let (path, other) = (dir.join("sample.pdf"), dir.join("other.pdf"));
         fs::write(&path, b"first").unwrap();
@@ -196,29 +238,34 @@ mod tests {
         let numbered = |path: &Path, ino: u64| {
             let mut grant = Grant::acquire(path.to_owned()).unwrap();
             grant.source.ino = ino;
-            grant.version = witness::approval_of(&grant.handle, &grant.source);
+            grant.seen = Version::of(&grant.handle, &grant.source);
             grant
         };
         let seen = numbered(&path, 0);
         // The baseline of a Save names no last change.
+        let standing = |grant: Grant, version: &str| {
+            let seen = Version {
+                witness: version.into(),
+                lasts: true,
+            };
+            grant.version_of(&path, &seen)
+        };
         for version in [seen.version().to_owned(), seen.fact()] {
-            assert!(numbered(&path, 0).is_version(&path, &version));
-            assert!(numbered(&dir.join(".").join("sample.pdf"), 0).is_version(&path, &version));
+            assert_eq!(standing(numbered(&path, 0), &version), Unproven);
+            let spelled = dir.join(".").join("sample.pdf");
+            assert_eq!(standing(numbered(&spelled, 0), &version), Unproven);
             // Another file of the same size and time.
-            assert!(!numbered(&other, 0).is_version(&path, &version));
+            assert_eq!(standing(numbered(&other, 0), &version), Other);
         }
         let (first, second) = (numbered(&path, 7), numbered(&path, 8));
-        assert!(second.is_version(&path, first.version()));
-        assert!(
-            second.is_version(&path, &first.fact()),
-            "numbered anew each time"
-        );
-        assert!(!numbered(&other, 8).is_version(&path, first.version()));
+        assert_eq!(standing(second.clone(), first.version()), Unproven);
+        assert_eq!(standing(second.clone(), &first.fact()), Unproven);
+        assert_eq!(standing(numbered(&other, 8), first.version()), Other);
 
         fs::write(&path, b"longer than before").unwrap();
         for ino in [0, 7, 8] {
-            assert!(!numbered(&path, ino).is_version(&path, seen.version()));
-            assert!(!numbered(&path, ino).is_version(&path, first.version()));
+            assert_eq!(standing(numbered(&path, ino), seen.version()), Other);
+            assert_eq!(standing(numbered(&path, ino), first.version()), Other);
         }
         drop((seen, first, second));
         fs::remove_dir_all(dir).unwrap();
@@ -238,9 +285,43 @@ mod tests {
         drop(file);
         fs::rename(&other, &path).unwrap();
         let now = Grant::acquire(path.clone()).unwrap();
-        assert!(!now.is_version(&path, opened.version()));
-        assert!(!now.is_version(&path, &opened.fact()));
+        assert_eq!(now.standing(&opened), Standing::Other);
         drop((opened, now));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Other bytes in the same file, with its size and time put back: only the time of the last change can
+    /// tell, and only where the first look can be trusted to show every later one.
+    #[test]
+    fn only_a_trusted_time_of_the_last_change_proves_a_version() {
+        use crate::store::drill::testing;
+        let dir = crate::store::testing::scratch("grant-rewritten-in-place");
+        let path = dir.join("sample.pdf");
+        fs::write(&path, b"first").unwrap();
+        let fresh = Grant::acquire(path.clone()).unwrap();
+        let again = Grant::acquire(path.clone()).unwrap();
+        assert_eq!(again.standing(&fresh), Standing::Unproven, "just changed");
+
+        testing::let_time_pass();
+        let opened = Grant::acquire(path.clone()).unwrap();
+        let again = Grant::acquire(path.clone()).unwrap();
+        assert_eq!(again.standing(&opened), Standing::Same);
+        testing::no_file_ids();
+        let unnumbered = Grant::acquire(path.clone()).unwrap();
+        assert!(!unnumbered.lasts());
+        testing::clear();
+
+        // The clock of a volume moves in steps.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, b"other").unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        let now = Grant::acquire(path.clone()).unwrap();
+        assert_eq!(now.fact(), opened.fact());
+        assert_eq!(now.standing(&opened), Standing::Unproven);
+        drop((fresh, again, opened, unnumbered, now));
         fs::remove_dir_all(dir).unwrap();
     }
 }

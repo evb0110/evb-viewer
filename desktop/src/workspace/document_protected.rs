@@ -4,7 +4,7 @@
 //! (`unencryptedSaveNoticeGate`), unless the reader turned the notice off.
 use super::{SharedDocument, find, session};
 use crate::{
-    application::grant::Grant,
+    application::grant::{Grant, Version},
     pilot_edit::PilotEdit,
     shell::settings::Settings,
     store::{publication::name_with_suffix, witness},
@@ -14,16 +14,17 @@ use std::path::{Path, PathBuf};
 
 /// Both a fresh open and recovery take the protection status from the working copy.
 /// The file can have been opened elsewhere while the engine made this copy (a second password
-/// question, a second repair): a document of the same version, or of the one a Save put there since,
-/// wins and this copy goes. A copy of a newer version is a document of its own.
+/// question, a second repair): a document of the same version wins and this copy goes. A copy of a newer
+/// version, or one that nothing proves to be the same, is a document of its own.
 pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedDocument> {
-    let version = edits.projection().version;
-    let open = Grant::acquire(path.clone()).ok().and_then(|grant| {
-        find(&grant, false, cx).or_else(|| {
-            session::documents(cx)
-                .find(|document| document.read(cx).opened(&grant, version.as_deref()))
+    let seen = edits.projection().version;
+    let seen = seen.and_then(|version| edits.seen_at_open(&version).cloned());
+    let open = session::documents(cx)
+        .find(|document| {
+            let document = document.read(cx);
+            seen.as_ref().is_some_and(|seen| document.opened(seen))
         })
-    });
+        .or_else(|| find(&Grant::acquire(path.clone()).ok()?, false, cx));
     if let Some(open) = open {
         let _ = edits.retire(true);
         return open;
@@ -40,10 +41,12 @@ pub fn find_prepared(path: &Path, cx: &App) -> Option<Entity<SharedDocument>> {
 }
 
 impl SharedDocument {
-    /// Whether this document was opened from `version` of the file that has the name of `grant`.
-    fn opened(&self, grant: &Grant, version: Option<&str>) -> bool {
-        self.published_path().is_some_and(|path| grant.names(path))
-            && witness::same(self.version(), version)
+    /// Whether this document was opened from the version of a file that was `seen` later.
+    fn opened(&self, seen: &Version) -> bool {
+        let own = self.version().zip(self.edits.as_ref());
+        own.and_then(|(version, edits)| edits.seen_at_open(version))
+            .is_some_and(|own| own.lasts && witness::proves_unchanged(&own.witness, &seen.witness))
+            && self.published_path().is_some()
     }
 
     /// Whether a Save must ask before it writes the file without its protection.

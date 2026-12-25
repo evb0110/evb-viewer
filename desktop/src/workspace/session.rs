@@ -8,6 +8,8 @@
 //! ends with GPUI's `on_app_quit` handlers. A system shutdown skips the prompts: `preserve` makes
 //! the drafts and checkpoints durable and the windows come back on the next start.
 mod history;
+mod identity;
+pub(crate) use identity::cannot_read_again;
 #[cfg(test)]
 pub(crate) mod tests;
 pub use history::{
@@ -24,6 +26,7 @@ use super::{
     window::{self, Seed, WorkspaceHandle},
 };
 use crate::{
+    application::grant::Grant,
     assistant::providers::store::UnreadSecrets,
     engine::Error,
     jobs::Stop,
@@ -1185,6 +1188,17 @@ pub(crate) fn present_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    identity::settle(opened.grant().clone(), target.clone(), cx, move |cx| {
+        present_settled(opened, new_tab, target, cx)
+    });
+}
+
+fn present_settled(
+    opened: Opened,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
     let from_disk = handle.is_some_and(|handle| {
         handle
@@ -1214,6 +1228,24 @@ pub(crate) fn present_in(
                 return;
             }
         }
+    }
+    let read_anew = match (handle, target_pane.as_deref()) {
+        (Some(handle), pane @ Some(_)) => vec![(handle, pane)],
+        _ => (workspaces(cx).into_iter())
+            .map(|handle| (handle, None))
+            .collect(),
+    }
+    .into_iter()
+    .any(|(handle, pane)| {
+        handle
+            .update(cx, |workspace, window, cx| {
+                workspace.read_anew(&opened, pane, window, cx)
+            })
+            .unwrap_or(false)
+    });
+    identity::read_anew_elsewhere(&opened, cx);
+    if read_anew {
+        return;
     }
     match handle {
         Some(handle) => {
@@ -1249,12 +1281,29 @@ pub(crate) fn open_prepared_in(
     target: Option<crate::application::OpenTarget>,
     cx: &mut App,
 ) {
+    let Ok(grant) = Grant::acquire(path.clone()) else {
+        return open_prepared_settled(path, None, new_tab, target, cx);
+    };
+    identity::settle(grant.clone(), target.clone(), cx, move |cx| {
+        open_prepared_settled(path, Some(grant), new_tab, target, cx)
+    });
+}
+
+fn open_prepared_settled(
+    path: PathBuf,
+    grant: Option<Grant>,
+    new_tab: bool,
+    target: Option<crate::application::OpenTarget>,
+    cx: &mut App,
+) {
     let (handle, target_pane) = target_window(target.as_ref(), cx);
-    if target_pane.is_none() {
+    if target_pane.is_none()
+        && let Some(grant) = grant
+    {
         for handle in workspaces(cx) {
             let shown = handle
                 .update(cx, |workspace, window, cx| {
-                    workspace.reveal_prepared(&path, window, cx)
+                    workspace.reveal_prepared(&grant, window, cx)
                 })
                 .unwrap_or(false);
             if shown {
@@ -1447,6 +1496,23 @@ fn image_notice(
         .global::<crate::shell::settings::Settings>()
         .active
         .strings;
+    let mut item = opening_notice(id, path, stop, toasts, cx).description(progress.line(strings));
+    item.progress_percent = progress.fraction().map(|fraction| (fraction * 100.) as u8);
+    item
+}
+
+/// A file that takes long to open, with Cancel.
+fn opening_notice(
+    id: &str,
+    path: &Path,
+    stop: &Stop,
+    toasts: Entity<ui::ToastHost>,
+    cx: &App,
+) -> ui::ToastItem {
+    let strings = &cx
+        .global::<crate::shell::settings::Settings>()
+        .active
+        .strings;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let title = strings
         .text("emptyState.openingFile")
@@ -1461,12 +1527,10 @@ fn image_notice(
         },
     );
     let mut item = ui::ToastItem::new(id.to_owned(), ui::ToastTone::Info, title)
-        .description(progress.line(strings))
         .lifetime(ui::ToastLifetime::Persistent)
         .dismissible(false)
         .action(cancel);
     item.spinning = true;
-    item.progress_percent = progress.fraction().map(|fraction| (fraction * 100.) as u8);
     item
 }
 

@@ -427,6 +427,7 @@ fn page_boxes_from_sizes(sizes: &engine::PageSizes) -> Vec<PageBox> {
         .collect()
 }
 
+#[derive(Clone)]
 pub struct Opened {
     grant: Grant,
     path: PathBuf,
