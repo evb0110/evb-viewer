@@ -596,7 +596,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             failedStatusVisible: Boolean(failedStatus?.checkVisibility()),
                             failedStatusLabel: failedStatus?.querySelector('.update-status-label')?.textContent?.trim() ?? null,
                             hasErrorToastTitle: toastTitles.includes('Update failed'),
-                            hasDownloadFailedDescription: toastDescriptions.some((text) => text.includes('The update download failed.')),
+                            hasDownloadFailedDescription: toastDescriptions.some((text) => text.includes('The update could not be downloaded')),
                         };
                     }),
                 { timeout: 15_000 },
