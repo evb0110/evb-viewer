@@ -1446,10 +1446,8 @@ impl Settings {
         Self::flush(cx);
     }
 
-    /// Whether no write is under way. What a failed write left has been reported, and would
-    /// otherwise keep an app with a broken settings file from ever being updated.
     pub fn settled(&self) -> bool {
-        !self.saving && self.proposed.is_none()
+        self.writable && !self.saving && !self.pending && self.proposed.is_none()
     }
 
     pub fn can_persist(&self) -> bool {
