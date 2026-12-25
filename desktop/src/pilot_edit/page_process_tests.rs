@@ -258,7 +258,8 @@ fn an_animated_png_is_placed_and_saved_as_its_first_frame() {
     assert_eq!((pixels.size(0).width.0, pixels.size(0).height.0), (60, 40));
     // BGRA: red, the first frame.
     let first = pixels.as_bytes(0).unwrap();
-    assert!(first.chunks_exact(4).all(|pixel| pixel == [0, 0, 255, 255]));
+    let red = |pixel: &[u8; 4]| *pixel == [0, 0, 255, 255];
+    assert!(first.as_chunks::<4>().0.iter().all(red));
 }
 
 /// A saved picture reads back with its colours and its clear parts, and is still whole after a move.
