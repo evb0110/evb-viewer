@@ -2856,6 +2856,79 @@ mod tests {
         save_with_unread_choices(false, cx);
     }
 
+    /// The margins are 9 in general and 12 for this file. While its choices are still being read, a flush
+    /// shows the general ones; an edit takes them to the default, and a Save replaces the file.
+    #[gpui::test]
+    fn an_edit_back_to_a_default_outlasts_a_save_before_the_choices_arrive(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{history::pages::PageMap, scan::settings::Margins};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (profile, pdf) = (dir.path().join("profile"), dir.path().join("scan.pdf"));
+        let (document, ..) = annotated(&profile, &pdf, cx);
+        let settings = preferences::path(&profile);
+        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        stored["settings"]["marginsMm"] = json!(Margins::all(9.));
+        stored["documentOverrides"][hash]["marginsMm"] = json!(Margins::all(12.));
+        fs::write(&settings, stored.to_string()).unwrap();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                doc.open_scan(3, cx);
+                let exclude = |options: &mut Options| {
+                    options.edit_page(1, |page| page.excluded = true);
+                };
+                doc.edit_scan(3, exclude, cx);
+                doc.flush_scan_preferences_sync(cx);
+                assert!(doc.scan.choices_due.is_some());
+                assert_eq!(doc.scan.options.margins_mm, Margins::all(9.));
+                for margins in [Margins::all(7.), Margins::default()] {
+                    doc.edit_scan(3, |options| options.margins_mm = margins, cx);
+                }
+                // Page 2 goes last, then the Save ends before the read does.
+                doc.commit_moved(PageMap::move_pages(3, &[1], 3).unwrap(), cx);
+                let saved = [fs::read(&pdf).unwrap().as_slice(), b"% saved"].concat();
+                fs::write(dir.path().join("new.pdf"), saved).unwrap();
+                fs::rename(dir.path().join("new.pdf"), &pdf).unwrap();
+                let receipt = Receipt {
+                    witness: witness::path_fact(&pdf).unwrap().unwrap(),
+                    sha256: crate::preview_cache::hash_file(&pdf).ok(),
+                };
+                doc.advance_generation(None);
+                doc.scan_file_saved(receipt, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                let excluded = |options: &Options| -> Vec<u32> {
+                    (1..=3).filter(|p| options.page(*p).excluded).collect()
+                };
+                assert_eq!(doc.scan.choices_due, None);
+                assert_eq!(doc.scan.options.margins_mm, Margins::default());
+                assert_eq!(excluded(&doc.scan.options), [1, 3]);
+                doc.flush_scan_preferences_sync(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(stored_exclusions(&profile, &pdf), [1, 3]);
+        let hash = crate::preview_cache::hash_file(&pdf).unwrap();
+        let saved = preferences::load(&profile, preferences::now_ms()).unwrap();
+        let own = saved.document_options(&hash).unwrap();
+        assert_eq!(own.margins_mm, Margins::default());
+        // Undo goes back over both edits to what is stored for this file, not to the general margins.
+        cx.update(|cx| {
+            document.update(cx, |doc, cx| {
+                for margins in [7., 12.] {
+                    doc.step_scan(3, false, cx);
+                    assert_eq!(doc.scan.options.margins_mm, Margins::all(margins));
+                }
+            });
+        });
+    }
+
     /// Two Saves in a row, the second at `second`, while a write holds back what the first one stores.
     /// Returns what is stored for the file of each in the end.
     fn save_twice_at_once(second: &str, cx: &mut gpui::TestAppContext) -> [Vec<u32>; 2] {
