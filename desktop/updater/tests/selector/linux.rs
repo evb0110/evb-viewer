@@ -1,15 +1,26 @@
 //! The root half of a Linux install against the same private release server.
 //! dpkg and apt are a recording; nothing here runs as root.
 use super::*;
-use evb_updater::linux::{COMMIT, Fields, Packages, Problem, Reply, Request, Site, serve};
+use evb_updater::linux::{
+    COMMIT, Fields, Installed, Packages, Problem, Reply, Request, Site, serve,
+};
 use std::cell::{Cell, RefCell};
 
 const PACKAGE: &str = "evb-viewer-next";
 const OLD: &str = "0.1.631~nightly.20261219.1";
 const NEW: &str = "0.1.631~nightly.20261220.2";
 
+fn complete(version: &str) -> Installed {
+    Installed {
+        version: version.into(),
+        complete: true,
+    }
+}
+
 struct Dpkg {
-    installed: RefCell<Option<String>>,
+    installed: RefCell<Option<Installed>>,
+    /// What dpkg says to an attempt to repair, and what that leaves.
+    settled: Result<(), &'static str>,
     fields: Fields,
     free: u64,
     /// apt's output when it refuses to prepare or to install.
@@ -22,7 +33,8 @@ struct Dpkg {
 impl Dpkg {
     fn new() -> Self {
         Self {
-            installed: RefCell::new(Some(OLD.into())),
+            installed: RefCell::new(Some(complete(OLD))),
+            settled: Ok(()),
             fields: Fields {
                 package: PACKAGE.into(),
                 version: NEW.into(),
@@ -39,8 +51,12 @@ impl Dpkg {
 }
 
 impl Packages for Dpkg {
-    fn installed(&self) -> Result<Option<String>, String> {
+    fn installed(&self) -> Result<Option<Installed>, String> {
         Ok(self.installed.borrow().clone())
+    }
+
+    fn settle(&self) -> Result<(), String> {
+        self.settled.map_err(str::to_owned)
     }
 
     fn fields(&self, deb: &Path) -> Result<Fields, String> {
@@ -65,7 +81,7 @@ impl Packages for Dpkg {
         if let Some(output) = self.uninstalled {
             return Err(output.to_owned());
         }
-        *self.installed.borrow_mut() = Some(self.fields.version.clone());
+        *self.installed.borrow_mut() = Some(complete(&self.fields.version));
         Ok(())
     }
 }
@@ -95,7 +111,11 @@ fn serve_with(release: &Release, dpkg: &Dpkg, input: &[u8]) -> Vec<Reply> {
     let mut output = Vec::new();
     serve(
         &Site {
-            package: PACKAGE,
+            package: if release.tag.starts_with("next-") {
+                PACKAGE
+            } else {
+                "evb-viewer"
+            },
             dir: &dir,
             packages: dpkg,
             updater: &|_| Ok(release.updater(LINUX, PublisherPolicy::LinuxPackage)),
@@ -221,7 +241,7 @@ fn an_installed_release_is_never_replaced_by_the_same_or_an_older_one() {
     let release = Release::new(LINUX, TAG);
     for installed in [NEW, "0.1.631~nightly.20261221.1", "0.1.631"] {
         let dpkg = Dpkg::new();
-        *dpkg.installed.borrow_mut() = Some(installed.into());
+        *dpkg.installed.borrow_mut() = Some(complete(installed));
         // Installed by hand while the app ran: a restart is all that is left.
         assert_eq!(
             serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
@@ -231,7 +251,7 @@ fn an_installed_release_is_never_replaced_by_the_same_or_an_older_one() {
     }
     for installed in [None, Some("1:0.1.630")] {
         let dpkg = Dpkg::new();
-        *dpkg.installed.borrow_mut() = installed.map(str::to_owned);
+        *dpkg.installed.borrow_mut() = installed.map(complete);
         let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
         assert_eq!(refusal(&replies).0, Problem::Other);
     }
@@ -278,7 +298,7 @@ fn a_failed_install_is_judged_by_what_dpkg_holds() {
             }
         ]
     );
-    assert_eq!(dpkg.installed.borrow().as_deref(), Some(OLD));
+    assert_eq!(*dpkg.installed.borrow(), Some(complete(OLD)));
 }
 
 #[test]
@@ -292,4 +312,92 @@ fn a_release_without_a_deb_offers_nothing() {
         updater.check(&check(&running)),
         Ok(Selection::NoFeed { .. })
     ));
+}
+
+/// EVB Viewer itself, with the version before `v0.1.638` installed.
+fn stable() -> (Release, Dpkg) {
+    let mut dpkg = Dpkg::new();
+    dpkg.fields.package = "evb-viewer".into();
+    dpkg.fields.version = "0.1.638".into();
+    *dpkg.installed.borrow_mut() = Some(complete("0.1.637"));
+    (Release::new(LINUX, "v0.1.638"), dpkg)
+}
+
+#[test]
+fn stable_updates_itself_from_its_own_releases() {
+    let (release, dpkg) = stable();
+    assert_eq!(
+        serve_with(&release, &dpkg, &sent("v0.1.638", BYTES, COMMIT)),
+        [Reply::Ready, Reply::Installed]
+    );
+    assert_eq!(dpkg.installs.get(), 1);
+}
+
+/// The website relays GitHub's digests for the other systems. Here they would
+/// let a bad website and one local program install any package as root.
+#[test]
+fn digests_relayed_by_the_website_never_install_anything() {
+    let (release, dpkg) = stable();
+    release.block_github(503);
+    let running = tag("v0.1.637");
+    let request = CheckRequest {
+        channel: Channel::Stable,
+        ..check(&running)
+    };
+    // The same answer is enough where a publisher signature or the user stands behind it.
+    let windows = Release::new(WIN, "v0.1.638");
+    windows.block_github(503);
+    available(&windows.updater(WIN, UNSIGNED), &request);
+
+    let updater = release.updater(LINUX, PublisherPolicy::LinuxPackage);
+    assert!(matches!(
+        updater.check(&request),
+        Err(Refusal::Unavailable(_))
+    ));
+    let replies = serve_with(&release, &dpkg, &sent("v0.1.638", BYTES, COMMIT));
+    assert_eq!(refusal(&replies).0, Problem::Network);
+    assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+}
+
+#[test]
+fn an_interrupted_install_is_finished_by_the_next_one() {
+    let release = Release::new(LINUX, TAG);
+    let cut_off = |version: &str| {
+        let dpkg = Dpkg::new();
+        *dpkg.installed.borrow_mut() = Some(Installed {
+            version: version.into(),
+            complete: false,
+        });
+        dpkg
+    };
+    // Killed while unpacking: dpkg still names the old version.
+    let mut dpkg = cut_off(OLD);
+    dpkg.settled = Err("dpkg: error processing package evb-viewer-next");
+    assert_eq!(
+        serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT)),
+        [Reply::Ready, Reply::Installed]
+    );
+    assert_eq!(dpkg.installs.get(), 1);
+    // A package that cannot be set up is never reported as installed.
+    let mut dpkg = cut_off(NEW);
+    dpkg.settled = Err("dpkg: dependency problems prevent configuration");
+    let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
+    assert_eq!(refusal(&replies).0, Problem::Dependencies);
+    assert_eq!(dpkg.installs.get(), 0);
+}
+
+#[test]
+fn an_install_that_still_runs_is_left_alone() {
+    let release = Release::new(LINUX, TAG);
+    for output in [
+        "the last update is still being installed",
+        "dpkg: error: dpkg frontend lock was locked by another process with pid 7",
+    ] {
+        let mut dpkg = Dpkg::new();
+        dpkg.settled = Err(output);
+        let replies = serve_with(&release, &dpkg, &sent(TAG, BYTES, COMMIT));
+        assert_eq!(refusal(&replies).0, Problem::Busy, "{output}");
+        assert_eq!((dpkg.prepared.get(), dpkg.installs.get()), (0, 0));
+    }
+    assert!(release.server.requests().is_empty());
 }

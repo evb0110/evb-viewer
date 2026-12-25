@@ -9,13 +9,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use super::{
-    Fields, HANDOFF_LOCK_FILE, Packages, Problem, RESULT_FILE, Refused, Reply, Site, answer, serve,
+    Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Refused, Reply, Site, answer,
+    serve,
 };
-use crate::{Distribution, Identity, Refusal, StageLock, Updater};
+use crate::{Identity, Refusal, StageLock, Updater};
 
 const LOG_FILE: &str = "apt.log";
 /// The end of apt's output, where it says what went wrong.
 const DETAIL_BYTES: usize = 4 * 1024;
+/// All that a system tool gets to see of an environment.
+const ENVIRONMENT: [(&str, &str); 5] = [
+    ("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"),
+    ("HOME", "/root"),
+    ("LC_ALL", "C"),
+    ("DEBIAN_FRONTEND", "noninteractive"),
+    ("NEEDRESTART_SUSPEND", "1"),
+];
+/// dpkg's journal. It holds numbered files only while dpkg works, or after it
+/// was killed.
+const DPKG_JOURNAL: &str = "/var/lib/dpkg/updates";
 
 /// `--install`, as root.
 pub fn install() -> ExitCode {
@@ -35,12 +47,7 @@ pub fn install() -> ExitCode {
         package,
         dir: &dir,
         packages: &system,
-        updater: &|proxy| match Identity::THIS_BUILD {
-            Identity::Next => Updater::for_this_build_through(Distribution::Direct, proxy),
-            _ => Err(Refusal::UnsupportedTarget(
-                "this build has no update channel",
-            )),
-        },
+        updater: &Updater::for_this_build_through,
     };
     serve(&site, &mut io::stdin().lock(), &mut output);
     ExitCode::SUCCESS
@@ -108,17 +115,35 @@ struct System {
 }
 
 impl Packages for System {
-    fn installed(&self) -> Result<Option<String>, String> {
+    fn installed(&self) -> Result<Option<Installed>, String> {
         let output = tool("dpkg-query")
             .args(["-W", "-f=${db:Status-Status}\\t${Version}", self.package])
             .output()
             .map_err(|error| format!("dpkg-query: {error}"))?;
         // An unknown package is an error exit, a removed one another status.
         let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text
-            .strip_prefix("installed\t")
-            .filter(|_| output.status.success())
-            .map(str::to_owned))
+        Ok(output.status.success().then(|| state(&text)).flatten())
+    }
+
+    fn settle(&self) -> Result<(), String> {
+        if systemd()
+            && tool("systemctl")
+                .args(["is-active", "--quiet"])
+                .args([unit(self.package, "apt-get"), unit(self.package, "dpkg")])
+                .status()
+                .is_ok_and(|status| status.success())
+        {
+            return Err("the last update is still being installed".into());
+        }
+        if !interrupted(Path::new(DPKG_JOURNAL)) && self.installed()?.is_none_or(|it| it.complete) {
+            return Ok(());
+        }
+        let log = self.log()?;
+        // Everything that was cut off, because apt works on nothing before.
+        if run(self.detached("dpkg").args(CONFIGURE).arg("--pending"), &log)? {
+            return Ok(());
+        }
+        Err(self.logged())
     }
 
     fn fields(&self, deb: &Path) -> Result<Fields, String> {
@@ -166,7 +191,7 @@ impl Packages for System {
 
     fn prepare(&self, deb: &Path) -> Result<(), String> {
         // Short, because the user is looking at the app.
-        let output = apt(5)
+        let output = apt(tool("apt-get"), 5)
             .arg("--download-only")
             .arg(deb)
             .output()
@@ -178,33 +203,101 @@ impl Packages for System {
     }
 
     fn install(&self, deb: &Path) -> Result<(), String> {
-        // A file, because a maintainer script may leave a process behind that
-        // would keep a pipe open.
-        let log = |error: io::Error| format!("{}: {error}", self.log.display());
-        let file = File::create(&self.log).map_err(log)?;
-        let run = |command: &mut Command| -> Result<bool, String> {
-            let status = command
-                .stdout(file.try_clone().map_err(log)?)
-                .stderr(file.try_clone().map_err(log)?)
-                .status()
-                .map_err(|error| error.to_string())?;
-            Ok(status.success())
-        };
-        let mut done = run(apt(60).arg(deb))?;
-        if !done && self.installed()?.is_none() {
+        let log = self.log()?;
+        let mut done = run(apt(self.detached("apt-get"), 60).arg(deb), &log)?;
+        if !done && self.installed()?.is_some_and(|it| !it.complete) {
             // Unpacked but not set up: finish it instead of leaving it broken.
-            done = run(tool("dpkg").args(["--force-confold", "--configure", self.package]))?;
+            done = run(
+                self.detached("dpkg").args(CONFIGURE).arg(self.package),
+                &log,
+            )?;
         }
-        if done {
-            return Ok(());
-        }
-        Err(said(&fs::read(&self.log).map_err(log)?))
+        if done { Ok(()) } else { Err(self.logged()) }
     }
 }
 
+impl System {
+    /// A file, because a maintainer script may leave a process behind that
+    /// would keep a pipe open, and because it outlives this helper.
+    fn log(&self) -> Result<File, String> {
+        File::create(&self.log).map_err(|error| format!("{}: {error}", self.log.display()))
+    }
+
+    fn logged(&self) -> String {
+        fs::read(&self.log).map_or_else(|error| error.to_string(), |bytes| said(&bytes))
+    }
+
+    fn detached(&self, program: &str) -> Command {
+        detached(self.package, program, systemd())
+    }
+}
+
+/// Settings the user changed stay as they are.
+const CONFIGURE: [&str; 3] = ["--force-confdef", "--force-confold", "--configure"];
+
+fn run(command: &mut Command, log: &File) -> Result<bool, String> {
+    let output = || log.try_clone().map_err(|error| error.to_string());
+    let status = command
+        .stdout(output()?)
+        .stderr(output()?)
+        .status()
+        .map_err(|error| error.to_string())?;
+    Ok(status.success())
+}
+
+fn systemd() -> bool {
+    Path::new("/run/systemd/system").is_dir()
+}
+
+fn unit(package: &str, program: &str) -> String {
+    format!("{package}-update-{program}.service")
+}
+
+/// A tool that changes packages, out of reach of whatever ends the user's
+/// session or this helper. Being root is not enough: polkit leaves the helper
+/// in the user's control group, and a logout kills that group as a whole. A
+/// system unit has its own. SIGCONT asks for nothing, so a shutdown waits for
+/// the tool to finish instead of cutting it off.
+fn detached(package: &str, program: &str, systemd: bool) -> Command {
+    if !systemd {
+        let mut command = tool("setsid");
+        command.args(["--wait", program]);
+        return command;
+    }
+    let mut command = tool("systemd-run");
+    command
+        .args(["--quiet", "--collect", "--wait", "--pipe"])
+        .arg(format!("--unit={}", unit(package, program)))
+        .args(["--property=Type=exec", "--property=KillMode=process"])
+        .args([
+            "--property=KillSignal=SIGCONT",
+            "--property=TimeoutStopSec=5min",
+        ])
+        .args(ENVIRONMENT.map(|(name, value)| format!("--setenv={name}={value}")))
+        .args(["--", program]);
+    command
+}
+
+/// What dpkg-query says about our package. Its settings alone are no install.
+fn state(text: &str) -> Option<Installed> {
+    let (status, version) = text.split_once('\t')?;
+    (!matches!(status, "not-installed" | "config-files")).then(|| Installed {
+        version: version.to_owned(),
+        complete: status == "installed",
+    })
+}
+
+fn interrupted(journal: &Path) -> bool {
+    fs::read_dir(journal).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            !name.is_empty() && name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+        })
+    })
+}
+
 /// `apt-get install`, never removing a package or replacing a changed setting.
-fn apt(lock_seconds: u32) -> Command {
-    let mut command = tool("apt-get");
+fn apt(mut command: Command, lock_seconds: u32) -> Command {
     command
         .args(["install", "--yes", "--no-remove", "--no-install-recommends"])
         .args(["-o", "Dpkg::Options::=--force-confdef"])
@@ -221,11 +314,7 @@ fn tool(program: &str) -> Command {
     command
         .args(["-c", "umask 022; exec \"$@\"", "sh", program])
         .env_clear()
-        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-        .env("HOME", "/root")
-        .env("LC_ALL", "C")
-        .env("DEBIAN_FRONTEND", "noninteractive")
-        .env("NEEDRESTART_SUSPEND", "1")
+        .envs(ENVIRONMENT)
         .current_dir("/")
         .stdin(Stdio::null());
     command
@@ -239,6 +328,7 @@ fn said(output: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linux::Problem;
 
     #[test]
     fn tools_start_clean() {
@@ -250,6 +340,47 @@ mod tests {
         assert!(text.starts_with("0022\n"), "{text}");
         assert!(text.contains("LC_ALL=C\n"));
         assert!(!text.contains("CARGO"), "{text}");
+    }
+
+    #[test]
+    fn a_tool_that_changes_packages_leaves_the_session() {
+        let command = detached("evb-viewer", "apt-get", true);
+        let args: Vec<_> = command.get_args().filter_map(|arg| arg.to_str()).collect();
+        assert!(args.contains(&"systemd-run"));
+        assert!(args.contains(&"--unit=evb-viewer-update-apt-get.service"));
+        assert!(args.contains(&"--setenv=LC_ALL=C"));
+        assert_eq!(args[args.len() - 2..], ["--", "apt-get"]);
+
+        // Field 6 of its stat is the session, field 1 the process itself.
+        let output = detached("evb-viewer", "sh", false)
+            .args([
+                "-c",
+                "read -r pid _ _ _ _ session _ < /proc/$$/stat; echo $pid $session; exit 3",
+            ])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let (pid, session) = text.trim().split_once(' ').unwrap();
+        assert_eq!(pid, session);
+        assert_eq!(output.status.code(), Some(3));
+    }
+
+    #[test]
+    fn a_killed_dpkg_leaves_traces() {
+        let known = |status: &str| state(&format!("{status}\t0.1.638")).map(|it| it.complete);
+        assert_eq!(known("installed"), Some(true));
+        for cut in ["half-installed", "unpacked", "half-configured"] {
+            assert_eq!(known(cut), Some(false), "{cut}");
+        }
+        assert_eq!(known("config-files"), None);
+        assert_eq!(state(""), None);
+
+        let journal = tempfile::tempdir().unwrap();
+        fs::write(journal.path().join("tmp.i"), "").unwrap();
+        assert!(!interrupted(journal.path()));
+        fs::write(journal.path().join("0003"), "").unwrap();
+        assert!(interrupted(journal.path()));
+        assert!(!interrupted(&journal.path().join("missing")));
     }
 
     #[test]

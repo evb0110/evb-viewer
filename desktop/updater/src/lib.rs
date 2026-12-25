@@ -104,33 +104,33 @@ impl Target {
         Some(Self { os, arch })
     }
 
-    /// The separate Next update assets for this target (D29).
+    /// The update assets of `tag` for this target. A dated Nightly belongs to
+    /// Next, which has its own files (D29). A Stable release is EVB Viewer
+    /// itself and uses the files that Electron reads too.
     fn feed(self, tag: &ReleaseTag) -> Result<Feed, Refusal> {
         let version = tag.version();
+        let (feed, product) = match tag.channel() {
+            Channel::Stable => ("latest", "EVB-Viewer"),
+            Channel::Nightly => ("next", "EVB-Viewer-Next"),
+        };
         match (self.os, self.arch) {
-            // Next ships Apple Silicon only.
+            // Both ship Apple Silicon only.
             (Os::MacOs, Arch::Arm64) => Ok(Feed {
-                metadata: Some("next-mac.yml".to_owned()),
-                artifact: format!("EVB-Viewer-Next-{version}-arm64.zip"),
+                metadata: Some(format!("{feed}-mac.yml")),
+                artifact: format!("{product}-{version}-arm64.zip"),
             }),
             (Os::Windows, arch) => Ok(Feed {
-                metadata: Some(format!("next-win-{}.yml", arch.token())),
-                artifact: format!("EVB-Viewer-Next-{version}-{}-setup.exe", arch.token()),
+                metadata: Some(format!("{feed}-win-{}.yml", arch.token())),
+                artifact: format!("{product}-{version}-{}-setup.exe", arch.token()),
             }),
             (Os::MacOs, Arch::X64) => {
                 Err(Refusal::UnsupportedTarget("macOS x64 has no update feed"))
             }
             // GitHub's release record names, sizes and hashes the deb itself.
-            (Os::Linux, arch) => {
-                let product = match tag.channel() {
-                    Channel::Stable => "EVB-Viewer",
-                    Channel::Nightly => "EVB-Viewer-Next",
-                };
-                Ok(Feed {
-                    metadata: None,
-                    artifact: format!("{product}-{version}-{}.deb", arch.debian()),
-                })
-            }
+            (Os::Linux, arch) => Ok(Feed {
+                metadata: None,
+                artifact: format!("{product}-{version}-{}.deb", arch.debian()),
+            }),
         }
     }
 }
@@ -139,13 +139,6 @@ pub(crate) struct Feed {
     /// The electron-builder file beside the artifact. A deb has none.
     pub metadata: Option<String>,
     pub artifact: String,
-}
-
-/// Direct installs update here; Store installs are serviced by the Store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Distribution {
-    Direct,
-    Store,
 }
 
 /// Who must have signed the installer. Pinned when the binary is built.
@@ -361,7 +354,7 @@ impl std::error::Error for Refusal {}
 #[cfg(feature = "fixture")]
 pub mod fixture {
     //! Test-only construction against a loopback server and generated CA.
-    use super::{PublisherPolicy, Target};
+    use super::{Channel, PublisherPolicy, Target};
 
     pub struct FixtureConfig {
         /// `https://127.0.0.1:<port>`.
@@ -369,6 +362,8 @@ pub mod fixture {
         pub ca_der: Vec<u8>,
         pub target: Target,
         pub policy: PublisherPolicy,
+        /// The only channel this updater follows.
+        pub channel: Channel,
     }
 }
 
@@ -432,33 +427,49 @@ mod tests {
 
     #[test]
     fn feed_names_bind_architecture_and_version() {
-        let tag = ReleaseTag::parse_tag("v0.1.630").unwrap();
-        let feed = WIN_ARM.feed(&tag).unwrap();
-        assert_eq!(
-            (feed.metadata.as_deref(), feed.artifact.as_str()),
+        let tag = ReleaseTag::parse_tag("v0.1.638").unwrap();
+        let next = ReleaseTag::parse_tag("v0.1.638-nightly.20261225.1").unwrap();
+        let linux_arm = Target {
+            arch: Arch::Arm64,
+            ..LINUX
+        };
+        for (target, tag, metadata, artifact) in [
             (
-                Some("next-win-arm64.yml"),
-                "EVB-Viewer-Next-0.1.630-arm64-setup.exe"
-            )
-        );
-        let feed = MAC.feed(&tag).unwrap();
-        assert_eq!(
-            (feed.metadata.as_deref(), feed.artifact.as_str()),
-            (Some("next-mac.yml"), "EVB-Viewer-Next-0.1.630-arm64.zip")
-        );
-        let next = ReleaseTag::parse_tag("v0.1.631-nightly.20261220.2").unwrap();
-        for (tag, arch, artifact) in [
-            (&tag, Arch::X64, "EVB-Viewer-0.1.630-amd64.deb"),
+                WIN_ARM,
+                &tag,
+                Some("latest-win-arm64.yml"),
+                "EVB-Viewer-0.1.638-arm64-setup.exe",
+            ),
             (
+                MAC,
+                &tag,
+                Some("latest-mac.yml"),
+                "EVB-Viewer-0.1.638-arm64.zip",
+            ),
+            (LINUX, &tag, None, "EVB-Viewer-0.1.638-amd64.deb"),
+            (
+                WIN_ARM,
                 &next,
-                Arch::Arm64,
-                "EVB-Viewer-Next-0.1.631-nightly.20261220.2-arm64.deb",
+                Some("next-win-arm64.yml"),
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64-setup.exe",
+            ),
+            (
+                MAC,
+                &next,
+                Some("next-mac.yml"),
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.zip",
+            ),
+            (
+                linux_arm,
+                &next,
+                None,
+                "EVB-Viewer-Next-0.1.638-nightly.20261225.1-arm64.deb",
             ),
         ] {
-            let feed = Target { arch, ..LINUX }.feed(tag).unwrap();
+            let feed = target.feed(tag).unwrap();
             assert_eq!(
                 (feed.metadata.as_deref(), feed.artifact.as_str()),
-                (None, artifact)
+                (metadata, artifact)
             );
         }
         assert!(

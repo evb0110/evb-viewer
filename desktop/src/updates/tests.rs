@@ -110,6 +110,7 @@ fn updater(server: &Server) -> Result<Updater, Refusal> {
             arch: Arch::X64,
         },
         policy: PublisherPolicy::WindowsUnenrolled,
+        channel: Channel::Nightly,
     })
 }
 
@@ -744,7 +745,12 @@ fn explicit_packaging_and_version_are_both_required_before_any_io() {
         assert!(app.accepts_mutations() && app.record_launch().is_none());
         assert_eq!(fs::read_dir(probe.root.path()).unwrap().count(), 0);
     }
-    assert_eq!(admit(Some("direct"), version.clone()), Ok(version.unwrap()));
+    for pin in ["direct", "stable"] {
+        assert_eq!(
+            admit(Some(pin), version.clone()),
+            Ok(version.clone().unwrap())
+        );
+    }
 }
 
 #[test]
@@ -1299,4 +1305,53 @@ fn cancel_check_aborts_in_flight_download_and_removes_partial() {
     );
     assert!(!probe.dir.join(ARTIFACT).exists());
     probe.uncharged();
+}
+
+#[test]
+fn the_first_start_after_electron_reports_the_update_and_offers_nothing() {
+    let (probe, server) = (Probe::new(), feed());
+    // Electron's own marker, written just before it started the installer.
+    let marker = |pending: &str, attempts: u32| {
+        fs::write(
+            probe.store().legacy_marker_path(),
+            serde_json::json!({
+                "version":1, "pendingVersion":pending, "installRequestedAt":1, "startupAttempts":attempts
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    marker(VERSION, 0);
+    let mut app = probe.start(&server, VERSION);
+    let legacy = app.startup_report().unwrap().legacy.as_ref().unwrap();
+    assert!(legacy.installation_applied);
+    let check = app.check().unwrap();
+    assert!(matches!(app.finish(check.run()), Event::UpToDate(_)));
+    assert!(app.record_launch().unwrap().unwrap().legacy_cleared);
+    drop(app);
+    // An older attempt that failed for good says nothing about this version.
+    marker("0.1.630", 3);
+    let app = probe.start(&server, VERSION);
+    assert_eq!(app.startup_report().unwrap().legacy, None);
+    assert!(!probe.store().legacy_marker_path().exists());
+}
+
+#[test]
+fn only_the_files_of_the_electron_updater_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let (caches, profile) = (root.path().join("caches"), root.path().join("profile"));
+    let electron = caches.join("evb-viewer-updater");
+    let shipit = caches.join("com.evb.viewer.ShipIt");
+    let native = caches.join("evb-viewer-native-updater");
+    for dir in [&electron.join("pending"), &shipit, &native, &profile] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("file"), BYTES).unwrap();
+    }
+    fs::write(profile.join(".updaterId"), "id").unwrap();
+    remove_electron_updater(&caches, &profile, false);
+    assert!(!electron.exists() && !profile.join(".updaterId").exists());
+    assert!(shipit.exists());
+    remove_electron_updater(&caches, &profile, true);
+    assert!(!shipit.exists());
+    assert!(native.join("file").exists() && profile.join("file").exists());
 }

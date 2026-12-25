@@ -5,13 +5,15 @@
 //! The helper trusts nothing from the user's side. The app sends a release tag
 //! and the bytes of the deb on standard input, never a path. The helper then
 //!
-//! - reads the installed version from dpkg and refuses to go back;
+//! - finishes an earlier install that was cut off, reads the installed
+//!   version from dpkg and refuses to go back;
 //! - selects the release and fetches GitHub's digest again itself and copies
 //!   the bytes into a directory only root can enter ([`Updater::receive`]);
 //! - checks package name, architecture and version inside the deb;
 //! - lets apt resolve dependencies and take its lock while the app is open,
 //!   so whatever is likely to fail does so before anything closes;
-//! - says `ready` and installs only after the app sent [`COMMIT`] and exited.
+//! - says `ready` and installs only after the app sent [`COMMIT`] and exited,
+//!   in a system unit of its own that a logout does not end.
 //!
 //! No service stays behind. The user's half of the restart is
 //! `evb-update-helper --relaunch`, which waits for the result, keeps it for the
@@ -118,10 +120,20 @@ pub struct Fields {
     pub installed_bytes: u64,
 }
 
+/// Our package as dpkg records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// In dpkg's spelling.
+    pub version: String,
+    /// False when dpkg was cut off before it had finished with the package.
+    pub complete: bool,
+}
+
 /// dpkg and apt, as far as the helper uses them. Errors carry their output.
 pub trait Packages {
-    /// The fully installed version of our package, in dpkg's spelling.
-    fn installed(&self) -> Result<Option<String>, String>;
+    fn installed(&self) -> Result<Option<Installed>, String>;
+    /// Waits for no one, but finishes what an interrupted dpkg left undone.
+    fn settle(&self) -> Result<(), String>;
     fn fields(&self, deb: &Path) -> Result<Fields, String>;
     /// Free space where the package unpacks, if it can be told.
     fn free_bytes(&self) -> Option<u64>;
@@ -185,14 +197,27 @@ fn prepare(
     }
     let tag = ReleaseTag::parse_tag(&request.tag)
         .ok_or_else(|| other("the request names no valid release"))?;
-    let installed = installed(site)?.ok_or_else(|| {
+    // Before our directory is touched, because an earlier install may read it.
+    let unsettled = site
+        .packages
+        .settle()
+        .err()
+        .map(|output| Refused(apt_problem(&output), output));
+    if let Some(refused @ Refused(Problem::Busy, _)) = unsettled {
+        return Err(refused);
+    }
+    let (installed, complete) = installed(site)?.ok_or_else(|| {
         other(format!(
             "{} is not installed from its package",
             site.package
         ))
     })?;
+    // The new package can also mend an older one that dpkg could not finish.
     let mut bytes = input.take(request.size);
     if installed >= tag {
+        if !complete {
+            return Err(unsettled.unwrap_or_else(|| other("dpkg did not finish the last update")));
+        }
         io::copy(&mut bytes, &mut io::sink()).map_err(|error| other(error.to_string()))?;
         return Ok((tag, None));
     }
@@ -246,19 +271,20 @@ fn admit(site: &Site<'_>, deb: &Path, tag: &ReleaseTag, architecture: &str) -> R
 /// dpkg's record decides, not apt's exit status.
 fn finish(site: &Site<'_>, tag: &ReleaseTag, stage: &VerifiedStage) -> Result<(), Refused> {
     let output = site.packages.install(stage.artifact_path()).err();
-    if installed(site)?.as_ref() == Some(tag) {
+    if installed(site)?.is_some_and(|(version, complete)| complete && version == *tag) {
         return Ok(());
     }
     let output = output.unwrap_or_else(|| "apt reported success without installing".into());
     Err(Refused(apt_problem(&output), output))
 }
 
-fn installed(site: &Site<'_>) -> Result<Option<ReleaseTag>, Refused> {
-    let Some(version) = site.packages.installed().map_err(other)? else {
+/// The installed version, and whether dpkg finished with it.
+fn installed(site: &Site<'_>) -> Result<Option<(ReleaseTag, bool)>, Refused> {
+    let Some(Installed { version, complete }) = site.packages.installed().map_err(other)? else {
         return Ok(None);
     };
     ReleaseTag::parse_version(&version.replacen('~', "-", 1))
-        .map(Some)
+        .map(|tag| Some((tag, complete)))
         .ok_or_else(|| other(format!("dpkg reports the unknown version {version}")))
 }
 
@@ -275,7 +301,8 @@ fn apt_problem(output: &str) -> Problem {
         "Unable to lock",
         "Unable to acquire",
         "is another process using it",
-        "is locked by another process",
+        "locked by another process",
+        "is still being installed",
     ]) {
         Problem::Busy
     } else if says(&["No space left on device", "enough free space"]) {
