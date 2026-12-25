@@ -26,7 +26,17 @@ fn start(probe: &Probe, server: &Server, script: &str) -> Box<Updates> {
             install: sh("install.sh", script),
             relaunch: sh(
                 "relaunch.sh",
-                r#"cat > "$1/partial" && mv "$1/partial" "$1/answers""#,
+                &format!(
+                    r#"
+if ! (: > "{}/handoff.lock") 2>/dev/null; then
+    echo '{{"state":"refused","problem":"other","detail":"no lock"}}'
+    exit 1
+fi
+echo '{{"state":"ready"}}'
+cat > "$1/partial" && mv "$1/partial" "$1/answers"
+"#,
+                    probe.dir.display()
+                ),
             ),
         }),
     });
@@ -137,6 +147,61 @@ echo '{{"state":"installed"}}'
         fs::read_to_string(root.join("answers")).unwrap(),
         "{\"state\":\"installed\"}\n"
     );
+}
+
+/// Closing the app would then leave the user without it and without a reason.
+#[test]
+fn a_cache_that_cannot_be_written_stops_the_install_before_the_commit() {
+    let (probe, server) = (Probe::new(), feed());
+    let dir = probe.dir.display();
+    // After the recheck, so that only the waiter meets it.
+    let script = format!(
+        r#"{TAKE}
+chmod 555 "{dir}"
+echo '{{"state":"ready"}}'
+head -c 7 > "$1/commit"
+chmod 755 "{dir}"
+touch "$1/done"
+"#
+    );
+    let mut app = start(&probe, &server, &script);
+    let ticket = app.begin_install().unwrap();
+    let event = preserved(&mut app, ticket).run();
+    let event = app.finish(event);
+    assert!(
+        matches!(&event, Event::InstallFailed(reason) if reason == "no lock"),
+        "{event:?}"
+    );
+    assert!(app.accepts_mutations());
+    probe.uncharged();
+    let root = probe.root.path();
+    eventually("the installer still waits", || root.join("done").exists());
+    assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
+    assert!(!root.join("answers").exists());
+}
+
+#[test]
+fn a_prepared_install_that_is_cancelled_opens_no_second_app() {
+    let (probe, server) = (Probe::new(), feed());
+    let script = format!(
+        r#"{TAKE}
+echo '{{"state":"ready"}}'
+head -c 7 > "$1/commit"
+touch "$1/done"
+"#
+    );
+    let mut app = start(&probe, &server, &script);
+    let ticket = app.begin_install().unwrap();
+    let prepared = preserved(&mut app, ticket).run();
+    assert!(app.cancel_install());
+    assert_eq!(app.finish(prepared), Event::Stale);
+    let root = probe.root.path();
+    eventually("the installer still waits", || root.join("done").exists());
+    assert_eq!(fs::read(root.join("commit")).unwrap(), b"");
+    // A living waiter would write this right after the installer's end.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!root.join("answers").exists());
+    probe.uncharged();
 }
 
 #[test]

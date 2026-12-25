@@ -401,3 +401,26 @@ fn an_install_that_still_runs_is_left_alone() {
     }
     assert!(release.server.requests().is_empty());
 }
+
+/// Without this answer the app would commit, close and never come back.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_waiter_says_so_when_it_cannot_write_to_the_cache() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::{Command, Stdio};
+    let root = tempfile::tempdir().unwrap();
+    let staging = root.path().join("cache");
+    fs::create_dir(&staging).unwrap();
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o555)).unwrap();
+    for staging in [staging, root.path().join("missing")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_evb-update-helper"))
+            .arg("--relaunch")
+            .arg(&staging)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let reply: Reply = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(refusal(&[reply]).0, Problem::Other);
+    }
+}

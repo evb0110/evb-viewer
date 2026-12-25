@@ -2,15 +2,15 @@
 //! starts and the user's own waiter that opens the app again.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use super::{
-    Fields, HANDOFF_LOCK_FILE, Installed, Packages, RESULT_FILE, Refused, Reply, Site, answer,
-    serve,
+    Fields, HANDOFF_LOCK_FILE, Installed, Packages, Problem, RESULT_FILE, Refused, Reply, Site,
+    answer, serve,
 };
 use crate::{Identity, Refusal, StageLock, Updater};
 
@@ -53,27 +53,58 @@ pub fn install() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `--relaunch`, as the user. Standard input is the installer's output.
+/// `--relaunch`, as the user. Standard input is the installer's output. The app
+/// commits the install only after `ready` on standard output, because from then
+/// on nobody else keeps the result or opens the app again.
 pub fn relaunch(staging: &Path) -> ExitCode {
     // The package replaces this file, so find the app beside it first.
     let app = std::env::current_exe()
         .map(|helper| helper.with_file_name(Identity::THIS_BUILD.package_name()));
-    let (Ok(app), Ok(lock)) = (app, handoff_lock(staging)) else {
-        return ExitCode::FAILURE;
+    let mut output = io::stdout().lock();
+    let (app, (lock, partial)) = match app.and_then(|app| Ok((app, hold(staging)?))) {
+        Ok(held) => held,
+        Err(error) => {
+            let problem = match error.kind() {
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Problem::NoSpace,
+                _ => Problem::Other,
+            };
+            let detail = format!("{}: {error}", staging.display());
+            answer(&mut output, &Reply::Refused { problem, detail });
+            return ExitCode::FAILURE;
+        }
     };
+    answer(&mut output, &Reply::Ready);
     let mut answers = Vec::new();
     // What a broken pipe leaves is judged by its last whole answer.
     let _ = io::stdin().lock().take(64 * 1024).read_to_end(&mut answers);
-    if let Err(error) = keep_result(staging, &answers) {
+    if let Err(error) = keep_result(staging, partial, &answers) {
         eprintln!("evb-update-helper: {error}");
     }
     drop(lock);
     let error = Command::new(&app)
         .stdin(Stdio::null())
+        // Its reader was the app that has closed.
+        .stdout(Stdio::null())
         .current_dir("/")
         .exec();
     eprintln!("evb-update-helper: {}: {error}", app.display());
     ExitCode::FAILURE
+}
+
+/// The lock, and the file for the result while the folder is known to take one.
+fn hold(staging: &Path) -> io::Result<(StageLock, File)> {
+    let lock = handoff_lock(staging)?;
+    let partial = partial(staging);
+    if let Err(error) = fs::remove_file(&partial)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
+    }
+    Ok((lock, File::create_new(partial)?))
+}
+
+fn partial(staging: &Path) -> PathBuf {
+    staging.join(format!("{RESULT_FILE}.partial"))
 }
 
 fn handoff_lock(staging: &Path) -> io::Result<StageLock> {
@@ -85,10 +116,9 @@ fn handoff_lock(staging: &Path) -> io::Result<StageLock> {
     Ok(StageLock::try_lock(file)?)
 }
 
-fn keep_result(staging: &Path, answers: &[u8]) -> io::Result<()> {
-    let partial = staging.join(format!("{RESULT_FILE}.partial"));
-    fs::write(&partial, answers)?;
-    fs::rename(partial, staging.join(RESULT_FILE))
+fn keep_result(staging: &Path, mut file: File, answers: &[u8]) -> io::Result<()> {
+    file.write_all(answers)?;
+    fs::rename(partial(staging), staging.join(RESULT_FILE))
 }
 
 /// A directory that nobody but root can enter, and that nobody else made.
@@ -328,7 +358,6 @@ fn said(output: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::linux::Problem;
 
     #[test]
     fn tools_start_clean() {
@@ -402,8 +431,16 @@ mod tests {
     #[test]
     fn a_result_replaces_the_last_one_and_the_lock_is_exclusive() {
         let staging = tempfile::tempdir().unwrap();
-        keep_result(staging.path(), b"old").unwrap();
-        keep_result(staging.path(), b"{\"state\":\"installed\"}\n").unwrap();
+        // Left by a waiter that was ended before the commit.
+        fs::write(
+            partial(staging.path()),
+            "a much longer line than the answer",
+        )
+        .unwrap();
+        for answers in [&b"old"[..], b"{\"state\":\"installed\"}\n"] {
+            let (_lock, file) = hold(staging.path()).unwrap();
+            keep_result(staging.path(), file, answers).unwrap();
+        }
         assert_eq!(
             super::super::take_result(staging.path()).unwrap(),
             Some(Reply::Installed)

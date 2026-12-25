@@ -16,8 +16,9 @@
 //!   in a system unit of its own that a logout does not end.
 //!
 //! No service stays behind. The user's half of the restart is
-//! `evb-update-helper --relaunch`, which waits for the result, keeps it for the
-//! next start and opens the app again.
+//! `evb-update-helper --relaunch`. It says `ready` once it holds
+//! [`HANDOFF_LOCK_FILE`] and can write, and the app commits only then. It waits
+//! for the result, keeps it for the next start and opens the app again.
 
 use std::fs;
 use std::io::{self, Read, Write};

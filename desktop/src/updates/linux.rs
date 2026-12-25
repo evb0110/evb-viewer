@@ -91,12 +91,12 @@ fn command(line: &[OsString]) -> Command {
     command
 }
 
-/// pkexec, and after the password the helper in its place. Dropping it takes
-/// the password dialog away. The helper of root cannot be killed: it ends when
-/// its input does.
-struct Installing(Option<Child>);
+/// A process that ends with its owner. For pkexec that takes the password dialog
+/// away. The helper of root, which takes its place after the password, cannot be
+/// killed: it ends when its input does.
+struct Started(Option<Child>);
 
-impl Drop for Installing {
+impl Drop for Started {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
             let _ = child.kill();
@@ -105,7 +105,7 @@ impl Drop for Installing {
     }
 }
 
-impl Installing {
+impl Started {
     /// Why pkexec ended without starting the helper.
     fn refusal(mut self) -> Unprepared {
         let Some(mut child) = self.0.take() else {
@@ -127,6 +127,57 @@ impl Installing {
             }
             _ => Unprepared::Failed(reason),
         }
+    }
+}
+
+/// The first line of a process and the rest of its output.
+fn first_line<R: Read + Send + 'static>(
+    mut output: R,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(io::Result<Vec<u8>>, R), Unprepared> {
+    let (answered, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let line = read_line(&mut output);
+        let _ = answered.send((line, output));
+    });
+    loop {
+        match answer.recv_timeout(POLL) {
+            Ok(answer) => return Ok(answer),
+            Err(RecvTimeoutError::Timeout) if !cancelled() => {}
+            Err(_) => return Err("the install was cancelled".into()),
+        }
+    }
+}
+
+fn expect_ready(line: &[u8]) -> Result<(), Unprepared> {
+    match serde_json::from_slice::<Reply>(line).map_err(|e| e.to_string())? {
+        Reply::Ready => Ok(()),
+        Reply::Refused {
+            problem: Problem::Other,
+            detail,
+        } => Err(detail.into()),
+        Reply::Refused { problem, detail } => Err(Unprepared::Blocked(problem, detail)),
+        Reply::Installed => Err("the installer did not wait".into()),
+    }
+}
+
+/// Both processes have said that they are ready. Dropped without a commit, it
+/// ends the waiter first, before that sees the installer end and opens the app.
+struct Prepared {
+    waiter: Started,
+    installing: Started,
+    stdin: ChildStdin,
+    _stage: VerifiedStage,
+}
+
+impl Prepared {
+    fn commit(mut self) -> Result<(), String> {
+        self.stdin.write_all(COMMIT).map_err(|e| e.to_string())?;
+        self.waiter.0.take();
+        self.installing.0.take();
+        // The installer starts when this process, and with it the pipe, ends.
+        std::mem::forget(self.stdin);
+        Ok(())
     }
 }
 
@@ -183,10 +234,10 @@ impl Installer for Linux {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(failed)?;
-        let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err("the installer has no pipes".into());
         };
-        let installing = Installing(Some(child));
+        let installing = Started(Some(child));
         // Nobody reads the bytes before the password is right. A refusal ends
         // the pipe, and the answer below says why.
         let sent = thread::spawn(move || -> io::Result<ChildStdin> {
@@ -194,55 +245,37 @@ impl Installer for Linux {
             io::copy(&mut deb.take(size), &mut stdin)?;
             Ok(stdin)
         });
-        let (answered, answer) = mpsc::channel();
-        thread::spawn(move || {
-            let line = read_line(&mut stdout);
-            let _ = answered.send((line, stdout));
-        });
-        let (line, stdout) = loop {
-            match answer.recv_timeout(POLL) {
-                Ok(answer) => break answer,
-                Err(RecvTimeoutError::Timeout) if !cancelled() => {}
-                Err(_) => return Err("the install was cancelled".into()),
-            }
-        };
+        let (line, stdout) = first_line(stdout, cancelled)?;
         let Ok(line) = line else {
             return Err(installing.refusal());
         };
-        match serde_json::from_slice::<Reply>(&line).map_err(|e| e.to_string())? {
-            Reply::Ready => {}
-            Reply::Refused {
-                problem: Problem::Other,
-                detail,
-            } => return Err(detail.into()),
-            Reply::Refused { problem, detail } => return Err(Unprepared::Blocked(problem, detail)),
-            Reply::Installed => return Err("the installer did not wait".into()),
-        }
-        let mut stdin = sent
+        expect_ready(&line)?;
+        let stdin = sent
             .join()
             .map_err(|_| "sending the update failed")?
             .map_err(failed)?;
 
-        let relaunch = handoff.relaunch.clone();
-        Ok(Box::new(move || {
-            let _stage = stage;
-            let mut installing = installing;
-            // It reads the installer's last answer in this app's place.
-            let mut waiter = command(&relaunch)
-                .stdin(Stdio::from(stdout))
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            if let Err(error) = stdin.write_all(COMMIT) {
-                let _ = waiter.kill();
-                let _ = waiter.wait();
-                return Err(error.to_string());
-            }
-            // The installer starts when this process, and with it the pipe, ends.
-            std::mem::forget(stdin);
-            installing.0.take();
-            Ok(())
-        }))
+        // It reads the installer's last answer in this app's place. Without it
+        // nothing would open the app again, so it has to be ready first.
+        let mut child = command(&handoff.relaunch)
+            .stdin(Stdio::from(stdout))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(failed)?;
+        let output = child.stdout.take();
+        let waiter = Started(Some(child));
+        let output = output.ok_or("the restart helper has no pipe")?;
+        let (line, _) = first_line(output, cancelled)?;
+        let line = line.map_err(|_| "the restart helper ended without an answer")?;
+        expect_ready(&line)?;
+
+        let prepared = Prepared {
+            waiter,
+            installing,
+            stdin,
+            _stage: stage,
+        };
+        Ok(Box::new(move || prepared.commit()))
     }
 }
