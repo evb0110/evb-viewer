@@ -33,6 +33,9 @@ thread_local! {
 pub(crate) struct DelayedLoading {
     since: Option<Instant>,
     _timer: Option<Task<()>>,
+    /// How long it has been loading, as a test says. A slow machine does not add to it.
+    #[cfg(test)]
+    forced: Option<Duration>,
 }
 
 impl DelayedLoading {
@@ -97,19 +100,23 @@ impl DelayedLoading {
         if NO_LOADING_INDICATORS.get() {
             return false;
         }
+        #[cfg(test)]
+        if let Some(elapsed) = self.forced {
+            return elapsed >= LOADING_REVEAL_DELAY;
+        }
         self.since
             .is_some_and(|since| since.elapsed() >= LOADING_REVEAL_DELAY)
     }
 
     pub(crate) fn clear(&mut self) {
-        self.since = None;
-        self._timer = None;
+        *self = Self::default();
     }
 
     #[cfg(test)]
     pub(crate) fn force_elapsed_for_test(&mut self, elapsed: Duration) {
-        self.since = Instant::now().checked_sub(elapsed).or(Some(Instant::now()));
+        self.since = Some(Instant::now());
         self._timer = None;
+        self.forced = Some(elapsed);
     }
 }
 
