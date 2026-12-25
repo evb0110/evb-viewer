@@ -1996,7 +1996,7 @@ mod tests {
     fn a_refusal_survives_a_retry_while_the_file_cannot_be_read(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        let allows = r#"{"usageCountEnabled":true,"clientDiagnosticsPreference":"granted"}"#;
+        let allows = r#"{"usageCountEnabled":true,"clientDiagnosticsPreference":"granted","agentMcpEnabled":true}"#;
         fs::write(&file, allows).unwrap();
         cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
         // A folder in place of the file can be neither read nor written.
@@ -2005,6 +2005,7 @@ mod tests {
         cx.update(|cx| {
             Settings::set_preference(PreferenceEdit::UsageCount(false), cx);
             Settings::set_preference(PreferenceEdit::ErrorReports(Consent::Denied), cx);
+            Settings::set_agent_mcp(false, cx);
         });
         cx.run_until_parked();
         cx.update(Settings::reload);
@@ -2014,13 +2015,34 @@ mod tests {
         fs::remove_dir(&file).unwrap();
         fs::write(&file, allows).unwrap();
         cx.update(Settings::reload);
-        let refuses =
-            |active: &Preferences| (!active.usage_count, active.error_reports == Consent::Denied);
+        let refuses = |active: &Preferences| {
+            (
+                !active.usage_count,
+                active.error_reports == Consent::Denied,
+                !active.agent_mcp,
+            )
+        };
         let shown = cx.read(|cx| refuses(&cx.global::<Settings>().active));
-        assert_eq!(shown, (true, true));
+        assert_eq!(shown, (true, true, true));
         cx.run_until_parked();
         let stored = refuses(&Settings::load(Some(dir.path())).active);
-        assert_eq!(stored, (true, true));
+        assert_eq!(stored, (true, true, true));
+    }
+
+    /// Switched off, but the file still says on: that holds a quit as the other refusals do.
+    #[gpui::test]
+    fn external_mcp_switched_off_without_a_save_is_an_unsaved_refusal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        fs::write(&file, r#"{"agentMcpEnabled":true}"#).unwrap();
+        cx.update(|cx| cx.set_global(Settings::load(Some(dir.path()))));
+        // The writer never replaces what another program has put there.
+        fs::write(&file, b"foreign write").unwrap();
+        cx.update(|cx| Settings::set_agent_mcp(false, cx));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| cx.global::<Settings>().refusal_unsaved()));
     }
 
     #[gpui::test]

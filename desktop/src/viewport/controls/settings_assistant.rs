@@ -3510,6 +3510,23 @@ mod tests {
         assert!(cx.debug_bounds("mcp-guide-copy-codex").is_none());
     }
 
+    /// The app ends while the question is open: the next start finds no yes.
+    #[gpui::test]
+    fn an_open_external_mcp_question_is_no_yes_for_the_next_start(cx: &mut TestAppContext) {
+        let (rig, mut cx) = setup_host(cx);
+        let profile = rig.profile.path().to_owned();
+        cx.update(|_, cx| cx.set_global(Settings::load(Some(&profile))));
+        cx.simulate_resize(size(px(900.), px(1600.)));
+        scroll_to_end(&rig, &mut cx);
+        click("settings-mcp-primary", &mut cx);
+        cx.read(|cx| {
+            let assistant = cx.global::<Assistant>();
+            assert!(assistant.pending.is_some(), "it asks");
+            assert!(assistant.external.is_none(), "nothing listens");
+        });
+        assert!(!Settings::load(Some(&profile)).active.agent_mcp);
+    }
+
     const FILE: &str = r#"{
       "version": 1,
       "instances": [
