@@ -1892,6 +1892,10 @@ export default {
         reorderAnnouncement: '{name} spostato alla posizione {position} di {total}',
         progressTitle: 'Creazione del PDF',
         progressDetail: '{processed} di {total}',
+        progressReading: 'Lettura delle pagine…',
+        progressPage: 'Pagina {page} di {total}',
+        progressFile: 'File {file} di {total}',
+        progressWriting: 'Scrittura del PDF…',
         outputHint: 'Il PDF unito si apre come documento non salvato così puoi rivederlo prima di salvarlo.',
         unsupportedFiles: plural({
             one: '{count} file non supportato è stato ignorato.',
@@ -2697,14 +2701,19 @@ export default {
             inkTooComplex: 'Questo disegno è troppo complesso. Suddividilo in tratti separati.',
             markupFragments:
                 'Questa evidenziazione comprende troppi frammenti di testo (massimo {limit}). Suddividila in evidenziazioni più piccole.',
-            imageFormat: 'Scegli un’immagine PNG, JPEG, WebP, TIFF, GIF, BMP o SVG.',
+            imageFormat: 'Scegli un’immagine PNG, JPEG, WebP, TIFF, GIF, BMP, ICO o SVG.',
             imageTooLarge: 'Questa immagine è troppo grande per essere inserita.',
             imageHtml: 'Questo SVG contiene testo HTML che non può essere inserito. Esportalo come immagine PNG.',
             imageBytesMissing: 'I dati dell’immagine non sono più disponibili. L’immagine non è ancora stata salvata.',
+            imageDamaged: 'Questo file immagine è danneggiato e non può essere inserito.',
+            pictureUnwritable:
+                'L’immagine a pagina {page} ({width} × {height} pixel) non può essere salvata. Eliminala e salva di nuovo. Le altre modifiche sono conservate.',
             finishNote: 'Termina o annulla prima la nota che stai scrivendo.',
             finishPicture: 'Termina o annulla prima il posizionamento dell’immagine.',
             finishPageOperation: 'Completa l’operazione sulle pagine prima di posizionare un’immagine.',
             pictureKept: 'Il documento è cambiato. La tua immagine è stata conservata.',
+            pictureLost:
+                'L’immagine ripristinata a pagina {page} non è più nel file e non ne resta alcuna copia. Eliminala per salvare le altre modifiche.',
             documentNotEditable: 'Al momento non è possibile modificare il documento.',
             historyBusy: 'Il documento è occupato. Riprova tra un momento.',
             historyAfterSave: 'Questa modifica non può essere annullata o ripetuta dopo il salvataggio.',

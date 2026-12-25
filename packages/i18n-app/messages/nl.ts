@@ -1894,6 +1894,10 @@ export default {
         reorderAnnouncement: '{name} verplaatst naar positie {position} van {total}',
         progressTitle: 'PDF maken',
         progressDetail: '{processed} van {total}',
+        progressReading: 'Pagina’s lezen…',
+        progressPage: 'Pagina {page} van {total}',
+        progressFile: 'Bestand {file} van {total}',
+        progressWriting: 'PDF schrijven…',
         outputHint: 'De samengevoegde PDF opent als een niet-opgeslagen document, zodat u het kunt controleren voordat u opslaat.',
         unsupportedFiles: plural({
             one: '{count} niet-ondersteund bestand is overgeslagen.',
@@ -2702,14 +2706,19 @@ export default {
             inkTooComplex: 'Deze tekening is te complex. Verdeel de tekening in afzonderlijke streken.',
             markupFragments:
                 'Deze markering omvat te veel tekstfragmenten (maximaal {limit}). Verdeel de markering in kleinere markeringen.',
-            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP- of SVG-afbeelding.',
+            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP-, ICO- of SVG-afbeelding.',
             imageTooLarge: 'Deze afbeelding is te groot om te plaatsen.',
             imageHtml: 'Deze SVG bevat HTML-tekst die niet kan worden geplaatst. Exporteer het bestand als PNG-afbeelding.',
             imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
+            imageDamaged: 'Dit afbeeldingsbestand is beschadigd en kan niet worden geplaatst.',
+            pictureUnwritable:
+                'De afbeelding op pagina {page} ({width} × {height} pixels) kan niet worden opgeslagen. Verwijder de afbeelding en sla opnieuw op. Je andere wijzigingen blijven behouden.',
             finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',
             finishPicture: 'Voltooi of annuleer eerst het plaatsen van de afbeelding.',
             finishPageOperation: 'Rond de paginabewerking af voordat je een afbeelding plaatst.',
             pictureKept: 'Het document is gewijzigd. Je afbeelding is bewaard.',
+            pictureLost:
+                'De herstelde afbeelding op pagina {page} staat niet meer in het bestand en er is geen kopie van over. Verwijder de afbeelding om de andere wijzigingen op te slaan.',
             documentNotEditable: 'Het document kan momenteel niet worden bewerkt.',
             historyBusy: 'Het document is bezig. Probeer het zo opnieuw.',
             historyAfterSave: 'Deze wijziging kan na het opslaan niet ongedaan worden gemaakt of opnieuw worden uitgevoerd.',

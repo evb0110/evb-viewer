@@ -688,6 +688,11 @@ impl Stop {
     pub fn run(&self) -> u64 {
         self.run
     }
+
+    /// Whether both handles stop the same run.
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slot, &other.slot)
+    }
 }
 
 impl Shared {

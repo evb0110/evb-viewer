@@ -385,8 +385,10 @@ impl Editor {
             error.user_reason.as_ref(),
             Some(
                 crate::engine::UserReason::PictureKept
+                    | crate::engine::UserReason::PictureUnwritable { .. }
                     | crate::engine::UserReason::TextBoxMoved
                     | crate::engine::UserReason::FreeTextDraftKept
+                    | crate::engine::UserReason::PictureLost(_)
             )
         );
         self.feedback_notice(

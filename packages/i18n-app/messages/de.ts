@@ -1908,6 +1908,10 @@ export default {
         reorderAnnouncement: '{name} an Position {position} von {total} verschoben',
         progressTitle: 'PDF wird erstellt',
         progressDetail: '{processed} von {total}',
+        progressReading: 'Seiten werden gelesen…',
+        progressPage: 'Seite {page} von {total}',
+        progressFile: 'Datei {file} von {total}',
+        progressWriting: 'PDF wird geschrieben…',
         outputHint: 'Das zusammengeführte PDF wird als ungespeichertes Dokument geöffnet, damit Sie es vor dem Speichern prüfen können.',
         unsupportedFiles: plural({
             one: '{count} nicht unterstützte Datei wurde übersprungen.',
@@ -2737,14 +2741,19 @@ export default {
             inkTooComplex: 'Diese Zeichnung ist zu komplex. Teilen Sie sie in einzelne Striche auf.',
             markupFragments:
                 'Diese Hervorhebung umfasst zu viele Textfragmente (maximal {limit}). Teilen Sie sie in kleinere Hervorhebungen auf.',
-            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF, BMP oder SVG.',
+            imageFormat: 'Wählen Sie ein Bild im Format PNG, JPEG, WebP, TIFF, GIF, BMP, ICO oder SVG.',
             imageTooLarge: 'Dieses Bild ist zu groß, um es einzufügen.',
             imageHtml: 'Diese SVG-Datei enthält HTML-Text, der nicht eingefügt werden kann. Exportieren Sie sie als PNG-Bild.',
             imageBytesMissing: 'Die Bilddaten sind nicht mehr verfügbar. Das Bild bleibt ungespeichert.',
+            imageDamaged: 'Diese Bilddatei ist beschädigt und kann nicht eingefügt werden.',
+            pictureUnwritable:
+                'Das Bild auf Seite {page} ({width} × {height} Pixel) kann nicht gespeichert werden. Löschen Sie es und speichern Sie dann erneut. Ihre anderen Änderungen bleiben erhalten.',
             finishNote: 'Schließen Sie zuerst die Eingabe der Notiz ab oder brechen Sie sie ab.',
             finishPicture: 'Schließen Sie zuerst das Platzieren des Bildes ab oder brechen Sie es ab.',
             finishPageOperation: 'Schließen Sie den Seitenvorgang ab, bevor Sie ein Bild platzieren.',
             pictureKept: 'Das Dokument wurde geändert. Ihr Bild wurde beibehalten.',
+            pictureLost:
+                'Das wiederhergestellte Bild auf Seite {page} ist nicht mehr in der Datei, und es gibt keine Kopie davon. Löschen Sie es, um die übrigen Änderungen zu speichern.',
             documentNotEditable: 'Das Dokument kann derzeit nicht bearbeitet werden.',
             historyBusy: 'Das Dokument ist gerade beschäftigt. Versuchen Sie es gleich noch einmal.',
             historyAfterSave: 'Diese Änderung kann nach dem Speichern nicht rückgängig gemacht oder wiederholt werden.',
