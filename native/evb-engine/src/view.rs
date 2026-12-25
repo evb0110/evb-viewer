@@ -25,6 +25,7 @@ use std::{
     fmt,
     fs::File,
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc,
@@ -286,6 +287,21 @@ impl View {
             NativeError::new(NativeErrorCode::InvalidRequest, "No DjVu document is open")
         })?;
         Ok((document, session))
+    }
+
+    /// Answers a request that panicked with the code `panic` and serves on. The reader thread
+    /// still waits for input, so a panic that left [`serve`] would hang the process instead of
+    /// ending it. What the request may have left half done is prepared again.
+    fn respond_or_recover(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
+        catch_unwind(AssertUnwindSafe(|| self.respond(request))).unwrap_or_else(|payload| {
+            release_prepared_tile_pages();
+            self.pdf_reader = None;
+            if let Some(session) = &mut self.djvu {
+                session.release();
+            }
+            let NativeErrorEnvelope { code, message } = NativeErrorEnvelope::from_panic(payload);
+            Err(NativeError::new(code, message).into())
+        })
     }
 
     fn respond(&mut self, request: Request) -> Result<(Reply, Vec<u8>)> {
@@ -748,7 +764,7 @@ pub fn serve(input: impl BufRead + Send, output: impl Write) -> io::Result<()> {
                 request
                     .map_err(|error| NativeError::new(NativeErrorCode::InvalidRequest, error))
                     .map_err(Into::into)
-                    .and_then(|request| view.respond(request))
+                    .and_then(|request| view.respond_or_recover(request))
             });
             let (reply, payload) = match reply {
                 Some(Ok(result)) => result,

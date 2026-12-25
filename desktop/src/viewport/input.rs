@@ -413,6 +413,9 @@ impl Viewer {
                     viewer.release_annotation(event.position, event.modifiers.shift, window, cx)
                 };
                 if editing {
+                    if event.dragging() {
+                        viewer.sync_carry_scroll(event.position, event.modifiers.shift, cx);
+                    }
                     cx.notify();
                     return;
                 }

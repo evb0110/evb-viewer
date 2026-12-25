@@ -402,9 +402,9 @@ mod tests {
         );
         assert!(app.contains("certificate leaf[field.1.2.840.113635.100.6.1.13] exists"));
         assert!(app.ends_with("certificate leaf[subject.OU] = \"ABCDE12345\""));
-        assert!(trust.helper_requirement().starts_with(
-            "identifier \"com.evb.viewer.next.update-helper\" and anchor apple generic"
-        ));
+        assert!(trust.helper_requirement().starts_with(&format!(
+            "identifier \"{HELPER_IDENTIFIER}\" and anchor apple generic"
+        )));
         assert_eq!(
             trust.nested_requirement().as_deref(),
             Some(developer_id("ABCDE12345").as_str())

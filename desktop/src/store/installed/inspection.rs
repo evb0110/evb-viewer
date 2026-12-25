@@ -1,6 +1,7 @@
 //! Validate the whole store before DocumentDirectory::open may truncate an
 //! append, retire an orphan, or settle an interrupted publication. A document
 //! that fails is refused alone: the session opens without touching its files.
+use super::left_out::Notice;
 use crate::{
     pilot_edit::recovery,
     store::{
@@ -11,7 +12,7 @@ use crate::{
     workspace::checkpoint::{Stored, WORKSPACES_DIR},
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -22,6 +23,47 @@ pub(super) struct Checked {
     pub write_budget: u64,
     /// Documents this session must not open, by id.
     pub refused: BTreeSet<String>,
+    /// Documents without a manifest that no cleanup may take.
+    pub left_out: BTreeMap<String, Notice>,
+    /// Window records that cannot be read.
+    pub unread_windows: Vec<PathBuf>,
+}
+
+/// The names in `dir`, without files that came from outside the app (`.DS_Store`).
+fn records(dir: &Path, is_record: impl Fn(&str) -> bool) -> io::Result<Vec<String>> {
+    fsio::assert_no_symlink(dir)?;
+    let mut records = Vec::new();
+    for name in fsio::list(dir)? {
+        if is_record(&name) {
+            records.push(name);
+        } else if !dir.join(&name).symlink_metadata()?.is_file() {
+            return Err(fsio::invalid("unexpected entry in the document store"));
+        } else if interrupted_write(&name).is_none() {
+            stderr_line!("evb-viewer-next: recovery skips a file it does not know: {name:?}");
+        }
+    }
+    Ok(records)
+}
+
+fn is_json_record(name: &str) -> bool {
+    name.strip_suffix(".json")
+        .is_some_and(manifest::is_store_id)
+}
+
+/// Whether a directory without a manifest holds a revision or a draft.
+fn holds_work(dir: &Path) -> io::Result<bool> {
+    Ok(fsio::list(dir)?.iter().any(|name| {
+        let base = interrupted_write(name).unwrap_or(name);
+        manifest::is_revision_file(base) || manifest::is_drafts_file(base)
+    }))
+}
+
+fn window(path: &Path) -> io::Result<(Stored, u64)> {
+    let bytes = read(path)?;
+    let stored = Stored::decode(&bytes)
+        .map_err(fsio::invalid)?
+        .ok_or_else(|| fsio::invalid("unrecognized workspace layout"))?;
+    Ok((stored, bytes.len() as u64))
 }
 
 fn files(dir: &Path) -> io::Result<Vec<String>> {
@@ -171,28 +213,30 @@ pub(super) fn inspect(root: &Path) -> io::Result<Checked> {
     let documents = root.join(DOCUMENTS_DIR);
     fsio::assert_no_symlink(&documents)?;
     let mut ids = BTreeSet::new();
+    let mut unclaimed = BTreeSet::new();
     let mut refused = BTreeSet::new();
-    for id in fsio::list(&documents)? {
-        if !manifest::is_store_id(&id) {
-            return Err(fsio::invalid("unrecognized document directory"));
-        }
+    for id in records(&documents, manifest::is_store_id)? {
         let dir = documents.join(&id);
+        // Work lives in directories only.
+        if dir.symlink_metadata()?.is_file() {
+            stderr_line!("evb-viewer-next: recovery skips a file it does not know: {id:?}");
+            continue;
+        }
         if let Err(error) = document(&dir) {
             stderr_line!("evb-viewer-next: recovery leaves document {id} as it is: {error}");
             refused.insert(id.clone());
         }
         if dir.join(MANIFEST_NAME).try_exists()? {
             ids.insert(id);
+        } else {
+            unclaimed.insert(id);
         }
     }
     let originals = root.join(signed::DIR);
-    for name in files(&originals)? {
-        if interrupted_write(&name).is_some() {
-            continue;
-        }
+    for name in records(&originals, is_json_record)? {
+        fsio::assert_no_symlink(&originals.join(&name))?;
         let protected = name
             .strip_suffix(".json")
-            .filter(|id| manifest::is_store_id(id))
             .and_then(|id| signed::read(root, id))
             .ok_or_else(|| fsio::invalid("unrecognized signed original record"))?;
         if !PathBuf::from(protected.raw_path).is_absolute() {
@@ -205,30 +249,42 @@ pub(super) fn inspect(root: &Path) -> io::Result<Checked> {
         checkpoints: 0,
         write_budget: 2 * 4096,
         refused,
+        left_out: BTreeMap::new(),
+        unread_windows: Vec::new(),
     };
-    for name in files(&workspaces)? {
-        if interrupted_write(&name).is_some() {
-            continue;
-        }
-        if !name
-            .strip_suffix(".json")
-            .is_some_and(manifest::is_store_id)
-        {
-            return Err(fsio::invalid("unrecognized workspace record"));
-        }
-        let bytes = read(&workspaces.join(name))?;
-        let stored = Stored::decode(&bytes)
-            .map_err(fsio::invalid)?
-            .ok_or_else(|| fsio::invalid("unrecognized workspace layout"))?;
-        if stored.directories.values().any(|id| !ids.contains(id)) {
-            return Err(fsio::invalid(
-                "workspace references a missing document directory",
-            ));
+    for name in records(&workspaces, is_json_record)? {
+        let path = workspaces.join(&name);
+        let (stored, bytes) = match window(&path) {
+            Ok(found) => found,
+            Err(error) => {
+                stderr_line!("evb-viewer-next: window record {name} is set aside: {error}");
+                checked.unread_windows.push(path);
+                continue;
+            }
+        };
+        // The old app removes a discarded document before it rewrites the window record, or only
+        // its manifest while a reader holds the directory. Neither holds unsaved work for it.
+        for id in stored.directories.values().filter(|id| !ids.contains(*id)) {
+            if !unclaimed.contains(id) {
+                stderr_line!("evb-viewer-next: a window names document {id}, which is gone");
+                continue;
+            }
+            stderr_line!("evb-viewer-next: document {id} has no manifest and stays as it is");
+            let notice = if holds_work(&documents.join(id))? {
+                Notice::Due
+            } else {
+                Notice::Settled
+            };
+            checked.left_out.insert(id.clone(), notice);
         }
         checked.checkpoints += 1;
-        checked.write_budget = checked
-            .write_budget
-            .saturating_add(bytes.len() as u64 + 4096);
+        checked.write_budget = checked.write_budget.saturating_add(bytes + 4096);
+    }
+    if !checked.unread_windows.is_empty() {
+        // A record that cannot be read may name any of these. Nothing says that one was open.
+        for id in unclaimed {
+            checked.left_out.entry(id).or_insert(Notice::Settled);
+        }
     }
     Ok(checked)
 }

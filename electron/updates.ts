@@ -397,12 +397,14 @@ export async function setUpdateChannel(requester: IUpdateRequester, channel: TAp
 // Store builds use Store updates. Standalone Windows installers have separate
 // architecture feeds; electron-updater verifies publisher signatures when configured.
 function isUpdaterRuntimeSupported() {
+    if (process.windowsStore === true) {
+        return false;
+    }
     if (resolveAutomationUpdateFeedBaseUrl() !== null) {
         return true;
     }
     return (
         app.isPackaged &&
-        process.windowsStore !== true &&
         ((process.platform === 'darwin' && process.arch === 'arm64') ||
             (process.platform === 'win32' && (process.arch === 'x64' || process.arch === 'arm64')))
     );
@@ -1402,20 +1404,36 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
     }
     initialized = true;
 
+    if (!isUpdaterRuntimeSupported()) {
+        logger.info('Automatic updates disabled in this runtime');
+        updateStatus({
+            phase: 'unsupported',
+            origin: 'auto',
+            version: getCurrentVersion(),
+            percent: null,
+            message: null,
+        });
+        return;
+    }
+
     const currentVersion = getCurrentVersion();
     if (currentVersion) {
         runDetached(
             async () => {
                 const marker = await recordPendingUpdateStartup(currentVersion);
                 if (marker && !marker.installationApplied) {
-                    const message = `Update installation failed: ${marker.pendingVersion} could not be installed; version ${currentVersion} was relaunched`;
+                    const message = `Update to ${marker.pendingVersion} was requested, but version ${currentVersion} started instead. Installation has not been confirmed.`;
+                    if (!marker.shouldReportMismatch) {
+                        logger.warn(message, { pendingVersion: marker.pendingVersion, currentVersion });
+                        return;
+                    }
                     logger.error(message, {
                         code: 'MAIN_UPDATE_STARTUP_FAILED',
                         cause: marker,
                     });
                     pendingStartupReport = {
                         phase: 'error',
-                        reason: 'install-failed',
+                        reason: 'install-not-confirmed',
                         origin: 'manual',
                         version: marker.pendingVersion,
                         percent: null,
@@ -1438,18 +1456,6 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
                 logger,
             },
         );
-    }
-
-    if (!isUpdaterRuntimeSupported()) {
-        logger.info('Automatic updates disabled in this runtime');
-        updateStatus({
-            phase: 'unsupported',
-            origin: 'auto',
-            version: getCurrentVersion(),
-            percent: null,
-            message: null,
-        });
-        return;
     }
 
     // Defer loading electron-updater and running macOS /usr/bin/codesign
