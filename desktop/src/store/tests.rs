@@ -2321,7 +2321,7 @@ fn unsaved_work_in_a_file_that_does_not_open_does_not_count() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&file, PermissionsExt::from_mode(0)).unwrap();
+        fs::set_permissions(&file, PermissionsExt::from_mode(0o0)).unwrap();
     }
     #[cfg(windows)]
     let _alone = {

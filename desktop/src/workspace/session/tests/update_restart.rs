@@ -546,7 +546,7 @@ fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::Te
             #[cfg(unix)]
             "unreadable" => {
                 use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&copy, PermissionsExt::from_mode(0)).unwrap();
+                std::fs::set_permissions(&copy, PermissionsExt::from_mode(0o0)).unwrap();
             }
             _ => {}
         }
@@ -563,11 +563,12 @@ fn the_restart_asks_when_the_lost_work_cannot_be_written_again(cx: &mut gpui::Te
     }
 }
 
-/// On a disk that cannot clone, the drafts lie on the person's own file. On other bytes they are not
+/// On a disk that cannot clone and has no room for a copy, the drafts lie on the person's own file. On other bytes they are not
 /// the work that was done.
 #[gpui::test]
 fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAppContext) {
     crate::store::fsio::NO_CLONE.set(true);
+    crate::store::NO_ROOM.set(true);
     for (index, kind) in ["untouched", "changed", "removed", "folder"]
         .into_iter()
         .enumerate()
@@ -606,6 +607,7 @@ fn the_restart_asks_when_the_file_under_the_drafts_changed(cx: &mut gpui::TestAp
         std::fs::remove_dir_all(&profile.root).unwrap();
     }
     crate::store::fsio::NO_CLONE.set(false);
+    crate::store::NO_ROOM.set(false);
 }
 
 /// With a private copy the drafts do not need the person's file, whatever happened to it.
