@@ -547,7 +547,8 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>, until: Instant) -> ! {
     if send(Request::Exit { finish_quit, until }) {
         thread::sleep(until.saturating_duration_since(Instant::now()));
     } else {
-        leave_traces(TRACES_WAIT, write_traces);
+        let left = until.saturating_duration_since(Instant::now());
+        leave_traces(left.min(TRACES_WAIT), write_traces);
     }
     std::process::exit(code)
 }
