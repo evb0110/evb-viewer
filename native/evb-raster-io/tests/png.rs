@@ -525,6 +525,53 @@ fn ordinary_decode_enforces_pixel_limits_without_a_compression_ratio_ceiling() {
 }
 
 #[test]
+fn admits_uncompressed_rows_and_refuses_data_far_beyond_the_pixels() {
+    let (width, height) = (48usize, 900usize);
+    let rows: Vec<u8> = (0..height)
+        .flat_map(|y| std::iter::once(0).chain((0..width).map(move |x| (x * 7 + y * 13) as u8)))
+        .collect();
+    // Simple writers store each row as a deflate block of its own.
+    let mut stored = vec![0x78, 0x01];
+    for (y, row) in rows.chunks(width + 1).enumerate() {
+        let len = row.len() as u16;
+        stored.push(u8::from(y + 1 == height));
+        stored.extend(len.to_le_bytes());
+        stored.extend((!len).to_le_bytes());
+        stored.extend(row);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in &rows {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    stored.extend((b << 16 | a).to_be_bytes());
+    assert!(stored.len() > rows.len() * 11 / 10);
+    let png = |idat: &[u8]| {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend((width as u32).to_be_bytes());
+        ihdr.extend((height as u32).to_be_bytes());
+        ihdr.extend([8, 0, 0, 0, 0]);
+        append_chunk(&mut png, b"IHDR", &ihdr);
+        append_chunk(&mut png, b"IDAT", idat);
+        append_chunk(&mut png, b"IEND", &[]);
+        png
+    };
+    let kept = read_png_passthrough(png(&stored).as_slice(), PASSTHROUGH).unwrap();
+    assert_eq!(kept.idat, stored);
+    read_png_metadata(png(&stored).as_slice(), PASSTHROUGH).unwrap();
+
+    let mut padded = stored;
+    padded.resize(rows.len() * 2 + 64 * 1024 + 1, 0);
+    for error in [
+        read_png_passthrough(png(&padded).as_slice(), PASSTHROUGH).unwrap_err(),
+        read_png_metadata(png(&padded).as_slice(), PASSTHROUGH).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("compressed image data exceeds"));
+    }
+}
+
+#[test]
 fn rejects_truncation_and_short_or_long_inflated_payloads() {
     for name in [
         "truncated-chunk.png",

@@ -1526,6 +1526,7 @@ impl Viewer {
                 let label = t("common.cancel");
                 div()
                     .id("combine-cancel")
+                    .debug_selector(|| "combine-cancel".into())
                     .role(Role::Button)
                     .aria_label(label.clone())
                     .keyboard_control(theme)
@@ -1534,7 +1535,8 @@ impl Viewer {
                     .items_center()
                     .gap(px(tokens::SPACE_SM * scale))
                     .px(px(tokens::SPACE_9XL * scale))
-                    .py(px(tokens::SPACE_3XL * scale))
+                    // Less its border, so the footer keeps its height when this comes and goes.
+                    .py(px(tokens::SPACE_3XL * scale - 1.))
                     .rounded(px(tokens::CONTROL_RADIUS))
                     .border_1()
                     .border_color(theme.border)
@@ -2704,6 +2706,14 @@ mod tests {
             Some(fill.size.width / bar.size.width)
         };
         assert_eq!(fill(cx), None, "a sweep until the pages are known");
+        let height = |id: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds(id).unwrap().size.height
+        };
+        assert_eq!(
+            height("combine-cancel", cx),
+            height("combine-submit", cx),
+            "Cancel does not move the footer"
+        );
 
         let mut counter = combine_progress::Counter::new(1);
         let mut event = engine::Progress {
