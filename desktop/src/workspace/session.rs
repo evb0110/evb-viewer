@@ -2092,10 +2092,23 @@ fn finish_next_import(cx: &mut App) {
     let Some(notice) = cx.global_mut::<Session>().next_import.take() else {
         return;
     };
-    if let Some(handle) = front(cx).or_else(|| workspaces(cx).into_iter().next()) {
-        let _ = handle.update(cx, |workspace, _, cx| {
-            workspace.show_next_import_notice(notice, cx);
+    let moved = matches!(notice, crate::store::installed::next::Notice::Moved(_));
+    let shown = front(cx)
+        .or_else(|| workspaces(cx).into_iter().next())
+        .is_some_and(|handle| {
+            handle
+                .update(cx, |workspace, _, cx| {
+                    workspace.show_next_import_notice(notice, cx);
+                })
+                .is_ok()
         });
+    if moved
+        && shown
+        && let Some(profile) = profile(cx)
+    {
+        cx.background_executor()
+            .spawn(async move { crate::store::installed::next::acknowledge(&profile) })
+            .detach();
     }
 }
 

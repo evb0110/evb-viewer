@@ -87,10 +87,14 @@ impl Pair {
         pair
     }
 
-    /// Whether this start took anything over.
+    /// A start whose window opens. Whether it said that something moved.
     fn run(&self) -> io::Result<bool> {
         let notice = self.run_with(space::available)?;
-        Ok(matches!(notice, Some(Notice::Moved(_))))
+        let moved = matches!(notice, Some(Notice::Moved(_)));
+        if moved {
+            acknowledge(&self.profile);
+        }
+        Ok(moved)
     }
 
     fn run_with(&self, free: fn(&Path) -> io::Result<u64>) -> io::Result<Option<Notice>> {
@@ -119,7 +123,7 @@ impl Pair {
         let mut records: Vec<Value> = fsio::list(&dir)
             .unwrap()
             .iter()
-            .filter(|name| name.starts_with("next-"))
+            .filter(|name| name.starts_with("next-") && name.ends_with(".json"))
             .map(|name| json(&dir.join(name)))
             .collect();
         records.sort_by_key(|record| record["id"].to_string());
@@ -168,7 +172,7 @@ impl Pair {
         assert_eq!(names, ["w-next.json", "w-own.json"]);
         let window = json(&windows.join("w-next.json"));
         assert_eq!(window["tabs"]["tab-book"]["directory"], "book");
-        assert_eq!(window["tabs"]["tab-board"]["source"], text(&self.board()));
+        assert_eq!(shown(&window, "board"), text(&self.board()));
         let settings = json(&self.profile.join("settings.json"));
         assert_eq!(settings["theme"], "dark");
         assert_eq!(settings["authorName"], "Grace");
@@ -270,20 +274,32 @@ fn draft(store: &Path, id: &str, file: &Path) {
 
 /// A window with one tab for each document and the file it shows.
 fn window(store: &Path, name: &str, tabs: &[(&str, &str)]) {
+    let views: Vec<_> = tabs
+        .iter()
+        .map(|(id, source)| json!({"tabId": format!("tab-{id}"), "sourceRef": source}))
+        .collect();
     let tabs: serde_json::Map<_, _> = tabs
         .iter()
-        .map(|(id, source)| {
-            let tab = json!({"directory": id, "view": null, "source": source});
-            (format!("tab-{id}"), tab)
-        })
+        .map(|(id, _)| (format!("tab-{id}"), json!({"directory": id, "view": null})))
         .collect();
     let record = json!({"version":1,"tabs":tabs,
         "layout":{"checkpoint":{"version":1,"capturedAt":2,"activePaneId":null,
-            "activeTabId":null,"layout":null,"panes":[],"tabs":[]}}});
+            "activeTabId":null,"layout":null,"panes":[],"tabs":views}}});
     write(
         &store.join("workspaces").join(format!("{name}.json")),
         record.to_string().as_bytes(),
     );
+}
+
+/// The file that a window shows in the tab of this document.
+fn shown(window: &Value, id: &str) -> String {
+    let tab = window["layout"]["checkpoint"]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["tabId"] == format!("tab-{id}"))
+        .unwrap();
+    tab["sourceRef"].as_str().unwrap().to_owned()
 }
 
 fn recents(profile: &Path, paths: &[&Path]) {
@@ -456,7 +472,7 @@ fn both_apps_keep_their_different_drafts_of_one_file() {
         let record = json(&pair.root.join("workspaces").join(format!("w-{id}.json")));
         let tab = &record["tabs"][format!("tab-{id}")];
         assert_eq!(tab["directory"], id);
-        assert_eq!(tab["source"], text(&file));
+        assert_eq!(shown(&record, id), text(&file));
         let document = DocumentDirectory::open(&store, id).unwrap();
         assert!(document.state().dirty && !document.state().damaged);
         let drafts = document.drafts().unwrap().unwrap();
@@ -480,13 +496,12 @@ fn whiteboards_in_folders_move_with_their_tabs_drafts_and_recents() {
     // EVB Viewer has a folder of one name with another file in it, and a file of the other name.
     write(&to.join(&taken), b"%PDF-1.7 another plan");
     write(&to.join("Home"), b"a file");
-    let shown = text(&from.join(&deep));
-    window(&store, "w-next", &[("deep", &shown)]);
+    window(&store, "w-next", &[("deep", &text(&from.join(&deep)))]);
     recents(&pair.next, &[&from.join(&deep)]);
     let before = files(&pair.next);
     assert_eq!(
         pair.run_with(space::available).unwrap(),
-        Some(Notice::Moved(None))
+        Some(Notice::Moved(vec![]))
     );
     for (id, file) in [
         ("deep", to.join(&deep)),
@@ -506,7 +521,7 @@ fn whiteboards_in_folders_move_with_their_tabs_drafts_and_recents() {
     assert_eq!(fs::read(to.join(&taken)).unwrap(), b"%PDF-1.7 another plan");
     assert_eq!(fs::read(to.join("Home")).unwrap(), b"a file");
     let window = json(&pair.root.join("workspaces/w-next.json"));
-    assert_eq!(window["tabs"]["tab-deep"]["source"], text(&to.join(&deep)));
+    assert_eq!(shown(&window, "deep"), text(&to.join(&deep)));
     let recent = json(&pair.profile.join(recent::FILE));
     assert_eq!(recent["files"][0]["originalPath"], text(&to.join(&deep)));
     assert_eq!(files(&pair.asides()[0]), before);
@@ -651,7 +666,7 @@ fn every_file_of_next_is_carried_or_named_or_only_its_own() {
     let before = files(&pair.next);
     let notice = pair.run_with(space::available).unwrap();
     let aside = pair.asides()[0].clone();
-    assert_eq!(notice, Some(Notice::Moved(Some(aside.clone()))));
+    assert_eq!(notice, Some(Notice::Moved(vec![aside.clone()])));
     let records = pair.records();
     let left: BTreeSet<_> = records[0]["left"]
         .as_array()
@@ -860,19 +875,146 @@ fn what_could_not_move_keeps_the_renamed_profile_for_good() {
 }
 
 #[test]
-fn only_whole_strings_change_in_a_record() {
+fn only_the_fields_that_hold_a_path_a_fact_or_an_id_change() {
     let names = Names::from([
         (b"/a/b.pdf".to_vec(), b"/c/d.pdf".to_vec()),
         (b"file-v2:1:2:3:4".to_vec(), b"file-v2:5:6:7:8".to_vec()),
     ]);
-    let record = br#"{ "x":"/a/b.pdf", "/a/b.pdf" :1.50, "n":"see /a/b.pdf", "q":"\"/a/b.pdf\"",
-        "w":"file-v2:1:2:3:4 content-v2:9:aa","v":"file-v2:1:2:3:44" "#;
-    let expected = br#"{ "x":"/c/d.pdf", "/c/d.pdf" :1.50, "n":"see /a/b.pdf", "q":"\"/a/b.pdf\"",
-        "w":"file-v2:5:6:7:8 content-v2:9:aa","v":"file-v2:1:2:3:44" "#;
-    assert_eq!(&*rewritten(record, &names), expected);
-    for torn in [&b"\"/a/b.pdf"[..], b"\"\\", b""] {
-        assert_eq!(&*rewritten(torn, &names), torn);
+    let record = br#"{ "destination":"/a/b.pdf", "/a/b.pdf" :1.50, "name":"/a/b.pdf",
+        "q":"\"destination\":\"/a/b.pdf\"", "later":{"destination":"/a/b.pdf"},
+        "current":{"witness":"file-v2:1:2:3:4 content-v2:9:aa"}, "baseline" : "file-v2:1:2:3:44",
+        "unsettled":[{"temp":"x"},{"later":["/a/b.pdf"],"destination":"/a/b.pdf"}] "#;
+    let expected = br#"{ "destination":"/c/d.pdf", "/a/b.pdf" :1.50, "name":"/a/b.pdf",
+        "q":"\"destination\":\"/a/b.pdf\"", "later":{"destination":"/a/b.pdf"},
+        "current":{"witness":"file-v2:5:6:7:8 content-v2:9:aa"}, "baseline" : "file-v2:1:2:3:44",
+        "unsettled":[{"temp":"x"},{"later":["/a/b.pdf"],"destination":"/c/d.pdf"}] "#;
+    assert_eq!(&*rewritten(record, &names, MANIFEST), expected);
+    for torn in [
+        &b"{\"destination\":\"/a/b.pdf"[..],
+        b"]\"\\",
+        b"\"/a/b.pdf\"",
+        b"",
+    ] {
+        assert_eq!(&*rewritten(torn, &names, MANIFEST), torn);
     }
+}
+
+/// A user can write anything into a note, also the path of the drawing it is on.
+#[test]
+fn text_of_the_user_that_looks_like_a_path_or_an_id_stays() {
+    let pair = Pair::filled();
+    let store = pair.next.join("document-store");
+    // The id is taken here, so it changes, and the drawing gets another path.
+    working_copy(&pair.root, "board", &pair.base.join("another.pdf"));
+    let board = text(&pair.next.join("Whiteboards").join(BOARD));
+    let file = store.join("documents/board/drafts-abc.json");
+    let mut drafts = json(&file);
+    let payload = &mut drafts["annotationRecovery"]["payload"];
+    payload["entities"] = json!([{"contents": board, "documentInstanceId": "board"}]);
+    payload["drafts"] = json!([{"text": board}, {"text": "board"}]);
+    payload["metadata"] = json!({"bookmarks": {"items": [{"title": board}, {"title": "board"}]}});
+    fs::write(&file, drafts.to_string()).unwrap();
+    assert!(pair.run().unwrap());
+    let id = fsio::list(&pair.root.join("documents"))
+        .unwrap()
+        .into_iter()
+        .find(|id| !["board", "book", "own"].contains(&id.as_str()))
+        .unwrap();
+    assert_eq!(
+        pair.manifest(&id).destination.as_deref(),
+        Some(text(&pair.board()).as_str())
+    );
+    drafts["annotationRecovery"]["documentInstanceId"] = id.clone().into();
+    let moved = pair.root.join("documents").join(id).join("drafts-abc.json");
+    assert_eq!(json(&moved), drafts);
+}
+
+/// The renamed profile would hold the only copy of what both apps show.
+#[cfg(unix)]
+#[test]
+fn folders_that_both_apps_share_through_a_link_are_not_moved() {
+    use std::os::unix::fs::symlink;
+    let boards = |profile: &Path| profile.join("Whiteboards");
+    for here in [true, false] {
+        let pair = Pair::filled();
+        if here {
+            symlink(boards(&pair.next), boards(&pair.profile)).unwrap();
+        } else {
+            fs::rename(boards(&pair.next), boards(&pair.profile)).unwrap();
+            symlink(boards(&pair.profile), boards(&pair.next)).unwrap();
+        }
+        let before = files(&pair.next);
+        for _ in 0..2 {
+            assert!(pair.run().is_err(), "{here}");
+        }
+        assert_eq!(files(&pair.next), before, "{here}");
+        assert_eq!(fs::read(pair.board()).unwrap(), b"%PDF-1.7 drawn by hand");
+        assert!(pair.asides().is_empty() && pair.records().is_empty());
+        // Without the link everything moves.
+        let link = boards(if here { &pair.profile } else { &pair.next });
+        fs::remove_file(&link).unwrap();
+        if !here {
+            fs::rename(boards(&pair.profile), link).unwrap();
+        }
+        assert!(pair.run().unwrap());
+        pair.assert_moved(&before);
+    }
+    let pair = Pair::filled();
+    write(&pair.next.join("tessdata/my-own.traineddata"), b"mine");
+    symlink(pair.next.join("tessdata"), pair.profile.join("tessdata")).unwrap();
+    assert!(pair.run().is_err());
+    assert!(pair.next.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_renamed_profile_that_a_link_here_leads_into_is_not_deleted() {
+    let pair = Pair::filled();
+    assert!(pair.run().unwrap());
+    let aside = pair.asides()[0].clone();
+    let link = pair.profile.join("tessdata");
+    std::os::unix::fs::symlink(aside.join("Whiteboards"), &link).unwrap();
+    let later = SystemTime::now() + Duration::from_secs(400 * DAY);
+    tidy_at(&pair.next, &pair.profile, later).unwrap();
+    assert!(aside.join("Whiteboards").join(BOARD).exists());
+    fs::remove_file(link).unwrap();
+    tidy_at(&pair.next, &pair.profile, later).unwrap();
+    assert!(!aside.exists());
+}
+
+#[test]
+fn what_moved_is_told_until_a_window_showed_it() {
+    for stage in ["next-committed", "next-placed", "next-finished"] {
+        let pair = Pair::filled();
+        write(&pair.next.join("diary.txt"), b"mine");
+        kill_child_at(
+            "store::installed::next_tests::next_child",
+            CHILD_ENV,
+            &pair.base,
+            stage,
+        );
+        // The next start ends before its window opens as well.
+        for _ in 0..2 {
+            let notice = pair.run_with(space::available).unwrap();
+            assert_eq!(notice, Some(Notice::Moved(pair.asides())), "{stage}");
+        }
+        acknowledge(&pair.profile);
+        assert_eq!(pair.run_with(space::available).unwrap(), None, "{stage}");
+    }
+    // Two moves, and no window until after the second.
+    let pair = Pair::filled();
+    for text in ["one", "two"] {
+        write(&pair.next.join("diary.txt"), text.as_bytes());
+        pair.run_with(space::available).unwrap();
+    }
+    let Some(Notice::Moved(mut folders)) = pair.run_with(space::available).unwrap() else {
+        panic!("nothing told");
+    };
+    let mut asides = pair.asides();
+    folders.sort();
+    asides.sort();
+    assert_eq!(asides.len(), 2);
+    assert_eq!(folders, asides);
 }
 
 #[test]
