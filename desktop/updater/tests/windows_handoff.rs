@@ -812,6 +812,21 @@ fn an_installation_is_only_known_by_one_record_of_its_own_folder() {
     }
 }
 
+/// The case that happens is a folder on a network drive, which no test computer
+/// has. A name that ends with a dot is refused by the same check.
+#[test]
+fn a_folder_that_the_setup_cannot_take_is_known_before_the_app_closes() {
+    let root = tempfile::tempdir().unwrap();
+    let ours = fs::canonicalize(root.path()).unwrap().join("EVB Viewer.");
+    fs::create_dir(&ours).unwrap();
+    assert!(installer_directory(&ours).is_err());
+    let recorded = ours.to_str().unwrap().to_owned();
+    assert_eq!(
+        installed_scope(&ours, Ok(Some(recorded)), Ok(None)).map_err(|blocked| blocked.problem),
+        Err(Problem::ByHand)
+    );
+}
+
 #[test]
 fn installer_outside_the_staging_directory_is_not_run() {
     let fixture = Fixture::new();
@@ -1009,6 +1024,8 @@ fn failed_installer_starts_the_working_version_again() {
 #[test]
 fn the_result_names_what_was_in_the_way() {
     for (code, problem) in [
+        (32, "still-running"),
+        (112, "no-space"),
         (1223, "not-authorized"),
         (1260, "needs-administrator"),
         (2, "other"),
