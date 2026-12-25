@@ -28,7 +28,8 @@ const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
 const COHORT_COOKIE: &str = "evb_release_cohort";
 const RECEIPT: &str = "stage.json";
 const RECEIPT_SCHEMA: u32 = 1;
-const LOCK: &str = ".lock";
+/// The staging directory's lock file.
+pub const STAGE_LOCK_FILE: &str = ".lock";
 const SCRATCH: &str = "scratch";
 const ARTIFACT_PREFIX: &str = "EVB-Viewer-Next-";
 
@@ -183,6 +184,22 @@ impl Updater {
             target: config.target,
             policy: config.policy,
         })
+    }
+
+    /// The same updater with connections of its own, so one job can be ended
+    /// with [`Self::close`] without disturbing the next.
+    pub fn reconnected(&self) -> Self {
+        Self {
+            transport: self.transport.reconnected(),
+            endpoints: self.endpoints.clone(),
+            target: self.target,
+            policy: self.policy,
+        }
+    }
+
+    /// Ends every request of this updater. It cannot be used afterwards.
+    pub fn close(&self) {
+        self.transport.close();
     }
 
     pub fn target(&self) -> Target {
@@ -999,7 +1016,7 @@ impl StageLock {
                 "the staging path is not a directory".to_owned(),
             ));
         }
-        let path = dir.join(LOCK);
+        let path = dir.join(STAGE_LOCK_FILE);
         let file = match File::create_new(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
