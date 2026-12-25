@@ -1055,32 +1055,268 @@ fn a_tiny_memory_budget_keeps_every_sample_of_a_large_scan() {
     }
 }
 
+/// Rows of a scan with 16 bits per color that is above the 256 MiB a held page may have.
+fn huge_row(samples: usize, y: usize) -> Vec<u8> {
+    (0..samples)
+        .flat_map(|x| (((x * 257 + y * 4099) % 65_521) as u16).to_be_bytes())
+        .collect()
+}
+fn deflate_rows(height: usize, mut row: impl FnMut(usize) -> Vec<u8>) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    for y in 0..height {
+        encoder.write_all(&row(y)).unwrap();
+    }
+    encoder.finish().unwrap()
+}
+
 #[test]
-fn a_scan_above_the_fixed_limit_is_refused_and_not_made_smaller() {
+fn a_scan_too_large_to_hold_keeps_sixteen_bits_row_by_row() {
     let dir = Scratch::new();
-    // 288 MB of samples by its size; the refusal comes before they are read.
+    let dpi = 1200.;
+    for (name, side, channels, predictor, format) in [
+        ("plain", 11_600usize, 1usize, 1, "tiff"),
+        ("png-rows", 11_600, 1, 15, "png"),
+        ("differences", 6_700, 3, 2, "multipage-tiff"),
+    ] {
+        let samples = side * channels;
+        let pixel = channels * 2;
+        assert!(samples * 2 * side > 256 * 1024 * 1024);
+        let (extra, data) = match predictor {
+            1 => (String::new(), {
+                (0..side).flat_map(|y| huge_row(samples, y)).collect()
+            }),
+            15 => ("/Decode [1 0]".into(), {
+                let mut above = vec![0; samples * 2];
+                deflate_rows(side, |y| {
+                    let row = huge_row(samples, y);
+                    let mut out = vec![1 + (y % 2) as u8];
+                    out.extend((0..row.len()).map(|i| match (y % 2, i >= pixel) {
+                        (0, true) => row[i].wrapping_sub(row[i - pixel]),
+                        (0, false) => row[i],
+                        _ => row[i].wrapping_sub(above[i]),
+                    }));
+                    above = row;
+                    out
+                })
+            }),
+            _ => (String::new(), {
+                deflate_rows(side, |y| {
+                    let row = huge_row(samples, y);
+                    let at = |i: usize| u16::from_be_bytes([row[i], row[i + 1]]);
+                    (0..row.len())
+                        .step_by(2)
+                        .flat_map(|i| {
+                            let left = if i >= pixel { at(i - pixel) } else { 0 };
+                            at(i).wrapping_sub(left).to_be_bytes()
+                        })
+                        .collect()
+                })
+            }),
+        };
+        let filter = if predictor == 1 {
+            String::new()
+        } else {
+            format!(
+                "/Filter /FlateDecode /DecodeParms << /Predictor {predictor} /Columns {side} \
+                 /Colors {channels} /BitsPerComponent 16 >> {extra}"
+            )
+        };
+        let input = save(
+            &dir.0,
+            &format!("{name}.pdf"),
+            &scan_pdf(
+                side as u32,
+                side as u32,
+                16,
+                channels as u8,
+                dpi,
+                0,
+                "",
+                "",
+                "",
+                &filter,
+                &data,
+                &[],
+            ),
+        );
+        let (out, report) = job(
+            &dir.0,
+            name,
+            std::slice::from_ref(&input),
+            "image-export",
+            json!({"source":"pdf","format":format,"desktop":true}),
+        );
+        assert!(report.get("eightBitPages").is_none(), "{name}: {report}");
+        if format == "png" {
+            let (info, density, raw) = png(&out);
+            assert_eq!(
+                (info.width, info.height, info.bit_depth),
+                (side as u32, side as u32, png::BitDepth::Sixteen)
+            );
+            assert_png_density(density, dpi);
+            assert_eq!(raw.len(), samples * 2 * side);
+            for (y, row) in raw.chunks(samples * 2).enumerate() {
+                let wanted: Vec<u8> = huge_row(samples, y).iter().map(|byte| !byte).collect();
+                assert!(row == wanted, "{name} row {y}");
+            }
+        } else {
+            let pages = frames(&out);
+            assert_eq!(pages.len(), 1);
+            assert_frame(
+                &out,
+                &pages[0],
+                side as u32,
+                side as u32,
+                16,
+                channels as u32,
+                dpi,
+                |y, row| assert!(row == huge_row(samples, y as usize), "{name} row {y}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_turned_scan_too_large_to_hold_keeps_its_pixels_with_8_bits_and_is_named() {
+    let dir = Scratch::new();
+    let (w, h) = (11_600usize, 11_700usize);
+    let data = deflate_rows(h, |y| huge_row(w, y));
     let input = save(
         &dir.0,
-        "huge.pdf",
-        &scan_pdf(12000, 12000, 16, 1, 600., 0, "", "", "", "", &[0; 64], &[]),
+        "turned.pdf",
+        &scan_pdf(
+            w as u32,
+            h as u32,
+            16,
+            1,
+            1200.,
+            90,
+            "",
+            "",
+            "",
+            "/Filter /FlateDecode",
+            &data,
+            &[],
+        ),
     );
-    for format in ["png", "tiff"] {
-        let event = event(
+    let (out, report) = job(
+        &dir.0,
+        "turned",
+        std::slice::from_ref(&input),
+        "image-export",
+        json!({"source":"pdf","format":"tiff","desktop":true}),
+    );
+    assert_eq!(report["eightBitPages"], json!([1]), "{report}");
+    let pages = frames(&out);
+    assert_eq!(pages.len(), 1);
+    assert_frame(
+        &out,
+        &pages[0],
+        h as u32,
+        w as u32,
+        8,
+        1,
+        1200.,
+        |y, row| {
+            for (x, &value) in row.iter().enumerate() {
+                let deep = ((y as usize * 257 + (h - 1 - x) * 4099) % 65_521) as f64;
+                assert_eq!(value, (deep / 257.).round() as u8, "{x},{y}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_scan_above_every_limit_is_refused_and_not_made_smaller() {
+    let dir = Scratch::new();
+    let short = "image stream is shorter than its size";
+    // By their size only: the samples are not there.
+    for (name, side, bits, channels, rotation, wanted) in [
+        ("deep", 9_500, 16, 3, 0, None),
+        ("turned", 9_500, 8, 3, 90, None),
+        ("damaged", 12_000, 16, 1, 0, Some(short)),
+        ("damaged-turned", 12_000, 16, 1, 90, Some(short)),
+    ] {
+        let input = save(
             &dir.0,
-            &format!("huge-{format}"),
+            &format!("{name}.pdf"),
+            &scan_pdf(
+                side,
+                side,
+                bits,
+                channels,
+                600.,
+                rotation,
+                "",
+                "",
+                "",
+                "",
+                &[0; 64],
+                &[],
+            ),
+        );
+        let wanted = wanted.map_or_else(
+            || {
+                format!(
+                    "Page 1 is one scan of {side} x {side} pixels with {bits} bits per color. \
+                     That is too large to export without losing pixels or colors."
+                )
+            },
+            String::from,
+        );
+        for format in ["png", "tiff"] {
+            let event = event(
+                &dir.0,
+                &format!("{name}-{format}"),
+                std::slice::from_ref(&input),
+                "image-export",
+                json!({"source":"pdf","format":format,"desktop":true}),
+                2048,
+            );
+            assert_ne!(event["type"], "result", "{name}: {event}");
+            assert!(event.to_string().contains(&wanted), "{name}: {event}");
+        }
+    }
+}
+
+/// Temporary: what the renderer does with such pages.
+#[test]
+fn zz_probe() {
+    let dir = Scratch::new();
+    for (name, side, bits, channels, rotation, format) in [
+        ("a", 9_500, 8, 3, 90, "png"),
+        ("b", 9_500, 8, 3, 90, "jpeg"),
+        ("c", 9_500, 16, 3, 0, "jpeg"),
+    ] {
+        let row = vec![100u8; side as usize * channels as usize * bits as usize / 8];
+        let data = deflate_rows(side as usize, |_| row.clone());
+        let input = save(
+            &dir.0,
+            &format!("{name}.pdf"),
+            &scan_pdf(
+                side,
+                side,
+                bits,
+                channels,
+                600.,
+                rotation,
+                "",
+                "",
+                "",
+                "/Filter /FlateDecode",
+                &data,
+                &[],
+            ),
+        );
+        let e = event(
+            &dir.0,
+            name,
             std::slice::from_ref(&input),
             "image-export",
             json!({"source":"pdf","format":format,"desktop":true}),
             2048,
         );
-        assert_ne!(event["type"], "result", "{event}");
-        assert!(
-            event.to_string().contains(
-                "Page 1 is one scan of 12000 x 12000 pixels with 16 bits per color. \
-                 That is too large to export without losing pixels or colors."
-            ),
-            "{event}"
-        );
+        eprintln!("PROBE {name} {format}: {e}");
     }
 }
 

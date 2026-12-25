@@ -5,7 +5,7 @@ use super::{
 use evb_native_support::{job::Host, NativeError, NativeErrorCode};
 use evb_pdf_page_ops::{
     export_page_is_mixed, job_source, page_export_pictures, page_slice, plan_exact_scan,
-    read_exact_scan, ExportPageCoverage, ExportPageDpi, ScanExport, ScanGrid,
+    read_exact_scan, stream_exact_scan, ExportPageCoverage, ExportPageDpi, ScanExport, ScanGrid,
 };
 use evb_pdf_reader::{
     page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view},
@@ -34,6 +34,14 @@ const PRINT_MAX_PIXELS: u64 = 64_000_000;
 
 fn too_large(message: impl Into<String>) -> Box<dyn std::error::Error> {
     Box::new(NativeError::new(NativeErrorCode::TooLarge, message))
+}
+
+fn scan_too_large(page: u32, grid: &ScanGrid, bits: u8) -> String {
+    format!(
+        "Page {page} is one scan of {} x {} pixels with {bits} bits per color. That is too large \
+         to export without losing pixels or colors. Export this page as JPEG, or leave it out.",
+        grid.width, grid.height
+    )
 }
 
 fn probes(count: usize) -> Vec<usize> {
@@ -426,6 +434,7 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
     }
     let mut grids = std::collections::HashMap::new();
     let mut exact_scans = std::collections::HashMap::new();
+    let mut large_scans = std::collections::HashMap::new();
     let mut deep_pages = Vec::new();
     let exact_budget = evb_native_support::batch::decoded_batch_budget(host.memory_mb());
     let cancel_token = host.cancellation();
@@ -508,16 +517,12 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
                     }
                     // Drawing keeps every pixel of an 8-bit scan on its own grid.
                     Some(ScanExport::TooLarge { grid, bits }) if bits <= 8 && fits(&grid) => {
+                        large_scans.insert(page, scan_too_large(page, &grid, bits));
                         grids.insert(page, grid);
                         continue;
                     }
                     Some(ScanExport::TooLarge { grid, bits }) => {
-                        return Err(too_large(format!(
-                            "Page {page} is one scan of {} x {} pixels with {bits} bits per \
-                             color. That is too large to export without losing pixels or colors. \
-                             Export this page as JPEG, or leave it out.",
-                            grid.width, grid.height
-                        )));
+                        return Err(too_large(scan_too_large(page, &grid, bits)));
                     }
                     Some(ScanExport::Grid(_)) | None => {}
                 }
@@ -548,13 +553,25 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
         (0, MAX_EDGE, max_pixels, Intent::Display, clamped)
     };
     // Only the exact path writes more than 8 bits; every other page is drawn.
-    deep_pages.retain(|page| !exact_scans.contains_key(page));
+    deep_pages.retain(|page| {
+        exact_scans
+            .get(page)
+            .is_none_or(|plan| plan.reduced_to_eight_bits())
+    });
     let mut report = export_encoded(host, options, &pages, |page| {
         if let Some(&plan) = exact_scans.get(&page) {
+            let lanes = (host.workers(), exact_budget);
+            if plan.by_rows() {
+                let bytes =
+                    stream_exact_scan(&mut session, page, plan, max_pixels, |scan, rows| {
+                        super::encode_exact_scan(options, scan, Some(rows), lanes, &cancel)
+                    })?;
+                session.finish_request();
+                return Ok(bytes);
+            }
             let scan = read_exact_scan(&mut session, page, plan, max_pixels, &cancel)?;
             session.finish_request();
-            let lanes = (host.workers(), exact_budget);
-            return super::encode_exact_scan(options, &scan, lanes, &cancel);
+            return super::encode_exact_scan(options, &scan, None, lanes, &cancel);
         }
         let slice = page_slice(&mut session, page, intent)?;
         session.finish_request();
@@ -562,7 +579,12 @@ pub(super) fn export(host: &impl Host, options: &ExportOptions) -> Result<Export
             Some(&grid) => grid,
             None => geometry[&page].size(dpi)?,
         };
-        geometry[&page].encode_page(options, size, max_edge, max_pixels, slice)
+        let encoded = geometry[&page].encode_page(options, size, max_edge, max_pixels, slice);
+        match large_scans.remove(&page) {
+            // The renderer has its own limits and names neither the page nor its size.
+            Some(message) if encoded.is_err() => Err(too_large(message)),
+            _ => encoded,
+        }
     })?;
     report.page_sizes = page_sizes;
     report.dpi_clamped = dpi_clamped;

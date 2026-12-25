@@ -269,6 +269,6 @@ pub(crate) fn load_print_layout_pdf_path(path: &Path) -> Result<Document> {
     load_policy::load_pdf_bytes_with_policy(&bytes, load_policy::PRINT_LAYOUT_LOAD_POLICY)
 }
 pub use scan_cleanup_pdf::{
-    plan_exact_scan, read_exact_scan, ExactScanPlan, ExactScanRaster, ScanExport, ScanGrid,
-    ScanSource,
+    plan_exact_scan, read_exact_scan, stream_exact_scan, ExactScanPlan, ExactScanRaster,
+    ExactScanRows, ScanExport, ScanGrid, ScanSource,
 };

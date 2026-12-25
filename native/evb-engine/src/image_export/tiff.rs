@@ -8,7 +8,7 @@ use evb_native_support::{
 };
 use evb_raster_io::{encode_tiff_raw_strip_deflate, encode_tiff_strip_deflate, inflate_tiff_strip};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::{borrow::Cow, io::Write};
 
 const HEADER: &[u8] = b"MM\x00*\x00\x00\x00\x08";
 pub(super) const ROWS: u32 = 64;
@@ -395,6 +395,7 @@ pub(super) fn exact_tiff_writer_peak(row_bytes: u64, height: u32) -> Option<u64>
 
 pub(super) fn encode_exact(
     scan: &evb_pdf_page_ops::ExactScanRaster,
+    mut source: Option<&mut evb_pdf_page_ops::ExactScanRows<'_>>,
     row_bytes: usize,
     single: bool,
     (workers, budget): (usize, u64),
@@ -408,9 +409,6 @@ pub(super) fn encode_exact(
     };
     let density = Some([rational_dpi(scan.dpi_x)?, rational_dpi(scan.dpi_y)?]);
     let rows = (1024 * 1024 / row_bytes).clamp(1, ROWS as usize);
-    let stride = row_bytes
-        .checked_mul(rows)
-        .ok_or("Exact TIFF strip size overflow")?;
     let (payload_bound, header_bound) =
         exact_tiff_output_bounds(u64::try_from(row_bytes)?, scan.height)
             .ok_or("Exact TIFF output limits exceeded")?;
@@ -427,7 +425,12 @@ pub(super) fn encode_exact(
     // Strips are independent. The page's own peak already holds one of them; more run at once only
     // in what the budget leaves. A strip needs its compressed copy twice and the encoder's state.
     let peak = exact_tiff_writer_peak(u64::try_from(row_bytes)?, scan.height).unwrap_or(budget);
-    let spare = budget.saturating_sub(peak);
+    // A scan that comes row by row is not held.
+    let held = match source {
+        Some(_) => row_bytes as u64 * u64::from(scan.height),
+        None => 0,
+    };
+    let spare = budget.saturating_sub(peak.saturating_sub(held));
     let encode_strip = |chunk: &[u8], group4: bool| -> Result<Vec<u8>> {
         let rows = chunk.len() / row_bytes;
         if group4 {
@@ -448,17 +451,18 @@ pub(super) fn encode_exact(
     loop {
         let mut too_long = false;
         let encoded = run_ordered_batch(
-            scan.data.chunks(stride),
+            super::exact_scan_chunks(scan, source.as_deref_mut(), row_bytes, rows),
             workers,
             spare,
-            |chunk| -> Result<BatchStep<&[u8], Vec<u8>>> {
+            |chunk| -> Result<BatchStep<Cow<'_, [u8]>, Vec<u8>>> {
                 cancel()?;
+                let chunk = chunk?;
                 Ok(BatchStep::Work {
-                    input: chunk,
                     weight: 3 * chunk.len() as u64 + 512 * 1024,
+                    input: chunk,
                 })
             },
-            |chunk, _| encode_strip(chunk, group4).map_err(super::sendable),
+            |chunk, _| encode_strip(&chunk, group4).map_err(super::sendable),
             |strip| {
                 let (BatchOutput::Worked(strip) | BatchOutput::Ready(strip)) = strip;
                 too_long = (bytes.len() + strip.len()) as u64 > payload_bound;
@@ -1079,7 +1083,7 @@ pub(super) mod tests {
                 let scan = bilevel_scan(width, height, black);
                 let label = format!("{name} {width}x{height}");
                 let stride = width.div_ceil(8) as usize;
-                let exact = encode_exact(&scan, stride, true, FOUR, || Ok(())).unwrap();
+                let exact = encode_exact(&scan, None, stride, true, FOUR, || Ok(())).unwrap();
                 assert_exact_tiff_frames(&exact, std::slice::from_ref(&scan));
                 let size = RasterSize {
                     width,
@@ -1110,7 +1114,7 @@ pub(super) mod tests {
             dpi_y: 300,
         };
         for bytes in [
-            encode_exact(&scan, 128, true, FOUR, || Ok(())).unwrap(),
+            encode_exact(&scan, None, 128, true, FOUR, || Ok(())).unwrap(),
             encode(size, &rgba(&scan), true).unwrap(),
         ] {
             assert!(bytes.len() < raw + 1024);
@@ -1135,8 +1139,8 @@ pub(super) mod tests {
                     (state >> 24) as u8
                 })
                 .collect();
-            let bytes = encode_exact(&scan, stride, true, FOUR, || Ok(())).unwrap();
-            let alone = encode_exact(&scan, stride, true, (1, 0), || Ok(())).unwrap();
+            let bytes = encode_exact(&scan, None, stride, true, FOUR, || Ok(())).unwrap();
+            let alone = encode_exact(&scan, None, stride, true, (1, 0), || Ok(())).unwrap();
             assert!(bytes == alone, "{bits} x{components}: strips out of order");
             assert!(bytes.len() < scan.data.len() + 2048, "{bits} x{components}");
             assert_eq!(
@@ -1151,8 +1155,10 @@ pub(super) mod tests {
     fn a_scan_wider_than_group_4_allows_stays_exact_deflate() {
         for (width, compression) in [(65_535, GROUP4), (65_536, DEFLATE)] {
             let scan = bilevel_scan(width, 2, |x, y| (x / 900 + y) % 2 == 0);
-            let bytes =
-                encode_exact(&scan, width.div_ceil(8) as usize, true, FOUR, || Ok(())).unwrap();
+            let bytes = encode_exact(&scan, None, width.div_ceil(8) as usize, true, FOUR, || {
+                Ok(())
+            })
+            .unwrap();
             let pages = read_pages(&bytes);
             assert_eq!(pages[0].compression, compression);
             assert_eq!(pages[0].samples, scan.data);
@@ -1192,9 +1198,9 @@ pub(super) mod tests {
         let mut frames = Vec::new();
         for (i, scan) in scans.iter().enumerate() {
             let stride = scan.data.len() / scan.height as usize;
-            let single = encode_exact(scan, stride, true, FOUR, || Ok(())).unwrap();
+            let single = encode_exact(scan, None, stride, true, FOUR, || Ok(())).unwrap();
             assert_exact_tiff_frames(&single, std::slice::from_ref(scan));
-            let bytes = encode_exact(scan, stride, false, FOUR, || Ok(())).unwrap();
+            let bytes = encode_exact(scan, None, stride, false, FOUR, || Ok(())).unwrap();
             let name = i.to_string();
             frames.push(Frame::from_checkpoint(name.clone(), &bytes).unwrap());
             checkpoints.insert(name, bytes);

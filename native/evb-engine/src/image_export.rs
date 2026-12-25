@@ -11,7 +11,7 @@ use evb_native_support::{
 };
 use jpeg_encoder::{ColorType, Encoder, PixelDensity, PixelDensityUnit};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::{borrow::Cow, io::Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 #[derive(Deserialize, Serialize)]
@@ -420,12 +420,37 @@ impl Write for ExactPngOutput<'_> {
     }
 }
 
+/// The samples of a scan from the top, `rows` rows at a time.
+fn exact_scan_chunks<'a, 'b>(
+    scan: &'a evb_pdf_page_ops::ExactScanRaster,
+    mut source: Option<&'a mut evb_pdf_page_ops::ExactScanRows<'b>>,
+    row_bytes: usize,
+    rows: usize,
+) -> impl Iterator<Item = Result<Cow<'a, [u8]>>> + use<'a, 'b> {
+    let height = scan.height as usize;
+    (0..height).step_by(rows).map(move |first| {
+        let end = (first + rows).min(height);
+        match &mut source {
+            Some(source) => {
+                let mut bytes = vec![0; (end - first) * row_bytes];
+                source.read_rows(&mut bytes)?;
+                Ok(Cow::Owned(bytes))
+            }
+            None => Ok(Cow::Borrowed(
+                &scan.data[first * row_bytes..end * row_bytes],
+            )),
+        }
+    })
+}
+
 /// Exact image export is a private path for a validated, physically upright
 /// opaque scan from the source paint owner. No render DPI or RGBA conversion.
+/// `rows` gives the samples of a scan too large to hold; `scan` then has no data.
 /// `lanes` is how many TIFF strips may be packed at once, and in how much memory.
 pub(super) fn encode_exact_scan(
     options: &ExportOptions,
     scan: &evb_pdf_page_ops::ExactScanRaster,
+    rows: Option<&mut evb_pdf_page_ops::ExactScanRows<'_>>,
     lanes: (usize, u64),
     mut cancel: impl FnMut() -> Result<()>,
 ) -> Result<Vec<u8>> {
@@ -449,7 +474,7 @@ pub(super) fn encode_exact_scan(
     let pixels = u64::from(scan.width) * u64::from(scan.height);
     if row_bytes == 0
         || scan.height == 0
-        || row_bytes.checked_mul(scan.height as usize) != Some(scan.data.len())
+        || (rows.is_none() && row_bytes.checked_mul(scan.height as usize) != Some(scan.data.len()))
         || (scan.bits_per_component == 1
             && (pixels > 512_000_000 || scan.data.len() > 64 * 1024 * 1024))
     {
@@ -486,13 +511,10 @@ pub(super) fn encode_exact_scan(
             let mut stream = writer.stream_writer()?;
             // A row is the indivisible packed image unit; otherwise bound
             // cancellation work to chunks of at most 1 MiB.
-            let rows = (1024 * 1024 / row_bytes).max(1);
-            let chunk = row_bytes
-                .checked_mul(rows)
-                .ok_or("Exact PNG row size overflow")?;
-            for bytes in scan.data.chunks(chunk) {
+            let chunk = (1024 * 1024 / row_bytes).max(1);
+            for bytes in exact_scan_chunks(scan, rows, row_bytes, chunk) {
                 cancel()?;
-                stream.write_all(bytes)?;
+                stream.write_all(&bytes?)?;
             }
             stream.finish()?;
             writer.finish()?;
@@ -501,6 +523,7 @@ pub(super) fn encode_exact_scan(
         }
         ExportFormat::Tiff | ExportFormat::MultipageTiff => tiff::encode_exact(
             scan,
+            rows,
             row_bytes,
             options.format == ExportFormat::Tiff,
             lanes,

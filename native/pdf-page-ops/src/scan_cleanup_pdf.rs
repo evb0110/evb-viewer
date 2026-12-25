@@ -8,7 +8,7 @@ use scan_primitives::source_raster::PageGrid;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 
 #[cfg(test)]
 use crate::page_sizes::dominant_full_page_image;
@@ -5238,6 +5238,9 @@ const EXACT_SCAN_MAX_PACKED_PIXELS: u64 = 512_000_000;
 const EXACT_SCAN_MAX_PACKED_BYTES: u64 = 64 * 1024 * 1024;
 /// Samples of one page behind lossless byte filters: colour at 16 bits on A4 at 600 dpi fits.
 const EXACT_SCAN_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Samples of one page that is written row by row. Only its output is held, so this
+/// takes no more memory than a held page of `EXACT_SCAN_MAX_BYTES` and its output.
+const EXACT_SCAN_MAX_ROW_BYTES: u64 = 2 * EXACT_SCAN_MAX_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExactScanCodec {
@@ -5245,6 +5248,17 @@ enum ExactScanCodec {
     G4,
     Jbig2,
     Dct { color_transform: Option<i64> },
+}
+
+/// How the samples of an admitted scan reach the writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExactScanRead {
+    /// Decoded as one page.
+    Page,
+    /// Decoded and written row by row: the page is too large to hold.
+    Rows,
+    /// Too large to hold, and it has to be turned: held with 8 bits per color.
+    EightBits,
 }
 
 /// Metadata-only proof of one opaque image covering the exact visible page.
@@ -5264,6 +5278,31 @@ pub struct ExactScanPlan {
     inverted: bool,
     codec: ExactScanCodec,
     encoded_len: u64,
+    read: ExactScanRead,
+}
+
+impl ExactScanPlan {
+    /// The scan is written row by row, by `stream_exact_scan`.
+    pub fn by_rows(&self) -> bool {
+        self.read == ExactScanRead::Rows
+    }
+
+    /// The output has 8 bits per color where the scan has more.
+    pub fn reduced_to_eight_bits(&self) -> bool {
+        self.read == ExactScanRead::EightBits
+    }
+
+    fn raster(&self, bits_per_component: u8, data: Vec<u8>) -> ExactScanRaster {
+        ExactScanRaster {
+            width: self.width,
+            height: self.height,
+            dpi_x: self.dpi_x,
+            dpi_y: self.dpi_y,
+            bits_per_component,
+            components: self.components,
+            data,
+        }
+    }
 }
 
 /// The upright pixel grid of the one picture that fills the page.
@@ -5805,18 +5844,36 @@ fn exact_scan_plan_from_page<S: ByteSource>(
         _ => (max_pixels, MAX_DECOMPRESSED_PDF_STREAM_BYTES as u64),
     };
     // A PNG predictor stores one more byte in front of each row.
-    let fits = |width, height| {
-        exact_scan_stride(width, components, bits).is_some_and(|row| row <= 1024 * 1024)
-            && exact_scan_size(width, height, components, bits)
-                .is_some_and(|size| size + u64::from(height) <= max_bytes)
+    let fits = |max_bytes: u64| {
+        [(source_width, source_height), (width, height)]
+            .into_iter()
+            .all(|(width, height)| {
+                exact_scan_stride(width, components, bits).is_some_and(|row| row <= 1024 * 1024)
+                    && exact_scan_size(width, height, components, bits)
+                        .is_some_and(|size| size + u64::from(height) <= max_bytes)
+            })
     };
-    if pixels > max_pixels_here
-        || encoded_len > max_bytes
-        || !fits(source_width, source_height)
-        || !fits(width, height)
-    {
+    let rows = || {
+        bits >= 8
+            && codec == ExactScanCodec::Transport
+            && fits(EXACT_SCAN_MAX_ROW_BYTES)
+            && image_filters(document, dict)
+                .is_some_and(|filters| matches!(filters[..], [] | [b"FlateDecode" | b"Fl"]))
+    };
+    let read = if pixels > max_pixels_here {
+        None
+    } else if encoded_len <= max_bytes && fits(max_bytes) {
+        Some(ExactScanRead::Page)
+    } else if !rows() {
+        None
+    } else if orientation == 1 {
+        Some(ExactScanRead::Rows)
+    } else {
+        (bits == 16).then_some(ExactScanRead::EightBits)
+    };
+    let Some(read) = read else {
         return Ok(Some(ScanExport::TooLarge { grid: size, bits }));
-    }
+    };
     if inspect_codec && matches!(codec, ExactScanCodec::Jbig2 | ExactScanCodec::Dct { .. }) {
         let loaded = source
             .with_bytes(id, stream, MAX_DECOMPRESSED_PDF_STREAM_BYTES)
@@ -5876,6 +5933,7 @@ fn exact_scan_plan_from_page<S: ByteSource>(
         inverted,
         codec,
         encoded_len,
+        read,
     })))
 }
 
@@ -5973,6 +6031,177 @@ fn orient_exact_samples(
     Ok(output)
 }
 
+/// Reads a byte range of the source without holding it.
+struct SourceRange<'a, S> {
+    bytes: &'a S,
+    offset: u64,
+    left: u64,
+}
+
+impl<S: ByteSource> Read for SourceRange<'_, S> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let take = self.left.min(buffer.len() as u64) as usize;
+        self.bytes.read_at(self.offset, &mut buffer[..take])?;
+        self.offset += take as u64;
+        self.left -= take as u64;
+        Ok(take)
+    }
+}
+
+/// The upright, one-is-white samples of a scan, decoded one row at a time.
+pub struct ExactScanRows<'a> {
+    input: Box<dyn Read + 'a>,
+    /// 1 for plain samples, 2 for TIFF differences, 10 to 15 for PNG rows.
+    predictor: i64,
+    components: usize,
+    bits: u8,
+    inverted: bool,
+    row: Vec<u8>,
+    previous: Vec<u8>,
+}
+
+impl<'a> ExactScanRows<'a> {
+    fn open<S: ByteSource>(
+        source: &'a crate::SourcePdf<S>,
+        stream: &'a Stream,
+        plan: ExactScanPlan,
+    ) -> Result<Self> {
+        let document = &source.document;
+        let encoded: Box<dyn Read + 'a> = match source.stream_range(plan.id) {
+            Some((bytes, offset, left)) if stream.content.is_empty() => {
+                let range = SourceRange {
+                    bytes,
+                    offset,
+                    left,
+                };
+                Box::new(std::io::BufReader::with_capacity(256 * 1024, range))
+            }
+            _ => Box::new(stream.content.as_slice()),
+        };
+        let filters =
+            image_filters(document, &stream.dict).ok_or("Image filters are not readable")?;
+        let params = image_stage_params(document, &stream.dict, filters.len())
+            .ok_or("Image filter parameters are not readable")?;
+        let predictor = match params.first().copied().flatten() {
+            Some(params) => resolve_decode_parms(document, params)
+                .ok_or("Image filter parameters are not readable")?
+                .get(b"Predictor")
+                .and_then(Object::as_i64)
+                .unwrap_or(1),
+            None => 1,
+        };
+        let stride = exact_scan_stride(plan.source_width, plan.components, plan.bits)
+            .ok_or("Exact scan row overflow")?;
+        Ok(Self {
+            input: if filters.is_empty() {
+                encoded
+            } else {
+                Box::new(flate2::read::ZlibDecoder::new(encoded))
+            },
+            predictor,
+            components: plan.components.into(),
+            bits: plan.bits,
+            inverted: plan.inverted,
+            row: vec![0; stride],
+            previous: vec![0; stride],
+        })
+    }
+
+    fn next_row(&mut self) -> std::io::Result<()> {
+        use lopdf::filters::png::{decode_row, FilterType};
+        std::mem::swap(&mut self.row, &mut self.previous);
+        let sample = usize::from(self.bits / 8);
+        let pixel = self.components * sample;
+        match self.predictor {
+            10..=15 => {
+                let mut tag = [0];
+                self.input.read_exact(&mut tag)?;
+                self.input.read_exact(&mut self.row)?;
+                let filter = FilterType::try_from(tag[0]).map_err(|()| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid PNG row filter")
+                })?;
+                decode_row(filter, pixel, &self.previous, &mut self.row);
+            }
+            2 => {
+                self.input.read_exact(&mut self.row)?;
+                for at in (pixel..self.row.len()).step_by(sample) {
+                    if sample == 1 {
+                        self.row[at] = self.row[at].wrapping_add(self.row[at - pixel]);
+                    } else {
+                        let value =
+                            |at: usize| u16::from_be_bytes([self.row[at], self.row[at + 1]]);
+                        let sum = value(at).wrapping_add(value(at - pixel));
+                        self.row[at..at + 2].copy_from_slice(&sum.to_be_bytes());
+                    }
+                }
+            }
+            _ => self.input.read_exact(&mut self.row)?,
+        }
+        Ok(())
+    }
+
+    /// Fills `output`, whole rows, with the rows that follow.
+    pub fn read_rows(&mut self, output: &mut [u8]) -> Result<()> {
+        for target in output.chunks_exact_mut(self.row.len()) {
+            self.next_row().map_err(|error| match error.kind() {
+                std::io::ErrorKind::UnexpectedEof => domain_error(
+                    NativeErrorCode::DamagedImage,
+                    "image stream is shorter than its size",
+                ),
+                _ => domain_error(
+                    NativeErrorCode::DamagedImage,
+                    format!("image stream is not decodable: {error}"),
+                ),
+            })?;
+            target.copy_from_slice(&self.row);
+            if self.inverted {
+                target.iter_mut().for_each(|byte| *byte = !*byte);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Hands the rows of a scan that is too large to hold to `write`. The raster it
+/// gets has the geometry of the page and no data.
+pub fn stream_exact_scan<S: ByteSource, T>(
+    session: &mut evb_pdf_reader::pdf_source::viewer::ViewerSourceSession<S>,
+    page: u32,
+    plan: ExactScanPlan,
+    max_pixels: u64,
+    write: impl FnOnce(&ExactScanRaster, &mut ExactScanRows<'_>) -> Result<T>,
+) -> Result<T> {
+    use evb_pdf_reader::pdf_source::viewer::PageRead;
+    let (source, id) = session.page(page, PageRead::Paint)?;
+    if exact_scan_plan_from_page(&source, id, max_pixels, false)? != Some(ScanExport::Samples(plan))
+    {
+        return Err("Exact scan changed after source admission".into());
+    }
+    let stream = source.document.get_object(plan.id)?.as_stream()?;
+    let mut rows = ExactScanRows::open(&source, stream, plan)?;
+    write(&plan.raster(plan.bits, Vec::new()), &mut rows)
+}
+
+/// The samples of a sixteen-bit scan, rounded to 8 bits, in source order.
+fn eight_bit_samples(
+    mut rows: ExactScanRows<'_>,
+    height: u32,
+    mut cancel: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(rows.row.len() / 2 * height as usize)?;
+    let mut row = vec![0; rows.row.len()];
+    for _ in 0..height {
+        cancel()?;
+        rows.read_rows(&mut row)?;
+        data.extend(row.chunks_exact(2).map(|sample| {
+            let value = u32::from(u16::from_be_bytes([sample[0], sample[1]]));
+            ((value * 255 + 32_767) / 65_535) as u8
+        }));
+    }
+    Ok(data)
+}
+
 /// Read only the proved XObject, preserve the existing source decoder's
 /// samples, and rotate/reflect them physically without scaling.
 pub fn read_exact_scan<S: ByteSource>(
@@ -5996,6 +6225,25 @@ pub fn read_exact_scan<S: ByteSource>(
     } else {
         max_pixels
     };
+    if plan.reduced_to_eight_bits() {
+        let rows = ExactScanRows::open(&source, stream, plan)?;
+        // The rows are one-is-white already.
+        let plan = ExactScanPlan {
+            bits: 8,
+            inverted: false,
+            ..plan
+        };
+        let samples = evb_image_codecs::pdf_image_samples::DecodedSamples {
+            width: plan.source_width,
+            height: plan.source_height,
+            components: plan.components,
+            bits_per_component: 8,
+            data: eight_bit_samples(rows, plan.source_height, &mut cancel)?,
+            matches_poppler: true,
+        };
+        let data = orient_exact_samples(samples, plan, &mut cancel)?;
+        return Ok(plan.raster(8, data));
+    }
     let mut compatibility = SampleCompatibility::Exact;
     let samples = if plan.codec == ExactScanCodec::Jbig2 {
         let loaded = source
@@ -6064,15 +6312,7 @@ pub fn read_exact_scan<S: ByteSource>(
     }
     let data = orient_exact_samples(samples, plan, &mut cancel)?;
     cancel()?;
-    Ok(ExactScanRaster {
-        width: plan.width,
-        height: plan.height,
-        dpi_x: plan.dpi_x,
-        dpi_y: plan.dpi_y,
-        bits_per_component: plan.bits,
-        components: plan.components,
-        data,
-    })
+    Ok(plan.raster(plan.bits, data))
 }
 
 #[cfg(test)]
