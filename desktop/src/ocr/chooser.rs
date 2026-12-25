@@ -306,6 +306,26 @@ impl Settings {
             .count()
     }
 
+    /// The size of the model files such a run would download.
+    pub fn download_bytes(&self, state: &dyn Fn(&'static str) -> State) -> u64 {
+        let mut models = registry::with_sublanguages(self.languages.iter().copied());
+        if self.languages.iter().all(|code| registry::is_latin(code)) {
+            for code in &self.languages {
+                for early in registry::early_print_models(code).iter().copied() {
+                    if !models.contains(&early) {
+                        models.push(early);
+                    }
+                }
+            }
+        }
+        models
+            .into_iter()
+            .filter(|&code| matches!(state(code), State::Missing | State::Unreadable))
+            .filter_map(registry::model)
+            .map(|model| model.bytes)
+            .sum()
+    }
+
     /// The Languages row: two names, or the primary and how many more.
     pub fn summary(&self, strings: &Strings) -> String {
         let names: Vec<_> = self
@@ -468,6 +488,24 @@ mod tests {
         } else {
             State::Missing
         }
+    }
+
+    #[test]
+    fn the_download_size_counts_only_files_that_are_not_here() {
+        let settings = Settings {
+            languages: vec!["rus"],
+            ..Settings::default()
+        };
+        assert_eq!(settings.download_bytes(&|_| State::Installed), 0);
+        let bytes = settings.download_bytes(&|code| {
+            if code == "rus" {
+                State::Missing
+            } else {
+                State::Installed
+            }
+        });
+        assert_eq!(bytes, registry::model("rus").unwrap().bytes);
+        assert!(settings.download_bytes(&|_| State::Missing) >= bytes);
     }
 
     #[test]
