@@ -2968,6 +2968,85 @@ fn split_pages_form_fields_use_the_widgets_listed_by_retained_pages() {
 }
 
 #[test]
+fn split_pages_leave_the_signature_of_the_source_behind() {
+    let mut source = review_catalog_source();
+    let signature = source.add_object(dictionary! {
+        "Type" => "Sig",
+        "ByteRange" => vec![0.into(), 10.into(), 20.into(), 30.into()],
+        "Contents" => Object::string_literal("sealed"),
+    });
+    let widget = source.get_dictionary_mut((27, 0)).unwrap();
+    widget.set("FT", "Sig");
+    widget.set("V", signature);
+    let catalog = source.catalog_mut().unwrap();
+    catalog.set("Perms", dictionary! {"DocMDP" => signature});
+    catalog.set(
+        "AcroForm",
+        dictionary! {"Fields" => vec![Object::Reference((27, 0))], "SigFlags" => 3},
+    );
+    let check = |document: &Document, case: &str| {
+        assert!(
+            !document.objects.values().any(|object| object
+                .as_dict()
+                .is_ok_and(|dictionary| dictionary.has(b"ByteRange"))),
+            "{case}"
+        );
+        let catalog = document.catalog().unwrap();
+        assert!(!catalog.has(b"Perms"), "{case}");
+        let form = document
+            .dereference(catalog.get(b"AcroForm").unwrap())
+            .unwrap()
+            .1
+            .as_dict()
+            .unwrap();
+        assert!(!form.has(b"SigFlags"), "{case}");
+        let field = form.get(b"Fields").unwrap().as_array().unwrap()[0]
+            .as_reference()
+            .unwrap();
+        let field = document.get_dictionary(field).unwrap();
+        assert_eq!(field.get(b"FT").unwrap().as_name().unwrap(), b"Sig");
+        assert!(!field.has(b"V"), "{case}");
+    };
+    for assembly in [false, true] {
+        let mut split = review_split(&mut source, &[0, 1, 2], assembly, false);
+        check(&split, &format!("split, assembly {assembly}"));
+
+        let input = path("signed-overlay-source", "pdf");
+        let output = path("signed-overlay-output", "pdf");
+        let instructions = path("signed-overlay", "json");
+        source.save(&input).unwrap();
+        split.save(&output).unwrap();
+        let pages = (0..3)
+            .map(|index| {
+                serde_json::json!({"sourcePageIndex": index, "outputPageIndex": index,
+                    "matrix": [1, 0, 0, 1, 0, 0], "linkOnly": true})
+            })
+            .collect::<Vec<_>>();
+        write(
+            &instructions,
+            serde_json::json!({ "pages": pages }).to_string(),
+        )
+        .unwrap();
+        let result = requests::run(
+            Op::OverlayTextFile,
+            &[&output, &input],
+            Some(&output),
+            0,
+            &[],
+            &requests::payload(&instructions),
+        );
+        assert!(result.is_ok(), "{}", String::from_utf8_lossy(&result.error));
+        check(
+            &Document::load(&output).unwrap(),
+            &format!("overlay, assembly {assembly}"),
+        );
+        for file in [input, output, instructions] {
+            let _ = remove_file(file);
+        }
+    }
+}
+
+#[test]
 fn split_pages_never_publishes_disconnected_tags_as_a_marked_document() {
     let mut source = review_catalog_source();
     assert!(source.catalog().unwrap().has(b"StructTreeRoot"));

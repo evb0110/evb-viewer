@@ -8,7 +8,42 @@ pub(crate) fn split_form(
     target: &mut Document,
     annotations: &SplitAnnotationMap,
 ) -> Result<Option<Dictionary>> {
-    split_form_with_copy(source, target, annotations, &mut |object| Ok(object))
+    let mut form = split_form_with_copy(source, target, annotations, &mut |object| Ok(object))?;
+    if let Some(form) = &mut form {
+        drop_signatures(source, target, form);
+    }
+    Ok(form)
+}
+
+/// A signature covers the bytes of the file it was made in, so a rebuilt file
+/// would only show it as broken. The field and its picture on the page stay.
+/// Only a signature field has a dictionary as its value.
+fn drop_signatures(source: &Document, target: &mut Document, form: &mut Dictionary) {
+    form.remove(b"SigFlags");
+    let references = |field: &Dictionary, key: &[u8]| {
+        field
+            .get(key)
+            .and_then(Object::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|child| child.as_reference().ok())
+            .collect::<Vec<_>>()
+    };
+    let mut pending = references(form, b"Fields");
+    while let Some(id) = pending.pop() {
+        let Ok(field) = target.get_dictionary_mut(id) else {
+            continue;
+        };
+        pending.extend(references(field, b"Kids"));
+        let signed = field
+            .get(b"V")
+            .ok()
+            .and_then(|value| source.resolved(value).ok())
+            .is_some_and(|value| matches!(value, Object::Dictionary(_)));
+        if signed {
+            field.remove(b"V");
+        }
+    }
 }
 
 pub(crate) fn split_form_with_copy(
@@ -20,15 +55,21 @@ pub(crate) fn split_form_with_copy(
     let Ok(form) = source.catalog()?.get(b"AcroForm") else {
         return Ok(None);
     };
-    let source_form = source.resolved(form)?.as_dict()?;
+    // A form that is null or points at nothing is no form.
+    let source_form = match source.resolved(form) {
+        Ok(Object::Null) => return Ok(None),
+        Ok(form) => form.as_dict()?,
+        Err(_) if is_dangling_ref(source, form) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let mut form = source_form.clone();
     form.remove(b"Fields");
     form.remove(b"CO");
     let mut form = copy(Object::Dictionary(form))?.as_dict()?.clone();
-    let mut state = CatalogWalkState::new();
+    let mut walk = FieldWalk::default();
     let mut fields = HashMap::new();
     let mut roots = Vec::new();
-    for field in source_form
+    let listed = source_form
         .get(b"Fields")
         .ok()
         .and_then(|fields| source.resolved(fields).ok())
@@ -37,7 +78,16 @@ pub(crate) fn split_form_with_copy(
         .unwrap_or_default()
         .iter()
         .filter(|field| is_form_field(source, field))
-    {
+        .collect::<Vec<_>>();
+    // A field that /Fields and its parent both list belongs below the parent,
+    // which passes down its name and value. So the parents go first.
+    let nested = nested_fields(source, &listed);
+    let (below, tops): (Vec<_>, Vec<_>) = listed.into_iter().partition(|field| {
+        field
+            .as_reference()
+            .is_ok_and(|field| nested.contains(&field))
+    });
+    for field in tops.into_iter().chain(below) {
         for field in split_form_field(
             source,
             target,
@@ -45,7 +95,7 @@ pub(crate) fn split_form_with_copy(
             (None, None),
             annotations,
             &mut fields,
-            &mut state,
+            &mut walk,
             copy,
             0,
         )? {
@@ -57,7 +107,7 @@ pub(crate) fn split_form_with_copy(
         let resolved = match source.resolved(order) {
             Ok(Object::Null) => None,
             Ok(resolved) => Some(resolved),
-            Err(_) if is_dangling_co_ref(source, order) => None,
+            Err(_) if is_dangling_ref(source, order) => None,
             Err(error) => return Err(error),
         };
         if let Some(resolved) = resolved {
@@ -79,7 +129,7 @@ pub(crate) fn split_form_with_copy(
     Ok(Some(form))
 }
 
-fn is_dangling_co_ref<'a>(source: &'a Document, mut object: &'a Object) -> bool {
+fn is_dangling_ref<'a>(source: &'a Document, mut object: &'a Object) -> bool {
     for _ in 0..128 {
         let Ok(object_id) = object.as_reference() else {
             return false;
@@ -92,12 +142,42 @@ fn is_dangling_co_ref<'a>(source: &'a Document, mut object: &'a Object) -> bool 
     false
 }
 
-/// Whether `field`, an entry of a form's /Fields, is a field. qpdf ignores an
-/// entry that does not resolve to a dictionary, and no output carries one.
+/// Whether `field`, an entry of a form's /Fields or of a field's /Kids, is a
+/// field. qpdf ignores an entry that does not resolve to a dictionary, and no
+/// output carries one.
 pub(crate) fn is_form_field(document: &Document, field: &Object) -> bool {
     document
         .resolved(field)
         .is_ok_and(|field| field.as_dict().is_ok())
+}
+
+/// The fields that a field listed in /Fields has below it.
+fn nested_fields(source: &Document, listed: &[&Object]) -> HashSet<ObjectId> {
+    let mut nested = HashSet::new();
+    let mut state = CatalogWalkState::new();
+    let mut pending = listed.to_vec();
+    while let Some(field) = pending.pop() {
+        if !state.enter(field) {
+            continue;
+        }
+        let kids = source
+            .resolved(field)
+            .ok()
+            .and_then(|field| field.as_dict().ok()?.get(b"Kids").ok())
+            .and_then(|kids| source.resolved(kids).ok()?.as_array().ok());
+        for kid in kids.into_iter().flatten() {
+            nested.extend(kid.as_reference().ok());
+            pending.push(kid);
+        }
+    }
+    nested
+}
+
+#[derive(Default)]
+struct FieldWalk {
+    state: CatalogWalkState,
+    /// The fields from the root down to the one being read.
+    open: HashSet<ObjectId>,
 }
 
 const FIELD_KEYS: &[&[u8]] = &[
@@ -113,12 +193,20 @@ fn split_form_field(
     (parent, field_type): (Option<ObjectId>, Option<&[u8]>),
     annotations: &SplitAnnotationMap,
     fields: &mut HashMap<ObjectId, ObjectId>,
-    state: &mut CatalogWalkState,
+    walk: &mut FieldWalk,
     copy: &mut impl FnMut(Object) -> Result<Object>,
     depth: usize,
 ) -> Result<Vec<ObjectId>> {
-    if depth >= 256 || !state.enter(object) {
+    let reference = object.as_reference().ok();
+    if depth >= 256 || reference.is_some_and(|id| walk.open.contains(&id)) {
         return Err("Split field tree contains a cycle or exceeds catalog traversal limits".into());
+    }
+    if !walk.state.enter(object) {
+        if walk.state.exhausted() {
+            return Err("Split field tree exceeds catalog traversal limits".into());
+        }
+        // Listed twice: it keeps its first place.
+        return Ok(Vec::new());
     }
     let (source_id, field) = source.dereference(object)?;
     let field = field.as_dict()?;
@@ -138,6 +226,16 @@ fn split_form_field(
     let mut field = source_field.clone();
     field.remove(b"Kids");
     field.remove(b"Parent");
+    if widget {
+        // Its copy on the page carries its actions. Only a field of several copies takes /AA from here.
+        field.remove(b"A");
+        if source_id
+            .and_then(|id| annotations.get(&id))
+            .is_none_or(|copies| copies.len() < 2)
+        {
+            field.remove(b"AA");
+        }
+    }
     let mut field = copy(Object::Dictionary(field))?.as_dict()?.clone();
     let id = if widget {
         let copies = source_id.and_then(|id| annotations.get(&id));
@@ -203,7 +301,11 @@ fn split_form_field(
                 .filter(|options| field_type == Some(b"Btn") && options.len() == kids.len());
             let mut kept = Vec::new();
             let mut kept_options = Vec::new();
+            walk.open.extend(reference);
             for (index, child) in kids.iter().enumerate() {
+                if !is_form_field(source, child) {
+                    continue;
+                }
                 for child in split_form_field(
                     source,
                     target,
@@ -211,7 +313,7 @@ fn split_form_field(
                     (Some(id), field_type),
                     annotations,
                     fields,
-                    state,
+                    walk,
                     copy,
                     depth + 1,
                 )? {
@@ -220,6 +322,9 @@ fn split_form_field(
                         kept_options.push(copy(options[index].clone())?);
                     }
                 }
+            }
+            if let Some(id) = reference {
+                walk.open.remove(&id);
             }
             if options.is_some() {
                 field.set("Opt", kept_options);
