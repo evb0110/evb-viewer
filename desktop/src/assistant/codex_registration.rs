@@ -293,7 +293,8 @@ impl Codex {
             "EVB_MCP_TOKEN = {}",
             serde_json::to_string(token).unwrap_or_default()
         );
-        crate::store::fsio::write_atomic(
+        // The file holds this token and those of the user's other servers, so it stays private.
+        crate::store::fsio::write_private(
             &path,
             config.replacen(&placeholder, &replacement, 1).as_bytes(),
         )
@@ -315,6 +316,7 @@ impl Codex {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn codex(home: &Path) -> Codex {
         Codex {
@@ -357,7 +359,9 @@ mod tests {
     fn registers_unregisters_and_leaves_user_entries_alone() {
         let home = tempfile::tempdir().unwrap();
         let other = "[mcp_servers.github]\ncommand = \"gh-mcp\"\n";
-        std::fs::write(home.path().join("config.toml"), other).unwrap();
+        let config_path = home.path().join("config.toml");
+        std::fs::write(&config_path, other).unwrap();
+        std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let codex = codex(home.path());
         let launch = launch(
             Path::new("/opt/EVB Viewer/evb-viewer-next"),
@@ -376,6 +380,11 @@ mod tests {
         );
         let config = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
         assert!(config.contains(other.trim()), "{config}");
+        let mode = std::fs::metadata(&config_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
         assert!(
             config.contains(&format!("EVB_MCP_TOKEN = \"{token}\""))
                 && !config.contains(PLACEHOLDER)
