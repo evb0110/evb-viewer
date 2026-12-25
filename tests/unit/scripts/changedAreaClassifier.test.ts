@@ -137,6 +137,7 @@ interface IChangedAreaClassifierModule {
     expandRustShardMatrix: (rustSelected: boolean, rustCrates?: readonly string[]) => IRustShard[];
     expandUnitAppShardMatrix: (unitAppSelected: boolean) => IUnitAppShard[];
     matchesChangedAreaPattern: (filePath: string, pattern: string) => boolean;
+    selectsPackagingScripts: (files: readonly string[] | null, event: string) => boolean;
     requireWorkflowGates: (needs: Record<string, { result: string; outputs?: Record<string, string | undefined> }>, event: string) => void;
     runLocalPrelandPlan: (
         plan: ILocalPrelandPlan,
@@ -311,6 +312,7 @@ const {
     requireWorkflowGates,
     runLocalPrelandPlan,
     selectLocalPrelandChecks,
+    selectsPackagingScripts,
 } = (await import(pathToFileURL(classifierPath).href)) as IChangedAreaClassifierModule;
 const { needsDesktopIntegrationTestsForOs } = (await import(pathToFileURL(desktopIntegrationTestsPath).href)) as {
     needsDesktopIntegrationTestsForOs: (desktopDir: string, runnerOs: string) => boolean;
@@ -1301,12 +1303,14 @@ describe('changed-area classifier', () => {
                 ...options,
             });
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
+            const packagingScripts = selectsPackagingScripts(files, event);
             const nativeBuildSelected =
                 (selection.complete_set && selection.selected.includes('desktop_native')) ||
                 ['strict_build', 'native_pdf_integration', 'unit_wasm'].some((job) => selection.selected.includes(job));
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: nativeBuildSelected && !nativeCacheHit ? 'success' : 'skipped' },
+                packaging_scripts: { result: packagingScripts ? 'success' : 'skipped' },
                 desktop_native_windows_exe: {
                     result: selection.complete_set && selection.selected.includes('desktop_native') ? 'success' : 'skipped',
                 },
@@ -1325,6 +1329,7 @@ describe('changed-area classifier', () => {
                         complete_set: JSON.stringify(selection.complete_set),
                         wasm_cache_hit: JSON.stringify(selection.wasmCacheHit),
                         native_cache_hit: JSON.stringify(nativeCacheHit),
+                        packaging_scripts: JSON.stringify(packagingScripts),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         selected_lanes: JSON.stringify(selection.lanes),
                         browser_specs: JSON.stringify(selection.browser_specs),
@@ -1393,10 +1398,11 @@ describe('changed-area classifier', () => {
                     'desktop_native_windows_exe',
                     'desktop_engine_tests',
                     'browser_integration_esbuild',
+                    'packaging_scripts',
                     ...ALL_JOBS,
                 ]),
             );
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 5);
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 6);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.build_native_linux?.needs).toBe('changed_areas');
             expect(jobs.strict_build?.needs).toEqual(['changed_areas', 'build_wasm', 'build_native_linux']);
@@ -1443,6 +1449,71 @@ describe('changed-area classifier', () => {
                 'node scripts/ci/staged-wasm-tests.mjs without --project unit-electron --project unit-scripts',
             );
             expect(runOf(unitWasm, 'Tests that load the staged browser WASM')).toBe('node scripts/ci/staged-wasm-tests.mjs only');
+        });
+
+        it('runs the packaging script tests on every push and on pull requests that touch what they read', () => {
+            for (const file of [
+                'desktop/scripts/package-plan.mjs',
+                'desktop/scripts/windows/stable.nsh',
+                'build/installer.nsh',
+                'electron-builder.yml',
+                'pnpm-lock.yaml',
+                'patches/app-builder-lib@26.15.3.patch',
+                'scripts/release/nativeArtifacts.ts',
+                'desktop/updater/src/windows.rs',
+                '.github/workflows/ci.yml',
+            ]) {
+                expect(selectsPackagingScripts(['docs/gpui-migration.md', file], 'pull_request'), file).toBe(true);
+            }
+            expect(selectsPackagingScripts(['desktop/src/main.rs', 'app/app.vue'], 'pull_request')).toBe(false);
+            expect(selectsPackagingScripts(null, 'pull_request')).toBe(true);
+            for (const event of ['push', 'schedule', 'workflow_dispatch']) {
+                expect(selectsPackagingScripts(['docs/gpui-migration.md'], event), event).toBe(true);
+            }
+
+            const job = jobs.packaging_scripts!;
+            expect(job.needs).toBe('changed_areas');
+            expect(job.if).toBe("${{ needs.changed_areas.outputs.packaging_scripts == 'true' }}");
+            expect(jobs.changed_areas?.outputs?.packaging_scripts).toBe('${{ steps.classify.outputs.packaging_scripts }}');
+            expect(job.steps.at(-1)?.run).toBe('node --test desktop/scripts/package.test.mjs');
+        });
+
+        it('accepts no gate without the packaging script tests where they are due', () => {
+            const needs = makeNeeds(['desktop/scripts/package-plan.mjs']);
+            expect(() => requireWorkflowGates(needs, 'pull_request')).not.toThrow();
+            for (const result of ['skipped', 'failure', 'cancelled']) {
+                expect(() => requireWorkflowGates({ ...needs, packaging_scripts: { result } }, 'pull_request')).toThrow(
+                    `packaging_scripts: ${result}`,
+                );
+            }
+            const push = makeNeeds(['docs/gpui-migration.md'], 'push');
+            push.packaging_scripts = { result: 'skipped' };
+            push.changed_areas.outputs.packaging_scripts = 'false';
+            expect(() => requireWorkflowGates(push, 'push')).toThrow('packaging_scripts: skipped');
+
+            const unrelated = makeNeeds(['app/app.vue']);
+            expect(unrelated.packaging_scripts).toEqual({ result: 'skipped' });
+            expect(() => requireWorkflowGates(unrelated, 'pull_request')).not.toThrow();
+        });
+
+        it('watches every file that the packaging script tests load', () => {
+            const seen = new Set<string>();
+            const queue = ['desktop/scripts/package.test.mjs'];
+            for (let file = queue.pop(); file; file = queue.pop()) {
+                if (seen.has(file)) {
+                    continue;
+                }
+                seen.add(file);
+                const text = readFileSync(resolve(process.cwd(), file), 'utf8');
+                for (const [, target] of text.matchAll(/(?:from |import\(|import |require\(|new URL\()\s*'(\.[^']*)'/gu)) {
+                    const loaded = join(dirname(file), target!).replaceAll('\\', '/');
+                    if (statSync(resolve(process.cwd(), loaded), { throwIfNoEntry: false })?.isFile()) {
+                        queue.push(loaded);
+                    }
+                }
+            }
+            expect(seen.size).toBeGreaterThan(15);
+            expect([...seen].filter((file) => !selectsPackagingScripts([file], 'pull_request'))).toEqual([]);
         });
 
         it('checks the desktop locale keys in the desktop lane, because a desktop-only change skips Lint', () => {
@@ -2095,6 +2166,7 @@ describe('changed-area classifier', () => {
             const reusedNeeds: IWorkflowNeeds = {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, { result: selection.selected.includes(job) ? 'success' : 'skipped' }])),
                 build_native_linux: { result: selection.selected.includes('strict_build') ? 'success' : 'skipped' },
+                packaging_scripts: { result: 'skipped' },
                 desktop_native_windows_exe: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 desktop_engine_tests: { result: selection.selected.includes('desktop_native') ? 'success' : 'skipped' },
                 browser_integration: { result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped' },
@@ -2107,6 +2179,7 @@ describe('changed-area classifier', () => {
                         complete_set: 'true',
                         wasm_cache_hit: 'false',
                         native_cache_hit: 'false',
+                        packaging_scripts: 'false',
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
                         selected_lanes: JSON.stringify(selection.lanes),
                         browser_specs: JSON.stringify(selection.browser_specs),
@@ -2285,6 +2358,7 @@ describe('changed-area classifier', () => {
                 'browser_shards=[1,2,3,4]',
                 `browser_esbuild_shards=${JSON.stringify(expectedSplitBrowser.esbuild)}`,
                 `browser_nuxt_shards=${JSON.stringify(expectedSplitBrowser.nuxt)}`,
+                'packaging_scripts=false',
                 'packaged_smoke=false',
                 'rust_crates=[]',
                 'rust_shards=[]',
@@ -2741,11 +2815,13 @@ describe('changed-area classifier', () => {
                 desktop_matrix: '[]',
                 wasm_cache_hit: 'false',
                 native_cache_hit: 'false',
+                packaging_scripts: 'false',
             };
             const skippedNeeds = Object.fromEntries(
                 [
                     'build_wasm',
                     'build_native_linux',
+                    'packaging_scripts',
                     'lint',
                     'typecheck',
                     'unit_app',
