@@ -18,8 +18,8 @@ use crate::{
     },
 };
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyDownEvent, ScrollHandle,
+    Subscription, Window, div, prelude::*, px,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -31,6 +31,8 @@ const OPEN: usize = 2;
 pub(in crate::viewport) struct PasswordDialog {
     path: PathBuf,
     field: Entity<Field>,
+    /// Keeps the field and the buttons below it in sight in a short window.
+    scroll: ScrollHandle,
     /// The last password was not accepted.
     incorrect: bool,
     /// The engine is trying the password: the field and Open take no input meanwhile,
@@ -62,9 +64,12 @@ impl PasswordDialog {
                 cx.notify();
             }
         });
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(ui::dialog::FOOTER);
         Self {
             path,
             field,
+            scroll,
             incorrect: false,
             checking: false,
             _observe: observe,
@@ -242,6 +247,7 @@ impl Viewer {
                     Some(dialog) => {
                         dialog.incorrect = true;
                         dialog.checking = false;
+                        dialog.scroll.scroll_to_item(ui::dialog::FOOTER);
                         let field = dialog.field.clone();
                         field.update(cx, |f, cx| {
                             f.set_disabled(false, None, cx);
@@ -916,11 +922,14 @@ impl Viewer {
                             .child(label),
                     )
                     .child(
-                        div().mt(pad(tokens::SPACE_SM)).child(
-                            ui::text_field(&password.field, "password-input", "", cx)
-                                .disabled(password.checking)
-                                .invalid(too_long),
-                        ),
+                        div()
+                            .debug_selector(|| "password-field".into())
+                            .mt(pad(tokens::SPACE_SM))
+                            .child(
+                                ui::text_field(&password.field, "password-input", "", cx)
+                                    .disabled(password.checking)
+                                    .invalid(too_long),
+                            ),
                     )
                     .child(status_line),
             );
@@ -937,6 +946,7 @@ impl Viewer {
             .keyboard(false)
             .selected(footer_selected)
             .on_dismiss(text(cx, "common.close"), dismiss)
+            .body_scroll(&password.scroll)
             .child(body)
             .button(ui::DialogButton::ghost(cancel, press(CANCEL)))
             .button(ui::DialogButton::primary(open, press(OPEN)).disabled(password.checking))
@@ -1120,6 +1130,29 @@ fn open_refusals_keep_the_retry_path_and_select_the_localized_reason(
     });
     cx.run_until_parked();
     assert_eq!(failures.borrow().as_slice(), expected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn password_dialog_opens_at_its_field_in_a_short_window(cx: &mut gpui::TestAppContext) {
+    let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("password-short", cx);
+    cx.simulate_resize(gpui::size(px(455.), px(230.)));
+    let path = dir.join(format!("{}.pdf", "a long name ".repeat(12)));
+    view.update_in(cx, |viewer, window, cx| {
+        let dialog = PasswordDialog::new(path, window, cx);
+        viewer.show_panel(Panel::Password(dialog), window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let surface = cx.debug_bounds("dialog-surface").unwrap();
+    for part in ["password-field", "dialog-button-1"] {
+        let bounds = cx.debug_bounds(part).unwrap();
+        assert!(
+            bounds.top() >= surface.top() && bounds.bottom() <= surface.bottom(),
+            "{part}: {bounds:?} in {surface:?}"
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

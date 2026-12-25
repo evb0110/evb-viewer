@@ -402,6 +402,39 @@ fn a_failure_at_any_step_leaves_the_work_with_one_owner_and_the_next_start_compl
     }
 }
 
+/// A child that another thread forks shares the open files until its exec, and with them the lock. The start
+/// after a failed one must not take that for a running Next.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_after_a_failed_one_is_free_while_a_forked_child_shares_the_lock() {
+    use std::{
+        cell::RefCell,
+        os::fd::{BorrowedFd, OwnedFd},
+        rc::Rc,
+    };
+    let pair = Pair::filled();
+    let before = files(&pair.next);
+    let shared = Rc::new(RefCell::new(Vec::<OwnedFd>::new()));
+    let (lock, child) = (pair.next.join("native-instance.lock"), shared.clone());
+    hooks::on("next-staged", move || {
+        for entry in fs::read_dir("/proc/self/fd")? {
+            let entry = entry?.path();
+            if fs::read_link(&entry).is_ok_and(|path| path == lock) {
+                let fd = entry.file_name().unwrap().to_str().unwrap();
+                // SAFETY: the import that runs this hook keeps the file open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd.parse().unwrap()) };
+                child.borrow_mut().push(fd.try_clone_to_owned()?);
+            }
+        }
+        Err(io::ErrorKind::StorageFull.into())
+    });
+    assert!(pair.run().is_err());
+    hooks::clear();
+    assert!(!shared.borrow().is_empty());
+    assert!(pair.run().unwrap());
+    pair.assert_moved(&before);
+}
+
 #[test]
 fn next_child() {
     if let Some(base) = std::env::var_os(CHILD_ENV) {
