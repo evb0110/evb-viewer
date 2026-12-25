@@ -111,7 +111,8 @@ pub fn report_tiff_pages(host: &impl Host, names: &[String]) -> Result<()> {
 }
 
 /// Consume inputs in order, keeping huge multi-page TIFFs seekable while
-/// decoding/encoding bounded images in decoded-size-bounded parallel batches.
+/// decoding/encoding bounded images in decoded-size-bounded parallel batches. A failure waits for
+/// its turn like a finished input, so the count reported last is the input that failed.
 pub fn write_images(
     host: &impl Host,
     output: impl Write,
@@ -123,6 +124,30 @@ pub fn write_images(
     let width = validate_image_page_width_points(width)?;
     let (max_pixels, max_input_bytes) = combine_limits(host);
     let budget_bytes = decoded_batch_budget(host.memory_mb());
+    let read = |index: usize, name| -> Result<BatchStep<_, (usize, Result<_>)>> {
+        let is_tiff = name_has_extension(name, &["tif", "tiff"]);
+        let len = host.input_len(index)?;
+        // A lone TIFF has no other file to share the workers with, and its pages can be
+        // reported one by one when it streams.
+        if is_tiff
+            && (cfg!(target_family = "wasm") || names.len() == 1 || len > MAX_PARALLEL_TIFF_BYTES)
+        {
+            return Ok(BatchStep::Ready((index, Ok(name))));
+        }
+        if len > max_input_bytes {
+            return Err(too_large_error(format!(
+                "Image is too large to combine: {name}"
+            )));
+        }
+        let data = host.input(index)?;
+        let Some(weight) = decoded_image_weight(name, &data, max_pixels, budget_bytes) else {
+            return Ok(BatchStep::Ready((index, Ok(name))));
+        };
+        Ok(BatchStep::Work {
+            input: (index, name, data),
+            weight,
+        })
+    };
     let mut count = 0;
     let mut writer = pdf::write_pdf_to_writer(output, None, width, |pdf| {
         run_ordered_batch(
@@ -131,31 +156,8 @@ pub fn write_images(
             budget_bytes,
             |(offset, name)| {
                 let index = first + offset;
-                let is_tiff = name_has_extension(name, &["tif", "tiff"]);
-                let len = host.input_len(index)?;
-                // A lone TIFF has no other file to share the workers with, and its pages can be
-                // reported one by one when it streams.
-                if is_tiff
-                    && (cfg!(target_family = "wasm")
-                        || names.len() == 1
-                        || len > MAX_PARALLEL_TIFF_BYTES)
-                {
-                    return Ok(BatchStep::Ready((index, name.as_str())));
-                }
-                if len > max_input_bytes {
-                    return Err(too_large_error(format!(
-                        "Image is too large to combine: {name}"
-                    )));
-                }
-                let data = host.input(index)?;
-                let Some(weight) = decoded_image_weight(name, &data, max_pixels, budget_bytes)
-                else {
-                    return Ok(BatchStep::Ready((index, name.as_str())));
-                };
-                Ok(BatchStep::Work {
-                    input: (index, name.as_str(), data),
-                    weight,
-                })
+                Ok(read(index, name.as_str())
+                    .unwrap_or_else(|error| BatchStep::Ready((index, Err(error)))))
             },
             |(index, name, data), _| {
                 let res = (|| -> Result<Vec<(pdf::ImagePage, u16)>> {
@@ -204,11 +206,12 @@ pub fn write_images(
                         Ok(pages)
                     }
                 })();
-                res.map(|pages| (index, pages)).map_err(sendable)
+                Ok::<_, NativeError>((index, res.map_err(sendable)))
             },
             |out| {
                 match out {
                     BatchOutput::Ready((index, name)) => {
+                        let name = name?;
                         let mut page_number = 0;
                         tiff_io::visit_tiff_pdf_pages_from_reader(
                             Input::open(host, index)?,
@@ -237,7 +240,7 @@ pub fn write_images(
                         host.progress((index + 1) as u32, total as u32)?;
                     }
                     BatchOutput::Worked((index, pages)) => {
-                        for (page, rotation) in pages {
+                        for (page, rotation) in pages? {
                             pdf.add_image_page(&page, None, None, rotation)?;
                             count += 1;
                         }

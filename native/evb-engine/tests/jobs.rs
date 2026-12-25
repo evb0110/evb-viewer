@@ -131,6 +131,52 @@ fn a_tiff_tells_its_pages_first_and_then_each_page_done() {
     fs::remove_dir_all(scratch).unwrap();
 }
 
+// Images are read several at a time. The count a failed run ends on is the file to name.
+#[test]
+fn a_damaged_picture_in_a_batch_is_the_one_the_count_stops_at() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let w01 = root.join("tests/fixtures/browser/image-combine-w01");
+    let good = w01.join("bmp-24-300dpi.bmp");
+    let bad = w01.join("bad-truncated.webp");
+    let missing = w01.join("not-there.png");
+    let book = root.join("tests/fixtures/release/packaged-core-smoke.pdf");
+    let scratch = std::env::temp_dir().join(format!("evb-damaged-batch-{}", std::process::id()));
+    let with = |damaged: &[(usize, &PathBuf)], first: &PathBuf| {
+        let mut files = vec![good.clone(); 12];
+        files[0] = first.clone();
+        for (at, file) in damaged {
+            files[*at] = (*file).clone();
+        }
+        files
+    };
+    for (case, files, failed) in [
+        ("one", with(&[(6, &bad)], &good), 6),
+        ("two in one batch", with(&[(5, &bad), (6, &bad)], &good), 5),
+        (
+            "unreadable after damaged",
+            with(&[(5, &bad), (6, &missing)], &good),
+            5,
+        ),
+        ("unreadable", with(&[(6, &missing)], &good), 6),
+        ("after a PDF", with(&[(7, &bad)], &book), 7),
+    ] {
+        let request = json!({
+            "inputs": files, "scratch": scratch, "cores": 4,
+            "job": { "kind": "images-to-pdf", "options": { "names": files } }
+        });
+        let last = std::cell::Cell::new(0);
+        let outcome = run(
+            &serde_json::to_vec(&request).unwrap(),
+            &Control::default(),
+            &|done, _| last.set(done),
+        );
+        let outcome = serde_json::to_value(outcome).unwrap();
+        assert_eq!(outcome["type"], "error", "{case}: {outcome}");
+        assert_eq!(last.get(), failed, "{case}: {outcome}");
+        let _ = fs::remove_dir_all(&scratch);
+    }
+}
+
 // PDF, DjVu and image runs together: the parts wait in scratch and the PDF is the one that
 // assembling them in memory made, but for the random `/ID` every merge gets.
 #[test]

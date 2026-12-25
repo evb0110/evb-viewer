@@ -40,6 +40,20 @@ pub struct Timeouts {
     pub watch_poll: Duration,
 }
 
+impl Timeouts {
+    /// Next still runs beside the app that is replaced, and gives up on the new
+    /// one before the system's first look at it can take much longer. So nothing
+    /// may be exchanged long after that, and a slow start gets the same time.
+    pub fn of_a_move() -> Self {
+        Self {
+            app_exit: Duration::from_secs(5),
+            shipit: Duration::from_secs(5),
+            launch_grace: Duration::from_secs(60),
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Timeouts {
     fn default() -> Self {
         Self {
@@ -349,6 +363,7 @@ impl Session {
         dir: &Path,
         helper: &Path,
         policy: &PublisherPolicy,
+        own: &PublisherPolicy,
         recheck: &dyn Recheck,
         make_verifier: fn(PathBuf) -> MacVerifier,
     ) -> Result<Self, Error> {
@@ -371,7 +386,7 @@ impl Session {
         check_target(&target, &dir)?;
         let verifier = make_verifier(target.clone());
         let trust = verifier.trust(policy)?;
-        verifier.verify_helper(helper, trust)?;
+        verifier.verify_helper(helper, verifier.trust(own)?)?;
         let installed_requirement = verifier.installed_requirement()?;
         let installed = verifier.verify_bundle(&target, trust, &installed_requirement)?;
         let old = ReleaseTag::parse_version(&installed.version).ok_or_else(|| {
@@ -382,7 +397,8 @@ impl Session {
         })?;
         let wanted = ReleaseTag::parse_version(&handoff.version)
             .ok_or_else(|| Error::new(Reason::Invalid, "the handoff version is not a release"))?;
-        if trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
+        // The helper of Next replaces an app of any version.
+        if own == policy && trust.assesses() && ReleaseTag::this_build().as_ref() != Some(&old) {
             return Err(Error::new(
                 Reason::Version,
                 "helper does not match the installed version",
@@ -717,11 +733,24 @@ fn outcome_of(journal: &Journal) -> Outcome {
 /// Resolves an interrupted transaction from what is on disk. Takes the
 /// staging lock, so it never races a live helper. Never launches anything.
 pub fn recover(dir: &Path) -> Result<Recovery, Error> {
-    recover_with(dir, MacVerifier::new, || {
-        let target = crate::Target::this_build()
-            .ok_or_else(|| Error::new(Reason::Untrusted, "unknown build target"))?;
-        PublisherPolicy::for_this_build(target).map_err(|error| Error::from_refusal(&error))
-    })
+    recover_with(dir, MacVerifier::new, own_policy, false)
+}
+
+/// As [`recover`], from EVB Viewer Next in the staging directory of EVB Viewer.
+/// It has the helper that began the move, so it may put any version back.
+pub(super) fn recover_move(dir: &Path) -> Result<Recovery, Error> {
+    recover_with(
+        dir,
+        MacVerifier::new,
+        || Ok(own_policy()?.of_product(crate::Identity::Stable)),
+        true,
+    )
+}
+
+pub(super) fn own_policy() -> Result<PublisherPolicy, Error> {
+    let target = crate::Target::this_build()
+        .ok_or_else(|| Error::new(Reason::Untrusted, "unknown build target"))?;
+    PublisherPolicy::for_this_build(target).map_err(|error| Error::from_refusal(&error))
 }
 
 /// The complete check of the installed bundle, which must be `version`. The
@@ -809,6 +838,7 @@ fn recover_with(
     dir: &Path,
     make_verifier: fn(PathBuf) -> MacVerifier,
     policy: impl Fn() -> Result<PublisherPolicy, Error>,
+    of_next: bool,
 ) -> Result<Recovery, Error> {
     if !is_left(dir)? {
         return Ok(Recovery::Idle);
@@ -923,9 +953,10 @@ fn recover_with(
             }
             check_target(&journal.target, dir)?;
             let policy = policy()?;
-            if make_verifier(journal.staged.clone())
-                .trust(&policy)?
-                .assesses()
+            if !of_next
+                && make_verifier(journal.staged.clone())
+                    .trust(&policy)?
+                    .assesses()
                 && ReleaseTag::this_build()
                     .is_none_or(|version| version.version() != journal.old_version)
             {
@@ -1075,7 +1106,7 @@ pub mod fixture {
     use std::{fs, io};
 
     use super::{Launcher, Recheck, Rechecked, Timeouts};
-    use crate::macos::{HandoffManifest, LOCK_FILE, SCRATCH_DIR};
+    use crate::macos::{HandoffManifest, LOCK_FILE, MacVerifier, SCRATCH_DIR, handoff};
     use crate::{PublisherPolicy, PublisherVerifier, Refusal, ReleaseTag};
 
     /// Fixture bundles never use the production identifier, so nothing in
@@ -1165,7 +1196,22 @@ pub mod fixture {
     }
 
     pub fn recover(dir: &Path) -> Result<super::Recovery, super::Error> {
-        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY))
+        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY), false)
+    }
+
+    /// Prepares `next` to replace the app that `manifest` names.
+    pub fn prepare_move(
+        dir: &Path,
+        manifest: &HandoffManifest,
+        next: &Path,
+    ) -> Result<std::path::PathBuf, super::Error> {
+        let next = MacVerifier::fixture(next.to_owned());
+        handoff::place_helper(dir, manifest, &next, &NEXT_POLICY)
+    }
+
+    /// As the recovery that EVB Viewer Next runs.
+    pub fn recover_move(dir: &Path) -> Result<super::Recovery, super::Error> {
+        super::recover_with(dir, super::MacVerifier::fixture, || Ok(POLICY), true)
     }
 
     pub fn acknowledge_launch(
