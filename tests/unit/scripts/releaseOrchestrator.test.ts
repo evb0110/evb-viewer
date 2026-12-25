@@ -331,6 +331,77 @@ describe('one-command release orchestrator', () => {
     });
 });
 
+describe('resuming the web part of a public release', () => {
+    const resume = async (argv: string[], failing = '') => {
+        const calls: string[] = [];
+        const step = (command: string, args: string[]) => {
+            const line = [command, ...args].join(' ');
+            calls.push(line);
+            if (failing && line.includes(failing)) {
+                throw new Error(`${failing} failed`);
+            }
+            return command === 'gh' ? 'evb0110/evb-viewer' : '';
+        };
+        const run = runRelease(argv, {
+            nodeExecPath: 'node',
+            runCommand: step,
+            runStreamed: (command, args, options) => {
+                step(command, args);
+                if (args[0]?.includes('publish-web')) {
+                    expect(options?.env?.EVB_RELEASE_TAG).toBe('v0.2.0');
+                }
+            },
+            assertNoReleaseInFlightFn: () => {},
+            assertNightlyAncestryFn: () => {},
+            assertReleaseCandidateFn: () => ({ candidateSha: 'c'.repeat(40), existingTag: false, tag: 'v0.2.0', version: '0.2.0' }),
+            selectOverlappableCandidateFn: () => ({
+                sha: 'c'.repeat(40),
+                run: { id: 1, html_url: '' },
+                lastTag: 'v0.1.637',
+                ciStatus: 'success',
+            }),
+            dispatchReleaseWorkflowFn: async () => {
+                calls.push('dispatch');
+                return { workflowRunId: 2, runUrl: '' };
+            },
+            resolvePrimaryCheckoutFn: () => '/repo/primary',
+            ensureReleaseWorktreeFn: () => {},
+            copyExtensionZipToPrimaryFn: () => null,
+            stdout: { write: () => {} },
+        });
+        return { calls, message: await run.then(() => '', String) };
+    };
+
+    it('publishes only the wanted targets of that tag and starts no release', async () => {
+        const { calls, message } = await resume(['--', '--resume-web', 'v0.2.0', '--skip-vercel', '--skip-extension']);
+        expect(message).toBe('');
+        expect(calls).toContain('git checkout --detach v0.2.0');
+        expect(calls.at(-1)).toBe('node scripts/release/publish-web-and-extension.mjs --skip-vercel --skip-extension');
+        expect(calls).not.toContain('dispatch');
+    });
+
+    it.each(['release-status', 'pnpm install', 'publish-web'])(
+        'names the resume command when %s fails after a release',
+        async (failing) => {
+            const { calls, message } = await resume(['minor'], failing);
+            expect(calls).toContain('dispatch');
+            expect(message).toContain('do not start another release');
+            expect(message).toContain('pnpm release -- --resume-web v0.2.0');
+        },
+    );
+
+    it('refuses a missing or wrong tag, other flags, and a resume of nothing', () => {
+        for (const argv of [
+            ['--resume-web'],
+            ['--resume-web', '0.2.0'],
+            ['--resume-web', 'v0.2.0', 'minor'],
+            ['--resume-web', 'v0.2.0', '--skip-vercel', '--skip-yandex', '--skip-extension'],
+        ]) {
+            expect(() => parseReleaseArgs(argv)).toThrow('Usage:');
+        }
+    });
+});
+
 describe('one-command nightly release orchestrator', () => {
     it('parses nightly orchestrator flags and rejects unknown arguments', () => {
         expect(parseNightlyReleaseArgs([])).toEqual({

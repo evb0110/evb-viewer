@@ -38,7 +38,7 @@ use crate::{
     viewport::{Opened, Options},
 };
 use futures::{FutureExt as _, Stream, StreamExt as _, channel::oneshot, future};
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, WeakEntity, Window, WindowId};
+use gpui::{AnyWindowHandle, App, AsyncApp, Context, Entity, Global, WeakEntity, Window, WindowId};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -730,8 +730,34 @@ pub(super) fn scan_writes(
 /// directories. True once all of it is on disk. A document's own Scan Cleanup choices, which need
 /// its file hashed, get `SCAN_WRITES_WAIT` and do not hold a quit.
 pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
+    let preserved = preserve_each(SharedDocument::flush_drafts, cx);
+    cx.spawn(async move |_| {
+        let preserved = preserved.await;
+        preserved.workspace && preserved.unwritten.is_empty()
+    })
+}
+
+/// What reached the disk: the documents' drafts are told apart, because a reader can still save or
+/// discard one of them.
+struct Preserved {
+    /// The settings, the scan preferences and every window's checkpoint.
+    workspace: bool,
+    /// The documents whose drafts were not written, or for a restart not read back.
+    unwritten: Vec<Entity<SharedDocument>>,
+}
+
+fn preserve_each(
+    write: fn(
+        &mut SharedDocument,
+        &mut Context<SharedDocument>,
+    ) -> futures::channel::oneshot::Receiver<bool>,
+    cx: &mut App,
+) -> gpui::Task<Preserved> {
     let drafts = documents(cx)
-        .map(|document| document.update(cx, |document, cx| document.flush_drafts(cx)))
+        .map(|document| {
+            let written = document.update(cx, write);
+            (document, written)
+        })
         .collect::<Vec<_>>();
     let scan_prefs = documents(cx)
         .map(|document| document.update(cx, |document, cx| document.flush_scan_preferences(cx)))
@@ -748,24 +774,30 @@ pub fn preserve(cx: &mut App) -> gpui::Task<bool> {
     }
     let settings = crate::shell::settings::Settings::drain(cx);
     cx.spawn(async move |cx| {
-        let mut written = true;
-        for draft in drafts {
-            written &= draft.await.unwrap_or(false);
+        let mut unwritten = Vec::new();
+        for (document, written) in drafts {
+            if !written.await.unwrap_or(false) {
+                unwritten.push(document);
+            }
         }
+        let mut workspace = true;
         for prefs in scan_prefs {
-            written &= prefs.await.unwrap_or(false);
+            workspace &= prefs.await.unwrap_or(false);
         }
-        written &= settings.await.unwrap_or(false);
+        workspace &= settings.await.unwrap_or(false);
         let checkpoints = cx.update(|cx| {
             write_checkpoints(cx);
             checkpoints_written(cx)
         });
-        written &= checkpoints.await.unwrap_or(false);
+        workspace &= checkpoints.await.unwrap_or(false);
         // Last, so that no checkpoint waits for a file to be hashed.
         if let Some(scan_writes) = scan_writes {
             drop(scan_writes.await);
         }
-        written
+        Preserved {
+            workspace,
+            unwritten,
+        }
     })
 }
 
@@ -1971,9 +2003,10 @@ pub fn cancel_quit(cx: &mut App) {
 }
 
 /// Starts update-restart preservation (W45): checks that no window or tab is
-/// busy, prompts for any dirty documents through the existing `prepare_close`
-/// flow, then flushes settings, drafts and window checkpoints without retiring
+/// busy, then flushes settings, drafts and window checkpoints without retiring
 /// them so the next launch reopens the same tabs at the same page and zoom.
+/// Unsaved work that is on disk comes back with them. Only a document whose
+/// drafts could not be written asks, through the existing `prepare_close` flow.
 pub fn begin_update_restart(on_ready: impl FnOnce(bool, &mut App) + 'static, cx: &mut App) {
     if !can_restart(cx) {
         on_ready(false, cx);
@@ -2098,8 +2131,40 @@ fn continue_update_restart(cx: &mut App) {
         }
         crate::viewport::RestartState::Ready => {}
     }
-    let windows = workspaces(cx);
-    for handle in &windows {
+    // A value still in a field becomes an edit now, so the drafts hold it.
+    for handle in workspaces(cx) {
+        let _ = handle.update(cx, |workspace, window, cx| {
+            workspace.commit_inline_editors(window, cx);
+        });
+    }
+    // An earlier write of this restart no longer decides.
+    let attempt = Rc::new(());
+    restarting.attempt = attempt.clone();
+    cx.global_mut::<Session>().restarting = Some(restarting);
+    let preserved = preserve_each(SharedDocument::prove_drafts, cx);
+    cx.spawn(async move |cx| {
+        let preserved = preserved.await;
+        cx.update(|cx| settle_update_restart(&attempt, preserved, cx));
+    })
+    .detach();
+}
+
+/// Asks about the work that is not on disk. With nothing left to ask, the restart goes on in the
+/// same turn, so no edit can arrive between the check and the handoff.
+fn settle_update_restart(attempt: &Rc<()>, preserved: Preserved, cx: &mut App) {
+    let Some(mut restarting) = cx
+        .global_mut::<Session>()
+        .restarting
+        .take_if(|current| Rc::ptr_eq(&current.attempt, attempt))
+    else {
+        return;
+    };
+    // Without the windows' checkpoints no answer lets the next start bring the tabs back.
+    if !preserved.workspace {
+        fail_restarting(restarting, cx);
+        return;
+    }
+    for handle in workspaces(cx) {
         let decision = handle.update(cx, |workspace, window, cx| {
             let decision =
                 workspace.prepare_close(Scope::UpdateRestart, &restarting.answers, window, cx);
@@ -2120,32 +2185,26 @@ fn continue_update_restart(cx: &mut App) {
             }
         }
     }
+    // Drafts that were not written may be missing only where the reader chose Don't Save.
+    let settled = preserved.unwritten.iter().all(|document| {
+        let document = document.read(cx);
+        document.edits.as_ref().is_some_and(|edits| {
+            restarting
+                .answers
+                .covers_document(document.key, edits.generation())
+        })
+    });
+    if !settled {
+        fail_restarting(restarting, cx);
+        return;
+    }
     let on_ready = restarting.on_ready.take();
-    let attempt = restarting.attempt.clone();
     // Keep the confirmed discard answers until either `finish_update_restart`
     // commits the irrevocable exit or cancellation drops them untouched.
     cx.global_mut::<Session>().restarting = Some(restarting);
-    let preserved = preserve(cx);
-    cx.spawn(async move |cx| {
-        let written = preserved.await;
-        cx.update(|cx| {
-            if !cx
-                .global::<Session>()
-                .restarting
-                .as_ref()
-                .is_some_and(|current| Rc::ptr_eq(&current.attempt, &attempt))
-            {
-                return;
-            }
-            if !written {
-                cx.global_mut::<Session>().restarting = None;
-            }
-            if let Some(on_ready) = on_ready {
-                on_ready(written, cx);
-            }
-        });
-    })
-    .detach();
+    if let Some(on_ready) = on_ready {
+        on_ready(true, cx);
+    }
 }
 
 /// Cancels an update restart (user chose Cancel, Save failed, or an external
