@@ -29,15 +29,20 @@ export const readerSchema = v.object({
         recovery: v.nullable(v.picklist(['corrupt', 'unsupported', 'unreadable'])),
     }),
     recentFiles: v.array(path),
+    /** The documents that exist and that a window record names. */
     checkpoints: v.array(v.string()),
+    /** Window records that cannot be read, and names of documents that are gone. */
+    strays: v.object({ unreadable: v.number(), dangling: v.number() }),
     removedDocuments: v.number(),
     documents: v.array(
         v.object({
             id: v.string(),
             dirty: v.boolean(),
             destination: path,
-            destinationDigest: digest,
-            current: digest,
+            /** Null while the file cannot be reached. */
+            destinationDigest: v.nullable(digest),
+            /** Null while a document without bytes of its own cannot reach its file. */
+            current: v.nullable(digest),
             revision: v.number(),
             drafts: v.nullable(digest),
             /** Null while inspecting, which replays nothing, and without drafts an app can replay. */

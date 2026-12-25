@@ -13,6 +13,10 @@ export const scenarioSchema = v.picklist([
     'publish-intent-crash',
     'publish-ack-lost-crash',
     'redo-prefix-crash',
+    'stale-record-crash',
+    'full-disk-crash',
+    'unreachable-folder-crash',
+    'unreachable-file-crash',
     'newer-unknown-settings-key',
     'newer-settings-schema',
     'reference-outside-sandbox',
@@ -31,6 +35,10 @@ interface IScenario {
     readonly drafts?: string;
     readonly history?: string;
     readonly savedAs?: string;
+    /** What the next start cannot reach, until it comes back for a later one. */
+    readonly away?: 'external/later' | 'external/report.pdf';
+    /** The document has no bytes of its own, so it cannot be read while its file is away. */
+    readonly readsDestination?: true;
     readonly block?: 'quarantine' | 'unresolved-reference';
     /** The old app loses this work even without the native one, so only the exchange between the two is checked. */
     readonly exchangeOnly?: true;
@@ -65,6 +73,17 @@ export const SCENARIOS = {
         dirty: true,
         history: payloadDigest('original', 'appendA', 'appendB'),
     },
+    'stale-record-crash': { current: EDITED, destination: ORIGINAL, dirty: true, drafts: jsonDigest(DRAFT) },
+    'full-disk-crash': { current: EDITED, destination: ORIGINAL, dirty: true, drafts: jsonDigest(DRAFT) },
+    'unreachable-folder-crash': {
+        current: payloadDigest('editedAgain'),
+        destination: EDITED,
+        savedAs: 'later/report.pdf',
+        dirty: true,
+        drafts: jsonDigest(DRAFT),
+        away: 'external/later',
+    },
+    'unreachable-file-crash': { ...UNSAVED, drafts: jsonDigest(DRAFT), away: 'external/report.pdf', readsDestination: true },
     'newer-unknown-settings-key': {},
     'newer-settings-schema': { block: 'quarantine' },
     'reference-outside-sandbox': { block: 'unresolved-reference' },

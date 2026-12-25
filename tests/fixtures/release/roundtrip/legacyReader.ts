@@ -80,10 +80,8 @@ const removedDocuments = (await legacy?.store.collectStaleDocuments()) ?? 0;
 const unreadable: IUnreadableEntry[] = [];
 const checkpoints = await readWorkspaceCheckpoints(port, unreadable);
 const ids = (await port.list('documents')).sort();
-const referenced = [...checkpoints.values()].flatMap((item) => Object.values(item?.tabs ?? {}).map((tab) => tab.directory)).sort();
-if (unreadable.length || referenced.some((id) => !ids.includes(id))) {
-    throw new Error('Unreadable or dangling workspace checkpoint');
-}
+const named = [...checkpoints.values()].flatMap((item) => Object.values(item?.tabs ?? {}).map((tab) => tab.directory)).sort();
+const referenced = named.filter((id) => ids.includes(id));
 const documents: TObservation['documents'] = [];
 for (const id of ids) {
     if (!STORE_ID_PATTERN.test(id)) {
@@ -112,8 +110,15 @@ for (const id of ids) {
     }
     // Until a document has bytes of its own, its file is revision 1.
     const revision = current?.id ?? 1;
-    const digest = current ? await prefixDigest(current) : digestOf(await readFile(destination));
-    if (legacy && entry && digestOf(await legacy.store.readOpenDocument(entry, 0, legacy.store.statOpenDocument(entry).size)) !== digest) {
+    const saved = await readFile(destination).catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+            return null;
+        }
+        throw error;
+    });
+    const destinationDigest = saved && digestOf(saved);
+    const digest = current ? await prefixDigest(current) : destinationDigest;
+    if (digest && legacy && entry && digestOf(await legacy.store.readOpenDocument(entry, 0, legacy.store.statOpenDocument(entry).size)) !== digest) {
         throw new Error('Reopened bytes differ from the committed prefix');
     }
     let drafts = null;
@@ -144,7 +149,7 @@ for (const id of ids) {
         work,
         dirty: entry?.doc.state().dirty ?? isDirty(manifest),
         destination: path,
-        destinationDigest: digestOf(await readFile(destination)),
+        destinationDigest,
         history: await Promise.all(manifest.history.filter(hasFile).map(async (rev) => ({ id: rev.id, digest: await prefixDigest(rev) }))),
         pendingPublish: !!pendingPublish,
         unsettled: unsettled?.length ?? 0,
@@ -157,6 +162,7 @@ const result: TObservation = {
     mode,
     documents,
     checkpoints: referenced,
+    strays: { unreadable: unreadable.length, dangling: named.length - referenced.length },
     removedDocuments,
     recentFiles: recent.files.map((file) => external(file.originalPath)),
     settings: {

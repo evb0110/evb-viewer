@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
@@ -13,6 +13,7 @@ import { diffSnapshots, snapshot } from './treeSnapshot';
 import { checkMutations, checkObservation, checkQuarantine } from './verdict';
 
 interface IDirection {
+    readonly label: string;
     readonly writer?: TAdapter;
     readonly reader?: TAdapter;
 }
@@ -21,10 +22,11 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
     await mkdir(root);
     const fixture = await createSandbox(join(root, 'fixture'));
     const clone = await createSandbox(join(root, 'clone'));
-    if (expectation(name).destination) {
+    const { away, destination, savedAs } = expectation(name);
+    if (destination) {
         await writeFile(join(fixture.external, 'report.pdf'), bytesOf('original'));
     }
-    if (expectation(name).savedAs) {
+    if (savedAs) {
         await mkdir(join(fixture.external, 'later'));
     }
     const writer = await writeFixture(fixture, name, direction.writer);
@@ -37,10 +39,15 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
             return { writer, copy, status: 'blocked', reason: 'unresolved-reference' };
         }
         assert.notEqual(name, 'reference-outside-sandbox');
+        const whole = await snapshot(clone);
+        const parked = join(clone.root, 'away');
+        if (away) {
+            await rename(join(clone.root, away), parked);
+        }
         const before = await snapshot(clone);
         const inspection = await readFixture(clone, 'inspect', direction.reader);
         assert.deepEqual(await snapshot(clone), before, 'Inspection mutated the profile');
-        checkObservation(name, inspection, before);
+        checkObservation(name, inspection, before, !!away);
         const recovery = await readFixture(clone, 'recover', direction.reader);
         const after = await snapshot(clone);
         const mutations = diffSnapshots(before, after);
@@ -52,11 +59,18 @@ async function runScenario(root: string, name: TScenario, direction: IDirection)
             return { ...evidence, status: 'blocked', reason: 'quarantine' };
         }
         assert.notEqual(name, 'newer-settings-schema', 'Missing quarantine control');
-        checkObservation(name, recovery, after);
+        checkObservation(name, recovery, after, !!away);
         checkMutations(name, writer.writer, inspection, recovery, mutations);
         const reread = await readFixture(clone, 'recover', direction.reader);
         assert.deepEqual(reread, recovery, 'Second process saw different recovery state');
         assert.deepEqual(await snapshot(clone), after, 'Second recovery changed persisted bytes');
+        if (away) {
+            await rename(parked, join(clone.root, away));
+            const returned = await readFixture(clone, 'recover', direction.reader);
+            assert.deepEqual(await snapshot(clone), whole, 'The start without the file changed persisted bytes');
+            checkObservation(name, returned, whole);
+            return { ...evidence, reread, returned, status: 'pass' };
+        }
         return { ...evidence, reread, status: 'pass' };
     } finally {
         assert.deepEqual(await snapshot(fixture), source, 'Original fixture changed');
@@ -77,20 +91,24 @@ export async function runRoundtrip(options: {
         ? v.parse(v.array(scenarioSchema), [...new Set(options.scenarios)])
         : scenarioSchema.options;
     const work = await createWorkDir(options.workDir);
-    const directions: IDirection[] = [{}];
+    const directions: IDirection[] = [{ label: 'legacy-control' }];
     if (options.nativeStoreTests) {
         const adapter = { testBinary: resolve(options.nativeStoreTests) };
-        directions.push({ writer: adapter }, { reader: adapter });
+        directions.push(
+            { label: 'native-to-legacy', writer: adapter },
+            { label: 'legacy-to-native', reader: adapter },
+            { label: 'older-to-native', writer: { release: 'older' }, reader: adapter },
+        );
     }
     if (options.nativeWriter) {
-        directions.push({ writer: resolve(options.nativeWriter) });
+        directions.push({ label: 'native-to-legacy', writer: resolve(options.nativeWriter) });
     }
     if (options.nativeReader) {
-        directions.push({ reader: resolve(options.nativeReader) });
+        directions.push({ label: 'legacy-to-native', reader: resolve(options.nativeReader) });
     }
     const runs = [];
     for (const direction of directions) {
-        const label = direction.writer ? 'native-to-legacy' : direction.reader ? 'legacy-to-native' : 'legacy-control';
+        const { label } = direction;
         for (const scenario of scenarios) {
             // Deliberately incompatible controls are for the legacy reader only.
             if (expectation(scenario).block && label !== 'legacy-control') {

@@ -2,12 +2,15 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { childResult, readerSchema, RESULT_PREFIX, writerSchema } from './contract';
-import { DRAFT, PAYLOADS } from './payloads';
+import { DRAFT, PAYLOADS, STALE_RECORDS } from './payloads';
 import { childEnvironment, REPO_ROOT, type TSandbox } from './sandbox';
 import { isWorkScenario, type TScenario } from './scenarios';
 import { SAVED, WORK } from './work';
 
-export type TAdapter = string | { readonly testBinary: string };
+/** An external tool, the native store's test binary or the frozen older Stable. Without one the frozen current Stable runs. */
+export type TAdapter = string | { readonly testBinary: string } | { readonly release: 'older' };
+
+const roleOf = (adapter?: TAdapter) => (adapter && !(typeof adapter === 'object' && 'release' in adapter) ? 'native' : 'legacy');
 
 interface IRun {
     readonly stdout: string;
@@ -26,7 +29,7 @@ function run(
     let executable = process.execPath;
     let args: string[];
     const env: NodeJS.ProcessEnv = childEnvironment(sandbox);
-    if (typeof adapter === 'object') {
+    if (typeof adapter === 'object' && 'testBinary' in adapter) {
         executable = adapter.testBinary;
         args = ['--exact', 'roundtrip::adapter', '--ignored', '--nocapture'];
         // The store refuses every path in the installed app's state tree. Its test
@@ -39,12 +42,16 @@ function run(
             ...PAYLOADS,
             draft: DRAFT,
             saved: SAVED,
+            records: STALE_RECORDS,
             ...(crashScenario && isWorkScenario(crashScenario) ? { work: WORK[crashScenario] } : {}),
         });
-    } else if (adapter) {
+    } else if (typeof adapter === 'string') {
         executable = adapter;
         args = [operation, ...flags];
     } else {
+        if (adapter) {
+            env.RT_RELEASE = adapter.release;
+        }
         env.TSX_TSCONFIG_PATH = join(REPO_ROOT, 'tsconfig.base.json');
         args = [
             '--import',
@@ -107,7 +114,7 @@ function run(
                 }
                 try {
                     const marker = childResult(line, writerSchema);
-                    if (marker.scenario !== crashScenario || marker.writer !== (adapter ? 'native' : 'legacy') || marker.end !== 'crash') {
+                    if (marker.scenario !== crashScenario || marker.writer !== roleOf(adapter) || marker.end !== 'crash') {
                         throw new Error('Wrong writer marker');
                     }
                 } catch {
@@ -125,7 +132,7 @@ export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapt
     const crash = scenario.endsWith('-crash');
     const runResult = await run(sandbox, 'write', ['--scenario', scenario], adapter, crash ? scenario : undefined, timeoutMs);
     const result = childResult(runResult.stdout, writerSchema);
-    if (result.scenario !== scenario || result.writer !== (adapter ? 'native' : 'legacy') || result.end !== (crash ? 'crash' : 'exit')) {
+    if (result.scenario !== scenario || result.writer !== roleOf(adapter) || result.end !== (crash ? 'crash' : 'exit')) {
         throw new Error('Writer identity, scenario or termination mismatch');
     }
     return { ...result, signal: runResult.signal, interruptedByParent: runResult.signal === 'SIGKILL' };
@@ -133,7 +140,7 @@ export async function writeFixture(sandbox: TSandbox, scenario: TScenario, adapt
 
 export async function readFixture(sandbox: TSandbox, mode: 'inspect' | 'recover', adapter?: TAdapter) {
     const result = childResult((await run(sandbox, 'read', ['--mode', mode], adapter)).stdout, readerSchema);
-    if (result.reader !== (adapter ? 'native' : 'legacy') || result.mode !== mode) {
+    if (result.reader !== roleOf(adapter) || result.mode !== mode) {
         throw new Error('Reader identity or mode mismatch');
     }
     return result;

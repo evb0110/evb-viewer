@@ -127,6 +127,28 @@ describe('private legacy recovery', () => {
         }
     }, 60_000);
 
+    it('keeps the last good state through a stale record, a full disk and a file that is away', async () => {
+        const { runs } = await runRoundtrip({
+            workDir: join(root, 'faults'),
+            scenarios: ['stale-record-crash', 'full-disk-crash', 'unreachable-folder-crash', 'unreachable-file-crash'],
+        });
+        const kept = { dirty: true, drafts: jsonDigest(DRAFT) };
+        expect(runs).toMatchObject([
+            { status: 'pass', reread: { strays: { unreadable: 1, dangling: 1 }, documents: [kept] } },
+            { status: 'pass', reread: { documents: [{ ...kept, current: payloadDigest('edited') }] } },
+            {
+                status: 'pass',
+                reread: { documents: [{ ...kept, destinationDigest: null, current: payloadDigest('editedAgain') }] },
+                returned: { documents: [{ ...kept, destinationDigest: payloadDigest('edited') }] },
+            },
+            {
+                status: 'pass',
+                reread: { documents: [{ ...kept, destinationDigest: null, current: null }] },
+                returned: { documents: [{ ...kept, current: payloadDigest('original') }] },
+            },
+        ]);
+    }, 60_000);
+
     it('settles interrupted publications privately before and after replacement', async () => {
         const { runs } = await runRoundtrip({
             workDir: join(root, 'transactions'),

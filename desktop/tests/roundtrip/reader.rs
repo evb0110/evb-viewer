@@ -5,6 +5,7 @@ use crate::store::{
     fsio,
     manifest::{self, DOCUMENTS_DIR, MANIFEST_NAME, Revision},
 };
+use crate::workspace::checkpoint::{Checkpoints, WORKSPACES_DIR};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -44,15 +45,21 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
     let relative = sandbox.path(destination);
     // Until a document has bytes of its own, its file is revision 1.
     let revision = manifest.current.as_ref().map_or(1, |current| current.id);
+    let saved = match fs::read(destination) {
+        Ok(bytes) => Some(digest(&bytes)),
+        Err(error) if fsio::is_missing(&error) => None,
+        Err(error) => panic!("the destination cannot be read: {error}"),
+    };
     let committed = match &manifest.current {
-        Some(current) => prefix(&dir, current),
-        None => digest(&fs::read(destination).unwrap()),
+        Some(current) => Some(prefix(&dir, current)),
+        None => saved.clone(),
     };
     let state = doc.as_ref().map(DocumentDirectory::state);
     if let Some(open) = &doc {
         assert!(!state.as_ref().unwrap().damaged);
         if let Some(current) = &manifest.current {
-            assert_eq!(digest(&open.read(0, current.length).unwrap()), committed);
+            let bytes = open.read(0, current.length).unwrap();
+            assert_eq!(Some(digest(&bytes)), committed);
         }
     }
     let drafts = manifest.drafts.as_ref().map(|name| {
@@ -79,7 +86,7 @@ fn document(sandbox: &Sandbox, id: &str, recover: bool) -> Value {
         .map(|revision| json!({"id":revision.id, "digest":prefix(&dir, revision)}))
         .collect::<Vec<_>>();
     let mut observed = json!({
-        "id":id, "destination":relative, "destinationDigest":digest(&fs::read(destination).unwrap()),
+        "id":id, "destination":relative, "destinationDigest":saved,
         "current":committed, "revision":revision, "history":history, "drafts":drafts, "work":null,
         "dirty":state.map_or_else(|| manifest.is_dirty(), |state| state.dirty),
         "pendingPublish":manifest.pending_publish.is_some(),
@@ -118,18 +125,35 @@ pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
             recent.push(sandbox.path(entry["originalPath"].as_str().unwrap()));
         }
     }
-    let workspaces = sandbox.store.root().join("workspaces");
-    let mut references = Vec::new();
-    for name in fsio::list(&workspaces).unwrap() {
-        let checkpoint = json_file(&workspaces.join(name));
+    let workspaces = sandbox.store.root().join(WORKSPACES_DIR);
+    let checkpoints = Checkpoints::new(sandbox.store.clone());
+    let mut names = Vec::new();
+    let mut unreadable = 0;
+    for (window, found) in checkpoints.read_all().unwrap() {
+        if found.is_err() {
+            unreadable += 1;
+            continue;
+        }
+        let checkpoint = json_file(&workspaces.join(format!("{window}.json")));
         assert_eq!(checkpoint["version"], 1);
         for tab in checkpoint["tabs"].as_object().unwrap().values() {
-            references.push(tab["directory"].as_str().unwrap().to_owned());
+            names.push(tab["directory"].as_str().unwrap().to_owned());
         }
     }
-    references.sort();
-    let mut ids = fsio::list(&sandbox.store.root().join(DOCUMENTS_DIR)).unwrap();
-    ids.sort();
+    names.sort();
+    let stored = || {
+        let mut ids = fsio::list(&sandbox.store.root().join(DOCUMENTS_DIR)).unwrap();
+        ids.sort();
+        ids
+    };
+    let found = stored().len();
+    // The cleanup of a start must keep the work of a window whose record it cannot read.
+    if recover && unreadable > 0 {
+        checkpoints.remove_leftovers();
+    }
+    let ids = stored();
+    let (references, dangling): (Vec<_>, Vec<_>) =
+        names.into_iter().partition(|id| ids.contains(id));
     assert_eq!(references, ids, "unclaimed or missing document");
     let documents = ids
         .iter()
@@ -137,7 +161,8 @@ pub(super) fn observe(sandbox: &Sandbox, mode: &str) -> Value {
         .collect::<Vec<_>>();
     json!({
         "version":1, "reader":"native", "mode":mode, "documents":documents,
-        "checkpoints":references, "removedDocuments":0, "recentFiles":recent,
+        "checkpoints":references, "removedDocuments":found - ids.len(),
+        "strays":{"unreadable":unreadable, "dangling":dangling.len()}, "recentFiles":recent,
         "settings":{
             "present":present, "author":settings["authorName"] == "Round Trip",
             "nightly":settings["updateChannel"] == "nightly", "recovery":null,

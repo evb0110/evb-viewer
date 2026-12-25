@@ -9,7 +9,7 @@ import { checkWork } from './work';
 const original = 'external/report.pdf';
 const later = 'external/later/report.pdf';
 
-export function checkObservation(name: TScenario, data: TObservation, tree: TSnapshot) {
+export function checkObservation(name: TScenario, data: TObservation, tree: TSnapshot, away = false) {
     const expected = expectation(name);
     const published = name.startsWith('publish-');
     const earlier = name === 'earlier-unsettled-crash';
@@ -26,7 +26,7 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
     }
     assert.equal(data.settings.extension, name === 'newer-unknown-settings-key');
     assert.deepEqual(data.recentFiles, name === 'forward-edits-crash' ? [later, original] : name === 'graceful-quit' ? [original] : []);
-    assert.equal(tree.get(destination)?.digest, expected.destination, 'Unexpected saved bytes');
+    assert.equal(tree.get(destination)?.digest, away ? undefined : expected.destination, 'Unexpected saved bytes');
     if (earlier && inspecting) {
         assert.ok(!tree.has(original));
         assert.equal(tree.get('external/.report.pdf.evb-replaced')?.digest, payloadDigest('original'));
@@ -39,13 +39,15 @@ export function checkObservation(name: TScenario, data: TObservation, tree: TSna
         data.documents.map((doc) => doc.id),
         'Missing or extra checkpoint reference',
     );
+    const strays = name === 'stale-record-crash' ? 1 : 0;
+    assert.deepEqual(data.strays, { unreadable: strays, dangling: strays }, 'Unexpected stray window records');
     const doc = data.documents[0];
     if (!doc) {
         return;
     }
     assert.equal(doc.destination, destination);
-    assert.equal(doc.destinationDigest, expected.destination);
-    assert.equal(doc.current, expected.current, 'Lost committed revision');
+    assert.equal(doc.destinationDigest, away ? null : expected.destination);
+    assert.equal(doc.current, away && expected.readsDestination ? null : expected.current, 'Lost committed revision');
     if (isWorkScenario(name)) {
         assert.ok(doc.drafts, 'Lost draft');
         if (!inspecting) {
@@ -107,6 +109,15 @@ export function checkMutations(
         assert.equal(
             removed[0]?.before?.digest,
             name === 'redo-prefix-crash' ? payloadDigest('original', 'appendA', 'appendB') : payloadDigest('editedAgain'),
+        );
+    } else if (name === 'full-disk-crash') {
+        // The refused rewrite may leave its file for the next start to remove.
+        assert.deepEqual(
+            changes.filter(({ path, before: old, after: next }) => {
+                return next || !path.startsWith(dir) || old?.digest !== payloadDigest('editedAgain');
+            }),
+            [],
+            'Unexpected recovery mutation',
         );
     } else {
         assert.deepEqual(changes, [], 'Unexpected recovery mutation');

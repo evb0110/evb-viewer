@@ -14,6 +14,7 @@
     "**/nuxt-output/**",
     "**/*.generated.ts",
     "desktop/scripts/old-reader/generated/app.mjs",
+    "desktop/scripts/old-reader/generated/older.mjs",
     "public/pdf/**",
     "scripts/release/generated-release-targets.cjs"
   ],
