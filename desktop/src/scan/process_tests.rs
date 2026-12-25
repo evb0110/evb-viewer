@@ -295,8 +295,6 @@ fn cleanup_writes_a_checked_output_and_leaves_the_source() {
     let read = crate::engine::read_page_sizes(&cleaned.output.path).unwrap();
     assert_eq!(read.page_count, summary.output_pages);
     assert!(summary.output_pages >= 2, "{summary:?}");
-    let keep = PathBuf::from(env::var_os("EVB_SCAN_CHECK_DIR").unwrap()).join("cleaned.pdf");
-    std::fs::copy(&cleaned.output.path, &keep).unwrap();
     let one = cleanup(&basis, &options, &records, Some(&[2]), &Stop::default()).unwrap();
     assert_eq!(one.summary.input_pages, 1);
     assert_eq!(
@@ -353,11 +351,12 @@ fn a_stopped_cleanup_leaves_nothing() {
 fn the_output_is_an_unsaved_store_document() {
     use crate::{pilot_edit::PilotEdit, store::Store};
     let root = PathBuf::from(env::var_os("EVB_SCAN_CHECK_DIR").unwrap());
-    let cleaned = root.join("cleaned.pdf");
-    assert!(
-        cleaned.exists(),
-        "run cleanup_writes_a_checked_output_and_leaves_the_source first"
-    );
+    let basis = fixture("two-pages.pdf");
+    let options = Options::default();
+    let records = detect(&basis, &options);
+    let written = cleanup(&basis, &options, &records, None, &Stop::default())
+        .unwrap_or_else(|error| panic!("cleanup failed: {error:?}"));
+    let cleaned = written.output.path.clone();
     let stores = root.join("store-output");
     let _ = std::fs::remove_dir_all(&stores);
     let store = Store::open(&stores).unwrap();
