@@ -2609,7 +2609,7 @@ export default {
             inkTooComplex: 'Questo disegno è troppo complesso. Suddividilo in tratti separati.',
             markupFragments:
                 'Questa evidenziazione comprende troppi frammenti di testo (massimo {limit}). Suddividila in evidenziazioni più piccole.',
-            imageFormat: 'Scegli un’immagine PNG, JPEG, WebP, TIFF, GIF, BMP o SVG.',
+            imageFormat: 'Scegli un’immagine PNG, JPEG, WebP, TIFF, GIF, BMP, ICO o SVG.',
             imageTooLarge: 'Questa immagine è troppo grande per essere inserita.',
             imageBytesMissing: 'I dati dell’immagine non sono più disponibili. L’immagine non è ancora stata salvata.',
             finishNote: 'Termina o annulla prima la nota che stai scrivendo.',

@@ -2597,7 +2597,7 @@ export default {
             inkTooShort: 'Dibuja un trazo más largo.',
             inkTooComplex: 'Este dibujo es demasiado complejo. Divídelo en varios trazos.',
             markupFragments: 'Este resaltado abarca demasiados fragmentos de texto (máximo {limit}). Divídelo en resaltados más pequeños.',
-            imageFormat: 'Elige una imagen PNG, JPEG, WebP, TIFF, GIF, BMP o SVG.',
+            imageFormat: 'Elige una imagen PNG, JPEG, WebP, TIFF, GIF, BMP, ICO o SVG.',
             imageTooLarge: 'Esta imagen es demasiado grande para insertarla.',
             imageBytesMissing: 'Los datos de la imagen ya no están disponibles. La imagen sigue sin guardarse.',
             finishNote: 'Termina o cancela primero la nota que estás escribiendo.',

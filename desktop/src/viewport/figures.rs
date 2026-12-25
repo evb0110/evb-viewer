@@ -798,6 +798,7 @@ impl Viewer {
                         | gpui::ImageFormat::Tiff
                         | gpui::ImageFormat::Gif
                         | gpui::ImageFormat::Bmp
+                        | gpui::ImageFormat::Ico
                         | gpui::ImageFormat::Svg
                 ) =>
             {

@@ -2612,7 +2612,7 @@ export default {
             inkTooComplex: 'Deze tekening is te complex. Verdeel de tekening in afzonderlijke streken.',
             markupFragments:
                 'Deze markering omvat te veel tekstfragmenten (maximaal {limit}). Verdeel de markering in kleinere markeringen.',
-            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP- of SVG-afbeelding.',
+            imageFormat: 'Kies een PNG-, JPEG-, WebP-, TIFF-, GIF-, BMP-, ICO- of SVG-afbeelding.',
             imageTooLarge: 'Deze afbeelding is te groot om te plaatsen.',
             imageBytesMissing: 'De afbeeldingsgegevens zijn niet meer beschikbaar. De afbeelding is nog niet opgeslagen.',
             finishNote: 'Voltooi of annuleer eerst de notitie die je aan het schrijven bent.',

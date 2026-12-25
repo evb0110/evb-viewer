@@ -3320,7 +3320,7 @@ fn resolve_targets(source: &Path, removals: &[Removal]) -> Result<Vec<Target>, E
         .collect())
 }
 
-const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP or SVG image.";
+const ACCEPTED_IMAGES: &str = "Choose a PNG, JPEG, WebP, TIFF, GIF, BMP, ICO or SVG image.";
 /// The largest image a placement takes (Electron's `ANNOTATION_RASTER_MAX_BYTES`).
 const MAX_RASTER: usize = kinds::limits::PLACED_IMAGE_BYTES;
 /// The largest image file read. A TIFF or BMP often holds bare pixels: as a PNG it is far smaller.
@@ -3350,13 +3350,13 @@ fn raster_record(bytes: &[u8], mime: &str, width: u32, height: u32) -> Value {
 }
 
 /// File name endings of the formats `places_image` and `svg` take, for the picker.
-pub(crate) const IMAGE_EXTENSIONS: [&str; 10] = [
-    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "svg", "svgz",
+pub(crate) const IMAGE_EXTENSIONS: [&str; 11] = [
+    "png", "jpg", "jpeg", "webp", "tif", "tiff", "gif", "bmp", "ico", "svg", "svgz",
 ];
 
 pub(crate) fn places_image(format: image::ImageFormat) -> bool {
     use image::ImageFormat::*;
-    matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp)
+    matches!(format, Png | Jpeg | WebP | Tiff | Gif | Bmp | Ico)
 }
 
 /// Whether a GIF block follows the header and its colour table. Any bytes after the signature read as
