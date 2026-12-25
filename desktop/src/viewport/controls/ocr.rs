@@ -208,6 +208,15 @@ impl Viewer {
             return;
         };
         let (settings, cached_states) = document.update(cx, |doc, cx| {
+            // The notice told a clean result already: the choices for the next run come first.
+            if let Status::Finished(
+                outcome @ (Outcome::Applied { .. } | Outcome::NothingToDo { .. }),
+            ) = &doc.ocr.status
+                && !session::outcome(outcome, &cx.global::<Settings>().active.strings).1
+            {
+                doc.ocr.status = Status::Idle;
+                doc.ocr.unseen = false;
+            }
             doc.ocr.offer_languages(cx);
             (doc.ocr.settings.clone(), doc.ocr.cached_states.clone())
         });
@@ -2194,7 +2203,7 @@ impl Viewer {
                             ToastTone::Success
                         };
                         let mut item = ToastItem::new(id, tone, title);
-                        if warn && let Some(first) = first_line {
+                        if let Some(first) = first_line {
                             item = item.description(first);
                         }
                         item
@@ -2253,6 +2262,49 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_next_ocr_starts_with_the_choices_and_the_notice_names_kept_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dir, view, cx) = editable_tab("ocr-next-run", cx);
+        cx.executor().allow_parking();
+        let finish = |errors: Vec<String>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let document = view.read(cx).ocr_document().unwrap();
+                document.update(cx, |document, _| {
+                    document.ocr.status = Status::Finished(Outcome::Applied {
+                        outline: Outline {
+                            errors,
+                            diagnostics: vec![crate::ocr::run::Diagnostic {
+                                code: "OCR_EXISTING_TEXT_SKIPPED".into(),
+                                info: true,
+                                page: Some(2),
+                            }],
+                            omitted: 0,
+                        },
+                    });
+                    document.ocr.unseen = true;
+                });
+            });
+        };
+        finish(Vec::new(), cx);
+        let notice = cx.update(|_, cx| view.read(cx).ocr_toast(|_, _| {}, cx).unwrap());
+        assert_eq!(notice.tone, ui::ToastTone::Success);
+        assert!(notice.description.is_some(), "which pages kept their text");
+        open(&view, cx);
+        let start = |cx: &mut VisualTestContext| {
+            cx.read(|cx| view.read(cx).ocr_targets(cx).contains(&Act::Start))
+        };
+        assert!(start(cx), "the old result stands before the choices");
+        cx.update(|window, cx| view.update(cx, |viewer, cx| viewer.dismiss(window, cx)));
+
+        // What went wrong is still told first.
+        finish(vec!["Page 3 failed".into()], cx);
+        open(&view, cx);
+        assert!(!start(cx));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]
