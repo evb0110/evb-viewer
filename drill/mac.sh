@@ -29,7 +29,10 @@ works() { # start whatever is installed the way a user does and see that it live
   [ "$(version)" = none ] && { say "FAIL no app in Applications"; ls -la /Applications | tee -a "$S/apps.txt"; return 1; }
   if [ "$(version)" = 0.1.637 ]; then start_old && old look | tail -1 | cut -c1-1200 | tee -a "$OUT/summary.txt"
   else [ -n "$(pid_of)" ] || open -a "$APP"; sleep 7; [ -n "$(pid_of)" ] || { say "FAIL native is not running"; screencapture -x "$S/not-running.png"; return 1; }; ui tabs shot "$S/works.png" | tee -a "$OUT/summary.txt"; fi; }
-docs_same() { (cd "$SNAP/docs" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/a; (cd "$DOCS" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/b; cmp -s /tmp/a /tmp/b && say "original PDFs unchanged" || { say "FAIL original PDFs changed"; diff /tmp/a /tmp/b | tee -a "$OUT/summary.txt"; }; }
+quit_app() { pkill -TERM -f "^$APP/Contents/MacOS/"; sleep 3; stop; }
+same_work() { quit_app; python3 -I drill/drafts.py "$SNAP/store" "$SUPPORT/evb-viewer-state" 2>&1 | tee -a "$OUT/summary.txt"; bash drill/evidence.sh "end" "$S" "$DOCS" >/dev/null; }
+docs_same() { (cd "$SNAP/docs" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/a; (cd "$DOCS" && find . -type f -exec shasum -a 256 {} + | sort) > /tmp/b; cmp -s /tmp/a /tmp/b && say "original PDFs unchanged" || { say "FAIL original PDFs changed"; diff /tmp/a /tmp/b | tee -a "$OUT/summary.txt"; }; same_work; }
+reached() { say "MAIN $*"; }
 
 for what in "$@"; do case $what in
 build) scenario build; stop; rm -rf "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-state"; node --import tsx drill/fixtures.ts "$DOCS"; install_old; health
@@ -38,16 +41,18 @@ build) scenario build; stop; rm -rf "$SUPPORT/EVB Viewer" "$SUPPORT/evb-viewer-s
 update) scenario update; # in place: the profile exactly as the killed 0.1.637 left it
   codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; start_old; old look >/dev/null
   old update-check && old update-download && old update-install || say "FAIL the updater of 0.1.637, see update/old.txt"
-  if wait_native 180; then say "native 0.1.638 started by itself"; else say "FAIL native did not start by itself; installed $(version), running '$(pid_of)'"; screencapture -x "$S/no-native.png"; fi
+  if wait_native 180; then reached "update"; say "native 0.1.638 started by itself"; else say "FAIL native did not start by itself; installed $(version), running '$(pid_of)'"; screencapture -x "$S/no-native.png"; fi
   sleep 8; screencapture -x "$S/first-start.png"; health; xcrun stapler validate "$APP" 2>&1 | tail -1 | tee -a "$OUT/summary.txt"
   say "quarantine: $(xattr -r "$APP" 2>/dev/null | grep -c quarantine) files; name $(defaults read "$APP/Contents/Info" CFBundleName); id $(defaults read "$APP/Contents/Info" CFBundleIdentifier); apps: $(ls -d /Applications/EVB* "$HOME"/Applications/EVB* 2>/dev/null | tr '\n' ';')"
   codesign -d -r- "$APP" 2>&1 | tail -1 | tee -a "$S/identity.txt"; "$OUT/../assoc" "$DOCS/reading.pdf" | tee -a "$OUT/summary.txt"
   sips -s format png "$APP/Contents/Resources/$(defaults read "$APP/Contents/Info" CFBundleIconFile | sed 's/\.icns$//').icns" --out "$S/icon.png" >/dev/null 2>&1
-  ui tree "$S/tree.txt" tabs tour "$S/tour" | tee -a "$OUT/summary.txt"; docs_same; bash drill/evidence.sh after "$S" "$DOCS"; logs;;
-save) scenario save; for t in edited comments open-comment Whiteboard labels opening bookmarks structured; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
+  ui tree "$S/tree.txt" tabs tour "$S/tour" | tee -a "$OUT/summary.txt"; docs_same; logs;;
+save) scenario save; [ "$(version)" = 0.1.638 ] || { say "FAIL native is not installed, nothing to save in"; continue; }; [ -n "$(pid_of)" ] || { open -a "$APP"; sleep 7; }; for t in edited comments open-comment Whiteboard labels opening bookmarks structured; do ui tab $t key cmd+s wait 1 shot "$S/saved-$t.png"; done; ui tabs | tee -a "$OUT/summary.txt"
   cp "$DOCS/recent-one.pdf" "$DOCS/from finder.pdf"; open -a "$APP" "$DOCS/from finder.pdf"; sleep 3; ui tabs shot "$S/from-finder.png" | tee -a "$OUT/summary.txt"; say "processes: $(pgrep -f "^$APP/Contents/MacOS/" | wc -l)"
-  ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; logs;;
-back) scenario back; stop; install_old; health; works; bash drill/evidence.sh back "$S" "$DOCS"; logs;;
+  ui key cmd+q; sleep 4; screencapture -x "$S/quit.png"; say "still running after quit: '$(pid_of)'"; stop; open -a "$APP"; sleep 7; ui tabs shot "$S/second-start.png" | tee -a "$OUT/summary.txt"; quit_app
+  python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state" '(new document)' | tee -a "$OUT/summary.txt"; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh saved "$S" "$DOCS"; reached "save"; logs;;
+back-unsaved) scenario back-unsaved; restore; start_old; old update-check && old update-download && old update-install; wait_native 180 && say "second plain update: native started by itself" || say "FAIL no update; installed $(version)"; sleep 8; quit_app; install_old; health; works; docs_same; logs;;
+back) scenario back; [ "$(version)" = 0.1.638 ] || { say "FAIL native is not installed, no way back to check"; continue; }; stop; install_old; health; works && reached "back"; quit_app; python3 -I drill/drafts.py left "$SUPPORT/evb-viewer-state" '(new document)' | tee -a "$OUT/summary.txt"; bash drill/content.sh "$DOCS" | tee -a "$OUT/summary.txt"; bash drill/evidence.sh back "$S" "$DOCS"; logs;;
 network) scenario network; restore; start_old; ctl '{"cutAfter":8000000}'; old update-check; ctl '{"cutAfter":8000000}'; old update-download-fails && say "0.1.637 reports the broken download"; health; ctl '{}'
   old look | tail -1 | cut -c1-600; node --import tsx drill/old.ts update-download "$S" "$DOCS" | tee -a "$S/old.txt" | tail -1; stop; works; docs_same; logs;;
 kill-download) scenario kill-download; restore; start_old; ctl '{"rate":3000000}'; old update-check; old update-download-start; pkill -9 -f "^$APP/"; sleep 1; ctl '{}'; health; works
@@ -58,4 +63,5 @@ kill-install) for ms in ${MOMENTS:-0 0.3 0.8 1.5 3}; do scenario "kill-install-$
 disk-full) scenario disk-full-download; restore; start_old; old update-check; python3 -I drill/fill.py "$HOME/fill" 15; df -m /System/Volumes/Data | tail -1; old update-download-fails && say "0.1.637 reports the failed download"; rm -f "$HOME/fill"; sleep 1; health; stop; works; docs_same; logs
   scenario disk-full-install; restore; start_old; old update-check; old update-download; python3 -I drill/fill.py "$HOME/fill" 40; old update-install; sleep 25; say "with the full disk: $(version), app '$(pid_of)'"; rm -f "$HOME/fill"; sleep 10; health; works; docs_same; logs;;
 *) say "unknown scenario $what";; esac; done
-grep -c FAIL "$OUT/summary.txt"; exit 0
+for main in update save back; do [[ " $* " != *" $main "* ]] || grep -q "MAIN $main" "$OUT/summary.txt" || say "FAIL the main case $main was not reached"; done
+! grep FAIL "$OUT/summary.txt"

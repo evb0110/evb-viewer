@@ -42,6 +42,7 @@ jobs:
           gh run download "$NEW_RUN" -R "$GITHUB_REPOSITORY" -n stable-mac-arm64-1 -D "$D/new"
           curl -sf https://evb-viewer.com/api/releases/latest | sed 's/0\.1\.637/0.1.638/g' > "$D/latest.json"
           shasum -a 256 "$D"/old/* "$D"/new/* | tee "$D/out/packages.sha256"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install -q qpdf; qpdf --version | head -1
           swiftc drill/ui.swift -o "$D/ui"; swiftc drill/assoc.swift -o "$D/assoc"
       - name: Redirect the update addresses to this runner
         run: |
