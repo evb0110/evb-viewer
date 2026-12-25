@@ -1,0 +1,25 @@
+desktop/src/application.rs
+  s_17c7cf8b692bf7::t_36145af04c3690 693
+desktop/src/store/installed/next.rs
+  s_17c7cf8b692bf7::t_36145af04c3690 5-7,24,85-86,91-92,405,496-497,499-500,504,506-509,594,832,876
+  s_17c7cf8b692bf7::t_6b01e65efb200c 88,112-113
+desktop/src/store/installed/next_tests.rs
+  s_17c7cf8b692bf7::t_672f67a24bc1a6 876
+  s_17c7cf8b692bf7::t_36145af04c3690 679,865,867,869,872-875,877-891,896,914-915
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "d2ea603105aa51a194f14c1ff18c5123c2bb49b4",
+  "prompts": {},
+  "sessions": {
+    "s_17c7cf8b692bf7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f822754f-c9a3-4e12-b2cc-72f634feecbf",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
