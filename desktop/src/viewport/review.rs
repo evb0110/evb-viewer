@@ -2364,6 +2364,7 @@ pub(super) mod tests {
     pub(in crate::viewport) fn sample_page(text: &str, layout: Option<Layout>) -> Page {
         let word_map = layout.as_ref().map(sequential_word_map);
         Page {
+            incomplete: false,
             number: 1,
             text: text.to_owned(),
             layout,
@@ -3132,6 +3133,7 @@ pub(super) mod tests {
             }],
         };
         Page {
+            incomplete: false,
             number: 1,
             text: paragraphs.join("\n"),
             word_map: Some(sequential_word_map(&layout)),
