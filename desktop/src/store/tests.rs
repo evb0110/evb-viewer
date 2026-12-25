@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 mod foreign;
+mod review;
 
 const ORIGINAL: &[u8] = b"%PDF-1.7\n% original bytes of the person's file\n%%EOF\n";
 const EDIT_A: &[u8] = b"\n% edit A appended by the native app\n%%EOF\n";

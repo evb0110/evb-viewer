@@ -4244,3 +4244,46 @@ fn a_save_never_keeps_another_programs_version_as_the_opened_one() {
         }
     }
 }
+
+/// Another program writes the same bytes again as a new file with the same time, as `cp -p` with a
+/// rename or a sync program does. Nothing the reader has differs.
+#[test]
+#[ignore = "requires evb-engine beside the test executable and EVB_PAGES_CHECK_DIR"]
+fn review_same_bytes_under_a_new_id() {
+    use crate::history::ledger::Direction;
+    let replace = |path: &Path, same_time: bool| {
+        let bytes = fs::read(path).unwrap();
+        let time = fs::metadata(path).unwrap().modified().unwrap();
+        let other = path.with_extension("tmp");
+        fs::write(&other, bytes).unwrap();
+        if same_time {
+            fs::File::options().write(true).open(&other).unwrap().set_modified(time).unwrap();
+        }
+        fs::rename(&other, path).unwrap();
+    };
+    for same_time in [false, true] {
+        for first_saved in [false, true] {
+            let case = format!("review-id-{same_time}-{first_saved}");
+            let mut check = check(&case, 3);
+            run(&mut check, PageOp::Delete { pages: vec![1] }).unwrap();
+            reread(&mut check);
+            if first_saved {
+                save(&mut check);
+                run(&mut check, PageOp::Rotate { pages: vec![0], angle: 90 }).unwrap();
+                reread(&mut check);
+            }
+            replace(&check.source, same_time);
+            let pages = boxes(&check);
+            let result = check.edits.save(None, &check.revision, &pages);
+            eprintln!("H2 {case}: save={result:?}");
+            let again = check.edits.save(None, &check.revision, &pages);
+            eprintln!("H2 {case}: again={again:?}");
+            if result.is_ok() {
+                reread(&mut check);
+                replace(&check.source, same_time);
+                let step = check.edits.step(Direction::Undo, false);
+                eprintln!("H2 {case}: undo={step:?}");
+            }
+        }
+    }
+}
