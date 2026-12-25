@@ -2101,7 +2101,7 @@ fn page_resolution_stays_independent_and_preserves_vector_text_without_enlarging
     let user_unit_stream = "q 143.9 0 0 143.9 0 0 cm /Im0 Do Q";
     let user_unit_pdf = write_pdf_objects(
         &[
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (1, b"<< /Type /Catalog /Version /1.6 /Pages 2 0 R >>".to_vec()),
             (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
             (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 143.9 143.9] /UserUnit 2 /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>".to_vec()),
             (4, gray_img_obj(401, 401)),
