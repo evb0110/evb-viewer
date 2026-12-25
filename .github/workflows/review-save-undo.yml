@@ -3,7 +3,7 @@ name: Review Save and Undo
 # TEST ONLY, this branch: the review tests of Save, failure, crash and Undo. There is no gates_ok here, so
 # the pull request can never pass the merge gate.
 concurrency:
-  group: ${{ format('probe-{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
+  group: ${{ format('second-{0}-{1}-{2}', github.workflow, github.event_name, github.ref) }}
   cancel-in-progress: true
 
 on:
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [macos-15, macos-26]
     steps:
       - shell: bash
         run: |
@@ -68,27 +68,12 @@ jobs:
               f = os.open(root, os.O_RDONLY); fcntl.fcntl(f, fcntl.F_FULLFSYNC); os.close(f)
           def mode(path): os.chmod(path[0], 0o600)
           def attribute(path): os.system(f"xattr -w com.apple.metadata:kMDItemFinderComment x '{path[0]}'")
-          def put_back(path):
-              f = os.open(path[0], os.O_WRONLY); os.utime(f, ns=(held["at"], held["at"])); os.close(f)
-          def sync_file(path):
-              f = os.open(path[0], os.O_RDONLY); fcntl.fcntl(f, fcntl.F_FULLFSYNC); os.close(f)
-          def make(path):
-              create(True)(path); close(path)
-              time.sleep(2.6); held["at"] = os.stat(path[0]).st_mtime_ns
-          def quick(*steps):
-              def step(path):
-                  for each in steps: each(path)
-              return step
-          shows = [("mode", mode), ("read", read), ("folder sync", folder), ("rename again", rename)]
-          run("rename only", [("made", make), ("rename", rename)] + shows)
-          run("write handle, rename", [("made", make), ("opened to write, rename", quick(writable, rename))] + shows)
-          run("write handle only", [("made", make), ("opened to write", writable)] + shows[:3])
-          run("rename, time put back", [("made", make), ("rename, put back", quick(rename, put_back))] + shows[:3])
-          run("write handle, rename, time put back", [("made", make), ("opened, rename, put back", quick(writable, rename, put_back))] + shows[:3])
-          run("rename, file sync", [("made", make), ("rename, sync", quick(rename, sync_file))] + shows[:3])
-          run("write handle, rename, mode at once", [("made", make), ("opened, rename, mode", quick(writable, rename, mode))] + shows[:3])
+          rest = [("read", read), ("opened to write", writable), ("rename", rename), ("rename aside and in", aside), ("folder sync", folder), ("mode", mode), ("attribute", attribute)]
+          run("synced", [("written", create(True)), ("closed", close)] + rest)
+          run("unsynced", [("written", create(False)), ("closed", close)] + rest)
+          run("rename-first", [("written", create(True)), ("closed", close), ("rename", rename), ("folder sync", folder)])
           PY
-          for kind in fat32; do
+          for kind in fat32 exfat; do
             fs="MS-DOS FAT32"; [ "$kind" = exfat ] && fs=ExFAT
             hdiutil create -quiet -size 200m -fs "$fs" -volname "T$kind" "$RUNNER_TEMP/$kind.dmg"
             mkdir -p "$RUNNER_TEMP/$kind"
@@ -98,7 +83,6 @@ jobs:
 
   tools:
     name: Engine (${{ matrix.os }})
-    if: false # probe only
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -150,7 +134,6 @@ jobs:
 
   build:
     name: Test program (${{ matrix.target }})
-    if: false # probe only
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -214,8 +197,8 @@ jobs:
 
   review:
     name: Review tests (${{ matrix.os }})
-    if: false # probe only
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -408,8 +391,8 @@ jobs:
 
   pages:
     name: Engine tests (${{ matrix.os }})
-    if: false # probe only
     needs: [tools, build]
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
