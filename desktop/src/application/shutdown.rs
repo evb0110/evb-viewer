@@ -39,7 +39,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Preservation {
+pub(crate) enum Preservation {
     #[default]
     Pending,
     Written,
@@ -405,7 +405,7 @@ impl Owner {
 /// Decision state for Windows `WM_QUERYENDSESSION` and `WM_ENDSESSION`.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 #[derive(Default)]
-struct EndSession {
+pub(crate) struct EndSession {
     block_reason_active: bool,
 }
 
@@ -413,23 +413,23 @@ struct EndSession {
 impl EndSession {
     /// Handles `WM_QUERYENDSESSION`. Returns `true` to allow ending the session, `false` to
     /// refuse and keep the block reason active.
-    fn query<FUnsaved, FCreate, FDestroy, FPreserve, FSystem>(
+    pub(crate) fn query<FUnsaved, FCreate, FDestroy, FPreserve, FSystem>(
         &mut self,
         critical: bool,
-        unsaved_reason: FUnsaved,
+        mut unsaved_reason: FUnsaved,
         mut create_block_reason: FCreate,
         mut destroy_block_reason: FDestroy,
         preserve_for_query: FPreserve,
         start_system_shutdown: FSystem,
     ) -> bool
     where
-        FUnsaved: FnOnce() -> Option<String>,
+        FUnsaved: FnMut() -> Option<String>,
         FCreate: FnMut(&str),
         FDestroy: FnMut(),
         FPreserve: FnOnce() -> Preservation,
         FSystem: FnOnce() -> Preservation,
     {
-        let reason = unsaved_reason();
+        let mut reason = unsaved_reason();
         if let Some(reason) = &reason {
             create_block_reason(reason);
             self.block_reason_active = true;
@@ -440,6 +440,14 @@ impl EndSession {
             preserve_for_query()
         };
         let preserved = result == Preservation::Written;
+        // Preservation applies what stands in open fields, so a clean document may hold work now.
+        if !preserved && !critical && reason.is_none() {
+            reason = unsaved_reason();
+            if let Some(reason) = &reason {
+                create_block_reason(reason);
+                self.block_reason_active = true;
+            }
+        }
         // Only unsaved work refuses, and a critical end cannot be refused.
         let allow = preserved || reason.is_none() || critical;
         if allow && self.block_reason_active {
@@ -493,6 +501,15 @@ fn wait_preservation_settled(bound: Duration) -> Preservation {
     }
 }
 
+/// Holds the answer to an ending session until the process has ended by itself, at most `bound`. Windows may
+/// end it right after the answer, and the last session write and the clean record follow preservation.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn hold_until_exit(bound: Duration, settle: impl FnOnce(Duration), wait: impl FnOnce(Duration)) {
+    let started = Instant::now();
+    settle(bound);
+    wait(bound.saturating_sub(started.elapsed()));
+}
+
 /// What an orderly end leaves on the disk: the last log lines, and that drawing was not at fault.
 fn write_traces() {
     crate::app_log::flush();
@@ -500,14 +517,16 @@ fn write_traces() {
     super::graphics::settled();
 }
 
-/// How long an orderly end waits for its traces. No clock runs any more, and the disk may not answer.
+/// How long an orderly end waits for its traces in all. No clock runs any more, and the disk may not answer.
 const TRACES_WAIT: Duration = Duration::from_secs(1);
 
-/// Writes the traces of an orderly end. A forced one touches no disk: it may be what does not answer.
-fn leave_traces(exit: &Exit, bound: Duration, write: impl FnOnce() + Send + 'static) {
+/// Writes the traces of an orderly end and returns what is left of `bound`. A forced one touches no disk: it
+/// may be what does not answer.
+fn leave_traces(exit: &Exit, bound: Duration, write: impl FnOnce() + Send + 'static) -> Duration {
     if matches!(exit, Exit::Forced { .. }) {
-        return;
+        return Duration::ZERO;
     }
+    let started = Instant::now();
     let (done, written) = std_mpsc::channel();
     let _ = thread::Builder::new()
         .name("evb-shutdown-traces".into())
@@ -516,10 +535,11 @@ fn leave_traces(exit: &Exit, bound: Duration, write: impl FnOnce() + Send + 'sta
             let _ = done.send(());
         });
     let _ = written.recv_timeout(bound);
+    bound.saturating_sub(started.elapsed())
 }
 
 fn process_exit(exit: Exit, finish_quit: Option<bool>) {
-    leave_traces(&exit, TRACES_WAIT, write_traces);
+    let left = leave_traces(&exit, TRACES_WAIT, write_traces);
     match exit {
         Exit::Finished { code } => {
             // GPUI's quit gives its handlers 200 ms; the margin bounds a stalled one.
@@ -530,7 +550,7 @@ fn process_exit(exit: Exit, finish_quit: Option<bool>) {
                     if quitting {
                         thread::sleep(Clocks::BASE.force_margin);
                     }
-                    crate::app_log::flush();
+                    crate::app_log::flush_within(left);
                     std::process::exit(code);
                 });
         }
@@ -1078,6 +1098,23 @@ mod tests {
         responder.join().unwrap();
     }
 
+    #[test]
+    fn the_answer_to_an_ending_session_waits_for_the_exit() {
+        let mut rest = None;
+        hold_until_exit(Duration::from_secs(60), |_| {}, |left| rest = Some(left));
+        assert!(
+            rest.unwrap() > Duration::ZERO,
+            "preservation alone must not answer"
+        );
+        let bound = Duration::from_millis(20);
+        hold_until_exit(
+            bound,
+            |bound| thread::sleep(bound * 2),
+            |left| rest = Some(left),
+        );
+        assert_eq!(rest, Some(Duration::ZERO), "one bound for both");
+    }
+
     /// The profile's disk does not answer. A forced end never asks it, and an orderly one waits only so long.
     #[test]
     fn an_end_is_not_held_up_by_a_disk_that_does_not_answer() {
@@ -1097,10 +1134,15 @@ mod tests {
         };
         leave_traces(&forced, Duration::from_secs(60), disk());
         assert!(asks.try_recv().is_err());
-        leave_traces(
+        let left = leave_traces(
             &Exit::Finished { code: 0 },
             Duration::from_millis(50),
             disk(),
+        );
+        assert_eq!(
+            left,
+            Duration::ZERO,
+            "the last log lines have no limit of their own"
         );
         assert!(asks.recv_timeout(Duration::from_secs(5)).is_ok());
         drop(release);

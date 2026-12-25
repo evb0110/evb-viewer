@@ -377,11 +377,9 @@ fn an_emptied_label_keeps_its_style_through_two_crashes(cx: &mut TestAppContext)
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// The system ends the app while the reader types a bookmark title. No close asks the field.
-#[gpui::test]
-fn a_bookmark_title_being_typed_is_kept_when_the_system_ends_the_app(cx: &mut TestAppContext) {
-    let root = crate::store::testing::scratch("typed-title");
-    let disk = Disk::open(&root, cx);
+/// A clean document whose bookmark title the reader is typing over. No close asks the field.
+fn typing_a_title(root: &Path, cx: &mut TestAppContext) -> Disk {
+    let disk = Disk::open(root, cx);
     cx.update(|cx| {
         let seed = disk.seed("Book.pdf", None, cx);
         let shared = seed.tab.shared.clone().unwrap();
@@ -407,6 +405,14 @@ fn a_bookmark_title_being_typed_is_kept_when_the_system_ends_the_app(cx: &mut Te
         .unwrap();
     cx.run_until_parked();
     assert!(cx.read(|cx| viewer.read(cx).is_typing_bookmark_title()));
+    disk
+}
+
+/// The system ends the app while the reader types a bookmark title.
+#[gpui::test]
+fn a_bookmark_title_being_typed_is_kept_when_the_system_ends_the_app(cx: &mut TestAppContext) {
+    let root = crate::store::testing::scratch("typed-title");
+    let disk = typing_a_title(&root, cx);
     cx.update(|cx| preserve(cx).detach());
     disk.settle(cx);
     end(cx);
@@ -420,6 +426,39 @@ fn a_bookmark_title_being_typed_is_kept_when_the_system_ends_the_app(cx: &mut Te
             })
     });
     assert!(kept);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Windows asks to log off while the only work is a title being typed, and the profile's disk is full.
+/// Preservation takes the title into the document, so the log-off waits for the reader.
+#[gpui::test]
+fn a_log_off_is_refused_when_a_title_being_typed_cannot_be_kept(cx: &mut TestAppContext) {
+    use crate::application::shutdown::{EndSession, Preservation};
+    use futures::FutureExt as _;
+    let root = crate::store::testing::scratch("typed-title-full-disk");
+    let disk = typing_a_title(&root, cx);
+    assert!(!cx.read(unsaved), "only the open field holds work");
+    let cx = std::cell::RefCell::new(cx);
+    let mut reasons = Vec::new();
+    let allow = EndSession::default().query(
+        false,
+        || cx.borrow().read(unsaved).then(|| "Unsaved".to_owned()),
+        |reason| reasons.push(reason.to_owned()),
+        || panic!("a refused log-off keeps its reason"),
+        || {
+            let mut cx = cx.borrow_mut();
+            drill::on("commit", || Err(io::Error::other("the disk is full")));
+            let preserved = cx.update(preserve);
+            disk.settle(&mut cx);
+            drill::clear();
+            assert_eq!(preserved.now_or_never(), Some(false));
+            Preservation::Failed
+        },
+        || unreachable!("the log-off is an ordinary one"),
+    );
+    assert!(!allow);
+    assert_eq!(reasons, ["Unsaved"]);
+    end(&mut cx.borrow_mut());
     std::fs::remove_dir_all(root).unwrap();
 }
 
