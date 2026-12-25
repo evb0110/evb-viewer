@@ -320,11 +320,22 @@ fn a_tab_that_wakes_to_a_changed_file_joins_its_open_document(cx: &mut TestAppCo
 
 /// Writes other bytes of the same length into the file itself and puts its time back, as a sync program can.
 fn rewrite_unseen(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    *bytes.last_mut().unwrap() = b' ';
+    write_unseen(path, &bytes);
+}
+
+/// The same with the bytes it has: now nothing but these tells that they did not change.
+fn touch_unseen(path: &Path) {
+    write_unseen(path, &std::fs::read(path).unwrap());
+}
+
+fn write_unseen(path: &Path, bytes: &[u8]) {
+    // The clock of a volume moves in steps.
+    std::thread::sleep(Duration::from_millis(20));
     let length = std::fs::metadata(path).unwrap().len();
     let before = witness::path_fact(path).unwrap();
     let time = std::fs::metadata(path).unwrap().modified().unwrap();
-    let mut bytes = std::fs::read(path).unwrap();
-    *bytes.last_mut().unwrap() = b' ';
     std::fs::write(path, bytes).unwrap();
     let file = std::fs::File::options().write(true).open(path).unwrap();
     file.set_modified(time).unwrap();
@@ -486,11 +497,13 @@ fn a_tab_that_wakes_to_an_unseen_change_starts_afresh(cx: &mut TestAppContext) {
 /// and a Save does not write over it.
 #[gpui::test]
 fn edits_are_never_read_over(cx: &mut TestAppContext) {
+    drill::let_time_pass();
     let root = scratch("edits-over-an-unseen-change");
     let book = root.join("book.pdf");
     let (handle, documents) = window_with(&root, &["book.pdf"], cx);
     let edited = &documents[0];
     add_note(edited, cx);
+    touch_unseen(&book);
     present_path(&book, None, cx);
     assert!(front_document(handle, cx).1 == *edited, "the same bytes");
     assert_eq!(tabs(handle, cx), 1);
@@ -526,8 +539,10 @@ fn held_comparison(
     futures::channel::oneshot::Sender<Result<(), Error>>,
     std::rc::Rc<std::cell::Cell<usize>>,
 ) {
+    drill::let_time_pass();
     let (handle, documents) = window_with(root, &["book.pdf", "other.pdf"], cx);
     add_note(&documents[0], cx);
+    touch_unseen(&root.join("book.pdf"));
     show(handle, &documents[1], cx);
     let steps = std::rc::Rc::new(std::cell::Cell::new(0));
     let counted = steps.clone();
@@ -567,30 +582,84 @@ fn a_comparison_holds_no_window_and_keeps_the_edits_made_meanwhile(cx: &mut Test
     std::fs::remove_dir_all(root).unwrap();
 }
 
+type Click = std::rc::Rc<dyn Fn(&mut gpui::Window, &mut App)>;
+
+/// Cancel in the notice about a running comparison of `book.pdf`.
+fn cancel(handle: WorkspaceHandle, cx: &TestAppContext) -> Option<Click> {
+    cx.read(|cx| {
+        let toasts = toasts_of(handle, cx).unwrap();
+        let host = toasts.read(cx);
+        let id = (host.ids().into_iter()).find(|id| id.starts_with("compare-"))?;
+        let item = host.item_for_test(&id)?;
+        assert_eq!(item.title, "Opening book.pdf...");
+        Some(item.actions[0].on_click.clone())
+    })
+}
+
+fn cancel_comparison(handle: WorkspaceHandle, cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let click = cancel(handle, cx).expect("a long comparison offers Cancel");
+    handle
+        .update(cx, |_, window, cx| click(window, cx))
+        .unwrap();
+}
+
+/// A restored tab asks an open document about its file, and the reader does not wait. The tab gets no
+/// document and keeps the record of its file.
+#[gpui::test]
+fn a_restored_tab_whose_comparison_is_cancelled_opens_nothing(cx: &mut TestAppContext) {
+    let root = scratch("restored-and-cancelled");
+    let book = root.join("book.pdf");
+    let (_, documents) = window_with(&root, &["first.pdf"], cx);
+    // Its bytes are noted, and no edit makes the restored tab leave it alone.
+    save_over(&documents[0], &book, cx);
+    let (read, compared, restored, _reader) = cx.update(|cx| {
+        let readers = cx.global::<Session>().readers.clone();
+        let reader = readers.inert_pdf(book.clone(), PAGE);
+        let gates = (readers.push_open_gate(), readers.push_open_gate());
+        let stored: crate::workspace::checkpoint::TabState = Default::default();
+        let seed = Seed::of(crate::viewport::TabSeed {
+            tab_id: Some("restored".into()),
+            path: Some(book.clone()),
+            from_disk: true,
+            view: Some(crate::viewport::ViewState::from_checkpoint(&stored)),
+            ..Default::default()
+        });
+        let options = cx.global::<Session>().options.clone();
+        window::open(options, vec![seed], None, cx);
+        (gates.0, gates.1, front(cx).unwrap(), reader)
+    });
+    cx.run_until_parked();
+    read.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    cancel_comparison(restored, cx);
+    compared.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    let tab = active(restored, cx);
+    cx.read(|cx| {
+        let tab = tab.read(cx);
+        assert!(tab.shared().is_none(), "the cancelled file opened");
+        assert!(tab.settled(), "nothing waits for the tab any more");
+        let record = tab.checkpoint_tab("restored", "pane", cx);
+        assert_eq!(record.source_ref.as_deref(), book.to_str());
+        assert_eq!(documents[0].read(cx).views(), 1);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui::test]
 fn a_comparison_can_be_cancelled(cx: &mut TestAppContext) {
     let root = scratch("cancelled-comparison");
     let (handle, documents, gate, steps) = held_comparison(&root, cx);
-    let cancel = |cx: &TestAppContext| {
-        cx.read(|cx| {
-            let toasts = toasts_of(handle, cx).unwrap();
-            let host = toasts.read(cx);
-            let id = (host.ids().into_iter()).find(|id| id.starts_with("compare-"))?;
-            let item = host.item_for_test(&id)?;
-            assert_eq!(item.title, "Opening book.pdf...");
-            Some(item.actions[0].on_click.clone())
-        })
-    };
-    assert!(cancel(cx).is_none(), "a quick comparison needs no notice");
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    let cancel_now = cancel(cx).expect("a long one offers Cancel");
-    handle
-        .update(cx, |_, window, cx| cancel_now(window, cx))
-        .unwrap();
+    assert!(
+        cancel(handle, cx).is_none(),
+        "a quick comparison needs no notice"
+    );
+    cancel_comparison(handle, cx);
     gate.send(Ok(())).unwrap();
     cx.run_until_parked();
-    assert!(cancel(cx).is_none());
+    assert!(cancel(handle, cx).is_none());
     assert_eq!(steps.get(), 0, "nothing was read");
     assert!(front_document(handle, cx).1 == documents[1]);
     assert_eq!(tabs(handle, cx), 2, "nothing opened");

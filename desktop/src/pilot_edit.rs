@@ -274,11 +274,13 @@ impl Slot {
         .flatten()
     }
 
-    /// Whether the system tells that nothing has changed the file since it was opened.
+    /// Whether the system tells that nothing has changed the file since it was opened. Where the first look
+    /// could not be sure to show every later change, nothing tells that.
     fn is_untouched(&self, file: &File) -> bool {
         self.seen.as_ref().is_some_and(|seen| {
-            store::witness::approval_of_file(file)
-                .is_ok_and(|now| store::witness::proves_unchanged(&now, &seen.witness))
+            seen.lasts
+                && store::witness::approval_of_file(file)
+                    .is_ok_and(|now| store::witness::proves_unchanged(&now, &seen.witness))
         })
     }
 
@@ -1431,27 +1433,35 @@ impl PilotEdit {
     }
 
     /// The bytes this document opened or last saved, for a comparison with a file that may still have them.
-    /// `None` where nothing sure is known of them. Waits for the directory: call it on a worker.
+    /// `None` where nothing sure is known of them. Waits for the directory and asks the file's drive, which can
+    /// stay silent: call it on a worker. The window waits for the directory in a Save, so nothing is asked
+    /// while it is held.
     pub(crate) fn known_bytes(&self) -> Option<store::publication::Original> {
         use store::publication::Original;
         let slot = &self.document;
         if slot.changed_since_crash {
             return None;
         }
-        let directory = slot.directory.lock().unwrap();
-        let stored = directory.as_ref();
-        if let Some(stored) = stored
-            && !store::witness::same(slot.fact.as_deref(), stored.snapshot().baseline.as_deref())
-        {
+        let (is_opened, stored) = {
+            let directory = slot.directory.lock().unwrap();
+            let stored = directory.as_ref();
+            let baseline = stored.map(|stored| stored.snapshot().baseline.as_deref());
+            let is_opened = baseline
+                .is_none_or(|baseline| store::witness::same(slot.fact.as_deref(), baseline));
+            (is_opened, stored.and_then(|stored| stored.known_bytes()))
+        };
+        if !is_opened {
             // A Save or an earlier run made this version, and noted its bytes itself.
-            return stored.known_bytes();
+            return stored;
         }
         if slot.content_is_opened.load(Ordering::Relaxed) {
             return slot.content.get().cloned().map(Original::Content);
         }
+        let stored = stored?;
+        store::drill::point("known-bytes-file").ok()?;
         // What was read or copied after a change is not what the views show.
         let is_untouched = File::open(&self.source).is_ok_and(|file| slot.is_untouched(&file));
-        stored.filter(|_| is_untouched)?.known_bytes()
+        is_untouched.then_some(stored)
     }
 
     /// Reads the SHA-256 of the file as it opened, if that was the version `revision`, also after a Save

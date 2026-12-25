@@ -253,7 +253,7 @@ impl Viewer {
         if id != self.next_document {
             // Cancelled or replaced meanwhile: its copy goes.
             if let Ok(Unlock::Opened(edits)) = result {
-                let _ = edits.retire(true);
+                document::discard(*edits, cx);
             }
             return;
         }
@@ -339,7 +339,7 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 if id != viewer.next_document {
                     if let Ok(edits) = result {
-                        let _ = edits.retire(true);
+                        document::discard(edits, cx);
                     }
                     return;
                 }

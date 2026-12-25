@@ -1545,9 +1545,7 @@ fn follow_image(
             }
             match made {
                 // A Cancel that came while the result was being kept still wins: nothing opens.
-                Ok((edits, _)) if stop.stopped() => {
-                    let _ = edits.retire(true);
-                }
+                Ok((edits, _)) if stop.stopped() => document::discard(edits, cx),
                 Ok((edits, name)) => {
                     log(
                         json!({"event": "image-opened", "name": name.file_name().unwrap_or_default().to_string_lossy()}),

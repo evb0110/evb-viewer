@@ -3850,3 +3850,63 @@ fn a_removal_whose_name_another_annotation_shares_is_found_by_its_object() {
     let single = serde_json::json!([entry("shared", 1, 7), entry("shared", 2, 8)]);
     assert_eq!(find(single, Some("7 0 R")), Ok(vec![8]));
 }
+
+/// A drive stops answering while a worker asks it whether the file is still the opened one. A Save, which the
+/// window begins, does not wait for that answer.
+#[test]
+fn a_save_begins_while_a_drive_is_silent_about_the_file() {
+    use std::{sync::mpsc, time::Duration};
+    let root = crate::store::testing::scratch("save-beside-a-silent-drive");
+    let (source, _store, mut edits) = with_stored_note(&root, Copy::Background);
+    let revision = engine::file_revision(&source).unwrap();
+    let (reached, asked) = mpsc::channel();
+    let (answer, silent) = mpsc::channel::<()>();
+    let asking = edits.clone();
+    let worker = std::thread::spawn(move || {
+        store::drill::testing::on("known-bytes-file", move || {
+            reached.send(()).unwrap();
+            let _ = silent.recv();
+            Ok(())
+        });
+        asking.known_bytes()
+    });
+    asked
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the file is asked about");
+    let (begun, saving) = mpsc::channel();
+    let page = PageBox {
+        view_box: [0., 0., 612., 792.],
+        rotation: 0,
+        user_unit: 1.,
+    };
+    let saver = std::thread::spawn(move || {
+        let ticket = edits.begin_save(None, &revision, [page, page].into(), false);
+        let _ = begun.send(ticket.map(drop).map_err(|error| error.to_string()));
+    });
+    let answered = saving.recv_timeout(Duration::from_secs(5));
+    drop(answer);
+    worker.join().unwrap();
+    saver.join().unwrap();
+    assert_eq!(answered, Ok(Ok(())), "the Save waited for the drive");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A file opened in the moment it was written can change once more without a trace. Its bytes, read a little
+/// later, say nothing about the pages on the screen.
+#[test]
+fn bytes_read_later_count_only_after_a_lasting_first_look() {
+    use store::drill::testing;
+    let root = crate::store::testing::scratch("bytes-after-a-first-look");
+    for is_lasting in [false, true] {
+        if is_lasting {
+            testing::let_time_pass();
+        }
+        let source = root.join("open.pdf");
+        std::fs::write(&source, b"%PDF-1.7\n").unwrap();
+        let edits = PilotEdit::new(source, None);
+        edits.remember_content(u64::MAX);
+        assert_eq!(edits.known_bytes().is_some(), is_lasting);
+    }
+    testing::clear();
+    std::fs::remove_dir_all(root).unwrap();
+}

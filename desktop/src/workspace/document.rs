@@ -36,7 +36,7 @@ mod pages;
 #[path = "document_protected.rs"]
 mod protected;
 pub use pages::Forgotten;
-pub use protected::prepared;
+pub use protected::{discard, prepared};
 #[path = "document_scan.rs"]
 mod scan;
 

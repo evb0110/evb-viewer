@@ -4,7 +4,7 @@
 use crate::{
     bounded_json::{is_place, shown},
     engine::Error,
-    store::witness,
+    store::{fsio, witness},
 };
 use std::{
     fs::{self, File},
@@ -19,6 +19,11 @@ pub struct Grant {
     handle: Arc<File>,
     source: witness::Stat,
     seen: Version,
+    /// The names that lead to this file, as found when it was granted: `path`, that as the store spells a
+    /// destination, and that with every link followed.
+    names: [PathBuf; 3],
+    /// Whether the volume gave the unchanged file another id when it was asked again.
+    is_renumbered: bool,
 }
 
 /// A file as one look found it.
@@ -72,11 +77,17 @@ impl Grant {
         let handle = Arc::new(File::open(&path).map_err(acquire_error)?);
         let source = witness::stat(&handle)?;
         let seen = Version::of(&handle, &source);
+        let spelled = fsio::resolve_destination(&path)?;
+        let real = fs::canonicalize(&path).unwrap_or_else(|_| spelled.clone());
+        let again = witness::path_fact(&path).ok().flatten();
+        let is_renumbered = witness::renumbered(again.as_deref(), Some(&source.fact()));
         Ok(Self {
+            names: [path.clone(), spelled, real],
             path,
             handle,
             source,
             seen,
+            is_renumbered,
         })
     }
 
@@ -102,11 +113,17 @@ impl Grant {
         if Arc::ptr_eq(&self.handle, &other.handle) {
             return Standing::Same;
         }
-        self.version_of(&other.path, &other.seen)
+        self.compare(&other.names, &other.seen)
     }
 
     /// What this file is to the one that was `seen` at `path`, whatever its name is now.
     pub(crate) fn version_of(&self, path: &Path, seen: &Version) -> Standing {
+        self.compare(&[path.to_owned()], seen)
+    }
+
+    /// The window thread asks this for every open document, so no file is touched: the drive of any of them
+    /// can stop answering. Names that were not found to lead to one file prove nothing.
+    fn compare(&self, names: &[PathBuf], seen: &Version) -> Standing {
         let fact = self.source.fact();
         let known = witness::approved_fact(&seen.witness).unwrap_or(&seen.witness);
         if self.source.ino != 0 && witness::same(Some(&fact), Some(known)) {
@@ -118,8 +135,8 @@ impl Grant {
             };
         }
         let is_like = witness::same_version(Some(&fact), Some(known))
-            && self.is_at(path)
-            && (self.source.ino == 0 || witness::file_id(known).is_none() || self.is_renumbered());
+            && names.iter().any(|name| self.names.contains(name))
+            && (self.source.ino == 0 || witness::file_id(known).is_none() || self.is_renumbered);
         if is_like {
             Standing::Unproven
         } else {
@@ -127,30 +144,9 @@ impl Grant {
         }
     }
 
-    /// Whether this file was chosen under the name `path`, spelled another way or through a link.
-    fn is_at(&self, path: &Path) -> bool {
-        self.path == path
-            || matches!(
-                (fs::canonicalize(&self.path), fs::canonicalize(path)),
-                (Ok(own), Ok(other)) if own == other
-            )
-    }
-
-    /// Whether the volume gives the unchanged file another id each time it is asked.
-    fn is_renumbered(&self) -> bool {
-        let now = witness::path_fact(&self.path).ok().flatten();
-        witness::renumbered(now.as_deref(), Some(&self.source.fact()))
-    }
-
-    /// Match an unpinned destination against the file selected by this grant, whatever its version.
+    /// Whether an unread document at `path` is of this file, by its name alone. Touches no file.
     pub fn names(&self, path: &Path) -> bool {
-        witness::path_stat(path).ok().flatten().is_some_and(|stat| {
-            if self.source.ino == 0 || stat.ino == 0 {
-                self.path == path
-            } else {
-                (self.source.dev, self.source.ino) == (stat.dev, stat.ino)
-            }
-        })
+        self.names.iter().any(|name| name == path)
     }
 
     pub fn recheck(&self) -> Result<(), Error> {
@@ -250,6 +246,7 @@ mod tests {
             let mut grant = Grant::acquire(path.to_owned()).unwrap();
             grant.source.ino = ino;
             grant.seen = Version::of(&grant.handle, &grant.source);
+            grant.is_renumbered = ino != 0;
             grant
         };
         let seen = numbered(&path, 0);
@@ -279,6 +276,31 @@ mod tests {
             assert_eq!(standing(numbered(&path, ino), first.version()), Other);
         }
         drop((seen, first, second));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The window compares a chosen file with every open one. The drive of any can be gone by then.
+    #[test]
+    fn a_comparison_asks_no_drive() {
+        let dir = crate::store::testing::scratch("grant-of-a-lost-drive");
+        let folder = dir.join("folder");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("sample.pdf");
+        fs::write(&path, b"first").unwrap();
+        let granted = |path: PathBuf| {
+            let mut grant = Grant::acquire(path).unwrap();
+            grant.source.ino = 0;
+            grant.seen = Version::of(&grant.handle, &grant.source);
+            grant
+        };
+        let opened = granted(path.clone());
+        let spelled = granted(folder.join("..").join("folder").join("sample.pdf"));
+        fs::rename(&folder, dir.join("gone")).unwrap();
+        assert_eq!(spelled.standing(&opened), Standing::Unproven);
+        assert_eq!(opened.standing(&spelled), Standing::Unproven);
+        assert!(spelled.names(&path));
+        assert!(!spelled.names(&dir.join("gone").join("sample.pdf")));
+        drop((opened, spelled));
         fs::remove_dir_all(dir).unwrap();
     }
 

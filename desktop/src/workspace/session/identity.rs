@@ -141,8 +141,12 @@ pub(super) fn settle(
             if is_rewritten {
                 return then(Settled::Rewritten, cx);
             }
-            for (document, _) in same {
-                let _ = document.update(cx, |document, _| document.adopt_proved(grant.clone()));
+            for (document, generation) in same {
+                let _ = document.update(cx, |document, _| {
+                    if document.generation == generation && !document.saving {
+                        document.adopt_proved(grant.clone());
+                    }
+                });
             }
             then(Settled::Known, cx);
         });
@@ -166,12 +170,14 @@ pub(crate) fn rejoin(
             None,
             cx,
             move |settled, cx| {
-                if settled == Settled::Rewritten {
-                    let _ = tab.update(cx, |viewer, cx| viewer.read_again(id, cx));
-                    return;
+                let _ = tab.update(cx, |viewer, cx| match settled {
+                    Settled::Known => viewer.join_read(id, opened.clone(), cx),
+                    Settled::Rewritten => viewer.read_again(id, cx),
+                    Settled::Cancelled => viewer.give_up_open(id, cx),
+                });
+                if settled == Settled::Known {
+                    read_anew_elsewhere(&opened, cx);
                 }
-                let _ = tab.update(cx, |viewer, cx| viewer.join_read(id, opened.clone(), cx));
-                read_anew_elsewhere(&opened, cx);
             },
         )
     });

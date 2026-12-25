@@ -25,12 +25,22 @@ pub fn prepared(path: PathBuf, edits: PilotEdit, cx: &mut App) -> Entity<SharedD
         seen.as_ref().is_some_and(|seen| document.opened(seen))
     });
     if let Some(open) = open {
-        let _ = edits.retire(true);
+        discard(edits, cx);
         return open;
     }
     let entity = cx.new(|cx| SharedDocument::new(path, String::new(), Some(edits), cx));
     session::register(&entity, cx);
     entity
+}
+
+/// Clears a prepared copy nobody opens. Its disk can be slow, so not on the window's thread.
+pub fn discard(edits: PilotEdit, cx: &App) {
+    let clear = async move {
+        if let Err(error) = edits.retire(true) {
+            log::warn!("Cannot clear an unused working copy: {error}");
+        }
+    };
+    cx.background_executor().spawn(clear).detach();
 }
 
 /// The first free "name (copy).pdf" beside `source`, then "(copy 2)" and on. `None`: the name has no room.

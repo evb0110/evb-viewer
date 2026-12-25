@@ -4364,7 +4364,7 @@ impl WorkspaceWindow {
                 let viewer = self.tabs.get(tab).map(|viewer| viewer.read(cx));
                 !new_tab
                     && !opening.contains_key(tab)
-                    && viewer.is_some_and(Viewer::can_reuse_for_open)
+                    && viewer.is_some_and(Viewer::vacant)
             });
             let tab = front.unwrap_or_else(|| {
                 let tab = new_id("tab");

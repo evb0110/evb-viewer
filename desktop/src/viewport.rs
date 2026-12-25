@@ -1332,6 +1332,18 @@ impl Viewer {
         self.opened(id, Ok(opened), cx);
     }
 
+    /// The reader does not wait for the file of a restored tab. Nothing opens, and the tab keeps its name and
+    /// its record, as one whose file could not be opened.
+    pub(crate) fn give_up_open(&mut self, id: u64, cx: &mut Context<Self>) {
+        if id != self.next_document {
+            return;
+        }
+        self.record(json!({"event": "open-given-up"}));
+        self.status = Status::Empty;
+        self.open_failed(cx);
+        cx.notify();
+    }
+
     /// Reads the file again: this app has written it since.
     pub(crate) fn read_again(&mut self, id: u64, cx: &mut Context<Self>) {
         if id == self.next_document
