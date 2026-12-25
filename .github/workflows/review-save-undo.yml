@@ -132,27 +132,6 @@ jobs:
           name: program-${{ runner.os }}
           path: ${{ runner.temp }}/program
           retention-days: 3
-      - name: The new tests fail without the fix
-        if: ${{ runner.os == 'Linux' }}
-        run: |
-          python3 - <<'PY'
-          def undo(path, *pairs):
-              text = open(path).read()
-              for new, old in pairs:
-                  assert text.count(new) == 1, new
-                  text = text.replace(new, old)
-              open(path, "w").write(text)
-          undo("src/store/publication.rs",
-               ("settle_displaced(destination, None, false, None, None)?", "settle_displaced(destination, expected.version(), true, original, None)?"),
-               ("    if result.is_err() {", "    if result.is_err() && crate::store::replace::inspect(destination) == crate::store::replace::PathState::Missing {"),
-               (" && !record.is_reported_failed()", ""))
-          undo("src/store/directory.rs", ("keep_replaced || !is_pending", "keep_replaced"))
-          PY
-          cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins --no-run
-          for test in a_save_reported_as_failed_keeps_the_version_it_replaced a_save_after_a_failed_save_as_keeps_the_other_files_version a_save_never_removes_what_another_documents_failed_save_left a_version_a_failed_save_left_hidden_is_never_removed; do
-            if cargo test --locked --offline --target "$TARGET" -p evb-desktop --bins -- "store::tests::$test" --exact 2>&1 | tee "$RUNNER_TEMP/one.txt" | tail -12; then :; fi
-            grep -q "1 failed" "$RUNNER_TEMP/one.txt" && echo "WITHOUT THE FIX $test fails"
-          done
 
   review:
     name: Review tests (${{ matrix.os }})
@@ -198,6 +177,34 @@ jobs:
             mkdir -p /dev/shm/review && export TMPDIR=/dev/shm/review
           fi
           "$BIN" store::tests::review --nocapture --test-threads=1 2>&1 | grep -v '^drill ' | tee "$RUNNER_TEMP/logs/review.txt"
+      - name: Volumes of other kinds
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $volumes = @()
+          foreach ($kind in @(@('FAT32', 'R'), @('exFAT', 'S'))) {
+            $disk = "$env:RUNNER_TEMP\$($kind[0]).vhdx"
+            @("create vdisk file=`"$disk`" maximum=200 type=expandable", "select vdisk file=`"$disk`"", "attach vdisk",
+              "create partition primary", "format fs=$($kind[0]) quick", "assign letter=$($kind[1])") |
+              Set-Content -Encoding ascii "$env:RUNNER_TEMP\disk.txt"
+            diskpart /s "$env:RUNNER_TEMP\disk.txt"
+            if ($LASTEXITCODE -ne 0) { throw "diskpart $($kind[0])" }
+            New-Item -ItemType Directory "$($kind[1]):\review" | Out-Null
+            $volumes += "$($kind[0])=$($kind[1]):\review"
+          }
+          foreach ($share in @(@('ntfs', "$env:RUNNER_TEMP\share"), @('fat', 'R:\share'))) {
+            New-Item -ItemType Directory -Force $share[1] | Out-Null
+            New-SmbShare -Name "review-$($share[0])" -Path $share[1] -FullAccess "$env:COMPUTERNAME\$env:USERNAME" | Out-Null
+            $volumes += "share-of-$($share[0])=\\localhost\review-$($share[0])"
+          }
+          try { "real-time scan: " + (Get-MpComputerStatus).RealTimeProtectionEnabled } catch { "scan state unknown" }
+          "EVB_REVIEW_VOLUMES=$($volumes -join ';')" >> $env:GITHUB_ENV
+      - name: The time of the last change
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          "$BIN" review_change_time_on_volumes --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/logs/change-time.txt"
       - name: Review tests on the real disk
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         env:

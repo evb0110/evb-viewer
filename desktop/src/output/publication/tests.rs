@@ -581,3 +581,144 @@ fn an_approved_file_changed_without_a_trace_is_kept_and_named() {
         assert_eq!(fs::read(&copy).unwrap(), b"other's!");
     }
 }
+
+/// Writes other bytes of the same length into `path` and puts the modification time back.
+fn change_unseen(path: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let modified = file.metadata()?.modified()?;
+    file.write_all(b"other's!")?;
+    file.set_modified(modified)
+}
+
+/// The same, but the program puts every time back that Windows lets it set, the last change too.
+#[cfg(windows)]
+fn change_and_restore_all_times(path: &Path) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
+    };
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let size = size_of::<FILE_BASIC_INFO>() as u32;
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let at = std::ptr::from_mut(&mut info).cast();
+    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, at, size) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    file.write_all(b"other's!")?;
+    let at = std::ptr::from_ref(&info).cast();
+    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileBasicInfo, at, size) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// What the time of the last change does on each volume: `EVB_REVIEW_VOLUMES` is `name=folder` pairs, `;` between.
+/// Only the first, the system's own volume, must show every change.
+#[test]
+fn review_change_time_on_volumes() {
+    let own = tempfile::tempdir().unwrap();
+    let mut volumes = vec![("own".to_owned(), own.path().to_owned())];
+    if let Ok(more) = std::env::var("EVB_REVIEW_VOLUMES") {
+        volumes.extend(more.split(';').filter_map(|pair| {
+            let (name, path) = pair.split_once('=')?;
+            Some((name.to_owned(), PathBuf::from(path)))
+        }));
+    }
+    let store = tempfile::tempdir().unwrap();
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
+    for (volume, dir) in volumes {
+        let path = dir.join("book.docx");
+        let approval = || witness::approval(&path).unwrap().unwrap();
+        fs::write(&path, b"approved").unwrap();
+        let first = approval();
+        eprintln!("CHANGE {volume}: approval {first}");
+        // Nobody touches the file: neither a reader nor a scanner may change the answer.
+        let mut quiet = true;
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            fs::read(&path).unwrap();
+            quiet &= approval() == first;
+        }
+        let seen = |what: &str, change: &dyn Fn() -> io::Result<()>| {
+            fs::write(&path, b"approved").unwrap();
+            let (before, fact) = (approval(), witness::path_fact(&path).unwrap());
+            wait();
+            let done = change();
+            let (after, same) = (approval(), witness::path_fact(&path).unwrap() == fact);
+            eprintln!(
+                "CHANGE {volume}: {what}: done={done:?} metadata_same={same} seen={}",
+                after != before
+            );
+            after != before
+        };
+        let write = seen("write, modification time put back", &|| {
+            change_unseen(&path)
+        });
+        // The program still has the file open when the export looks.
+        fs::write(&path, b"approved").unwrap();
+        let before = approval();
+        wait();
+        let mut open = OpenOptions::new().write(true).open(&path).unwrap();
+        let modified = open.metadata().unwrap().modified().unwrap();
+        open.write_all(b"other's!").unwrap();
+        open.set_modified(modified).unwrap();
+        let while_open = approval() != before;
+        drop(open);
+        eprintln!(
+            "CHANGE {volume}: write, file still open: seen={while_open}, after close: seen={}",
+            approval() != before
+        );
+        seen("read-only flag only", &|| {
+            let mut rights = fs::metadata(&path)?.permissions();
+            rights.set_readonly(true);
+            fs::set_permissions(&path, rights.clone())?;
+            #[allow(clippy::permissions_set_readonly_false)]
+            rights.set_readonly(false);
+            fs::set_permissions(&path, rights)
+        });
+        #[cfg(windows)]
+        seen("write, every time put back", &|| {
+            change_and_restore_all_times(&path)
+        });
+        let mut kept = Vec::new();
+        for changed in [false, true] {
+            fs::write(&path, b"approved").unwrap();
+            let chosen = Destination::select(
+                &fsio::resolve_destination(&path).unwrap(),
+                &[],
+                store.path(),
+            )
+            .unwrap();
+            wait();
+            let result = chosen.write(store.path(), &|| Ok(()), |out| {
+                if changed {
+                    change_unseen(&path)?;
+                }
+                out.write_all(b"complete")
+            });
+            let told = match &result {
+                Ok(()) => "saved".to_owned(),
+                Err(Failure::Kept(_, kept)) => format!("kept {:?}", kept[0].copy.file_name()),
+                Err(other) => format!("{other:?}"),
+            };
+            let copies: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|other| *other != path && other.is_file())
+                .collect();
+            eprintln!(
+                "CHANGE {volume}: export, changed={changed}: {told}, file={:?}, beside={copies:?}",
+                String::from_utf8_lossy(&fs::read(&path).unwrap())
+            );
+            kept.push(copies.len());
+            for copy in copies {
+                fs::remove_file(copy).unwrap();
+            }
+        }
+        if volume == "own" {
+            assert!(quiet, "an untouched file looked changed");
+            assert!(write && kept == [0, 1], "{write} {kept:?}");
+        }
+        eprintln!("CHANGE {volume}: untouched stays the same={quiet}");
+    }
+}

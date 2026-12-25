@@ -422,6 +422,15 @@ fn review_full_disk_at_each_step_then_every_way_on() {
                             if first.is_ok() { continue; }
                             cases += 1;
                             let mut log = vec![told(&first, &mut named)];
+                            // The store says the approved replacement is done and only its record failed: the app
+                            // reports "Saved the copy", so the file must hold all of it.
+                            let written = matches!(&first, Err(StoreError::Publication(failure)) if failure.external_write_committed == Some(true));
+                            if written && (!over || fs::read(&other).unwrap() != edited) {
+                                lost += 1;
+                                eprintln!("DISK SAID WRITTEN {case}: {log:?}");
+                            }
+                            // The app reads the notices as soon as a Save returns.
+                            named.extend(doc.take_kept_originals().into_iter().map(|k| k.kept));
                             if crash { drop(doc); doc = f.reopen(); }
                             named.extend(doc.take_kept_originals().into_iter().map(|k| k.kept));
                             log.push(format!("dirty={}", doc.state().dirty));
@@ -430,7 +439,7 @@ fn review_full_disk_at_each_step_then_every_way_on() {
                                 eprintln!("DISK EDIT LOST {case}: {log:?}");
                             }
                             // What the person said to replace after the failure.
-                            let mut replaced = false;
+                            let mut replaced = written;
                             if way == "edit+save" { append(&mut doc, EDIT_B); }
                             if way == "undo+save" {
                                 let current = doc.state().current.map(|c| c.id);
@@ -442,10 +451,10 @@ fn review_full_disk_at_each_step_then_every_way_on() {
                                 log.push(told(&again, &mut named));
                                 let saved = matches!(again, Ok(SaveResult::Saved { .. }));
                                 if !saved { eprintln!("DISK RETRY REFUSED {case}: {log:?}"); }
-                                replaced = saved && (!over || target.is_some());
+                                replaced |= saved && (!over || target.is_some());
                             }
                             named.extend(doc.take_kept_originals().into_iter().map(|k| k.kept));
-                            if way.ends_with("discard") { doc.remove().unwrap(); } else { drop(doc); drop(f.reopen()); }
+                            if way.ends_with("discard") { named.extend(doc.remove().unwrap().into_iter().map(|k| k.kept)); } else { drop(doc); drop(f.reopen()); }
                             if !replaced && !holds(&f, victim) {
                                 lost += 1;
                                 eprintln!("DISK VERSION LOST {case}: {log:?} beside={:?}", f.beside());
@@ -463,6 +472,7 @@ fn review_full_disk_at_each_step_then_every_way_on() {
         }
     }
     eprintln!("DISK {cases} failed Saves followed up: {lost} lost, {silent} kept without a word");
+    assert_eq!((lost, silent), (0, 0));
 }
 
 /// A real full disk: `EVB_REVIEW_SMALL_DISK` is a small volume of its own. Every amount of room, 4 KB apart.
@@ -544,11 +554,13 @@ fn review_two_documents_one_file_every_way() {
                     let mut log = vec![told(&first, &mut named), told(&second, &mut named)];
                     let after_b = holds(&f, ORIGINAL);
                     let b_saved = matches!(second, Ok(SaveResult::Saved { .. }));
+                    // The app reads the notices as soon as a Save returns.
+                    named.extend(a.take_kept_originals().into_iter().map(|k| k.kept));
                     if a_way.starts_with("crash") { drop(a); a = f.reopen(); }
                     if a_way.ends_with("save") { log.push(told(&save_over(&mut a, None), &mut named)); }
                     named.extend(a.take_kept_originals().into_iter().map(|k| k.kept));
                     named.extend(b.take_kept_originals().into_iter().map(|k| k.kept));
-                    if a_way.ends_with("discard") { a.remove().unwrap(); } else { drop(a); }
+                    if a_way.ends_with("discard") { named.extend(a.remove().unwrap().into_iter().map(|k| k.kept)); } else { drop(a); }
                     let kept = holds(&f, ORIGINAL);
                     let done = b_saved || (a_way.ends_with("save") && log.last().unwrap().starts_with("saved"));
                     if !kept {
@@ -614,4 +626,5 @@ fn review_kill_at_each_step() {
     }
     for line in &bad { eprintln!("KILL BAD {line}"); }
     eprintln!("KILL {killed} kills, {} bad", bad.len());
+    assert!(bad.is_empty());
 }
