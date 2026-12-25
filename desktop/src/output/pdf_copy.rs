@@ -139,6 +139,40 @@ mod tests {
         }
     }
 
+    /// Another program took the name while the file was put in place, and then the stop came. The answer
+    /// still says where the replaced file is.
+    #[test]
+    fn a_stop_does_not_hide_where_the_replaced_file_was_kept() {
+        let _clear = ClearHooks;
+        let strings = Strings::default();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let candidate = dir.path().join("candidate.pdf");
+        let target = dir.path().join("copy.pdf");
+        fs::write(&candidate, b"new-bytes").unwrap();
+        fs::write(&target, b"old-bytes").unwrap();
+        let copy = PdfCopy::select(target.clone(), &[], &store, &strings).unwrap();
+        let stop = Stop::default();
+        let (stopping, name) = (stop.clone(), target.clone());
+        testing::on("export-installed", move || {
+            fs::remove_file(&name)?;
+            fs::write(&name, b"another program")?;
+            stopping.stop();
+            Err(io::ErrorKind::Interrupted.into())
+        });
+        let error = copy.write_unless(&stop, &candidate, &strings).unwrap_err();
+        assert_eq!(error.code, "destination");
+        let kept = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| fs::read(path).is_ok_and(|bytes| bytes == b"old-bytes"))
+            .expect("the replaced file is kept");
+        let kept = kept.file_name().unwrap().to_string_lossy();
+        assert!(error.message.contains(&*kept), "{}", error.message);
+        assert_eq!(fs::read(&target).unwrap(), b"another program");
+    }
+
     #[test]
     fn absent_target_created_before_or_during_staging_is_never_overwritten() {
         let _clear = ClearHooks;
