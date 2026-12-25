@@ -1,0 +1,335 @@
+desktop/src/updates/windows.rs
+  ai_agent 5,12-29,33,52-58,91-94,99,117-139,142-143,152-153,155,162,214
+scripts/release/rehearsal/stableSwitchRehearsal.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 1-206
+scripts/ci/lanes.ts
+  s_eb308f48f68db5::t_68e4c3017e3382 253,255-256,258,260,804
+scripts/release/verify-native-stable.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 7,17
+desktop/updater/src/problem.rs
+  ai_agent 1-125
+desktop/src/viewport/annotations/placement.rs
+  ai_agent 179
+desktop/src/viewport/figures.rs
+  ai_agent 617-620,626-637,683
+desktop/updater/src/macos.rs
+  ai_agent 26-29,44-46,49-50,54,95-96,113-114,118-136,151-156,167-172
+desktop/updater/tests/selector/check-builds.sh
+  ai_agent 26,30
+desktop/src/updates/macos.rs
+  ai_agent 5,69-72,77,85-90,114-115,126,129-130,137
+scripts/release/rehearsal/privateUpdateFeed.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 32,963,967,977-985,991-993,1000,1003,1021-1028
+desktop/updater/tests/selector.rs
+  ai_agent 13-15
+native/evb-raster-io/tests/png.rs
+  ai_agent 528-639
+tests/unit/scripts/changedAreaClassifier.test.ts
+  s_eb308f48f68db5::t_68e4c3017e3382 1304-1306,1313,1394,1786-1790,1895-1903,2099,2756
+desktop/updater/src/linux/system.rs
+  ai_agent 12-13,15,40,61-63,89-95,97-98,483
+desktop/src/output/publication.rs
+  ai_agent 20-21,245-246,308-310,313-315,420-448,481-484,545-575,582-599,602-609,637-687,693-697,700-702,705-736,744,769-783,789,801-812,814,816-817,820,836,846,854,859,861-878,880-881,883-888,893
+native/evb-raster-io/src/lib.rs
+  ai_agent 1807-1825,2021,2554-2571,2573-2574
+desktop/scripts/package-plan.mjs
+  ai_agent 11-12,86
+scripts/release/rehearsal/frozenClientProcess.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 1-146
+pnpm-lock.yaml
+  ai_agent 94,9087,9688,9757,9766
+desktop/ARCHITECTURE.md
+  ai_agent 62-63,65,92
+tests/unit/contracts/androidBridge.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 13-15,33
+desktop/src/viewport/styles.rs
+  ai_agent 389,394
+desktop/src/workspace/document.rs
+  ai_agent 16,95,131-145,153-154,486-489,558,734,750,752,770-771,773-776,782-824,833,845,848-849,854,861-862,899,901,926,957,965-974,976,996,1194-1198
+desktop/src/viewport/tab.rs
+  ai_agent 45-50,98-100,105-112,459-460,542-543,548-549,981,1000-1001,1087,1107-1118,1370-1373,1459,1474-1486,1701-1717,1722,2328-2435,2471-2482,2750,4969-4977,4979,5023-5025,5027-5107
+desktop/updater/tests/selector/linux.rs
+  ai_agent 4,220,228-233,237,464-468,473,492
+scripts/ci/apt-install.sh
+  s_eb308f48f68db5::t_78dd167edd38a6 22
+scripts/ci/classify-changed-areas.mjs
+  s_eb308f48f68db5::t_68e4c3017e3382 939-940,977-980,989-992,1494-1497
+desktop/updater/tests/windows_handoff.rs
+  ai_agent 13-15,17,68,125,135,147,211-214,218,237,256,405,421,454,469,756-814,911,929,946,964,979,1009-1106,1118,1153,1159-1162,1165,1367,1412,1606
+desktop/updater/src/successor.rs
+  ai_agent 10,32-35,43-49,51-61,66-68
+desktop/src/workspace/session/tests.rs
+  ai_agent 11,14-22,336,351,657,758,806,851,1362,1526,1628,1688,1931,2290,2516,4844-4849,4887-4912,4916,7129,7206,7409-7431,7969-7988,9900,10387,10503,10601,11954,12218
+desktop/src/workspace/window/focus_redraw.rs
+  ai_agent 1-123
+desktop/src/application/shutdown.rs
+  ai_agent 518-533,604
+desktop/src/workspace/checkpoint.rs
+  ai_agent 12-19,83-88,94-97,309,321,689-718,734-735,785-787,792,797-800,1084,1091,1130-1190
+scripts/release/rehearsal/predecessorFeedConfig.d.mts
+  s_eb308f48f68db5::t_78dd167edd38a6 9-21
+desktop/scripts/package.test.mjs
+  ai_agent 3,17,107-439,581-583,622,636,802-805,811
+scripts/release/release-status.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 9,35
+docs/release-channels.md
+  s_eb308f48f68db5::t_78dd167edd38a6 125-128,132-141,148-194,198-200,206,210,217-218,308-309
+tests/unit/scripts/runDesktopEngineTests.test.ts
+  s_eb308f48f68db5::t_e7cf91bfeda1c5 6,25-27,33-43,48-49,53-61,74,77,81,83
+  s_eb308f48f68db5::t_78dd167edd38a6 1-5,7-24,28-32,44-47,50-52,62-73,75-76,78-80,82,84-91
+desktop/scripts/package-windows.mjs
+  ai_agent 1,30-49,51
+scripts/release/nativeFeed.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 9-10
+desktop/src/scan/preferences.rs
+  ai_agent 3,30-31,618-619,675-680,722-724,726,862,1156,1173,1188,1202,1262,1303,1420-1450,1469-1470
+packages/i18n-app/messages/ru.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2490-2510,2703-2705
+desktop/src/viewport/controls/settings_page.rs
+  ai_agent 2012
+scripts/release/release-hash.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 4-6,10
+desktop/src/store/installed/left_out.rs
+  ai_agent 13-14,190-193,227-246,248-249,256,258-261,277-278,293-318,320-321,328
+desktop/src/viewport/controls/output.rs
+  ai_agent 664-675
+desktop/src/workspace/document_scan.rs
+  ai_agent 579,1604,1886,2172
+desktop/updater/src/macos/successor.rs
+  ai_agent 3-5,11,16-24,27-35,38-40,51,53,73-74,76,82-152,189-221,225-237,241,245-253,257,261,263-265,271-273,278-280,282-284,290-330,343-346,352-358,366,407,409,415,477-479,492,496,510-515,534-535,538-539,541,547-607,613,618-678,682-692,700-703,714,721,726,741,750,760,811,816
+scripts/release/desktopReleaseFiles.d.mts
+  s_eb308f48f68db5::t_78dd167edd38a6 1-20
+desktop/src/field.rs
+  ai_agent 2154-2158,2784-2788,2924-2925,2939-2945,2948,2955,2962
+scripts/release/cut-release.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 24,424
+desktop/src/output/publication/tests.rs
+  ai_agent 3,398-446,577-745,750,752,782,784,787-914,916-933,935-983,985-1235
+desktop/src/default_app/macos.rs
+  ai_agent 113-114,222-237,253-257,272,274-276,350-388
+desktop/updater/src/health.rs
+  ai_agent 432-433,435-450
+desktop/src/viewport/controls/status_bar.rs
+  ai_agent 431
+desktop/src/store/installed/inspection.rs
+  ai_agent 130-137,142-147,158-191,284-292,296,341-342,353
+scripts/release/assert-final-release-assets.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 3,5,7-15,21-27,32-50,52-56
+desktop/src/preview_cache.rs
+  ai_agent 4-6,122-124,132,509-519
+desktop/updater/src/windows/rights.rs
+  ai_agent 1-108
+scripts/release/verify-update-delivery.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 2-10,12-16,18-29,32-34,36-51,53,56-66,68,70-76,78-80,82-93,95-101,103-105,107-111,114-126,128-142,144-147
+desktop/src/viewport/annotations_panel.rs
+  ai_agent 1568-1631
+desktop/src/updates/tests.rs
+  ai_agent 7,15,144-145,150-151,166,169,217-218,223-227,244-245,247,306,335,410,461,499,530-552,576,578-579,581-583,587-590,893-894,931,957-958,977,1078,1547,1591,1593-1599,1638-1653,1655-1663,1668-1675,1705-1708,1711-1712,1717,1789-1800,1820-1822,1827,1866,1870-1873,1876,1879,1887-1891,1893,1903-1906,1915-1929,1959-2286
+desktop/src/viewport/controls/combine.rs
+  ai_agent 1519,1528-1529,2651-2658
+tests/unit/scripts/releasePublicationOrder.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 1-4,6-7,9-25,27-45,47-48,50-101,104-113
+desktop/scripts/windows/stable.nsh
+  ai_agent 18,27-39,50-52
+packages/i18n-app/messages/en.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2395-2415,2602-2604
+tests/unit/scripts/verifyUpdateDelivery.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 1-170
+desktop/updater/src/windows/sys.rs
+  ai_agent 42-43,45,256,259,262,361-370,385-388,392,404,408
+packages/i18n-app/messages/fr.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2441-2462,2663-2665
+build/installer.nsh
+  s_eb308f48f68db5::t_78dd167edd38a6 35-1418,1422-1425,1428-1431,1435-1436,1471
+packages/i18n-app/messages/es.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2420-2441,2636-2638
+tests/unit/packages/releaseChannels.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 5,70-89,97,99-101
+desktop/src/store/installed/tests.rs
+  ai_agent 4,572-640,1230-1235,1430-1729
+build/package-files.cjs
+  s_eb308f48f68db5::t_78dd167edd38a6 1-50
+native/evb-engine/tests/jobs.rs
+  ai_agent 134-179
+desktop/updater/src/version.rs
+  ai_agent 62,69-71,228,230-231,234
+desktop/src/workspace/window/first_frame.rs
+  ai_agent 22,207,209,219,274,356,363,367,431
+desktop/src/shell/placement.rs
+  ai_agent 9-10
+desktop/updater/tests/selector/server.rs
+  ai_agent 117-123,156-159
+.github/workflows/ci.yml
+  s_eb308f48f68db5::t_154139cf24d10c 875,1346-1348,1350,1950,1957-1958,2019-2028,2046-2048,2051-2057
+  s_eb308f48f68db5::t_68e4c3017e3382 343,1089,1352-1369,1869-1879,1900-1949,1951-1956,1959-2018,2029-2045,2049-2050,2058-2067,2773,2870
+packages/contracts/releaseChannels.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 45-47,53-54
+desktop/updater/src/windows.rs
+  ai_agent 35-36,39-40,48-50,101-102,201-202,206,252,254,256-262,286,295,306-376,380-385,388,444-449,494-498,501,510,518,569,574-575,646,662,669,675,779,795-798,800-801,815-824,827,850,857,874,904,931,937,970,994
+desktop/src/workspace/window.rs
+  ai_agent 15-16,53,151-158,494-495,823-824,826,1108-1118,2873,3901,5402
+patches/app-builder-lib@26.15.3.patch
+  s_eb308f48f68db5::t_78dd167edd38a6 51-140
+tests/unit/scripts/releaseStatus.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 75-81
+native/evb-engine/tests/ocr.rs
+  s_eb308f48f68db5::t_68e4c3017e3382 159
+desktop/src/updates/successor.rs
+  ai_agent 3-5,7,53-77,89-95,100-101,107,109-110,115-118,120-123,135-137,139-144
+desktop/src/viewport/annotations.rs
+  ai_agent 824
+desktop/src/viewport/scan/mod.rs
+  ai_agent 4195,4212,4216-4233,4238-4242,4392-4448
+desktop/src/workspace/session/history.rs
+  ai_agent 17-18,114-120,122,413-414,420-423
+desktop/vendor/gpui_platform_windows/src/events.rs
+  ai_agent 39-60,329,433-435,437-440,445-446
+tests/unit/scripts/finalReleaseAssets.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 5-17,19-20,22-23,25-42,44-49,51-90,93-105,108-146,149-169,171,173-178,181-185,188-196
+desktop/src/viewport/controls/more_tools.rs
+  ai_agent 32-33,1377-1379,1760-1766
+desktop/updater/src/macos/swap.rs
+  ai_agent 23,54,56,59,66,97-112,122-123,130-131,146-162,165,180,252
+desktop/vendor/gpui_platform_linux/src/linux/wayland/window.rs
+  ai_agent 130-132,620,635-636,661-682,1339-1346,1486,1509,1720
+desktop/vendor/gpui_platform_linux/src/linux/x11/window.rs
+  ai_agent 23,90-91,292-295,817-821,877-878,922-941,1406-1407,2214-2299,2312-2327
+desktop/src/updates.rs
+  ai_agent 8,14,17-19,87-88,102-113,127-132,135-138,153,157-161,168,174-187,190-215,219-241,245-248,252-255,259,269-270,277,303-312,340,356-358,363,369-376,417-418,430,471,514,533-536,538,543,545-548,551-555,559,578-582,584-587,627,639-644,650,702,717,719-733,738-739,749-756,762,767,774,790,809,862,909-913,937,941,971-975,981-982,991,993-995,997,1022-1031,1038-1043,1070-1075,1078,1080,1089,1091,1093-1096,1100,1102,1110,1119,1130-1133,1144,1156,1162,1165-1167,1171,1209-1215,1241,1244,1246-1247
+desktop/updater/src/bin/evb-update-helper.rs
+  ai_agent 15-17,88-92,95,125-126,138-140,174,207-211,220-230,237-239,242,246-250
+scripts/ci/run-desktop-engine-tests.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 1-4,6-7,13,16-18,20-21,23,46-53,63,75-85,107-108,113-125,131-132,136,138,140,176,179-184,186,193,198,200-203,205-209
+  s_eb308f48f68db5::t_e7cf91bfeda1c5 5,8-12,14-15,19,22,24-45,54-62,64-74,86-106,109-112,126-130,133-135,137,139,141-175,177-178,185,187-192,194-197,199,204
+desktop/updater/src/identity.rs
+  ai_agent 82-90,140-144
+scripts/release/desktopReleaseFiles.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 1-140
+tests/unit/scripts/cutRelease.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 45-46,502
+scripts/release/ensure-github-release-assets.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 23,93-119,272-274,285,306-307,314-316,346,369-370,372
+desktop/updater/tests/selector/build.rs
+  ai_agent 35
+packages/i18n-app/messages/de.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2450-2471,2680-2682
+scripts/release/publish-release-mirror.mjs
+  s_eb308f48f68db5::t_78dd167edd38a6 294-306,1841-1850,1863,1866-1875
+desktop/src/viewport.rs
+  ai_agent 49,1387,1392
+desktop/updater/tests/macos_handoff.rs
+  ai_agent 6,8,155-156,202,206-236,249,910-1018
+desktop/src/viewport/controls/view.rs
+  ai_agent 61-80,920,1102,2205,2625-2633,2669,2675
+tests/unit/scripts/releaseMirrorRetention.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 1-160
+tests/unit/scripts/publishReleaseMirror.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 882-885,925-927
+packages/i18n-app/messages/nl.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2431-2451,2650-2652
+desktop/src/pilot_edit/page_process_tests.rs
+  ai_agent 4606-4760
+desktop/src/updates/linux.rs
+  ai_agent 113,124,126,129,131,140,155,158,234-240,247,249,258-260,294,307,316,328
+desktop/updater/src/macos/handoff.rs
+  ai_agent 23,25-26,30-31,99,131-144,150,197-199,216-229,267-271,273,356-358
+desktop/vendor/gpui_platform_macos/README.md
+  ai_agent 75-77
+desktop/vendor/gpui_platform_linux/README.md
+  ai_agent 37-41
+desktop/tests/pilot_edit/process.rs
+  ai_agent 255,257
+tests/unit/scripts/ensureGithubReleaseAssets.test.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 10-77
+desktop/src/output.rs
+  ai_agent 15-16
+desktop/updater/src/lib.rs
+  ai_agent 21,33,179
+desktop/scripts/windows/setup-test.ps1
+  ai_agent 1-553
+desktop/src/workspace/document_pages.rs
+  ai_agent 43-45,360,368,379,404,479-498,851,887-893
+desktop/src/viewport/editor.rs
+  ai_agent 1134,1306
+desktop/vendor/gpui_platform_macos/src/window.rs
+  ai_agent 43-50,676,925-943,1205,1276,1447-1459,3622
+desktop/src/workspace/session.rs
+  ai_agent 83-87,91-188,194-195,200,203,361-362,430,473-476,560-571,577-581,641,648-649,657-662,2215-2223,2275,2318,2330-2331,2336,2552-2566,2601-2605,2801-2805
+desktop/src/whiteboard.rs
+  ai_agent 208-222,291-311
+.github/workflows/offload.yml
+  s_eb308f48f68db5::t_78dd167edd38a6 597-639
+packages/i18n-app/messages/pt.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2439-2460,2657-2659
+desktop/updater/src/macos/install.rs
+  ai_agent 20,43-56,124,154-168,309-374,405-407,413,447,470,481-482,817-834,922,1037-1040,1190,1280-1295
+desktop/updater/src/windows/successor.rs
+  ai_agent 14-15,22-27,31,60-96,102-179,183-203,242,250-271,274-279,288-299,301,305-307,311,315-320,349-514
+scripts/ci/write-engine-test-fixtures.mjs
+  s_eb308f48f68db5::t_68e4c3017e3382 3,5,7-8,13,95,110-113,126-128,130-131
+  s_eb308f48f68db5::t_154139cf24d10c 11
+desktop/src/store/witness.rs
+  ai_agent 224-232
+desktop/src/store/installed/next_tests.rs
+  ai_agent 3,116-123,125,647-653,960-1121,2184-2186
+desktop/src/application/update.rs
+  ai_agent 15,17,52,305,354-360,366-367,369,371,468,471-484,491,509-514,541,543-546,551,554,559-562,596-608,619-620,628-631,846,853-854,858-868,871-875,879-888,902,933,943-946,1313-1322,1561,1618-1620,1686-1700,1741,1804-1810,1931,2068,2125,2288-2297,2362,2369,2373,2406-2410,2468,2497,2499,2643,2647-2650,2652,2656-2660,2662-2668,2679,2690,2700-2710,2714-2751,2762-2764,2777,2792,2794,2807,2817,3005-3015,3053-3088,3647,3723,3774
+desktop/updater/tests/windows_sys.rs
+  ai_agent 121-152
+desktop/src/pilot_edit/recovery.rs
+  ai_agent 587-588,590-594,1142
+desktop/src/store/mod.rs
+  ai_agent 154-168,174-175,181-206
+desktop/src/viewport/controls/chrome_layout_tests.rs
+  ai_agent 632-669
+.github/workflows/release.yml
+  s_eb308f48f68db5::t_78dd167edd38a6 1971-1972,2141,2272-2290,2298-2302,2351-2362
+desktop/src/store/installed/next.rs
+  ai_agent 11,13,49-50,476-479,541-547,553-571,580,582-586,655,660,1317-1319,1465-1469,1868
+desktop/vendor/gpui_platform_windows/README.md
+  ai_agent 44-47
+desktop/vendor/gpui_platform_macos/src/platform.rs
+  ai_agent 1638
+desktop/src/workspace/session/tests/recovery.rs
+  ai_agent 1-429
+native/pdf-image-combine/src/job.rs
+  ai_agent 114-115,127-150,159-160,209,214,243
+scripts/release/rehearsal/frozenClient.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 1-126
+desktop/src/viewport/scan/handles.rs
+  ai_agent 89-90,106,250-252,311-327,376-381
+desktop/src/pilot_edit.rs
+  ai_agent 1054-1059
+desktop/src/workspace/recent.rs
+  ai_agent 13-16,63-66,90,172-180,565-567,569,579-597,600,616-628,817-930,954,1118-1122,1129-1138,1385,1479-1481,1484-1486,1492,1512
+desktop/scripts/make-scan-witnesses.mjs
+  s_eb308f48f68db5::t_154139cf24d10c 10,29
+desktop/updater/src/linux.rs
+  ai_agent 32-33,132,141,169-172,174,177,179,183-184,188,197-199,201,215-218,228-229,234,244,251,255,261,265-267,272,335-344,351-356,436-447,454,456,459-460
+desktop/src/store/tests.rs
+  ai_agent 1222-1239
+desktop/src/application.rs
+  ai_agent 34,601-617,705,710,772-774,781
+packages/i18n-app/messages/it.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2427-2447,2646-2648
+packages/i18n-app/messages/ptBr.ts
+  s_eb308f48f68db5::t_78dd167edd38a6 2434-2455,2652-2654
+desktop/src/viewport/controls.rs
+  ai_agent 999,1009-1018,1078,1083,1874
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "42e12bbfe4598f3019fd2dc76aa3f052d4bfd8ba",
+  "prompts": {},
+  "sessions": {
+    "s_eb308f48f68db5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b3850051-ad57-4612-bb2d-ed0d120bbf61",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
