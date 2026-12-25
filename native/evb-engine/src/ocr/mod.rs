@@ -39,7 +39,12 @@ const MAX_RENDER_DPI: u32 = 1_200;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The per-page request and its embedded-image cap.
-fn page_render_request(extraction: f64, measured: Option<f64>, _explicit: bool) -> (f64, f64) {
+fn page_render_request(extraction: f64, measured: Option<f64>, explicit: bool) -> (f64, f64) {
+    let extraction = if measured.is_none() && !explicit {
+        policy_raster::extraction_dpi(None)
+    } else {
+        extraction
+    };
     (extraction, policy_raster::page_dpi(extraction, measured))
 }
 
