@@ -1,0 +1,42 @@
+desktop/src/scan/preferences.rs
+  s_8a3809da10e7ee::t_a58cd2f57cacbb 525-527,575-583,590,597,845,852,854-855,872,1264,1351-1356,1370-1375,1386
+  s_8a3809da10e7ee::t_f3f853cc9e23a2 542-546
+desktop/src/store/publication.rs
+  s_8a3809da10e7ee::t_02cd19dc5413c9 25-26,385-387,394,396,400,452,454,496
+desktop/src/store/tests/foreign.rs
+  s_8a3809da10e7ee::t_a58cd2f57cacbb 697-729
+desktop/src/store/directory.rs
+  s_8a3809da10e7ee::t_f3f853cc9e23a2 1178-1179
+  s_8a3809da10e7ee::t_02cd19dc5413c9 135,1424,1451,1460
+  s_8a3809da10e7ee::t_a58cd2f57cacbb 133-134,1167,1177,1180,2063,2066
+desktop/src/workspace/document.rs
+  s_8a3809da10e7ee::t_02cd19dc5413c9 960,990
+desktop/src/pilot_edit.rs
+  s_8a3809da10e7ee::t_b0a9cda66d5b78 742-749
+  s_8a3809da10e7ee::t_02cd19dc5413c9 715-724,726,2764-2771,2775,3067,3082-3090,3142
+desktop/src/store/witness.rs
+  s_8a3809da10e7ee::t_02cd19dc5413c9 119-135,146
+  s_8a3809da10e7ee::t_a58cd2f57cacbb 83-95,107,110
+desktop/src/workspace/document_scan.rs
+  s_8a3809da10e7ee::t_f3f853cc9e23a2 7,579,626,732-741
+  s_8a3809da10e7ee::t_a58cd2f57cacbb 514,516-519,521-524,527-528,537-538,717-719,722,724-725,729-731,1520-1524,1824,1862-1878,1889
+desktop/src/scan/review.rs
+  s_8a3809da10e7ee::t_f3f853cc9e23a2 34-35,113-114,117-121,145-154,163-166,182-185,234-236,239-242,246,249-250,255,257-260,263-271,276-281,284,287-310,312-316,318-319,322-323,325,328-342,344,346,348,350-356,358,362-374,445-450,543,547,551,553,555-563,571,573,575-581,596-636,638-639,641-655,660,663-670,672-681,683,1828-1990,2000-2029
+  s_8a3809da10e7ee::t_b0a9cda66d5b78 1991-1999
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2a4a0bfcf4950d8b113b083d623fb7474e79155b",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
