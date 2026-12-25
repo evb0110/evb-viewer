@@ -3,7 +3,7 @@
 use super::{Dialog, Panel, protected::Saving, text};
 use crate::{
     ocr::session::Status,
-    pilot_edit::PageOp,
+    pilot_edit::{PageOp, StepTicket},
     viewport::{TabEvent, Viewer, editor::SaveAsReceipt},
     workspace::{
         close::{Job, JobKind},
@@ -17,9 +17,10 @@ pub(in crate::viewport) enum AfterOcr {
     /// A page operation and the generation its pages were chosen on.
     Pages(PageOp, u64),
     WhiteboardPage,
-    /// Undo or Redo of a change of the bytes.
+    /// Undo or Redo of one change of the bytes, and the history it was chosen on.
     Step {
         redo: bool,
+        ticket: Box<StepTicket>,
     },
     Equalize,
     Optimize,
@@ -124,6 +125,15 @@ impl Viewer {
         {
             return self.stop_ocr_cancelled(question, cx);
         }
+        // OCR added its result, or an edit in another view came first: the next step is another one.
+        if let AfterOcr::Step { ticket, .. } = &question.after
+            && !self.shared().is_some_and(|shared| {
+                let edits = &shared.read(cx).edits;
+                edits.as_ref().is_some_and(|edits| ticket.belongs_to(edits))
+            })
+        {
+            return self.stop_ocr_cancelled(question, cx);
+        }
         self.controls.dialog = question.under.map(|dialog| *dialog);
         if question.run.is_some()
             && question.run == self.ocr_now(cx)
@@ -134,7 +144,7 @@ impl Viewer {
         match question.after {
             AfterOcr::Pages(op, generation) => self.run_page_op(op, generation, cx),
             AfterOcr::WhiteboardPage => self.add_whiteboard_page(cx),
-            AfterOcr::Step { redo } => self.history(redo, cx),
+            AfterOcr::Step { redo, .. } => self.history(redo, cx),
             AfterOcr::Equalize => self.equalize_apply(window, cx),
             AfterOcr::Optimize => self.optimize_start(cx),
             AfterOcr::Save(saving, receipt) => {
@@ -161,6 +171,9 @@ mod tests {
     use super::*;
     use crate::{
         ocr::run::Phase,
+        pilot_edit::NoteDrafts,
+        store::Store,
+        viewport::PilotEdit,
         viewport::tab::tests::editable_tab,
         workspace::close::{Changes, Confirmations, Decision, Scope},
     };
@@ -275,21 +288,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Records a result of OCR as the document's newest change.
+    fn adopt(edits: &mut PilotEdit, dir: &std::path::Path, name: &str) {
+        let revision = crate::engine::file_revision(&dir.join("sample.pdf")).unwrap();
+        let basis = edits.ocr_basis().unwrap();
+        let candidate = dir.join(name);
+        std::fs::write(&candidate, format!("%PDF-1.4\n% {name}\n")).unwrap();
+        let adopted = edits
+            .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
+            .unwrap();
+        edits.ocr_adopted(adopted);
+    }
+
     /// The document holds a change of its bytes with a highlight on top of it.
     fn change_bytes(dir: &std::path::Path, view: &Entity<Viewer>, cx: &mut VisualTestContext) {
-        use crate::{pilot_edit::NoteDrafts, store::Store, viewport::PilotEdit};
         let source = dir.join("sample.pdf");
         let revision = crate::engine::file_revision(&source).unwrap();
         let store = Store::open(&dir.join("store")).unwrap();
         let mut edits = PilotEdit::new(source, Some(store));
         edits.import(Vec::new(), &revision).unwrap();
-        let basis = edits.ocr_basis().unwrap();
-        let candidate = dir.join("candidate.pdf");
-        std::fs::write(&candidate, b"%PDF-1.4\n% changed\n").unwrap();
-        let adopted = edits
-            .adopt_ocr(&basis, &revision, &candidate, &NoteDrafts::new(), &|| false)
-            .unwrap();
-        edits.ocr_adopted(adopted);
+        adopt(&mut edits, dir, "changed.pdf");
         view.update_in(cx, |viewer, _, cx| viewer.commit_edits(edits, cx));
         cx.run_until_parked();
         highlight(view, cx);
@@ -339,6 +357,54 @@ mod tests {
         cx.run_until_parked();
         assert!(!cx.read(|cx| view.read(cx).ocr_reading(cx)));
         assert_eq!(steps(cx), (true, true), "the change is back");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_undo_that_waited_does_not_take_a_newer_change(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = editable_tab("ocr-undo-late", cx);
+        change_bytes(&dir, &view, cx);
+        view.update_in(cx, |viewer, _, cx| viewer.history(false, cx));
+        let ask = |cx: &mut VisualTestContext| {
+            read_text(&view, cx);
+            view.update_in(cx, |viewer, _, cx| viewer.history(false, cx));
+            // The workspace answers `TabEvent::StopOcr` with this.
+            view.update_in(cx, |viewer, window, cx| viewer.show_stop_ocr(window, cx));
+            cx.run_until_parked();
+            assert!(asking(&view, cx));
+        };
+        let generation = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let shared = view.read(cx).shared().unwrap().read(cx);
+                shared.edits.as_ref().unwrap().generation()
+            })
+        };
+        let answer = |cx: &mut VisualTestContext| {
+            let before = generation(cx);
+            click("dialog-button-1", cx);
+            cx.run_until_parked();
+            assert!(!asking(&view, cx));
+            assert_eq!(generation(cx), before, "nothing was undone");
+        };
+
+        // Another view edits the document. OCR goes on.
+        ask(cx);
+        highlight(&view, cx);
+        answer(cx);
+        assert!(untouched(&view, cx));
+        view.update_in(cx, |viewer, _, cx| viewer.history(false, cx));
+
+        // OCR ends and adds its result.
+        ask(cx);
+        view.update_in(cx, |viewer, _, cx| {
+            let shared = viewer.shared().unwrap().clone();
+            shared.update(cx, |shared, _| shared.ocr.status = Status::Idle);
+            let (_, mut edits) = viewer.edit_snapshot().unwrap();
+            adopt(&mut edits, &dir, "read.pdf");
+            viewer.commit_edits(edits, cx);
+        });
+        cx.run_until_parked();
+        answer(cx);
         let _ = std::fs::remove_dir_all(dir);
     }
 

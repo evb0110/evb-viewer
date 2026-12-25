@@ -731,8 +731,8 @@ impl Viewer {
             }
             Ok(Step::Done(false)) => self.editor.feedback_key(""),
             // Nothing ran yet: the answer asks for the step again.
-            Ok(Step::File(_)) if self.ocr_reading(cx) => {
-                self.ask_after_ocr(AfterOcr::Step { redo }, cx);
+            Ok(Step::File(ticket)) if self.ocr_reading(cx) => {
+                self.ask_after_ocr(AfterOcr::Step { redo, ticket }, cx);
             }
             Ok(Step::File(ticket)) => self.run_step(*ticket, redo, cx),
             Err(error) if picture_open && !note_open && error.code == "note" => {
