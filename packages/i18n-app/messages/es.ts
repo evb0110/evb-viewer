@@ -1806,7 +1806,7 @@ export default {
         pageEyebrow: 'Herramientas PDF',
         dropTitle: 'Suelte los archivos para combinar',
         dropDescription:
-            'Use PDF, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF o APNG. Cada archivo pasa a formar parte del PDF resultante en el orden mostrado.',
+            'Use PDF, DjVu, PNG, JPG, TIFF, WebP, GIF o BMP. Cada archivo pasa a formar parte del PDF resultante en el orden mostrado.',
         chooseFiles: 'Elegir archivos',
         addMore: 'Añadir más',
         listTitle: 'Orden de salida',
@@ -1943,7 +1943,7 @@ export default {
         noSearchResults: 'No hay archivos recientes coincidentes',
         preparingBatch: 'Preparando documento...',
         preparingBatchEta: 'Tiempo restante estimado: {eta}',
-        start: 'Iniciar',
+        start: 'Inicio',
         workspace: 'Espacio de trabajo',
         openSubtitle: 'Elige un PDF, un DjVu o una imagen para abrir.',
         openFileEllipsis: 'Abrir archivo',
@@ -2283,7 +2283,7 @@ export default {
         performanceDescription: 'Controla cómo equilibra EVB Viewer la capacidad de respuesta y el trabajo en segundo plano.',
         performanceMode: 'Modo de rendimiento',
         performanceModeDescription:
-            'El modo automático se adapta a este dispositivo. Los cambios manuales se aplican tras reiniciar la aplicación de escritorio o recargar la aplicación web.',
+            'El modo automático se adapta a este dispositivo. Los cambios manuales se aplican la próxima vez que se inicie EVB Viewer.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Bajo — minimizar el trabajo en segundo plano',
         performanceModeMedium: 'Medio — equilibrado',
@@ -2815,7 +2815,10 @@ export default {
         restartTooltip: 'Reiniciar este lector de páginas en la misma página y zoom',
         restartBusyTooltip: 'No se puede reiniciar mientras se guarda o modifica el documento',
         total: 'Total',
-        processCount: '{count} procesos',
+        processCount: plural({
+            one: '{count} proceso',
+            other: '{count} procesos',
+        }),
         sectionTasks: 'Tareas activas',
         sectionCaches: 'Cachés de memoria y gráficos',
         sectionComputer: 'Equipo y modo',

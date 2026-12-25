@@ -182,7 +182,7 @@ pub(super) fn render_header(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(tokens::TEXT_SIZE_BODY))
+                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
                 .child(heading.clone())
@@ -303,7 +303,7 @@ pub(super) fn render_provider_banner(
                     .mx(px(tokens::SPACE_9XL))
                     .mt(px(tokens::SPACE_9XL))
                     .py(px(tokens::SPACE_SM))
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.muted)
                     .child(crate::ui::motion::icon(
                         "ph:circle-notch",
@@ -347,7 +347,7 @@ pub(super) fn render_provider_banner(
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.elevated)
-                    .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                     .text_color(theme.text)
                     .flex()
                     .flex_col()
@@ -395,7 +395,7 @@ pub(super) fn render_provider_banner(
                                 .px(px(tokens::SPACE_3XL))
                                 .py(px(tokens::SPACE_SM))
                                 .rounded(px(tokens::RADIUS_SM))
-                                .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                                 .text_color(theme.text)
                                 .hover(move |s| s.bg(theme.hover))
                                 .on_click(move |_: &ClickEvent, _, cx| {

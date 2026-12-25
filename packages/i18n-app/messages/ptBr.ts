@@ -1811,8 +1811,7 @@ export default {
         title: 'Combinar Arquivos em PDF',
         pageEyebrow: 'Ferramentas PDF',
         dropTitle: 'Solte os arquivos para combinar',
-        dropDescription:
-            'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF, BMP, AVIF ou APNG. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
+        dropDescription: 'Use PDFs, DjVu, PNG, JPG, TIFF, WebP, GIF ou BMP. Cada arquivo se torna parte do PDF de saída na ordem mostrada.',
         chooseFiles: 'Escolher Arquivos',
         addMore: 'Adicionar Mais',
         listTitle: 'Ordem de Saída',
@@ -2297,7 +2296,7 @@ export default {
         performanceDescription: 'Controle como o EVB Viewer equilibra a capacidade de resposta e o trabalho em segundo plano.',
         performanceMode: 'Modo de desempenho',
         performanceModeDescription:
-            'O modo automático se adapta a este dispositivo. As alterações manuais são aplicadas depois de reiniciar o aplicativo para desktop ou recarregar o aplicativo Web.',
+            'O modo automático se adapta a este dispositivo. As alterações manuais são aplicadas na próxima vez que o EVB Viewer for iniciado.',
         performanceModeAuto: 'Automático (recomendado)',
         performanceModeLow: 'Baixo — minimizar o trabalho em segundo plano',
         performanceModeMedium: 'Médio — equilibrado',
@@ -2829,7 +2828,10 @@ export default {
         restartTooltip: 'Reiniciar este leitor de páginas na mesma página e zoom',
         restartBusyTooltip: 'Não é possível reiniciar enquanto salva ou altera o documento',
         total: 'Total',
-        processCount: '{count} processos',
+        processCount: plural({
+            one: '{count} processo',
+            other: '{count} processos',
+        }),
         sectionTasks: 'Tarefas ativas',
         sectionCaches: 'Caches de memória e gráficos',
         sectionComputer: 'Computador e modo',

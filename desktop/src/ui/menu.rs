@@ -44,6 +44,15 @@ const ICON_SIZE: f32 = crate::ui::tokens::CONTROL_ICON_SM;
 /// Stable's menu row height (`--app-control-height-md` = 36 px).
 pub(crate) const ROW_HEIGHT: f32 = CONTROL_HEIGHT_MD;
 
+/// The workspace colours with the fill that marks a menu's row in place of the
+/// toolbar's hover, which is almost the menu's own surface in dark.
+fn menu_colors(dark: bool) -> Colors {
+    Colors {
+        hover: super::menu_highlight(dark),
+        ..Colors::new(dark)
+    }
+}
+
 /// Stable's menu icon colour: the dimmed token (`--app-text-dimmed`), or the
 /// error token on enabled destructive rows (`pdf-context-menu.css`).
 fn menu_icon_color(dark: bool, danger: bool, disabled: bool) -> gpui::Hsla {
@@ -436,6 +445,7 @@ enum OpenContent<T: 'static> {
         submenus: Vec<FocusHandle>,
         pending_select_first: std::rc::Rc<std::cell::Cell<bool>>,
         _dismiss: Subscription,
+        _side_keys: Subscription,
     },
     Panel {
         panel: Entity<IconBarPanel<T>>,
@@ -545,7 +555,7 @@ impl<T: Clone + 'static> Render for IconBarPanel<T> {
             .map_or((false, 1.0), |settings| {
                 (settings.active.dark, settings.active.scale())
             });
-        let colors = Colors::new(dark);
+        let colors = menu_colors(dark);
         let owner_dismiss = self.owner.clone();
 
         let mut bar_buttons = div()
@@ -1249,7 +1259,7 @@ impl<T: Clone + 'static> Render for RichMenuPanel<T> {
             .map_or((false, 1.0), |settings| {
                 (settings.active.dark, settings.active.scale())
             });
-        let colors = Colors::new(dark);
+        let colors = menu_colors(dark);
         let palette = if dark { tokens::DARK } else { tokens::LIGHT };
         let s = |v: f32| px(v * scale);
         let owner_dismiss = self.owner.clone();
@@ -2338,6 +2348,7 @@ impl<T: Clone + 'static> Menu<T> {
         );
         let focus = popup.focus_handle(cx);
         focus.focus(window, cx);
+        let side_keys = submenu_side_keys(focus.clone(), submenus.clone(), cx);
         self.open = Some(Open {
             _shown: Shown::menu(window, cx),
             content: OpenContent::Popup {
@@ -2346,6 +2357,7 @@ impl<T: Clone + 'static> Menu<T> {
                 submenus,
                 pending_select_first: std::rc::Rc::new(std::cell::Cell::new(false)),
                 _dismiss: dismiss,
+                _side_keys: side_keys,
             },
             anchor,
             previous,
@@ -2717,6 +2729,56 @@ fn row<T: Clone + 'static>(
     })
 }
 
+/// Right enters a submenu and Left leaves it, on whichever side it was drawn. The library ties
+/// both keys to that side, and a submenu's own submenu that opened to the left took neither.
+fn submenu_side_keys(root: FocusHandle, submenus: Vec<FocusHandle>, cx: &mut App) -> Subscription {
+    cx.intercept_keystrokes(move |event, window, cx| {
+        let key = event.keystroke.key.as_str();
+        if event.keystroke.modifiers.modified() || !matches!(key, "left" | "right") {
+            return;
+        }
+        let menus = || std::iter::once(&root).chain(&submenus);
+        let Some(from) = menus().find(|menu| menu.is_focused(window)).cloned() else {
+            return;
+        };
+        if key == "left" {
+            let nested = from != root;
+            window.defer(cx, move |window, cx| {
+                // The library leaves a submenu on the left with Right, and clears its row.
+                if nested
+                    && from.is_focused(window)
+                    && let Ok(right) = gpui::Keystroke::parse("right")
+                {
+                    window.dispatch_keystroke(right, cx);
+                }
+            });
+            return;
+        }
+        // Only an open submenu is drawn inside its menu; the outermost one is the next level.
+        let inside = |outer: &FocusHandle, inner: &FocusHandle| {
+            outer != inner && outer.contains(inner, window)
+        };
+        let child = submenus
+            .iter()
+            .filter(|menu| inside(&from, menu))
+            .find(|menu| {
+                !submenus
+                    .iter()
+                    .any(|between| inside(&from, between) && inside(between, menu))
+            })
+            .cloned();
+        window.defer(cx, move |window, cx| {
+            if let Some(child) = child
+                && from.is_focused(window)
+                && let Ok(down) = gpui::Keystroke::parse("down")
+            {
+                child.focus(window, cx);
+                window.dispatch_keystroke(down, cx);
+            }
+        });
+    })
+}
+
 /// The open menu's layer, or nothing. Render it in the window whose
 /// coordinates its anchor uses; it paints above the window's content.
 pub fn menu_layer<T: Clone + 'static>(menu: &Entity<Menu<T>>, cx: &App) -> Option<AnyElement> {
@@ -2796,7 +2858,9 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // As the library root does in a workspace window.
+            window.set_rem_size(cx.theme().font_size);
             div()
                 .size_full()
                 .track_focus(&self.focus)
@@ -2940,14 +3004,23 @@ mod tests {
         use crate::shell::settings::PreferenceEdit;
 
         let (host, cx, _) = setup(cx);
+        let mut between = Vec::new();
         for (preference, scale) in [(1, 0.9), (2, 1.0), (4, 1.25)] {
             cx.update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(preference), cx));
             open(&host, cx);
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let row = cx.debug_bounds("menu-row-Open").expect("Open menu row");
             assert_eq!(row.size.height, px((ROW_HEIGHT * scale).round()));
+            // The library draws a submenu's row, here between a separator and Close.
+            let save = cx.debug_bounds("menu-row-Save").unwrap();
+            let close = cx.debug_bounds("menu-row-Close").unwrap();
+            between.push(f32::from(close.top() - save.bottom()) / scale);
             press(cx, "escape");
         }
+        assert!(
+            between.iter().all(|gap| (gap - between[1]).abs() < 2.),
+            "{between:?}"
+        );
     }
 
     /// The keyboard alone reaches every enabled row, a submenu's included,
@@ -3093,6 +3166,56 @@ mod tests {
             assert_eq!(menu_icon_color(dark, true, true), colors.dimmed);
             assert_ne!(menu_icon_color(dark, false, false), colors.text);
         }
+    }
+
+    /// In a small window a submenu's own submenu opens over it, to the left. Right still enters it
+    /// and Left still leaves it.
+    #[gpui::test]
+    fn the_keys_enter_and_leave_a_submenu_that_opens_to_the_left(cx: &mut TestAppContext) {
+        let (host, cx, seen) = setup(cx);
+        cx.simulate_resize(gpui::size(px(560.), px(500.)));
+        let submenu = |label: &'static str, entries| MenuEntry::Submenu {
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            entries,
+        };
+        cx.update(|window, cx| {
+            let menu = host.read(cx).menu.clone();
+            menu.update(cx, |menu, cx| {
+                let anchor = MenuAnchor::Below(Bounds::new(
+                    point(px(10.), px(10.)),
+                    gpui::size(px(30.), px(30.)),
+                ));
+                let maintenance = vec![
+                    MenuItem::new("repair", "Repair").into(),
+                    MenuItem::new("optimize", "Optimize").into(),
+                ];
+                let file = vec![
+                    MenuItem::new("word", "Export the document to Word").into(),
+                    submenu("Maintenance", maintenance),
+                    MenuItem::new("tab", "New Tab").into(),
+                ];
+                let entries = vec![submenu("File", file)];
+                menu.open(
+                    "App",
+                    entries,
+                    anchor,
+                    MenuLayout::Default(180.),
+                    window,
+                    cx,
+                );
+            });
+        });
+        press(cx, "down right down");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let parent = cx
+            .debug_bounds("menu-row-Export the document to Word")
+            .unwrap();
+        let child = cx.debug_bounds("menu-row-Repair").unwrap();
+        assert!(child.left() < parent.left(), "{child:?} {parent:?}");
+        press(cx, "right left down up right down enter");
+        assert_eq!(*seen.borrow(), ["chosen optimize", "closed"]);
     }
 
     /// Hovering from an open submenu to the next one drops the popup that had

@@ -17,7 +17,7 @@ use crate::{
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, canvas, div,
-    fill as fill_quad, font, point, prelude::*, px, rgb, rgba, size, svg,
+    fill as fill_quad, point, prelude::*, px, rgb, rgba, size, svg,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -851,7 +851,6 @@ impl Viewer {
                             .child(
                                 div()
                                     .flex_none()
-                                    .font(font(tokens::FONT_MONO[0]))
                                     .text_size(s(tokens::TEXT_SIZE_KICKER))
                                     .text_color(theme.muted)
                                     .whitespace_nowrap()
@@ -1213,7 +1212,6 @@ impl Viewer {
                                         .gap_1()
                                         .child(
                                             div()
-                                                .font(font(tokens::FONT_MONO[0]))
                                                 .text_size(s(tokens::TEXT_SIZE_KICKER))
                                                 .text_color(if own.excluded {
                                                     theme.muted

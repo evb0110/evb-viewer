@@ -781,7 +781,7 @@ pub(super) fn render_picker_control(
         .px(px(tokens::SPACE_3XL))
         .py(px(tokens::SPACE_SM))
         .rounded(px(tokens::RADIUS_2XL))
-        .text_size(px(tokens::TEXT_SIZE_BODY))
+        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
         .text_color(theme.text)
         .when(is_open, |el| el.bg(theme.hover))
         .hover(move |s| s.bg(theme.hover))
@@ -812,7 +812,7 @@ pub(super) fn render_picker_control(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(tokens::TEXT_SIZE_BODY))
+                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                 .text_color(theme.text)
                 .child(model_label),
         );
@@ -829,7 +829,7 @@ pub(super) fn render_picker_control(
                 .when(!effort_label.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                             .child(effort_label),
                     )
                 })
@@ -1275,7 +1275,7 @@ fn render_picker_content(
                             .flex()
                             .items_center()
                             .overflow_hidden()
-                            .text_size(px(tokens::TEXT_SIZE_BODY))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                             .text_color(theme.dimmed)
                             .whitespace_nowrap()
                             .child(text(cx, "assistant.searchModels")),
@@ -1349,7 +1349,7 @@ fn render_picker_content(
                         .flex()
                         .items_center()
                         .gap(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                         .text_color(theme.text)
                         .when(is_highlighted, |el| el.bg(bg_row_hi))
                         .hover(move |s| s.bg(bg_row_hi))
@@ -1433,7 +1433,7 @@ fn render_picker_content(
                                             .rounded(px(tokens::RADIUS_XS))
                                             .bg(rgba(palette.bg_accented))
                                             .text_color(theme.muted)
-                                            .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_CAPTION))
                                             .child(shortcut),
                                     )
                                 }),
@@ -1469,7 +1469,7 @@ fn render_picker_content(
                         .rounded(px(tokens::RADIUS_XS))
                         .flex()
                         .items_center()
-                        .text_size(px(tokens::TEXT_SIZE_BODY))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                         .text_color(if is_highlighted {
                             theme.text
                         } else {
@@ -1519,7 +1519,7 @@ fn render_picker_content(
                         .items_center()
                         .gap(px(tokens::SPACE_LG))
                         .p(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
                         .child(crate::ui::motion::icon(
                             "ph:circle-notch",
@@ -1547,7 +1547,7 @@ fn render_picker_content(
                         .border_1()
                         .border_color(theme.error.opacity(0.28))
                         .bg(theme.error.opacity(0.08))
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                         .child(
                             div()
                                 .flex()
@@ -1591,7 +1591,7 @@ fn render_picker_content(
                                         .border_1()
                                         .border_color(theme.border)
                                         .bg(theme.chrome)
-                                        .text_size(px(tokens::TEXT_SIZE_KICKER))
+                                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_KICKER))
                                         .text_color(theme.text)
                                         .hover(move |s| s.bg(theme.hover))
                                         .on_click(move |_: &ClickEvent, _, cx| {
@@ -1629,7 +1629,7 @@ fn render_picker_content(
                     div()
                         .id("assistant-picker-empty")
                         .p(px(tokens::SPACE_3XL))
-                        .text_size(px(tokens::TEXT_SIZE_BODY_SM))
+                        .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY_SM))
                         .text_color(theme.muted)
                         .child(text(cx, empty_key)),
                 );
@@ -1692,7 +1692,7 @@ fn render_picker_content(
         .child(
             div()
                 .flex_none()
-                .text_size(px(tokens::TEXT_SIZE_BODY))
+                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                 .child(text(cx, "assistant.reasoning")),
         )
         .child(
@@ -1701,7 +1701,7 @@ fn render_picker_content(
                 .min_w_0()
                 .text_right()
                 .truncate()
-                .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_CAPTION))
                 .child(effort_model_label),
         );
 
@@ -1710,7 +1710,7 @@ fn render_picker_content(
             .id("assistant-picker-effort-empty")
             .px(px(tokens::SPACE_9XL))
             .py(px(tokens::SPACE_3XL))
-            .text_size(px(tokens::TEXT_SIZE_BODY))
+            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
             .text_color(theme.muted)
             .child(text(cx, "assistant.noEffortLevels"))
             .into_any_element()
@@ -1757,7 +1757,7 @@ fn render_picker_content(
                     .flex()
                     .items_center()
                     .gap(px(tokens::SPACE_3XL))
-                    .text_size(px(tokens::TEXT_SIZE_BODY))
+                    .text_size(crate::ui::scaled(tokens::TEXT_SIZE_BODY))
                     .text_color(theme.text)
                     .hover(move |s| s.bg(bg_row_hi))
                     .on_click(move |_: &ClickEvent, _, cx| {
@@ -1793,7 +1793,7 @@ fn render_picker_content(
                         el.child(
                             div()
                                 .flex_none()
-                                .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                                .text_size(crate::ui::scaled(tokens::TEXT_SIZE_CAPTION))
                                 .text_color(theme.dimmed)
                                 .child(default_text),
                         )
@@ -1927,12 +1927,12 @@ fn render_picker_content(
                             })
                             .track_focus(&std_focus)
                             .keyboard_control(theme)
-                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                             .px(px(tokens::SPACE_3XL))
                             .rounded_l(px(tokens::RADIUS_MD))
                             .flex()
                             .items_center()
-                            .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_CAPTION))
                             .text_color(if !is_fast { theme.text } else { theme.muted })
                             .when(!is_fast, |d| d.bg(bg_speed_active))
                             .hover(move |s| s.text_color(theme.text))
@@ -1953,13 +1953,13 @@ fn render_picker_content(
                             })
                             .track_focus(&fast_focus)
                             .keyboard_control(theme)
-                            .h(px(tokens::CONTROL_HEIGHT_XS))
+                            .h(crate::ui::scaled(tokens::CONTROL_HEIGHT_XS))
                             .px(px(tokens::SPACE_3XL))
                             .rounded_r(px(tokens::RADIUS_MD))
                             .flex()
                             .items_center()
                             .gap(px(tokens::SPACE_SM))
-                            .text_size(px(tokens::TEXT_SIZE_CAPTION))
+                            .text_size(crate::ui::scaled(tokens::TEXT_SIZE_CAPTION))
                             .text_color(if is_fast { theme.text } else { theme.muted })
                             .when(is_fast, |d| d.bg(bg_speed_active))
                             .hover(move |s| s.text_color(theme.text))

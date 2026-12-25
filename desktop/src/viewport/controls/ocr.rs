@@ -1248,13 +1248,12 @@ impl Viewer {
                                 .child(before_p.to_owned())
                                 .child(
                                     div()
-                                        .font_family(tokens::FONT_MONO[0])
                                         .min_w(pad(min_digits * 8.0))
                                         .text_right()
                                         .child(processed_str),
                                 )
                                 .child(between.to_owned())
-                                .child(div().font_family(tokens::FONT_MONO[0]).child(total_str))
+                                .child(total_str)
                                 .child(after_t.to_owned())
                                 .into_any_element()
                         } else {
@@ -1717,12 +1716,7 @@ impl Viewer {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted)
                                 .child(t("ocr.languagePicker.groups.selected"))
-                                .child(
-                                    div()
-                                        .font_family(tokens::FONT_MONO[0])
-                                        .flex_none()
-                                        .child(selected_count_text),
-                                ),
+                                .child(div().flex_none().child(selected_count_text)),
                         );
 
                     // One row per selected language: name (+ optional state), primary badge OR

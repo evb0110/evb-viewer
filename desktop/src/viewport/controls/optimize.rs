@@ -36,7 +36,7 @@ use crate::{
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, Focusable as _, FontWeight, Hsla, KeyDownEvent,
     MouseButton, MouseDownEvent, RenderImage, Role, ScrollHandle, SharedString, Subscription,
-    Toggled, Window, div, font, img, prelude::*, px, relative, rgba, svg,
+    Toggled, Window, div, img, prelude::*, px, relative, rgba, svg,
 };
 use serde_json::json;
 use std::{
@@ -2064,11 +2064,7 @@ impl Viewer {
                         .items_center()
                         .gap(s(tokens::SPACE_3XL))
                         .child(strings.text(phase).to_owned())
-                        .child(div().font(font(tokens::FONT_MONO[0])).child(format!(
-                            "{}:{:02}",
-                            elapsed / 60,
-                            elapsed % 60
-                        )));
+                        .child(format!("{}:{:02}", elapsed / 60, elapsed % 60));
                     body = body.child(render_progress_section(
                         label,
                         strings.format_percent(pct),
@@ -2570,7 +2566,6 @@ impl Viewer {
                         .flex_none()
                         .w(s(tokens::SPACE_16XL))
                         .text_right()
-                        .font(font(tokens::FONT_MONO[0]))
                         .text_size(s(tokens::TEXT_SIZE_BODY_SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if is_quality_disabled {
@@ -2988,7 +2983,6 @@ impl Viewer {
             if let Some(tag) = tag {
                 btn = btn.child(
                     div()
-                        .font(font(tokens::FONT_MONO[0]))
                         .text_size(s(tokens::TEXT_SIZE_KICKER))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if is_current { primary_fg } else { theme.muted })
@@ -3784,12 +3778,7 @@ fn render_progress_section(
                 .text_size(s(tokens::TEXT_SIZE_KICKER))
                 .text_color(theme.muted)
                 .child(status_label)
-                .child(
-                    div()
-                        .flex_none()
-                        .font(font(tokens::FONT_MONO[0]))
-                        .child(percent_label),
-                ),
+                .child(div().flex_none().child(percent_label)),
         )
         .child(ProgressBar::new("optimize-progress-bar", bar_label).value(fraction))
         .into_any_element()
