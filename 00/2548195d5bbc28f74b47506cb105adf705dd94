@@ -1,0 +1,22 @@
+desktop/src/viewport/controls/stop_ocr.rs
+  s_8a3809da10e7ee::t_6deb1e8fa7b140 39-41
+  ai_agent 328-329
+desktop/src/viewport/editor.rs
+  s_8a3809da10e7ee::t_6deb1e8fa7b140 8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "002548195d5bbc28f74b47506cb105adf705dd94",
+  "prompts": {},
+  "sessions": {
+    "s_8a3809da10e7ee": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "718e8c04-2de8-41dc-a3bc-8ce2f3c52780",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
