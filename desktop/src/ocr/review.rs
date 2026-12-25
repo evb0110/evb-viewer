@@ -115,7 +115,7 @@ pub fn join_lines(text: &str) -> String {
         out.push(c);
         i += 1;
     }
-    // `([^\n])[ \t]*\n(?![ \t]*\n)[ \t]*` -> `$1 `
+    // `([^\n])[ \t]*\n(?![ \t]*\n)[ \t]*` -> `$1 `, without the space inside Chinese and Japanese
     let chars: Vec<char> = out.chars().collect();
     let mut joined = String::new();
     let mut i = 0;
@@ -134,7 +134,7 @@ pub fn join_lines(text: &str) -> String {
                 let blank_next = k < chars.len() && chars[k] == '\n';
                 if !blank_next {
                     joined.push(c);
-                    joined.push(' ');
+                    joined.push_str(layout::line_joint(Some(c), chars.get(k).copied()));
                     i = k;
                     continue;
                 }
@@ -954,6 +954,10 @@ mod tests {
         // Recorded from the TypeScript regular expressions.
         assert_eq!(join_lines("x\n \ny"), "x\n  y");
         assert_eq!(join_lines("a\r\nb"), "a b");
+        assert_eq!(join_lines("漢字の \n 文章、\n続く"), "漢字の文章、続く");
+        assert_eq!(join_lines("漢字\n\n文章"), "漢字\n\n文章");
+        assert_eq!(join_lines("漢字\nPDF\n文章"), "漢字 PDF 文章");
+        assert_eq!(join_lines("한국어\n문장"), "한국어 문장");
         assert_eq!(split_blank_lines("a\n \n\n b\nc"), ["a", " b\nc"]);
         assert_eq!(
             join_lines(

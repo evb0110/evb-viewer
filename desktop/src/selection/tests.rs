@@ -2191,6 +2191,14 @@ fn paragraph_copy_across_unloaded_pages_follows_the_selected_text() {
         assert_eq!(copy::collapse_paragraphs(&resident), expected);
         assert_eq!(copy(middle, true), expected);
     }
+    for (lines, expected) in [
+        ("漢字の\n文章、\n続く", "漢字の文章、続く"),
+        ("漢字\n\n文章", "漢字\n\n文章"),
+        ("漢字\nPDF\n文章", "漢字 PDF 文章"),
+        ("한국어\n문장", "한국어 문장"),
+    ] {
+        assert_eq!(copy::collapse_paragraphs(lines), expected);
+    }
     assert_eq!(copy("middle", false), "tail\nmiddle\nhead");
 }
 
