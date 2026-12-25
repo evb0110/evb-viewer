@@ -10,8 +10,10 @@ mod settings_assistant;
 mod settings_providers;
 
 use super::{super::editor::SWATCHES, Viewer};
+use crate::shell::status::{Message as _, Voice};
 use crate::{
     application::update,
+    crash_report::Consent,
     field::{self, Field},
     shell::{
         catalog::LANGUAGES,
@@ -67,6 +69,7 @@ const SETTINGS_TWO_COL_MIN_WIDTH: f32 = 544.0;
 // The destinations of Stable's `about.vue`.
 const LICENSE_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/LICENSE";
 const NOTICES_URL: &str = "https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md";
+const PRIVACY_URL: &str = "https://evb-viewer.com/privacy";
 
 fn is_nightly_version(version: &str) -> bool {
     evb_updater::ReleaseTag::parse_version(version)
@@ -120,6 +123,10 @@ pub(super) struct StartLayout {
     /// Available logical width inside `start-main` after shell padding and side rail.
     pub main_width: f32,
 }
+
+/// The shortest pane, beside the side rail, in which the settings list keeps about three rows
+/// below the search box.
+const SETTINGS_LIST_MIN_PANE_HEIGHT: f32 = 320.0;
 
 /// Responsive layout breakpoints matching `PdfEmptyState.vue`
 /// (`@container (max-width: 880px)` in CSS px, inclusive and independent of UI scale)
@@ -254,6 +261,8 @@ pub(super) struct SettingsPage {
     pub(super) nightly_override: Option<bool>,
     #[cfg(test)]
     pub(super) product_override: Option<&'static str>,
+    #[cfg(test)]
+    pub(super) reports_override: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -376,6 +385,8 @@ impl SettingsPage {
             nightly_override: None,
             #[cfg(test)]
             product_override: None,
+            #[cfg(test)]
+            reports_override: false,
             _subscriptions: subscriptions,
         }
     }
@@ -688,6 +699,8 @@ impl Viewer {
                 StartRailSection::Settings => false,
             };
         let stacked = !layout.side_rail && viewport_width <= 448.0 * scale;
+        let page_scrolls = page_scrolls
+            || active == StartRailSection::Settings && self.settings_page_scrolls(window, scale);
         let max_vertical_padding = START_PANE_PADDING.0 + tokens::SPACE_12XL;
         let queued = active == StartRailSection::Combine
             && self
@@ -940,13 +953,32 @@ impl Viewer {
                         d.flex_1().min_h_0()
                     })
                     .when(
-                        layout.side_rail && active != StartRailSection::Combine,
+                        layout.side_rail && !page_scrolls && active != StartRailSection::Combine,
                         |d| d.h_full(),
                     )
                     .child(main_content),
             );
 
-        let shell = if page_scrolls || active == StartRailSection::Combine {
+        let settings_scroll = self
+            .controls
+            .settings_page
+            .as_ref()
+            .filter(|_| page_scrolls && active == StartRailSection::Settings)
+            .map(|page| page.scroll.clone());
+        let shell = if let Some(scroll) = settings_scroll {
+            div()
+                .id("settings-scroll")
+                .debug_selector(|| "settings-scroll".into())
+                .size_full()
+                .flex()
+                .items_start()
+                .justify_center()
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .child(shell.h_auto().flex_none())
+                .vertical_scrollbar(&scroll)
+                .into_any_element()
+        } else if page_scrolls || active == StartRailSection::Combine {
             // The scroll area spans the pane: wrapping the shell itself would drop
             // its auto margins and pin the page to the left edge.
             div()
@@ -970,6 +1002,24 @@ impl Viewer {
             .bg(start_bg(dark))
             .child(shell)
             .into_any_element()
+    }
+
+    /// On a short pane the rail and the search box leave the settings list no height, so the page
+    /// scrolls as a whole instead of the list below them.
+    fn settings_page_scrolls(&self, window: &Window, scale: f32) -> bool {
+        let width = self.effective_pane_width(window);
+        let height = match f32::from(self.pane.height) {
+            height if height > 0.0 => height,
+            _ => f32::from(window.viewport_size().height),
+        };
+        let needed = if start_layout(width, scale).side_rail {
+            SETTINGS_LIST_MIN_PANE_HEIGHT
+        } else if width <= 448.0 * scale {
+            SETTINGS_LIST_MIN_PANE_HEIGHT + 4.0 * START_RAIL_ITEM_HEIGHT
+        } else {
+            SETTINGS_LIST_MIN_PANE_HEIGHT + 2.0 * START_RAIL_ITEM_HEIGHT
+        };
+        height < needed * scale
     }
 
     pub(super) fn settings_page_element(
@@ -1010,8 +1060,6 @@ impl Viewer {
                     div()
                         .id("settings-page-error")
                         .debug_selector(|| "settings-page-error".into())
-                        .role(Role::Alert)
-                        .aria_label(error_message.clone())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1026,6 +1074,8 @@ impl Viewer {
                         )
                         .child(
                             div()
+                                .id("settings-page-error-text")
+                                .message(Voice::Alert, error_message.clone())
                                 .max_w(px(tokens::CONTENT_WIDTH_SM * scale))
                                 .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                                 .text_color(theme.muted)
@@ -1069,27 +1119,28 @@ impl Viewer {
             }
         };
 
+        let primary_hover: Hsla = rgba(palette.primary_hover).into();
+        let link = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .role(Role::Link)
+                .aria_label(label.clone())
+                .keyboard_control(theme)
+                .rounded(px(tokens::RADIUS_XS))
+                .text_size(px(tokens::TEXT_SIZE_BODY * scale))
+                .text_color(theme.primary)
+                .underline()
+                .map(crate::ui::navigation_cursor)
+                .hover(move |s| s.text_color(primary_hover))
+                .child(label)
+        };
+
         // Dedicated About & Acknowledgements view matching Stable's `/about` page
-        // (`app/pages/about.vue`), omitting Sentry, which this app does not use.
+        // (`app/pages/about.vue`).
         if page.about_open {
             let display_font = ui::display_font(cx);
-            let primary_hover: Hsla = rgba(palette.primary_hover).into();
             let nightly_label = t("updates.nightly");
-            let link = |id: &'static str, label: String| {
-                div()
-                    .id(id)
-                    .debug_selector(move || id.to_owned())
-                    .role(Role::Link)
-                    .aria_label(label.clone())
-                    .keyboard_control(theme)
-                    .rounded(px(tokens::RADIUS_XS))
-                    .text_size(px(tokens::TEXT_SIZE_BODY * scale))
-                    .text_color(theme.primary)
-                    .underline()
-                    .map(crate::ui::navigation_cursor)
-                    .hover(move |s| s.text_color(primary_hover))
-                    .child(label)
-            };
             let version_row = div()
                 .id("settings-about-version")
                 .flex()
@@ -1495,8 +1546,7 @@ impl Viewer {
                     let status_control = div()
                         .id("settings-default-app-status")
                         .debug_selector(|| "settings-default-app-status".to_owned())
-                        .role(Role::Status)
-                        .aria_label(default_app_already.clone())
+                        .message(Voice::Status, default_app_already.clone())
                         .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                         .text_color(theme.strong)
                         .whitespace_normal()
@@ -1806,36 +1856,80 @@ impl Viewer {
             ));
         }
 
-        // Privacy (Stable's Settings privacy section, without Sentry diagnostics,
-        // which this app does not send).
+        // Privacy (Stable's Settings privacy section). Each switch shows where its data is sent.
         #[cfg(test)]
-        let product = page
-            .product_override
-            .unwrap_or_else(crate::version::product_name);
+        let (product, reports) = (
+            page.product_override
+                .unwrap_or_else(crate::version::product_name),
+            page.reports_override,
+        );
         #[cfg(not(test))]
-        let product = crate::version::product_name();
+        let (product, reports) = (crate::version::product_name(), crate::crash_report::sends());
+        let counts = crate::assistant::usage::counts(product);
         let privacy_title = t("settings.privacy");
+        let reports_label = t("settings.clientDiagnostics");
+        let reports_desc = t("settings.clientDiagnosticsDescription");
         let usage_label = t("settings.usageCount");
         let usage_desc = t("settings.usageCountDescription");
-        if crate::assistant::usage::counts(product)
-            && matches_query(&query, &[&privacy_title, &usage_label, &usage_desc])
-        {
-            let usage = switch_with_help(
-                ui::Switch::new("settings-usage-count", active.usage_count)
+        let policy_label = t("settings.clientDiagnosticsPrivacyNotice");
+        let mut privacy_text = vec![privacy_title.as_str(), policy_label.as_str()];
+        if reports {
+            privacy_text.extend([reports_label.as_str(), reports_desc.as_str()]);
+        }
+        if counts {
+            privacy_text.extend([usage_label.as_str(), usage_desc.as_str()]);
+        }
+        if (reports || counts) && matches_query(&query, &privacy_text) {
+            let mut rows = Vec::new();
+            if reports {
+                rows.push(switch_with_help(
+                    ui::Switch::new(
+                        "settings-error-reports",
+                        active.error_reports == Consent::Granted,
+                    )
                     .size(SwitchSize::Sm)
-                    .label(usage_label)
+                    .label(reports_label)
                     .disabled(!editable)
                     .on_change(move |checked, _, cx| {
                         if can_edit_settings(cx) {
-                            Settings::set_preference(PreferenceEdit::UsageCount(checked), cx);
+                            let consent = if checked {
+                                Consent::Granted
+                            } else {
+                                Consent::Denied
+                            };
+                            Settings::set_preference(PreferenceEdit::ErrorReports(consent), cx);
                         }
                     }),
-                usage_desc,
+                    reports_desc,
+                ));
+            }
+            if counts {
+                rows.push(switch_with_help(
+                    ui::Switch::new("settings-usage-count", active.usage_count)
+                        .size(SwitchSize::Sm)
+                        .label(usage_label)
+                        .disabled(!editable)
+                        .on_change(move |checked, _, cx| {
+                            if can_edit_settings(cx) {
+                                Settings::set_preference(PreferenceEdit::UsageCount(checked), cx);
+                            }
+                        }),
+                    usage_desc,
+                ));
+            }
+            rows.push(
+                div()
+                    .flex()
+                    .child(
+                        link("settings-privacy-policy", policy_label)
+                            .on_click(|_, _, cx| cx.open_url(PRIVACY_URL)),
+                    )
+                    .into_any_element(),
             );
             sections.push(section_band(
                 "settings-section-privacy",
                 privacy_title,
-                vec![usage],
+                rows,
             ));
         }
 
@@ -1921,15 +2015,15 @@ impl Viewer {
             };
             let mut status_row = div()
                 .id("settings-updates-status")
-                .role(Role::Status)
                 .min_h(px(18. * scale))
                 .text_size(px(tokens::TEXT_SIZE_BODY_SM * scale))
                 .text_color(status_color)
                 .whitespace_normal();
             let mut status_detail = None;
             if let Some(status) = panel_status {
+                // The status bar and the update toast speak this.
                 status_row = status_row
-                    .aria_label(status.text.clone())
+                    .message(Voice::Quiet, status.text.clone())
                     .child(status.text);
                 status_detail = status.detail;
             }
@@ -2243,16 +2337,21 @@ impl Viewer {
                     ),
             );
 
-        let mut bands = ui::focus_ring_scroll_y("settings-grid", scale)
-            .debug_selector(|| "settings-grid".into())
-            .flex_1()
-            .track_scroll(&page.scroll);
+        let page_scrolls = self.settings_page_scrolls(window, scale);
+        let mut bands = if page_scrolls {
+            div().id("settings-grid").flex().flex_col().flex_none()
+        } else {
+            ui::focus_ring_scroll_y("settings-grid", scale)
+                .flex_1()
+                .track_scroll(&page.scroll)
+        }
+        .debug_selector(|| "settings-grid".into());
 
         if sections.is_empty() {
             bands = bands.child(
                 div()
                     .id("settings-no-results")
-                    .role(Role::Status)
+                    .message(Voice::Status, t("searchResults.noResults"))
                     .pt(px(tokens::SPACE_12XL * scale))
                     .text_size(px(tokens::TEXT_SIZE_BODY * scale))
                     .text_color(theme.muted)
@@ -2292,7 +2391,13 @@ impl Viewer {
                 cx.stop_propagation();
             }))
             .child(search_band)
-            .child(bands.vertical_scrollbar(&page.scroll))
+            .map(|main| {
+                if page_scrolls {
+                    main.child(bands)
+                } else {
+                    main.child(bands.vertical_scrollbar(&page.scroll))
+                }
+            })
             .into_any_element();
 
         let modal = settings_assistant::render_modal(&page.assistant, assistant_layout, cx);
@@ -2584,6 +2689,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// In the smallest window at the largest size the rail and the search box fill the pane. The
+    /// interface size, which would mend that, has to stay in reach.
+    #[gpui::test]
+    fn a_short_window_scrolls_to_every_setting(cx: &mut gpui::TestAppContext) {
+        use crate::shell::settings::PreferenceEdit;
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("settings-short", cx);
+        cx.update(|_, cx| Settings::set_preference(PreferenceEdit::UiScale(4), cx));
+        cx.simulate_resize(gpui::size(px(480.), px(320.)));
+        open_on_empty_tab(&view, cx);
+        let page = cx.debug_bounds("settings-page").unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.controls.settings_page.as_ref().unwrap();
+                assert!(page.scroll.max_offset().y > px(320.));
+                page.scroll.set_offset(gpui::point(px(0.), px(-300.)));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let general = cx.debug_bounds("settings-section-general").unwrap();
+        let seen = general.intersect(&page).size.height;
+        assert!(seen > px(100.), "{general:?} in {page:?}");
+        // Given room again, the search box stands still above a scrolling list.
+        cx.simulate_resize(gpui::size(px(1024.), px(760.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-scroll").is_none());
+        let grid = cx.debug_bounds("settings-grid").unwrap();
+        assert!(grid.bottom() <= px(760.), "{grid:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Switching between the start pages must not move the page sideways, whichever of them scrolls.
     #[gpui::test]
     fn wide_start_pages_share_one_centered_column(cx: &mut gpui::TestAppContext) {
@@ -2818,6 +2954,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn crash_reports_are_chosen_where_they_are_sent(cx: &mut gpui::TestAppContext) {
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("report-switch", cx);
+        cx.simulate_resize(gpui::size(px(1024.), px(3000.)));
+        open_on_empty_tab(&view, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-section-privacy").is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.controls.settings_page.as_mut().unwrap();
+                page.reports_override = true;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-privacy-policy").is_some());
+        let consent = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| cx.global::<Settings>().active.error_reports)
+        };
+        assert_eq!(consent(cx), Consent::Unknown);
+        for expected in [Consent::Granted, Consent::Denied] {
+            let switch = cx.debug_bounds("settings-error-reports").unwrap();
+            cx.simulate_click(switch.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(consent(cx), expected);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
     fn about_section_shows_nightly_badge_and_omits_sentry(cx: &mut gpui::TestAppContext) {
         let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("about-nightly", cx);
         cx.simulate_resize(gpui::size(px(1024.), px(900.)));
@@ -3006,6 +3171,13 @@ mod tests {
             "settings.suppressUnencryptedSaveNotice",
             "settings.suppressUnencryptedSaveNoticeDescription",
             "settings.privacy",
+            "settings.clientDiagnostics",
+            "settings.clientDiagnosticsDescription",
+            "settings.clientDiagnosticsPrivacyNotice",
+            "errors.runtime.diagnosticsConsentTitle",
+            "errors.runtime.diagnosticsConsentDescription",
+            "errors.runtime.diagnosticsConsentGrant",
+            "errors.runtime.diagnosticsConsentDeny",
             "settings.usageCount",
             "settings.usageCountDescription",
             "settings.penTablet",
