@@ -249,7 +249,7 @@ function Save-Window($window, $name) {
 }
 
 # Clicks through a visible setup up to the page with this text, and ends it there.
-function Invoke-VisibleSetup($arguments, $text, $picture) {
+function Invoke-VisibleSetup($arguments, $text, $picture, $button = 1, $expected = 0) {
     $process = Start-Setup $Setup $arguments
     $null = $process.Handle
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -280,9 +280,9 @@ function Invoke-VisibleSetup($arguments, $text, $picture) {
     foreach ($entry in $texts.GetEnumerator()) {
         if ($entry.Value -match '^&?Run EVB Viewer') { $null = [Windows]::PostMessageW($entry.Key, 0xF1, [IntPtr]0, [IntPtr]0) }
     }
-    $null = [Windows]::PostMessageW($window, 0x111, [IntPtr]1, [Windows]::GetDlgItem($window, 1))
+    $null = [Windows]::PostMessageW($window, 0x111, [IntPtr]$button, [Windows]::GetDlgItem($window, $button))
     if (-not $process.WaitForExit(30000)) { $process.Kill($true); throw 'the last page did not close' }
-    Assert ($process.ExitCode -eq 0) "the visible setup ended with $($process.ExitCode)"
+    Assert ($process.ExitCode -eq $expected) "the visible setup ended with $($process.ExitCode)"
     $found
 }
 
@@ -601,6 +601,8 @@ switch ($Part) {
             Assert (Test-Path -LiteralPath $link) "$when left no shortcut: $menu"
             $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
             Assert ($target -eq (Join-Path $first 'EVB Viewer.exe')) "$when left a shortcut to $target"
+            $start = (New-Object -ComObject WScript.Shell).CreateShortcut($link).WorkingDirectory
+            Assert ($start -eq $first) "$when left a shortcut that starts in $start"
         }
         Assert (-not (Test-Path -LiteralPath $second)) "$when is still there"
         Assert ((Get-Leftovers $second).Count -eq 0) "$when left a folder behind"
@@ -872,6 +874,10 @@ switch ($Part) {
         Invoke-Setup $Setup '--updated /S /currentuser' 32
         Assert (-not $foreign.HasExited) 'setup ended a program of another folder'
         Assert (-not $proxy.HasExited) 'setup ended a proxy beside another program'
+        # An update with a window gives up too, and its last page says why.
+        $said = Invoke-VisibleSetup '--updated /currentuser' 'the update was not installed' 'update-gave-up' 2 32
+        Assert ($said.Contains('for example an AI assistant')) "the page names no other program: $said"
+        Write-Host "the page of an update that gives up says: $said"
         $foreign.Kill()
         $foreign.WaitForExit()
         Write-Host 'ok: a program of another folder is asked about'

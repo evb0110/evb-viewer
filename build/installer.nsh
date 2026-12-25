@@ -31,6 +31,7 @@
         evb_update_app_still_running:
           !insertmacro evbGiveUp
           SetErrorLevel ${EVB_IN_USE}
+          !insertmacro evbSayNotUpdated
           Abort '"${PRODUCT_NAME}" did not finish shutting down. The update was not installed.'
       ${else}
         ${if} ${Silent}
@@ -38,13 +39,34 @@
           SetErrorLevel ${EVB_IN_USE}
           Abort 'Close "${PRODUCT_NAME}" before installing this update.'
         ${else}
+          ; Setup does not end the app: it may still be saving documents.
           MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
-            'Close "${PRODUCT_NAME}", then choose Retry. The installer will not force-close the app because it may still be saving documents.$\r$\n$\r$\n$(evbElsewhere)' \
-            IDRETRY evb_check_app_running
+            "$(appCannotBeClosed)$\r$\n$\r$\n$(evbElsewhere)" IDRETRY evb_check_app_running
           Quit
         ${endIf}
       ${endIf}
     ${endIf}
+!macroend
+
+; An update with a window ends on the page with the progress. The reason takes the
+; place of the bar there: electron-builder turns the texts of that page off, and its
+; line of text has room for one line only.
+!macro evbSayNotUpdated
+  ${ifNot} ${Silent}
+    FindWindow $R0 "#32770" "" $HWNDPARENT
+    GetDlgItem $R1 $R0 1004
+    ShowWindow $R1 ${SW_HIDE}
+    GetDlgItem $R1 $R0 1006
+    System::Call '*(i, i, i, i) p .R2'
+    System::Call 'user32::GetClientRect(p R1, p R2)'
+    System::Call '*$R2(i, i, i .R3, i .R4)'
+    System::Free $R2
+    IntOp $R4 $R4 * 8
+    ; 0x16: neither moved, nor raised, nor activated.
+    System::Call 'user32::SetWindowPos(p R1, p 0, i 0, i 0, i R3, i R4, i 0x16)'
+    SendMessage $R1 ${WM_SETTEXT} 0 "STR:$(evbNotUpdated)$\r$\n$\r$\n$(evbElsewhere)"
+    ShowWindow $R1 ${SW_SHOW}
+  ${endIf}
 !macroend
 
 ; Inside a macro this would be the folder of the script that inserts it.
@@ -784,8 +806,38 @@
   LangString evbElsewhere ${LANG_VIETNAMESE} "Nếu không có cửa sổ nào của ${PRODUCT_NAME} đang mở thì một chương trình khác, ví dụ trợ lý AI, đang sử dụng ứng dụng này. Hãy đóng chương trình đó."
 !macroend
 
+!macro evbNotUpdatedTexts
+  LangString evbNotUpdated ${LANG_ENGLISH} "${PRODUCT_NAME} is still open, so the update was not installed. Close it and start the update again."
+  LangString evbNotUpdated ${LANG_GERMAN} "${PRODUCT_NAME} ist noch geöffnet, deshalb wurde das Update nicht installiert. Schließen Sie es und starten Sie das Update erneut."
+  LangString evbNotUpdated ${LANG_FRENCH} "${PRODUCT_NAME} est encore ouvert, la mise à jour n'a donc pas été installée. Fermez-le et relancez la mise à jour."
+  LangString evbNotUpdated ${LANG_SPANISHINTERNATIONAL} "${PRODUCT_NAME} sigue abierto, por lo que la actualización no se ha instalado. Ciérrelo y vuelva a iniciar la actualización."
+  LangString evbNotUpdated ${LANG_SIMPCHINESE} "${PRODUCT_NAME} 仍在运行，因此未安装更新。请将其关闭，然后重新开始更新。"
+  LangString evbNotUpdated ${LANG_TRADCHINESE} "${PRODUCT_NAME} 仍在執行，因此未安裝更新。請將其關閉，然後重新開始更新。"
+  LangString evbNotUpdated ${LANG_JAPANESE} "${PRODUCT_NAME} がまだ開いているため、更新はインストールされませんでした。終了してから、更新をもう一度開始してください。"
+  LangString evbNotUpdated ${LANG_KOREAN} "${PRODUCT_NAME}이(가) 아직 열려 있어 업데이트가 설치되지 않았습니다. 닫은 다음 업데이트를 다시 시작하세요."
+  LangString evbNotUpdated ${LANG_ITALIAN} "${PRODUCT_NAME} è ancora aperto, quindi l'aggiornamento non è stato installato. Chiudilo e avvia di nuovo l'aggiornamento."
+  LangString evbNotUpdated ${LANG_DUTCH} "${PRODUCT_NAME} is nog geopend, daarom is de update niet geïnstalleerd. Sluit het en start de update opnieuw."
+  LangString evbNotUpdated ${LANG_DANISH} "${PRODUCT_NAME} er stadig åben, så opdateringen blev ikke installeret. Luk den, og start opdateringen igen."
+  LangString evbNotUpdated ${LANG_SWEDISH} "${PRODUCT_NAME} är fortfarande öppet, så uppdateringen installerades inte. Stäng det och starta uppdateringen igen."
+  LangString evbNotUpdated ${LANG_NORWEGIAN} "${PRODUCT_NAME} er fortsatt åpen, så oppdateringen ble ikke installert. Lukk den og start oppdateringen på nytt."
+  LangString evbNotUpdated ${LANG_FINNISH} "${PRODUCT_NAME} on vielä auki, joten päivitystä ei asennettu. Sulje se ja käynnistä päivitys uudelleen."
+  LangString evbNotUpdated ${LANG_RUSSIAN} "Программа ${PRODUCT_NAME} ещё открыта, поэтому обновление не установлено. Закройте её и запустите обновление ещё раз."
+  LangString evbNotUpdated ${LANG_PORTUGUESE} "O ${PRODUCT_NAME} ainda está aberto, por isso a atualização não foi instalada. Feche-o e inicie novamente a atualização."
+  LangString evbNotUpdated ${LANG_PORTUGUESEBR} "O ${PRODUCT_NAME} ainda está aberto, por isso a atualização não foi instalada. Feche-o e inicie a atualização novamente."
+  LangString evbNotUpdated ${LANG_POLISH} "Program ${PRODUCT_NAME} jest nadal otwarty, dlatego aktualizacja nie została zainstalowana. Zamknij go i uruchom aktualizację ponownie."
+  LangString evbNotUpdated ${LANG_UKRAINIAN} "Програма ${PRODUCT_NAME} ще відкрита, тому оновлення не встановлено. Закрийте її та запустіть оновлення ще раз."
+  LangString evbNotUpdated ${LANG_CZECH} "Aplikace ${PRODUCT_NAME} je stále otevřená, proto aktualizace nebyla nainstalována. Zavřete ji a spusťte aktualizaci znovu."
+  LangString evbNotUpdated ${LANG_SLOVAK} "Aplikácia ${PRODUCT_NAME} je stále otvorená, preto aktualizácia nebola nainštalovaná. Zatvorte ju a spustite aktualizáciu znova."
+  LangString evbNotUpdated ${LANG_HUNGARIAN} "A(z) ${PRODUCT_NAME} még nyitva van, ezért a frissítés nem lett telepítve. Zárja be, és indítsa el újra a frissítést."
+  LangString evbNotUpdated ${LANG_ARABIC} "لا يزال ${PRODUCT_NAME} مفتوحًا، لذلك لم يتم تثبيت التحديث. أغلقه ثم ابدأ التحديث مرة أخرى."
+  LangString evbNotUpdated ${LANG_TURKISH} "${PRODUCT_NAME} hâlâ açık olduğundan güncelleme yüklenmedi. Uygulamayı kapatın ve güncellemeyi yeniden başlatın."
+  LangString evbNotUpdated ${LANG_THAI} "${PRODUCT_NAME} ยังเปิดอยู่ จึงไม่ได้ติดตั้งการอัปเดต ปิดโปรแกรมแล้วเริ่มการอัปเดตอีกครั้ง"
+  LangString evbNotUpdated ${LANG_VIETNAMESE} "${PRODUCT_NAME} vẫn đang mở nên bản cập nhật chưa được cài đặt. Hãy đóng ứng dụng và bắt đầu cập nhật lại."
+!macroend
+
 !macro customHeader
   !insertmacro evbElsewhereTexts
+  !insertmacro evbNotUpdatedTexts
   Var evbFlushed
   Var evbClearFrom
   Var evbClearHome
@@ -1039,8 +1091,9 @@
       Pop $R4
       Pop $R3
       Pop $R2
-      Pop $R1
       Exch $R0
+      Exch
+      Pop $R1
     FunctionEnd
 
     ; Takes the path of a shortcut of ours. While the app has no folder, Windows
@@ -1724,9 +1777,12 @@
   StrCpy $INSTDIR "${FOLDER}"
   StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   StrCpy $keepShortcuts "false"
+  ; A shortcut starts the app in the folder that is current here.
+  SetOutPath "$INSTDIR"
   !insertmacro registryAddInstallInfo
   !insertmacro addStartMenuLink $keepShortcuts
   !insertmacro addDesktopLink $keepShortcuts
+  !insertmacro evbLeaveFolder
   !ifmacrodef registerFileAssociations
     !insertmacro registerFileAssociations
   !endif
@@ -2038,6 +2094,9 @@
 ; The record and the old version go only when everything they protect is on the
 ; disk. Otherwise the repair finishes at the next sign-in, or with the next setup.
 !macro customAfterReplace
+  ; electron-builder has made the new folder the current one, and Windows does not
+  ; rename a current folder.
+  !insertmacro evbLeaveFolder
   Push "$newDesktopLink"
   Call evbMendShortcut
   Push "$newStartMenuLink"

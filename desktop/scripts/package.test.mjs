@@ -612,13 +612,17 @@ test('a version in another folder goes only after the last check of the new one'
             '${andIfNot} ${FileExists} "$evbAside"\n          Rename "$INSTDIR" "$evbStage"',
             '!insertmacro evbEndSetup',
         ]);
+        // A current folder cannot be renamed.
+        assert.match(macros.customAfterReplace, /^(?:\s*;.*\n)*\s*!insertmacro evbLeaveFolder\n/u);
         inOrder(macros.evbRegister, [
             'Push $INSTDIR',
             'StrCpy $INSTDIR "${FOLDER}"',
             'StrCpy $appExe',
+            'SetOutPath "$INSTDIR"',
             '!insertmacro registryAddInstallInfo',
             '!insertmacro addStartMenuLink',
             '!insertmacro addDesktopLink',
+            '!insertmacro evbLeaveFolder',
             '!insertmacro registerFileAssociations',
             '!insertmacro customInstall',
             'Pop $INSTDIR',
@@ -651,7 +655,10 @@ test('setup tells the app which failures pass by themselves', () => {
     assert.match(script, /^!define EVB_IN_USE 32$/mu);
     assert.match(script, /^!define EVB_DISK_FULL 112$/mu);
     for (const macros of setupMacros()) {
-        assert.equal(macros.customCheckAppRunning.match(/SetErrorLevel \$\{EVB_IN_USE\}\n\s+Abort/gu).length, 2);
+        assert.equal(
+            macros.customCheckAppRunning.match(/SetErrorLevel \$\{EVB_IN_USE\}\n(?:\s+!insertmacro evbSayNotUpdated\n)?\s+Abort/gu).length,
+            2,
+        );
         inOrder(macros.customReplace, [
             'StrCpy $evbExit 2\n',
             'IDRETRY evbMove\n  StrCpy $evbExit ${EVB_IN_USE}\n  Goto evbStop',
@@ -724,11 +731,70 @@ test('setup ends only an MCP proxy of its own app, and only when nothing else ru
             '${andIf} $evbHidden == "open"',
             'evbRecord "${EVB_REPAIR_KEY}" Other "$evbOldFolder"',
         ]);
-        const texts = [...macros.evbElsewhereTexts.matchAll(/LangString evbElsewhere \$\{LANG_(\w+)\} "([^"]+)"/gu)];
-        assert.deepEqual(texts.map(([, language]) => language).sort(), [...languages].sort());
-        assert.equal(new Set(texts.map(([, , text]) => text)).size, texts.length);
-        assert.ok(texts.every(([, , text]) => text.includes('${PRODUCT_NAME}')));
-        assert.ok(macros.customCheckAppRunning.includes('$(evbElsewhere)'));
+        for (const name of ['evbElsewhere', 'evbNotUpdated']) {
+            const texts = [...macros[`${name}Texts`].matchAll(/LangString (\w+) \$\{LANG_(\w+)\} "([^"]+)"/gu)];
+            assert.ok(texts.every(([, id]) => id === name));
+            assert.deepEqual(texts.map(([, , language]) => language).sort(), [...languages].sort());
+            assert.equal(new Set(texts.map(([, , , text]) => text)).size, texts.length);
+            assert.ok(texts.every(([, , , text]) => text.includes('${PRODUCT_NAME}')));
+        }
+        // The question has no sentence in a fixed language, and an update that gives up
+        // says why on its page.
+        inOrder(macros.customCheckAppRunning, [
+            '!insertmacro evbSayNotUpdated\n          Abort',
+            'MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION',
+            '"$(appCannotBeClosed)$\\r$\\n$\\r$\\n$(evbElsewhere)" IDRETRY evb_check_app_running',
+        ]);
+        inOrder(macros.evbSayNotUpdated, ['${ifNot} ${Silent}', 'WM_SETTEXT', '$(evbNotUpdated)', '$(evbElsewhere)']);
+    }
+});
+
+test('every function of setup gives its caller the registers back', () => {
+    // The lines at the start and at the end of a function that only move values.
+    const moves = (lines) =>
+        lines.slice(
+            0,
+            lines.findIndex((line) => !/^(?:Push|Pop|Exch)\b/u.test(line)),
+        );
+    const restores = (body) => {
+        const lines = body.split('\n').filter((line) => /^\S/u.test(line) && !line.startsWith(';'));
+        const registers = {};
+        const stack = Array.from({ length: 9 }, (_, index) => `argument ${index}`);
+        const run = (part) => {
+            for (const [move, name] of part.map((line) => line.split(' '))) {
+                if (name) {
+                    registers[name] ??= name;
+                }
+                const top = stack.length - 1;
+                if (move === 'Push') {
+                    stack.push(registers[name] ?? name);
+                } else if (move === 'Pop') {
+                    registers[name] = stack.pop();
+                } else if (!name) {
+                    [stack[top], stack[top - 1]] = [stack[top - 1], stack[top]];
+                } else if (/^\d$/u.test(name)) {
+                    [stack[top], stack[top - name]] = [stack[top - name], stack[top]];
+                } else {
+                    [stack[top], registers[name]] = [registers[name], stack[top]];
+                }
+            }
+        };
+        run(moves(lines));
+        for (const name of Object.keys(registers)) {
+            registers[name] = 'changed';
+        }
+        run(moves(lines.toReversed()).toReversed());
+        return Object.entries(registers).every(([name, value]) => !name.startsWith('$') || value === name || value === 'changed');
+    };
+    // Two arguments, one result: the wrong and the right end.
+    const start = 'Exch $R1\nExch\nExch $R0\nPush $R2\nStrCpy $R0 "x"\nPop $R2\n';
+    assert.equal(restores(`${start}Pop $R1\nExch $R0`), false);
+    assert.equal(restores(`${start}Exch $R0\nExch\nPop $R1`), true);
+    const script = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const functions = [...script.matchAll(/^( *)Function (\S+)\n([\s\S]*?)^\1FunctionEnd/gmu)];
+    assert.ok(functions.length > 15);
+    for (const [, indent, name, body] of functions) {
+        assert.ok(restores(body.replaceAll(new RegExp(`^${indent}  `, 'gmu'), '')), name);
     }
 });
 
