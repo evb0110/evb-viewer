@@ -1,0 +1,50 @@
+desktop/ARCHITECTURE.md
+  s_451c95bed59f39::t_665081b482dbbc 78
+desktop/src/engine.rs
+  s_451c95bed59f39::t_665081b482dbbc 62
+desktop/src/shell/catalog.rs
+  s_451c95bed59f39::t_665081b482dbbc 92,553
+packages/i18n-app/messages/it.ts
+  s_451c95bed59f39::t_665081b482dbbc 2613
+packages/i18n-app/messages/de.ts
+  s_451c95bed59f39::t_665081b482dbbc 2651
+packages/i18n-app/messages/pt.ts
+  s_451c95bed59f39::t_665081b482dbbc 2622
+desktop/tests/draw_svg.rs
+  s_451c95bed59f39::t_665081b482dbbc 43-45
+packages/i18n-app/messages/nl.ts
+  s_451c95bed59f39::t_665081b482dbbc 2617
+packages/i18n-app/messages/ru.ts
+  s_451c95bed59f39::t_665081b482dbbc 2663
+desktop/src/svg.rs
+  s_451c95bed59f39::t_665081b482dbbc 8-14,16,19-23,37-38,40,46-47,120,162,179-183,187-188,192-195,197-209,211,213-241,248-256,264,268-270,391-420
+  ai_agent 210,212
+packages/i18n-app/messages/fr.ts
+  s_451c95bed59f39::t_665081b482dbbc 2634
+desktop/src/pilot_edit.rs
+  s_451c95bed59f39::t_665081b482dbbc 3448-3452
+desktop/src/pilot_edit/tests.rs
+  s_451c95bed59f39::t_665081b482dbbc 1309-1314
+packages/i18n-app/messages/es.ts
+  s_451c95bed59f39::t_665081b482dbbc 2602
+packages/i18n-app/messages/ptBr.ts
+  s_451c95bed59f39::t_665081b482dbbc 2616
+packages/i18n-app/messages/en.ts
+  s_451c95bed59f39::t_665081b482dbbc 2567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "fe84881e2f5ad999053e1ee82a1076f9c2793cd3",
+  "prompts": {},
+  "sessions": {
+    "s_451c95bed59f39": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4e8e8bc1-d415-420b-9090-f54545fab618",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
