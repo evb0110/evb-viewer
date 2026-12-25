@@ -45,6 +45,9 @@ const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const WORKERS = 2;
 const TEST_TIMEOUT_MS = 10 * 60 * 1000;
 const SHOWN_LINES = 40;
+/** How long a stop took, which is worth seeing in a green run too. */
+const MEASURED = /stopped in |Engine job .* stopped:/u;
+const MEASURED_WIDTH = 160;
 
 /** @param {string} listing What the test program prints for `--list`. @returns {string[]} */
 export function readTestNames(listing) {
@@ -164,7 +167,10 @@ export async function runEngineTests({ program, tools, fixtures, work }) {
             const seconds = ((Date.now() - started) / 1000).toFixed(1);
             writeFileSync(path.resolve(work, `${index}.log`), `${name}\n${result.output}`);
             if (ranOneTest(result)) {
-                process.stdout.write(`ok ${name} (${seconds} s)\n`);
+                const measured = result.output.split(/\r?\n/u).filter((line) => MEASURED.test(line));
+                process.stdout.write(
+                    [`ok ${name} (${seconds} s)`, ...measured.map((line) => `    ${line.slice(0, MEASURED_WIDTH)}`), ''].join('\n'),
+                );
             } else {
                 failed.push(name);
                 process.stdout.write(

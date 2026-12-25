@@ -141,6 +141,21 @@ impl Original {
         }
     }
 
+    /// As `compare`, by a single read, which is enough to show a document but not to replace the file. One
+    /// of another length is not read. `lasting` takes the `witness::Seen::lasting` of a file that is the same.
+    fn compare_once(&self, path: &Path, lasting: &mut Option<String>) -> io::Result<bool> {
+        let read = witness::read_once(path, |file, length| match self {
+            Self::Copy(copy) => {
+                Ok(length == copy.length && witness::same_as_file(&copy.path, file, length)?)
+            }
+            Self::Content(content) => Ok(content.starts_with(&format!("content-v2:{length}:"))
+                && witness::content_of_file(file, length)? == *content),
+        })?;
+        let is_same = matches!(read, Some((true, _)));
+        *lasting = read.and_then(|(_, look)| look).filter(|_| is_same);
+        Ok(is_same)
+    }
+
     /// As `compare`. A file that cannot be read counts as different, so it is kept.
     pub(super) fn is_at(&self, path: &Path) -> bool {
         self.compare(path).unwrap_or_else(|error| {
@@ -173,6 +188,29 @@ pub enum Destination {
 /// carries, or `original`. Only `Same` allows naming the baseline anew. Bytes that are known always decide,
 /// by a read of the whole file: equal metadata counts only where nothing is known of them.
 pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Result<Destination> {
+    judge_by(path, baseline, original, |known| known.compare(path))
+}
+
+/// As `judge`, to show the document after a crash: reads the file once. A Save judges it again. With the
+/// `witness::Seen::lasting` of the file, where a read proved it to be `Same`.
+pub fn judge_to_show(
+    path: &Path,
+    baseline: &str,
+    original: Option<Original>,
+) -> io::Result<(Destination, Option<String>)> {
+    let mut lasting = None;
+    let found = judge_by(path, baseline, original, |known| {
+        known.compare_once(path, &mut lasting)
+    })?;
+    Ok((found, lasting))
+}
+
+fn judge_by(
+    path: &Path,
+    baseline: &str,
+    original: Option<Original>,
+    mut compare: impl FnMut(&Original) -> io::Result<bool>,
+) -> io::Result<Destination> {
     let known = Original::of_version(Some(baseline)).or(original);
     for _ in 0..2 {
         let Some(fact) = witness::path_fact(path)? else {
@@ -187,7 +225,7 @@ pub fn judge(path: &Path, baseline: &str, original: Option<Original>) -> io::Res
                 Destination::Other
             });
         };
-        if !known.compare(path)? {
+        if !compare(known)? {
             break;
         }
         // The bytes just read are those of `fact` only if nothing changed the file meanwhile.
@@ -316,13 +354,14 @@ pub fn keep_original_beside(source: &Path, target: &Path) -> io::Result<PathBuf>
 /// it when its bytes are the `original` and the destination then holds what the save `installed`, and otherwise
 /// keeps it beside the destination. Returns where it was kept. Without an `original` the metadata of `baseline`
 /// decides. `kept`: the attributes the new file took from the displaced
-/// one, which the reader may have changed until the replacement.
+/// one, which the reader may have changed until the replacement. `staging`: the free name the staged copy had.
 fn settle_displaced(
     destination: &Path,
     baseline: Option<&str>,
     installed: Option<&mut Installed>,
     original: Option<&Original>,
     kept: Option<&attributes::Attributes>,
+    staging: Option<&Path>,
 ) -> io::Result<Option<PathBuf>> {
     let displaced = displaced_path(destination);
     let Some(found) = witness::path_fact(&displaced)? else {
@@ -363,7 +402,12 @@ fn settle_displaced(
                 io::Result::Ok(attributes::follow(kept, &displaced, destination))
             })?;
         }
-        fsio::remove(&displaced)?;
+        // A share, and a FAT volume under Windows, keeps the name of a removed file while a program has it
+        // open, as this one has what it opened, and the next Save needs this name. The record names the other.
+        let removed =
+            staging.filter(|staging| fsio::rename_to_missing(&displaced, staging).is_ok());
+        drill::point("s5-set-aside")?;
+        fsio::remove(removed.unwrap_or(&displaced))?;
         return Ok(None);
     }
     keep_original_beside(&displaced, destination).map(Some)
@@ -371,7 +415,7 @@ fn settle_displaced(
 
 /// Puts back or keeps beside the destination what a Save that failed or never finished moved aside.
 fn keep_displaced(destination: &Path) -> io::Result<Option<PathBuf>> {
-    settle_displaced(destination, None, None, None, None)
+    settle_displaced(destination, None, None, None, None, None)
 }
 
 /// Whether the staging name holds nothing of anyone else's: missing, or the staged copy by `is_staged`, which
@@ -608,6 +652,7 @@ pub fn publish(
             Some(&mut installed),
             original,
             kept.as_ref(),
+            Some(&temp),
         )?;
         Ok(if installed.witness().is_some() {
             Outcome::Published {

@@ -1565,6 +1565,26 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// The upper one of two panes in a window of normal height.
+    struct ShortPane(gpui::Entity<crate::viewport::Viewer>);
+
+    impl gpui::Render for ShortPane {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            let pane = size(px(455.0), px(150.0));
+            self.0.update(cx, |viewer, _| viewer.set_pane(pane));
+            gpui::div()
+                .flex()
+                .w(pane.width)
+                .h(pane.height)
+                .child(self.0.clone())
+        }
+    }
+
     /// A 1366x768 screen at 300 %.
     #[gpui::test]
     fn a_short_window_scrolls_each_sidebar_panel_to_its_end(cx: &mut gpui::TestAppContext) {
@@ -1624,6 +1644,20 @@ mod tests {
         let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
         assert!(
             form.size.height > px(200.0) && form.bottom() <= fields.bottom() + px(1.0),
+            "{form:?} in {fields:?}"
+        );
+
+        // A short pane counts, not the height of the window around it.
+        cx.simulate_resize(size(px(455.0), px(480.0)));
+        cx.update(|window, cx| {
+            let viewer = view.clone();
+            window.replace_root(cx, |_, _| ShortPane(viewer));
+        });
+        cx.run_until_parked();
+        let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
+        let form = cx.debug_bounds("sidebar-number-pages-form").unwrap();
+        assert!(
+            form.bottom() <= fields.bottom() + px(1.0),
             "{form:?} in {fields:?}"
         );
         let _ = fs::remove_dir_all(dir);
