@@ -54,7 +54,7 @@ const JOURNAL: &str = ".evb-atomic-replace.json";
 const DISPLACED: &str = ".evb-replaced";
 /// What Next keeps for itself: locks, marks of one run and caches. Whatever is at the top of its
 /// profile and neither here nor carried over may be the user's, so it is left and named.
-pub(super) const OWN: [&str; 16] = [
+pub(super) const OWN: [&str; 17] = [
     LOCK,
     "native-instance",
     HANDOVER_FILE,
@@ -62,6 +62,7 @@ pub(super) const OWN: [&str; 16] = [
     stable_import::MARKER_FILE,
     evb_updater::health::LEGACY_MARKER_FILE,
     evb_updater::health::CANDIDATE_RECORD_FILE,
+    evb_updater::health::FEED_SILENCE_FILE,
     ".last-panic",
     ".graphics-start",
     // How many files a Combine from the file manager missed.

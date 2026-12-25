@@ -234,6 +234,7 @@ impl Place for Image {
         _: Option<&str>,
         _: &PublisherPolicy,
         _: &dyn Fn() -> bool,
+        _: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked> {
         quarantine(stage.artifact_path())?;
         let staging = self.staging.clone();

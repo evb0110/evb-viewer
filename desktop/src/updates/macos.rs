@@ -142,11 +142,23 @@ impl Installer for Mac {
         if *settled && let Some(failed) = not_opened {
             return Ok(Some((PreviousHandoff::NotOpened(failed), None)));
         }
-        // It stays until the directory is discarded.
         let attempted = Journal::load(&self.dir)
             .ok()
             .flatten()
             .and_then(|journal| ReleaseTag::parse_version(&journal.new_version));
+        // Told once, as on the other systems.
+        if matches!(previous, Some(PreviousHandoff::Mac(_)))
+            && let Err(error) = macos::forget(&self.dir)
+        {
+            log::warn!("the last update will be reported again: {error}");
+        }
+        // It is in place whatever became of that update, or a newer one came
+        // another way since.
+        let previous = previous.filter(|previous| {
+            previous.problem().is_none()
+                || previous.is_open()
+                || attempted.as_ref().is_none_or(|version| version > running)
+        });
         Ok(previous.map(|previous| (previous, attempted)))
     }
 
@@ -171,7 +183,7 @@ impl Installer for Mac {
         stage: VerifiedStage,
         request: CheckRequest<'_>,
         policy: &PublisherPolicy,
-        _: &Attempt,
+        attempt: &Attempt,
     ) -> Result<Release, Blocked> {
         let running = self.verifier.installed();
         let placed = self
@@ -200,7 +212,7 @@ impl Installer for Mac {
             placed,
         };
         let helper = waiting.helper.insert(macos::spawn_helper(&self.dir)?);
-        let ready = helper.wait_ready()?;
+        let ready = helper.wait_ready(&|| !attempt.cancelled())?;
         if ready != manifest.version {
             return Err("helper prepared a different release".into());
         }

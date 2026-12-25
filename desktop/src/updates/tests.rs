@@ -3,7 +3,7 @@
 use super::*;
 use base64::Engine as _;
 use evb_updater::fixture::FixtureConfig;
-use evb_updater::health::{CandidateHealth, LEGACY_MARKER_FILE};
+use evb_updater::health::{CandidateHealth, FEED_SILENCE_FILE, LEGACY_MARKER_FILE};
 use evb_updater::successor::{Native, Open, Place};
 use evb_updater::windows::{
     HANDOFF_FILE, Handoff, HandoffChannel, LAUNCHER_EXECUTABLE, LOCK_FILE, RESULT_FILE,
@@ -22,6 +22,11 @@ use server::{Response, Server};
 #[cfg(target_os = "linux")]
 #[path = "tests/linux.rs"]
 mod linux_handoff;
+
+/// How the website says that a feed has no release.
+fn none_eligible() -> Response {
+    Response::status(503).header("x-evb-release-catalog", "none-eligible")
+}
 
 const COHORT: &str = "0f3c-11aa-22bb-33cc";
 const LATEST: &str = "/landing/api/releases/next";
@@ -926,7 +931,7 @@ fn progress_from_a_cancelled_transfer_cannot_update_a_new_attempt() {
     assert!(!app.advance(late));
     assert_eq!(app.finish(completion), Event::Stale);
     assert!(matches!(app.state(), State::Downloading { percent: 0, .. }));
-    server.set(LATEST, Response::status(503));
+    server.set(LATEST, none_eligible());
     assert_eq!(app.finish(new.run()), Event::UpToDate(None));
     assert_eq!(app.state(), &State::Idle);
     assert!(app.download(|_| {}).is_none());
@@ -1031,7 +1036,7 @@ fn withdrawal_and_corruption_after_download_block_handoff() {
         ready(&mut app);
         let ticket = app.begin_install().unwrap();
         if withdraw {
-            server.set(LATEST, Response::status(503));
+            server.set(LATEST, none_eligible());
         } else {
             fs::write(probe.dir.join(ARTIFACT), b"changed").unwrap();
         }
@@ -1899,6 +1904,7 @@ struct Computer {
     preparing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// An earlier move was cut and is not over, or cannot be settled.
     unsettled: Mutex<Option<Result<(), String>>>,
+    kept: Mutex<Option<PathBuf>>,
     itself: Weak<Computer>,
 }
 
@@ -1962,18 +1968,22 @@ impl Place for Computer {
             None => Ok(true),
         }
     }
+    fn kept(&self) -> Result<Option<PathBuf>, String> {
+        Ok(self.kept.lock().unwrap().clone())
+    }
     fn install(
         &self,
         stage: VerifiedStage,
         _: Option<&str>,
         _: &PublisherPolicy,
         proceed: &dyn Fn() -> bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Open, Blocked> {
         assert_eq!(fs::read(stage.artifact_path()).unwrap(), BYTES);
         if let Some(meanwhile) = self.preparing.lock().unwrap().take() {
             meanwhile();
         }
-        if !proceed() {
+        if cancelled() || !proceed() {
             return Err("the move was cancelled".into());
         }
         if let Some(meanwhile) = self.setting_up.lock().unwrap().take() {
@@ -2130,6 +2140,155 @@ fn next_updates_itself_before_it_moves() {
     let mut moving = Moving::new(true);
     publish(&moving.server, NEWER);
     assert_eq!(moving.check(), Event::Available);
+    assert!(
+        matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+    );
+}
+
+/// It comes out while EVB Viewer is already downloaded.
+#[test]
+fn next_asks_its_own_feed_once_more_before_it_moves() {
+    let mut moving = Moving::new(true);
+    moving.ready();
+    // Two outages: the website's own, and that of a proxy in front of it.
+    for outage in [502, 503] {
+        moving.server.set(LATEST, Response::status(outage));
+        assert!(matches!(moving.install(), Event::Refused(_)), "{outage}");
+        // Nothing is lost, it only has to be tried again.
+        assert_eq!(moving.app.state(), &State::Ready(release(SUCCESSOR)));
+        moving.stays();
+    }
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.install(), Event::Available);
+    assert!(
+        matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+    );
+    assert!(moving.computer.native().is_none());
+    assert_eq!(moving.starts(), 0);
+    moving.stays();
+}
+
+#[test]
+fn a_website_without_any_next_does_not_hold_the_move_back() {
+    let mut moving = Moving::new(true);
+    moving.server.set(LATEST, none_eligible());
+    moving.ready();
+    assert_eq!(moving.install(), Event::Exit);
+}
+
+#[test]
+fn the_move_waits_fourteen_days_for_a_silent_feed_and_no_longer() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let mut moving = Moving::new(true);
+    let record = moving.probe.root.path().join(FEED_SILENCE_FILE);
+    let silent_for = |days: i64| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        fs::write(&record, format!(r#"{{"since":{}}}"#, now - days * DAY)).unwrap();
+    };
+    // Without a network nothing counts.
+    moving.server.set(LATEST, Response::status(503));
+    let stable = "/landing/api/releases/latest";
+    moving.server.set(stable, Response::status(503));
+    assert!(matches!(moving.check(), Event::Refused(_)));
+    assert!(!record.exists());
+    publish_evb_viewer(&moving.server, true);
+    assert!(matches!(moving.check(), Event::Refused(_)));
+    assert!(record.exists());
+    // One from a clock that was ahead starts again now.
+    for days in [13, -1000] {
+        silent_for(days);
+        assert!(matches!(moving.check(), Event::Refused(_)), "{days}");
+    }
+    let written: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    assert!(written["since"].as_i64().unwrap() <= now);
+    moving.stays();
+    // One answer, and the time runs from the beginning.
+    silent_for(14);
+    publish(&moving.server, VERSION);
+    assert_eq!(moving.check(), Event::Available);
+    assert!(!record.exists());
+    moving.server.set(LATEST, Response::status(503));
+    silent_for(14);
+    moving.ready();
+    // An answer right before the move counts as well, also if the move then stops.
+    publish(&moving.server, VERSION);
+    moving.server.set(stable, Response::status(503));
+    assert!(matches!(moving.install(), Event::Refused(_)));
+    assert!(!record.exists());
+    publish_evb_viewer(&moving.server, true);
+    moving.server.set(LATEST, Response::status(503));
+    assert!(matches!(moving.install(), Event::Refused(_)));
+    moving.stays();
+    silent_for(14);
+    assert_eq!(moving.install(), Event::Exit);
+}
+
+/// The reader takes the copy when it suits them, and works on until then.
+#[test]
+fn a_copy_that_a_move_had_to_keep_is_named_until_it_is_gone() {
+    let mut moving = Moving::new(true);
+    let copy = PathBuf::from("/Caches/displaced-0.app");
+    let keep = |moving: &Moving, copy| *moving.computer.kept.lock().unwrap() = copy;
+    moving.ready();
+    moving.computer.broken_setup.store(true, Ordering::SeqCst);
+    keep(&moving, Some(copy.clone()));
+    assert_eq!(moving.install(), Event::CopyKept(copy.clone()));
+    for _ in 0..2 {
+        assert_eq!(moving.app.state(), &State::Idle);
+        moving.stays();
+        assert_eq!(moving.check(), Event::CopyKept(copy.clone()));
+    }
+    // A newer Next still goes first.
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.check(), Event::Available);
+    publish(&moving.server, VERSION);
+    keep(&moving, None);
+    moving.computer.broken_setup.store(false, Ordering::SeqCst);
+    moving.ready();
+    assert_eq!(moving.install(), Event::Exit);
+}
+
+#[test]
+fn a_newer_next_that_is_skipped_or_held_back_does_not_end_the_move() {
+    for held_back in [false, true] {
+        let mut moving = Moving::new(true);
+        publish(&moving.server, NEWER);
+        assert_eq!(moving.check(), Event::Available);
+        if held_back {
+            let store = moving.probe.store();
+            let _ = store.commit_install(NEWER).unwrap();
+            for _ in 0..3 {
+                store.record_startup(VERSION).unwrap();
+            }
+        } else {
+            moving.app.set_skipped(Some(NEWER.to_owned()));
+        }
+        // Until there is an EVB Viewer to move to, all stays as it was.
+        publish_evb_viewer(&moving.server, false);
+        let event = moving.check();
+        if held_back {
+            assert_eq!(event, Event::Suppressed);
+        } else {
+            assert_eq!(event, Event::Available);
+            assert!(
+                matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
+            );
+        }
+        publish_evb_viewer(&moving.server, true);
+        moving.ready();
+        assert_eq!(moving.install(), Event::Exit, "held back: {held_back}");
+    }
+}
+
+/// Only the newest Next counts, not one that came after the skipped one.
+#[test]
+fn a_next_after_the_skipped_one_still_goes_before_the_move() {
+    let mut moving = Moving::of("0.1.630", true);
+    moving.app.set_skipped(Some(VERSION.to_owned()));
+    moving.ready();
+    publish(&moving.server, NEWER);
+    assert_eq!(moving.install(), Event::Available);
     assert!(
         matches!(moving.app.state(), State::Available(offer, _) if offer.tag == release(NEWER))
     );
@@ -2627,6 +2786,43 @@ fn a_mac_result_withdraws_only_the_request_it_is_about() {
         let problem = report.previous_handoff.as_ref().unwrap().problem();
         assert_eq!(problem, Some(Problem::Busy));
         assert_eq!(report.legacy.is_none(), withdrawn, "{attempted}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_result_is_told_once_and_not_to_a_version_that_is_there() {
+    use evb_updater::macos::{JOURNAL_FILE, LOCK_FILE, MacVerifier};
+    for (running, told) in [("0.1.630", true), (NEWER, false)] {
+        let (probe, server) = (Probe::new(), feed());
+        let root = probe.root.path().canonicalize().unwrap();
+        let (target, dir) = (root.join("empty.app"), root.join("staging"));
+        fs::create_dir(&dir).unwrap();
+        let journal = serde_json::json!({
+            "schema":1, "target":target, "staged":dir.join("swap.app"),
+            "old_version":"0.1.630", "new_version":NEWER,
+            "phase":"rolled-back", "reason":"launch-failed"
+        });
+        fs::write(dir.join(JOURNAL_FILE), journal.to_string()).unwrap();
+        for told in [told, false] {
+            let mac = Arc::new(macos::Mac {
+                dir: dir.clone(),
+                verifier: MacVerifier::new(target.clone()),
+                settled: Mutex::default(),
+            });
+            let launch = Updates::assemble(
+                admit(Some("direct"), ReleaseTag::parse_version(running)),
+                probe.settings(),
+                || updater(&server),
+                || Ok(mac),
+            );
+            let Launch::Run(app) = launch else {
+                panic!("unexpected yield")
+            };
+            let previous = &app.startup_report().unwrap().previous_handoff;
+            assert_eq!(previous.is_some(), told, "{running}");
+        }
+        assert!(dir.join(LOCK_FILE).exists() && !dir.join(JOURNAL_FILE).exists());
     }
 }
 

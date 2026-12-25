@@ -409,7 +409,7 @@ fn next_honors_withdrawal_and_is_forward_only() {
     assert!(
         matches!(updater.check(&request), Ok(Selection::UpToDate { latest: Some(t), .. }) if t < running)
     );
-    release.server.set(NEXT, Response::status(503));
+    release.server.set(NEXT, none_eligible());
     assert!(matches!(
         updater.check(&request),
         Ok(Selection::UpToDate { latest: None, .. })
@@ -650,7 +650,7 @@ fn stage_and_handoff_repeat_eligibility_authentication_and_publisher_checks() {
     let gone = || assert!(!receipt.exists() && !artifact.exists());
     let server = &release.server;
 
-    server.set(NEXT, Response::status(503));
+    server.set(NEXT, none_eligible());
     assert!(matches!(stage(), Err(Refusal::Withdrawn { .. })));
     gone();
     landing(server, NEXT, &format!("next-{TAG}"));
@@ -677,14 +677,17 @@ fn stage_and_handoff_repeat_eligibility_authentication_and_publisher_checks() {
     }
     release.publish();
     drop(handoff().unwrap());
-    server.set(NEXT, Response::status(502));
-    let refusal = handoff().err().unwrap();
-    assert!(matches!(refusal, Refusal::Unavailable(_)));
-    assert_eq!(refusal.disposition(), Disposition::Retry);
-    assert!(receipt.exists() && artifact.exists());
+    // An outage, also one that only a proxy in front of the website reports.
+    for status in [502, 503] {
+        server.set(NEXT, Response::status(status));
+        let refusal = handoff().err().unwrap();
+        assert!(matches!(refusal, Refusal::Unavailable(_)));
+        assert_eq!(refusal.disposition(), Disposition::Retry);
+        assert!(receipt.exists() && artifact.exists());
+    }
     landing(server, NEXT, &format!("next-{TAG}"));
     drop(handoff().unwrap());
-    server.set(NEXT, Response::status(503));
+    server.set(NEXT, none_eligible());
     assert!(matches!(handoff(), Err(Refusal::Withdrawn { .. })));
     gone();
     assert!(matches!(
@@ -969,6 +972,11 @@ fn an_answer_from_github_is_never_replaced_by_the_mirror() {
     );
 }
 
+/// How the website says that a feed has no release.
+fn none_eligible() -> Response {
+    Response::status(503).header("x-evb-release-catalog", "none-eligible")
+}
+
 #[test]
 fn stable_obeys_percentage_and_withdrawal_on_the_mirror_path_too() {
     let release = Release::new(WIN, LATER);
@@ -981,7 +989,7 @@ fn stable_obeys_percentage_and_withdrawal_on_the_mirror_path_too() {
             .recheck(&request, root.path(), &Signer(""))
             .map(drop)
     };
-    let withdrawn = Response::status(503).header("x-evb-release-catalog", "none-eligible");
+    let withdrawn = none_eligible();
     release.block_github(503);
 
     // Outside the percentage Landing names the release that already runs.
