@@ -448,7 +448,7 @@ fn with_listed_signature(entry: [u8; 3]) -> Vec<u8> {
 /// The index lists the signature in an object stream that does not hold it: that is damage, no empty field.
 #[test]
 fn conformance_tells_a_lost_object_stream_member_from_an_empty_signature_field() {
-    let input = temp_path("lost-member", "pdf");
+    let input = temporary_path("lost-member", "pdf");
     for (entry, is_lost) in [([2, 5, 1], true), ([0, 0, 0], false)] {
         fs::write(&input, with_listed_signature(entry)).unwrap();
         let facts = metadata_command(Op::Conformance, &input, None);
