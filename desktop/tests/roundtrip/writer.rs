@@ -227,6 +227,22 @@ pub(super) fn write(sandbox: &Sandbox, name: &str) {
         let checkpoint = name_document(sandbox, &id);
         if name == "unreachable-file-crash" {
             draft(&mut doc, inputs.draft).unwrap();
+            let kept = doc.drafts().unwrap();
+            assert!(kept.is_some() && doc.snapshot().current.is_none());
+            let away = sandbox.root.join("away.pdf");
+            fs::rename(&original, &away).unwrap();
+            // A Save with work first writes it behind the bytes of the file. Without work it has
+            // nothing to refuse.
+            let saved = doc.save(SaveOptions {
+                commit: Some(Mutation::new(Change::Append(inputs.append_a.as_bytes()))),
+                ..Default::default()
+            });
+            assert!(!matches!(saved, Ok(SaveResult::Saved { .. })));
+            assert!(!original.try_exists().unwrap());
+            assert!(doc.snapshot().current.is_none());
+            assert_eq!(doc.drafts().unwrap(), kept);
+            fs::rename(away, &original).unwrap();
+            assert_eq!(fs::read(&original).unwrap(), inputs.original.as_bytes());
             crash(name);
         }
         if matches!(name, "partial-append-crash" | "redo-prefix-crash") {

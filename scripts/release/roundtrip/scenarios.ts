@@ -98,6 +98,7 @@ export const SCENARIOS = {
     'draft-metadata-removed-crash': UNSAVED_ON_REWRITE,
     'draft-bookmarks-removed-crash': UNSAVED_ON_REWRITE,
     'draft-saved-crash': UNSAVED,
+    'draft-saved-label-crash': UNSAVED,
     'draft-page-change-crash': UNSAVED_ON_REWRITE,
     'draft-recognized-crash': UNSAVED_ON_REWRITE,
     'draft-decrypted-crash': UNSAVED_ON_REWRITE,

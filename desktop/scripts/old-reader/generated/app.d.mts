@@ -10,6 +10,8 @@ export { createNodeStorePort } from '@document-store/nodeStorePort';
 interface IOpenDocument {
     readonly ref: string;
     readonly doc: DocumentDirectory;
+    /** The opened file while the document has no bytes of its own. Not on Windows, and not in the older release. */
+    readonly openedFile?: { close(): Promise<void> };
 }
 /** An annotation as the frozen app holds it, before or after a save. */
 interface IAnnotation {
@@ -70,6 +72,7 @@ export declare class AnnotationStore {
     createPlacedImage(entity: IAnnotation): IAnnotation;
     createShape(entity: IAnnotation): IAnnotation;
     setNoteText(id: string, text: string): unknown;
+    updateTextBox(id: string, patch: { text?: string; fontSize?: number; color?: string }): unknown;
     delete(id: string): unknown;
     get(id: string): IAnnotation | null;
     list(): readonly IAnnotation[];

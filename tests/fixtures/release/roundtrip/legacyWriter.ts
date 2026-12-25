@@ -1,4 +1,5 @@
-import { access, appendFile, rename, writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { access, appendFile, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as v from 'valibot';
@@ -11,7 +12,7 @@ import { RESULT_PREFIX } from '@scripts/release/roundtrip/contract';
 import { bytesOf, DRAFT, STALE_RECORDS } from '@scripts/release/roundtrip/payloads';
 import { childSandbox } from '@scripts/release/roundtrip/sandbox';
 import { isWorkScenario, scenarioSchema, type TScenario } from '@scripts/release/roundtrip/scenarios';
-import { SAVED, workOf, type TWorkScenario } from '@scripts/release/roundtrip/work';
+import { SAVED, SAVED_LABEL, workOf, type TWorkScenario } from '@scripts/release/roundtrip/work';
 import {
     AnnotationStore,
     captureCanonicalAnnotationRecovery,
@@ -38,7 +39,7 @@ function crash(): Promise<never> {
 
 /** Work as the released app records it while the user is still in the document. */
 function recordWork(name: TWorkScenario, revision: string) {
-    const { added, editing, saved, metadata } = workOf(name);
+    const { added, editing, saved, label, metadata } = workOf(name);
     const annotations = new AnnotationStore();
     annotations.replaceFromDocument(SAVED, [], undefined, [], [], false, revision);
     saved?.forEach((contents, index) => {
@@ -94,6 +95,14 @@ function recordWork(name: TWorkScenario, revision: string) {
             });
         }
     });
+    if (label) {
+        const { id } = SAVED_LABEL.identity;
+        const { accepted, text, ...style } = label;
+        annotations.updateTextBox(id, { text: accepted });
+        // The released app commits a colour or a size at once, also while the editor is open.
+        annotations.updateTextBox(id, style);
+        drafts.push({ annotationId: id, kind: 'text-box', canonicalRevision: annotations.get(id)!.revision, text, generation: 1 });
+    }
     const part = { revision: 1, dirty: true };
     return {
         ...captureCanonicalAnnotationRecovery(annotations, drafts),
@@ -207,6 +216,22 @@ async function write(name: TScenario) {
     };
     if (name === 'unreachable-file-crash') {
         await draft();
+        const before = entry.doc.state();
+        assert.ok(before.drafts && !before.current, 'The draft must stand on the file alone');
+        const away = join(sandbox.root, 'away.pdf');
+        await rename(original, away);
+        // A lost share also fails the handle this app holds, from which it could still copy the file.
+        await entry.openedFile?.close();
+        // A Save with work first writes it behind the bytes of the file. Without work it has nothing to refuse.
+        const change = store.appendToDocument(entry, (_, out) => appendFile(out, bytesOf('appendA')), 'write');
+        await refused(
+            'A save of a missing file',
+            change.then(() => save()),
+        );
+        await refused('A lookup of the missing file', access(original));
+        assert.deepEqual(entry.doc.state(), before, 'The refused save changed the document or its draft');
+        await rename(away, original);
+        assert.deepEqual(new Uint8Array(await readFile(original)), new Uint8Array(bytesOf('original')), 'The original changed');
         return crash();
     }
     const { port, publication } = store.getDocumentStore();

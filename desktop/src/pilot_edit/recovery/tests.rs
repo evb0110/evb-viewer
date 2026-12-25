@@ -788,9 +788,19 @@ fn an_open_label_keeps_its_style_in_v3_and_bad_paint_cannot_lose_text() {
     assert_eq!(draft.label_field("color"), Some(&json!("#a1b2c3")));
     assert!(draft.style_changed(edits.get("anno_t1").unwrap()));
     assert!(!edits.dirty());
+    // Versions up to 25 December 2026 left the proposal unnamed on the entity.
+    let mut older = record.clone();
+    let payload = &mut older["annotationRecovery"]["payload"];
+    payload["changedFields"] = json!({});
+    payload["entities"][0]["identity"]
+        .as_object_mut()
+        .unwrap()
+        .remove(DRAFT_COMMITTED);
+    assert_eq!(read(&older).style, draft.style);
     let entity = &mut record["annotationRecovery"]["payload"]["entities"][0];
     entity["fontSize"] = json!(-1);
     entity["color"] = json!("invalid");
+    entity["identity"][DRAFT_STYLE] = json!({"fontSize": -1, "color": "invalid"});
     assert!(read(&record).style.is_empty());
 }
 
@@ -1199,6 +1209,9 @@ fn reopened_unsaved_label_keeps_its_first_style_when_the_draft_paint_is_invalid(
         draft
     };
     assert_eq!(read(&data).label_field("fontSize"), Some(&json!(19.)));
+    let recorded = &data["annotationRecovery"]["payload"]["entities"][0];
+    assert_eq!(recorded["fontSize"], 19.);
+    assert_eq!(recorded["color"], "#123456");
     let style = &mut data["annotationRecovery"]["payload"]["drafts"][0]["style"];
     style["fontSize"] = json!(-1);
     assert_eq!(read(&data).label_field("fontSize"), Some(&json!(14.)));
@@ -1259,7 +1272,23 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
     // Cancel returns to the first edit, without the proposal.
     for key in ["text", "fontSize", "color"] {
         assert_eq!(read.entities[0].fields[key], first.fields[key]);
+        assert_eq!(note.base.fields[key], first.fields[key]);
     }
+    assert_eq!(
+        read.changed_fields["anno_t1"],
+        BTreeSet::from(["text".to_owned()])
+    );
+    // The predecessor reads the pending colour and size on the entity, as its own commits.
+    let payload = &data["annotationRecovery"]["payload"];
+    assert_eq!(payload["entities"][0]["text"], "First");
+    assert_eq!(payload["entities"][0]["fontSize"], 19.);
+    assert_eq!(payload["entities"][0]["color"], "#123456");
+    let named: Vec<String> =
+        serde_json::from_value(payload["changedFields"]["anno_t1"].clone()).unwrap();
+    assert_eq!(
+        BTreeSet::from_iter(named),
+        BTreeSet::from(["text".to_owned(), "fontSize".into(), "color".into()])
+    );
     // Older builds refuse the whole record over an editor key they do not know.
     let editor = data["annotationRecovery"]["payload"]["drafts"][0]
         .as_object()
@@ -1277,6 +1306,46 @@ fn a_changed_saved_label_recovers_the_open_editors_colour_and_size() {
             "text",
         ])
     );
+}
+
+/// Only the colour of a saved label is new: the predecessor writes on Save what the draft names as changed.
+#[test]
+fn a_style_only_change_of_a_saved_label_is_named_and_cancels_to_the_file() {
+    let mut edits = PilotEdit::new("unused.pdf".into(), None);
+    edits.import(read_of_the_same_bytes(), "2").unwrap();
+    let saved = edits.get("anno_t1").unwrap().clone();
+    let mut draft = NoteDraft::editing(&saved).unwrap();
+    draft.restyle_label("color", json!("#123456"));
+    let data = encode(&edits, &[("tab".into(), draft)].into(), "book", 2)
+        .unwrap()
+        .unwrap();
+    let payload = &data["annotationRecovery"]["payload"];
+    assert_eq!(payload["changedFields"], json!({"anno_t1": ["color"]}));
+    assert_eq!(payload["entities"][0]["color"], "#123456");
+    let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+        Some(square_page())
+    })
+    .unwrap();
+    assert!(read.entities.is_empty() && read.changed_fields.is_empty());
+    let note = &read.notes["tab"];
+    assert_eq!(
+        note.style,
+        Map::from_iter([("color".into(), json!("#123456"))])
+    );
+    assert_eq!(note.base.fields["color"], saved.fields["color"]);
+    // A record whose earlier style is damaged is refused, not replayed as if it were committed.
+    for damaged in [
+        json!({"fields": {"text": "x"}, "changes": []}),
+        json!({"fields": {}, "changes": [1]}),
+        json!("no"),
+    ] {
+        let mut data = data.clone();
+        data["annotationRecovery"]["payload"]["entities"][0]["identity"][DRAFT_COMMITTED] = damaged;
+        let read = decode(&data, &directory(), &manifest(), "tab", |_| {
+            Some(square_page())
+        });
+        assert!(read.is_err());
+    }
 }
 
 #[test]
