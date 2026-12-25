@@ -171,12 +171,14 @@ pub(crate) fn shape_rect_from_bounds(
     page_view: PdfRect,
     page_rotation: i64,
 ) -> Result<PdfRect> {
+    // The save input admits an edge that misses the page by rounding.
+    let (left, top) = (left.max(0.0), top.max(0.0));
     marker_rect_to_pdf_rect(
         MarkerRect {
             left,
             top,
-            width,
-            height,
+            width: width.min(1.0 - left),
+            height: height.min(1.0 - top),
         },
         page_view,
         page_rotation,
@@ -774,11 +776,27 @@ impl<'a> ShapeConsumptionState<'a> {
         state
     }
 
-    fn find_for_annotation(&self, stable_key: Option<&str>, annotation_id: &str) -> Option<usize> {
+    fn find_for_annotation(
+        &self,
+        document: &impl PdfObjectSource,
+        stable_key: Option<&str>,
+        annotation_id: &str,
+    ) -> Option<usize> {
         stable_key
-            .and_then(|key| self.by_stable_key.get(key))
-            .copied()
-            .filter(|index| !self.consumed[*index])
+            .and_then(|key| self.by_stable_key.get_key_value(key))
+            .map(|(key, index)| (key, *index))
+            .filter(|(_, index)| !self.consumed[*index])
+            .filter(|(key, index)| {
+                // A copied page keeps the keys of its shapes. The entry then belongs to the copy it names.
+                !self.shapes[*index]
+                    .annotation_id
+                    .as_deref()
+                    .and_then(parse_pdf_object_ref)
+                    .filter(|id| format_pdf_object_ref(*id) != annotation_id)
+                    .and_then(|id| document.dictionary(id).ok())
+                    .is_some_and(|dict| read_shape_stable_key(dict).as_ref() == Some(*key))
+            })
+            .map(|(_, index)| index)
             .or_else(|| {
                 self.by_annotation_id
                     .get(annotation_id)
@@ -874,7 +892,8 @@ pub(crate) fn apply_shape_annotation_decision(
         collect_shape_delete(document, listing, object_id, delete_batch)?;
         return Ok(true);
     }
-    if let Some(index) = state.find_for_annotation(annotation_stable_key.as_deref(), &annotation_id)
+    if let Some(index) =
+        state.find_for_annotation(&*document, annotation_stable_key.as_deref(), &annotation_id)
     {
         listing
             .get_or_init(|| AnnotationListing::new(document))

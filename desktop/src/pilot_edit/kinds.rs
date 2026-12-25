@@ -1152,12 +1152,21 @@ pub(crate) fn clamp_delta(bounds: Rect, (dx, dy): (f64, f64)) -> (f64, f64) {
 }
 
 /// The fields that move a movable annotation by `dx`, `dy` of its page, kept on the page.
+/// The box of a label turned by 90 or 270 degrees may leave the page while its text is on it
+/// (`Rect::valid_label`), so there the caller's limit by `Frame::visible` is the only one.
 pub(crate) fn moved(entity: &Entity, dx: f64, dy: f64) -> Option<Map<String, Value>> {
     if !movable(entity) {
         return None;
     }
     let bounds = bounds(entity)?;
-    let (dx, dy) = clamp_delta(bounds, (dx, dy));
+    let rotation = entity.fields.get("rotation").and_then(Value::as_f64);
+    let on_its_side =
+        entity.kind == Kind::TextBox && rotation.is_some_and(|turn| turn == 90. || turn == 270.);
+    let (dx, dy) = if on_its_side {
+        (dx, dy)
+    } else {
+        clamp_delta(bounds, (dx, dy))
+    };
     if dx == 0. && dy == 0. {
         return None;
     }
@@ -1620,6 +1629,29 @@ mod tests {
         assert!(
             moved(&entities[4], 0.1, 0.1).is_none(),
             "markup stays with its text"
+        );
+    }
+
+    #[test]
+    fn a_label_on_its_side_does_not_jump_when_it_moves_at_the_page_edge() {
+        let left_after = |rotation: u16| {
+            let label = new_entity(
+                Kind::TextBox,
+                "label",
+                json!({
+                    "text": "x", "rotation": rotation,
+                    "rect": {"left": 0.813, "top": 0.4, "width": 0.333, "height": 0.025},
+                }),
+            );
+            moved(&label, 0., 0.01).unwrap()["rect"]["left"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(left_after(90), 0.813);
+        assert_eq!(left_after(270), 0.813);
+        assert!(
+            (left_after(0) - 0.667).abs() < 1e-9,
+            "an upright label stays on the page"
         );
     }
 
