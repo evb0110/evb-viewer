@@ -471,12 +471,15 @@ fn finish(mut receipt: Receipt, profile: &Path, staging: &Path, root: &Path) -> 
     // All of it is here now. A record that cannot be written only makes the next start look again.
     receipt.placed = true;
     let recorded = fsio::remove(&staged)
-        .and_then(|()| receipt.write(profile))
+        .and_then(|()| {
+            // Before the record, because no later start looks here again. Another import may wait in it.
+            let _ = fs::remove_dir(staging);
+            receipt.write(profile)
+        })
         .and_then(|()| drill::point("next-finished"));
     if let Err(error) = recorded {
         log::warn!("the finished import is recorded at the next start: {error}");
     }
-    let _ = fs::remove_dir(staging);
     Ok(())
 }
 
