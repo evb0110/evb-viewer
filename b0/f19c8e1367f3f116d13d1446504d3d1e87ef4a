@@ -1,0 +1,9 @@
+desktop/src/viewport/scan/handles.rs
+  ai_agent 323-325
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "b0f19c8e1367f3f116d13d1446504d3d1e87ef4a",
+  "prompts": {}
+}
