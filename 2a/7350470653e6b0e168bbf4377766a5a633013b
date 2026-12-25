@@ -1,0 +1,9 @@
+desktop/src/scan/completed.rs
+  ai_agent 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "2a7350470653e6b0e168bbf4377766a5a633013b",
+  "prompts": {}
+}
