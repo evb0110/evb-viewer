@@ -15,8 +15,8 @@ use anyhow::{Context, Result};
 use windows::Win32::Foundation::HWND;
 
 use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
-use software::driver_failed;
 pub use directx_renderer::D3D11Renderer;
+use software::driver_failed;
 pub use software::{Drill, draw_in_software, draws_in_software, on_driver_failure, simulate};
 
 /// Text rendering preferences used by the D3D11 glyph shaders.
@@ -69,7 +69,9 @@ impl D3D11Session {
             .context("Creating DirectX renderer")
         };
         create(&self.devices).or_else(|error| {
-            if !driver_failed(&error) {
+            // Another window may have given the driver up while this session
+            // still holds its device.
+            if !driver_failed(&error) && self.devices.software {
                 return Err(error);
             }
             // This window starts on its own software device. The frame thread
@@ -81,16 +83,16 @@ impl D3D11Session {
     }
 
     /// Rebuilds one window's resources using the recovered session's devices.
+    /// After an error the window stays blank, and the frame thread calls again
+    /// with a new software device.
     pub fn recover_renderer(&self, renderer: &mut D3D11Renderer) -> Result<()> {
-        let recovered = software::check_drill().and_then(|()| renderer.handle_device_lost(&self.devices));
-        match recovered {
-            // The frame thread calls again with a software device.
-            Err(error) if driver_failed(&error) => {
-                self.invalidate_devices.store(true, Ordering::Release);
-                Ok(())
-            }
-            recovered => recovered,
+        let recovered =
+            software::check_drill().and_then(|()| renderer.handle_device_lost(&self.devices));
+        if let Err(error) = &recovered {
+            driver_failed(error);
+            self.invalidate_devices.store(true, Ordering::Release);
         }
+        recovered
     }
 
     /// True for snapshots of the same session, including after device replacement.

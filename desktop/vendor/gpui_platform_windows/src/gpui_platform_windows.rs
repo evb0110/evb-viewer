@@ -38,7 +38,9 @@ pub use platform::{WindowsPlatform, defer_end_session};
 /// Drawing without the graphics driver, after it failed.
 #[cfg(feature = "d3d11")]
 pub mod graphics_fallback {
-    pub use gpui_renderer_d3d11::{Drill, draw_in_software, on_driver_failure, simulate};
+    pub use gpui_renderer_d3d11::{
+        Drill, draw_in_software, draws_in_software, on_driver_failure, simulate,
+    };
 }
 
 pub(crate) use windows::Win32::Foundation::HWND;

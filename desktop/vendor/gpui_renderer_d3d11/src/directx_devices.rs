@@ -42,15 +42,19 @@ pub(crate) struct DirectXDevices {
     pub(crate) dxgi_factory: IDXGIFactory6,
     pub(crate) device: ID3D11Device,
     pub(crate) device_context: ID3D11DeviceContext,
+    /// Made after the driver was given up.
+    pub(crate) software: bool,
 }
 
 impl DirectXDevices {
     pub(crate) fn new() -> Result<Self> {
+        let software = crate::draws_in_software();
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
             get_dxgi_factory(debug_layer_available).context("Creating DXGI factory")?;
         let (adapter, device, device_context, feature_level) =
-            get_adapter(&dxgi_factory, debug_layer_available).context("Getting DXGI adapter")?;
+            get_adapter(&dxgi_factory, software, debug_layer_available)
+                .context("Getting DXGI adapter")?;
         match feature_level {
             D3D_FEATURE_LEVEL_11_1 => {
                 log::info!("Created device with Direct3D 11.1 feature level.")
@@ -69,6 +73,7 @@ impl DirectXDevices {
             dxgi_factory,
             device,
             device_context,
+            software,
         })
     }
 }
@@ -106,6 +111,7 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
 #[inline]
 fn get_adapter(
     dxgi_factory: &IDXGIFactory6,
+    software: bool,
     debug_layer_available: bool,
 ) -> Result<(
     IDXGIAdapter1,
@@ -117,7 +123,7 @@ fn get_adapter(
     // driver works. Ask for it by name after a driver that did create a device
     // has failed, or if it is missing from the list.
     for adapter_index in 0.. {
-        let listed = if crate::draws_in_software() {
+        let listed = if software {
             None
         } else {
             unsafe { dxgi_factory.EnumAdapters(adapter_index) }.ok()
