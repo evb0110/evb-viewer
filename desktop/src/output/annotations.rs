@@ -39,40 +39,59 @@ impl Form {
     }
 }
 
-/// Writes `text` to the path the reader chose. Each line is a paragraph in Word, with its own
-/// direction. `false`: stopped, and nothing was written.
-pub fn save(
-    text: &str,
+/// The file the reader chose, as it was then.
+pub struct Target {
+    source: Source,
     form: Form,
-    source: &Source,
-    path: &Path,
-    stop: &Stop,
-    strings: &Strings,
-) -> Result<bool, OutputNotice> {
-    if !form.names(path) {
-        return Err(OutputNotice::plain(
-            strings
-                .text("errors.browser.imageExtensionMismatch")
-                .replace("{extensions}", form.extension()),
-        ));
-    }
-    let store = source.store.root();
-    let destination = Destination::select(path, &source.protected(), store)
-        .map_err(|error| Failure::from(error).report(strings))?;
-    let result = destination.write(store, &|| snapshot::check(stop), |file| match form {
-        Form::Text => file.write_all(text.as_bytes()),
-        Form::Word => {
-            let page = DocxPage {
-                text: text.to_owned(),
-                ..Default::default()
-            };
-            let pages = [Ok(page)];
-            docx::write(BufWriter::new(file), pages, false, &|| stop.stopped())
+    destination: Destination,
+}
+
+impl Target {
+    /// Call it when the chooser closes: a file that appears or changes later is not replaced.
+    pub fn choose(
+        source: Source,
+        form: Form,
+        path: &Path,
+        strings: &Strings,
+    ) -> Result<Self, OutputNotice> {
+        if !form.names(path) {
+            return Err(OutputNotice::plain(
+                strings
+                    .text("errors.browser.imageExtensionMismatch")
+                    .replace("{extensions}", form.extension()),
+            ));
         }
-    });
-    match result {
-        Ok(()) => Ok(true),
-        Err(Failure::Failed(_)) if stop.stopped() => Ok(false),
-        Err(failure) => Err(failure.report(strings)),
+        let destination = Destination::select(path, &source.protected(), source.store.root())
+            .map_err(|error| Failure::from(error).report(strings))?;
+        Ok(Self {
+            source,
+            form,
+            destination,
+        })
+    }
+
+    /// Writes `text`. Each line is a paragraph in Word, with its own direction. `false`: stopped,
+    /// and nothing was written.
+    pub fn save(self, text: &str, stop: &Stop, strings: &Strings) -> Result<bool, OutputNotice> {
+        let store = self.source.store.root();
+        let check = || snapshot::check(stop);
+        let result = self
+            .destination
+            .write(store, &check, |file| match self.form {
+                Form::Text => file.write_all(text.as_bytes()),
+                Form::Word => {
+                    let page = DocxPage {
+                        text: text.to_owned(),
+                        ..Default::default()
+                    };
+                    let pages = [Ok(page)];
+                    docx::write(BufWriter::new(file), pages, false, &|| stop.stopped())
+                }
+            });
+        match result {
+            Ok(()) => Ok(true),
+            Err(Failure::Failed(_)) if stop.stopped() => Ok(false),
+            Err(failure) => Err(failure.report(strings)),
+        }
     }
 }

@@ -84,6 +84,34 @@ fn annotations_stand_by_page_then_down_the_page_and_along_the_line() {
         order(list(), &hebrew),
         ["right", "left", "lower", "next page"]
     );
+    // Sticky notes mark no words: the note's own text gives the direction.
+    let sticky = |left: &str, right: &str| {
+        let note = |note: &str, item: TakenOut| TakenOut {
+            marks_text: false,
+            note: note.into(),
+            ..item
+        };
+        vec![
+            note(left, at("left", 1, 0.1, 0.2)),
+            note(right, at("right", 1, 0.6, 0.2)),
+        ]
+    };
+    assert_eq!(
+        order(sticky("שתיים", "אחת"), &Marked::new()),
+        ["right", "left"]
+    );
+    assert_eq!(
+        order(sticky("one", "two"), &Marked::new()),
+        ["left", "right"]
+    );
+    // A mark on a scan has no words either.
+    assert_eq!(
+        order(
+            sticky("שתיים", "אחת"),
+            &found(&[("left", ""), ("right", "")])
+        ),
+        ["right", "left"]
+    );
 }
 
 fn mark(id: &str, contents: &str, left: f64) -> Entity {
@@ -196,6 +224,46 @@ fn the_list_is_saved_as_text_and_as_a_word_file(cx: &mut gpui::TestAppContext) {
         std::fs::read(dir.join("sample.pdf")).unwrap(),
         b"%PDF-1.4\n"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_file_that_appears_or_changes_after_the_choice_is_not_replaced(cx: &mut gpui::TestAppContext) {
+    use crate::store::drill::testing;
+    let (dir, view, cx) = editable_tab("save-annotations-late", cx);
+    cx.executor().allow_parking();
+    let dir = dir.canonicalize().unwrap();
+    cx.update(|window, cx| {
+        cx.global_mut::<crate::workspace::session::Session>().store =
+            Some(crate::store::Store::open(&dir.join("store")).unwrap());
+        view.update(cx, |viewer, cx| show_two_highlights(viewer, window, cx));
+    });
+    let path = dir.join("notes.txt");
+    let save = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.take_out_annotations(TakeOut::Text, cx)
+            })
+        });
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let viewer = view.read(cx);
+            assert!(!viewer.exporting());
+            viewer.export.outcome.as_ref().unwrap().warn
+        })
+    };
+    // First the file appears, then the file there changes.
+    for late in ["appeared", "changed by another app"] {
+        let file = path.clone();
+        testing::on("annotations:chosen", move || std::fs::write(&file, late));
+        assert!(save(cx), "{late}");
+        testing::clear();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), late);
+    }
+    // The reader chose this file as it is.
+    assert!(!save(cx));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("Check"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
