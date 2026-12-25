@@ -4,7 +4,7 @@
 use super::{SharedDocument, session};
 use crate::{
     jobs,
-    pilot_edit::{OcrBasis, PilotEdit, Receipt},
+    pilot_edit::{OcrBasis, OpenedContent, PilotEdit, Receipt},
     scan::{
         job::{self, Basis},
         output,
@@ -571,7 +571,10 @@ impl SharedDocument {
             let found = saved
                 .as_ref()
                 // A file too large to be read at open is read here, while it still shows no change.
-                .filter(|saved| saved.has_documents() || (on_disk.is_some() && content.is_none()))
+                .filter(|saved| {
+                    let is_read = matches!(content, Some(OpenedContent::Whole(_)));
+                    saved.has_documents() || (on_disk.is_some() && !is_read)
+                })
                 .and_then(|saved| {
                     let (file, sha256) = match &on_disk {
                         Some(known) => {
@@ -685,7 +688,7 @@ impl SharedDocument {
     }
 
     /// What was read of the file at open, while `on_disk` is that file.
-    fn opened_content(&self, on_disk: &OnDisk) -> Option<String> {
+    fn opened_content(&self, on_disk: &OnDisk) -> Option<OpenedContent> {
         let version = on_disk.file.version.as_deref()?;
         self.edits.as_ref()?.opened_content(version)
     }
@@ -1747,11 +1750,16 @@ mod tests {
     }
 
     /// The document of a tab that opened `pdf` and has read it, as `import` does.
-    fn opened_and_read(pdf: &std::path::Path, cx: &mut App) -> gpui::Entity<SharedDocument> {
+    fn opened_and_read(
+        pdf: &std::path::Path,
+        limit: u64,
+        cx: &mut App,
+    ) -> gpui::Entity<SharedDocument> {
         let revision = crate::engine::file_revision(pdf).unwrap();
         let grant = Grant::acquire(pdf.to_owned()).unwrap();
         let edits = PilotEdit::new(pdf.to_owned(), None);
-        edits.remember_content(u64::MAX);
+        edits.remember_content(limit);
+        edits.remember_sample(limit);
         cx.new(|cx| {
             let mut document = SharedDocument::new(pdf.to_owned(), revision, Some(edits), cx);
             document.adopt_grant(&grant);
@@ -1770,7 +1778,7 @@ mod tests {
             fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
             let document = cx.update(|cx| {
                 install_test_session(profile.clone(), cx);
-                opened_and_read(&pdf, cx)
+                opened_and_read(&pdf, u64::MAX, cx)
             });
             if early {
                 touch(&pdf, rewritten);
@@ -1799,6 +1807,56 @@ mod tests {
         }
     }
 
+    /// A large file is not read whole when it opens.
+    #[gpui::test]
+    fn a_sample_keeps_the_choices_of_a_large_file_that_was_only_touched(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const LIMIT: u64 = 6 << 20;
+        for (case, kept) in [("touched", true), ("changed", false), ("dated", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = dir.path().join("profile");
+            fs::create_dir_all(&profile).unwrap();
+            let pdf = dir.path().join("scan.pdf");
+            fs::write(&pdf, crate::whiteboard::build_blank_pdf(3)).unwrap();
+            let file = fs::File::options().write(true).open(&pdf).unwrap();
+            file.set_len(2 * LIMIT).unwrap();
+            drop(file);
+            write_old_choices(&profile, &pdf);
+            let document = cx.update(|cx| {
+                install_test_session(profile.clone(), cx);
+                opened_and_read(&pdf, LIMIT, cx)
+            });
+            match case {
+                "touched" => touch(&pdf, false),
+                // Its last byte, in the last block.
+                "changed" => touch(&pdf, true),
+                _ => {
+                    let file = fs::File::options().write(true).open(&pdf).unwrap();
+                    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+                    file.set_modified(later).unwrap();
+                }
+            }
+            cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                document.update(cx, |doc, cx| {
+                    assert_eq!(doc.scan.options.page(2).excluded, kept, "{case}");
+                    let leave_out =
+                        |options: &mut Options| options.edit_page(3, |page| page.excluded = true);
+                    doc.edit_scan(3, leave_out, cx);
+                    doc.flush_scan_preferences_sync(cx);
+                });
+            });
+            cx.run_until_parked();
+            let reason = (!kept).then_some(NotStored::FileChanged);
+            cx.read(|cx| assert_eq!(document.read(cx).scan.not_stored, reason, "{case}"));
+            if kept {
+                assert_eq!(stored_exclusions(&profile, &pdf), [2, 3], "{case}");
+            }
+        }
+    }
+
     #[gpui::test]
     fn stored_choices_load_for_a_file_that_was_only_touched(cx: &mut gpui::TestAppContext) {
         for rewritten in [false, true] {
@@ -1810,7 +1868,7 @@ mod tests {
             write_old_choices(&profile, &pdf);
             let document = cx.update(|cx| {
                 install_test_session(profile.clone(), cx);
-                opened_and_read(&pdf, cx)
+                opened_and_read(&pdf, u64::MAX, cx)
             });
             touch(&pdf, rewritten);
             cx.update(|cx| document.update(cx, |doc, cx| doc.open_scan(3, cx)));

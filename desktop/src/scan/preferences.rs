@@ -12,7 +12,10 @@ use super::{
         ReadingOrder, Rect, ZonePolygon,
     },
 };
-use crate::store::{fsio, witness};
+use crate::{
+    pilot_edit::{self, OpenedContent},
+    store::{fsio, witness},
+};
 use serde::Serialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -552,8 +555,8 @@ pub struct DocumentWrite {
     pub file: FileId,
     /// The file's SHA-256, when it is known already.
     pub sha256: Option<String>,
-    /// The content witness of the file as it opened, when that was read.
-    pub content: Option<String>,
+    /// What was read of the file as it opened.
+    pub content: Option<OpenedContent>,
     /// The choices, by the pages of the file.
     pub options: Options,
     /// The choices as they were last read or written: only what changed since is written, because
@@ -562,7 +565,7 @@ pub struct DocumentWrite {
 }
 
 /// The file at `path` and its SHA-256, or `None` when it no longer has the content that was opened, or
-/// published, as `file`. `known` is that content's hash, `opened` its content witness. It answers at once
+/// published, as `file`. `known` is that content's hash, `opened` what was read of it. It answers at once
 /// for an untouched file. One that something changed is judged by its content, where that is known: macOS
 /// writes the date of the last use just after it handed the file to the app, and a sync program can touch a
 /// file or put the same bytes in its place. A published file is never taken for untouched, because its
@@ -572,7 +575,7 @@ pub fn hash_unchanged(
     path: &Path,
     file: &FileId,
     known: Option<&String>,
-    opened: Option<&String>,
+    opened: Option<&OpenedContent>,
 ) -> Option<(FileId, String)> {
     // A document that never learned what it opened trusts no file.
     file.version.as_ref()?;
@@ -592,8 +595,19 @@ pub fn hash_unchanged(
         return Some((now, known.clone()));
     }
     if !same_version && known.is_none() {
-        let length = std::fs::metadata(path).ok()?.len();
-        if witness::content_of_path(path, length).ok()? != *opened? {
+        // The metadata fact leads each kind of version.
+        let fact = |id: &FileId| Some(id.version.as_deref()?.split(' ').next()?.to_owned());
+        let holds = match opened? {
+            OpenedContent::Whole(content) => {
+                let length = std::fs::metadata(path).ok()?.len();
+                witness::content_of_path(path, length).ok()? == *content
+            }
+            // A sample does not see every change, so nothing but the time of the last change may differ.
+            OpenedContent::Sample(sample) => {
+                fact(&now) == fact(file) && pilot_edit::sample(path).ok()? == *sample
+            }
+        };
+        if !holds {
             return None;
         }
     }
@@ -1413,7 +1427,8 @@ mod tests {
         // What was read at open tells a touched file, whose hash is not known yet, from this one.
         let content = |bytes: &[u8]| {
             std::fs::write(dir.join("other"), bytes).unwrap();
-            witness::content_of_path(&dir.join("other"), bytes.len() as u64).unwrap()
+            let content = witness::content_of_path(&dir.join("other"), bytes.len() as u64);
+            OpenedContent::Whole(content.unwrap())
         };
         let (book, look) = (content(b"book"), content(b"look"));
         assert_eq!(hash_unchanged(&file, &opened, None, Some(&book)), None);
