@@ -45,11 +45,11 @@ pub(crate) use export::text_lost_in_files;
 pub(crate) use reader::Readers;
 mod tab;
 pub(crate) use tab::SIDEBAR_MIN_DOCUMENT_WIDTH;
+pub(crate) use tab::opening_state;
 pub use tab::{
     LostWork, TabEvent, TabLifecycleInput, TabSeed, TabTemperature, ViewState, WorkspaceContext,
     resolve_tab_lifecycle,
 };
-pub(crate) use tab::opening_state;
 pub(crate) mod pilot;
 mod thumbnails;
 mod unit;
