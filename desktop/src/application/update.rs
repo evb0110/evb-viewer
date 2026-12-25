@@ -2339,6 +2339,21 @@ mod tests {
         assert!(startup_report_toast(&report, Some(&running)).is_some());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cancelled_macos_quit_is_not_install_failure() {
+        let running = ReleaseTag::parse_version("0.1.637").unwrap();
+        let mut report = startup_marker_report("0.1.626", 1.0);
+        report.legacy = None;
+        report.previous_handoff = Some(PreviousHandoff::Mac(
+            evb_updater::macos::Outcome::NotApplied {
+                reason: evb_updater::macos::Reason::Cancelled,
+                detail: "the app cancelled its quit".into(),
+            },
+        ));
+        assert!(startup_report_toast(&report, Some(&running)).is_none());
+    }
+
     #[test]
     fn hidden_marker_does_not_hide_an_independent_handoff_failure() {
         let running = ReleaseTag::parse_version("0.1.637").unwrap();

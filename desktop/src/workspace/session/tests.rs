@@ -302,6 +302,70 @@ fn moving_tab_rejects_edits_until_the_checkpoint_decides_ownership(cx: &mut gpui
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A blank Start page is a real tab; a failed transfer must not close an existing window.
+#[gpui::test]
+fn moving_a_start_tab_to_an_existing_start_window(cx: &mut gpui::TestAppContext) {
+    let root = crate::store::testing::scratch("move-start");
+    let options = cx.update(|cx| {
+        let options = test_session(cx);
+        window::open(options.clone(), vec![Seed::blank()], None, cx);
+        options
+    });
+    cx.run_until_parked();
+    let source = cx.read(|cx| workspaces(cx)[0]);
+    cx.update(|cx| window::open(options, vec![Seed::blank()], None, cx));
+    cx.run_until_parked();
+    let destination = cx.read(|cx| {
+        workspaces(cx)
+            .into_iter()
+            .find(|w| w.window_id() != source.window_id())
+            .unwrap()
+    });
+    let (sender, writes) = mpsc::channel();
+    cx.update(|cx| {
+        cx.global_mut::<Session>().writer = Some(Writer {
+            sender,
+            closed: Default::default(),
+            failed: Default::default(),
+            checkpoints: Checkpoints::new(Store::open(&root).unwrap()),
+        });
+    });
+    let id = cx.read(|cx| source.read(cx).unwrap().agent_tabs().0.unwrap().clone());
+    for success in [false, true] {
+        source
+            .update(cx, |workspace, window, cx| {
+                workspace.transfer(&id, window::Target::Window(destination), window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let receipt = writes
+            .try_iter()
+            .find_map(|job| match job {
+                Job::Write { written, .. } => written,
+                Job::Remove { .. } | Job::Barrier(_) => None,
+            })
+            .expect("destination checkpoint");
+        receipt.send(success).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let windows = workspaces(cx);
+            assert!(
+                windows
+                    .iter()
+                    .any(|w| w.window_id() == destination.window_id())
+            );
+            if success {
+                assert_eq!(destination.read(cx).unwrap().agent_tabs().0, Some(&id));
+                assert!(!windows.iter().any(|w| w.window_id() == source.window_id()));
+            } else {
+                assert_eq!(source.read(cx).unwrap().agent_tabs().0, Some(&id));
+                assert_eq!(destination.read(cx).unwrap().agent_tabs().1.len(), 1);
+            }
+        });
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The move carries a text label as it was when it began. The source must not write it too.
 #[gpui::test]
 fn moving_tab_leaves_its_focused_label_to_the_destination(cx: &mut gpui::TestAppContext) {

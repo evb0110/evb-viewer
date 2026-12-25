@@ -2335,10 +2335,21 @@ mod tests {
             _ => None,
         };
 
+        let abandoned =
+            next_tess.join("eng.traineddata.00000000-0000-4000-8000-000000000000.import.tmp");
+        let unrelated = next_tess.join("keep.user.tmp");
+        fs::write(&abandoned, b"partial").unwrap();
+        fs::write(&unrelated, b"other").unwrap();
         // Low disk space skips copy and returns Retry without writing anything.
         let low_space = import_ocr_models_with_pins(&stable, &next, &|_| Ok(1024), lookup);
         assert_eq!(low_space, StepResult::Retry { copied: false });
         assert!(!next_tess.join("eng.traineddata").exists());
+        assert!(
+            !abandoned.exists(),
+            "an interrupted import must not accumulate partial files"
+        );
+        assert_eq!(fs::read(&unrelated).unwrap(), b"other");
+        fs::remove_file(&unrelated).unwrap();
 
         // Sufficient space copies only verified `eng`, skips corrupt `deu`, keeps existing `fra`, ignores `unknown`.
         let ok = import_ocr_models_with_pins(
