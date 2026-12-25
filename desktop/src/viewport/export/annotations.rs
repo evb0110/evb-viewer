@@ -76,8 +76,9 @@ fn place_in_order(list: &mut [TakenOut], words: &Marked) {
         let line = &mut list[from..from + line];
         let rtl = line.iter().any(|item| {
             // A sticky note marks no words, and neither does a mark on a scan.
-            let words = words.get(&item.id).and_then(Option::as_deref);
-            let text = words.filter(|words| !words.is_empty());
+            let words = words.get(&item.id).and_then(Option::as_ref);
+            let text = words.map(|words| words.text.as_str());
+            let text = text.filter(|text| !text.is_empty());
             crate::ocr::review::paragraph_rtl(text.unwrap_or(&item.note), false)
         });
         line.sort_by(|a, b| {
