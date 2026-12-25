@@ -285,7 +285,9 @@ impl Viewer {
             );
             has_metric = true;
 
-            let zoom_text = self.zoom_text(&strings);
+            let zoom_text = strings
+                .text("status.zoomValue")
+                .replace("{zoom}", &self.zoom_percent().to_string());
             metrics = metrics.child(divider(theme, scale)).child(
                 div()
                     .id("status-zoom")

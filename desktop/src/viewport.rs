@@ -4842,7 +4842,7 @@ impl Viewer {
             return "–".into();
         }
         strings
-            .text("status.zoomValue")
+            .text("scanCleanup.preview.zoomValue")
             .replace("{zoom}", &self.zoom_percent().to_string())
     }
 

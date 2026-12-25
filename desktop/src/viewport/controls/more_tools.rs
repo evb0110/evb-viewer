@@ -927,7 +927,7 @@ impl Viewer {
         if zoom_pct > 0 {
             parts.push(
                 strings
-                    .text("status.zoomValue")
+                    .text("scanCleanup.preview.zoomValue")
                     .replace("{zoom}", &zoom_pct.to_string()),
             );
         }

@@ -120,7 +120,7 @@ describe('Electron E2E - page numbering start limit', () => {
                 Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
                     (option) => option.textContent?.trim() === label,
                 ),
-            'Decimal',
+            'Numbers (1, 2)',
             { description: 'Decimal numbering style' },
         );
         await clickAsUser(page, '#page-label-range-input');
