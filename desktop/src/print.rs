@@ -113,15 +113,22 @@ fn print_using(
     deliver: impl FnOnce(&Path, &Request) -> Result<serde_json::Value, Error>,
 ) -> Result<serde_json::Value, Error> {
     let scratch = Scratch::create()?;
+    let grant = crate::application::grant::Grant::acquire(request.file.clone())?;
+    grant.recheck()?;
+    let input = scratch.path().join("input.pdf");
+    crate::store::fsio::copy_new_working(&grant.path, &input)?;
+    grant.recheck()?;
     let job = json!({
         "kind": "pdf-operation",
         "options": { "operation": "printLayoutFile", "payload": "single auto" },
     });
-    let prepared = prepare(&[&request.file], &scratch, job)?;
-    // Pages that need no appearance leave the source to print as it is.
-    let path = prepared.output.unwrap_or_else(|| request.file.clone());
+    let prepared = prepare(&[&input], &scratch, job)?;
+    // Even when no appearance is needed, print the selected snapshot rather
+    // than resolving the original pathname a second time.
+    let generated = prepared.output.is_some();
+    let path = prepared.output.unwrap_or(input);
     let delivered = deliver(&path, request)?;
-    Ok(json!({ "prepared": path != request.file, "delivered": delivered }))
+    Ok(json!({ "prepared": generated, "delivered": delivered }))
 }
 
 fn handoff(path: &Path, request: &Request) -> Result<serde_json::Value, Error> {

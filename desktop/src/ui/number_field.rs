@@ -245,7 +245,9 @@ impl NumberField {
         cx.new(|cx| {
             let field = cx.new(|cx| Field::inline_number(&text, label, true, scale, cx));
             let observe = cx.observe(&field, |this: &mut Self, field, cx| {
-                let next_text = field.read(cx).text().to_owned();
+                let Some(next_text) = field.read(cx).entry().map(str::to_owned) else {
+                    return;
+                };
                 if next_text == this.last_text {
                     return;
                 }
@@ -543,7 +545,7 @@ impl NumberField {
         cx: &mut Context<Self>,
         emit: bool,
     ) -> Option<Option<f64>> {
-        let raw = self.field.read(cx).text().to_owned();
+        let raw = self.field.read(cx).entry()?.to_owned();
         let next = self.entered(&raw);
         let sep = active_decimal_separator(cx);
         let formatted = next
