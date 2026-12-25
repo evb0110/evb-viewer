@@ -271,7 +271,8 @@ struct Numbering {
     selection: Option<(u32, u32)>,
     range: String,
     style: usize,
-    /// The first page's number. Below 1 when `printed_as` asks for what the range cannot give.
+    /// The first page's number. Outside the style's range when `printed_as` asks for what the
+    /// numbering cannot give.
     start: i64,
     printed_as: Option<PrintedAs>,
     total: u32,
@@ -290,7 +291,16 @@ impl Numbering {
 
     /// The target when it can be numbered.
     fn ready(&self) -> Option<(u32, u32)> {
-        self.target().filter(|_| self.start >= 1)
+        self.target().filter(|_| !self.refused())
+    }
+
+    /// A start that follows from `printed_as` is exact: another one would print another number.
+    fn refused(&self) -> bool {
+        self.printed_as.is_some() && self.admitted_start() as i64 != self.start
+    }
+
+    fn admitted_start(&self) -> u64 {
+        metadata::admit_start_number(STYLES[self.style].0, self.start.max(1) as u64)
     }
 
     fn numbers(&self, page: u32) -> bool {
@@ -306,7 +316,7 @@ impl Numbering {
             start_page: 1,
             style: style.map(str::to_owned),
             prefix: prefix.to_owned(),
-            start_number: metadata::admit_start_number(style, self.start.max(1) as u64),
+            start_number: self.admitted_start(),
         }
     }
 
@@ -334,14 +344,23 @@ impl Numbering {
                 })
                 .to_owned();
         };
-        if let Some(printed) = self.printed_as.filter(|_| self.start < 1) {
-            // Page 1 of the numbering is the earliest page the range can start at.
-            let earliest = i64::from(first) + 1 - self.start;
-            return strings
-                .text("pageNumbering.startsTooEarly")
+        if let Some(printed) = self.printed_as.filter(|_| self.refused()) {
+            let message = if self.start < 1 {
+                // Page 1 of the numbering is the earliest page the range can start at.
+                let earliest = i64::from(first) + 1 - self.start;
+                strings
+                    .text("pageNumbering.startsTooEarly")
+                    .replace("{first}", &earliest.to_string())
+            } else {
+                let max = metadata::max_start_number(STYLES[self.style].0);
+                strings
+                    .text("pageNumbering.startsTooHigh")
+                    .replace("{start}", &self.start.to_string())
+                    .replace("{max}", &max.to_string())
+            };
+            return message
                 .replace("{page}", &printed.page.to_string())
-                .replace("{number}", &printed.number.to_string())
-                .replace("{first}", &earliest.to_string());
+                .replace("{number}", &printed.number.to_string());
         }
         let range = format_range((first, last));
         let target = match self.scope {
@@ -361,7 +380,15 @@ impl Numbering {
                 PageLabels::from_ranges(&labels, self.total as usize).label(first as usize)
             })
             .unwrap_or_else(|| first.to_string());
-        format!("{target} {first} → {preview}")
+        let summary = format!("{target} {first} → {preview}");
+        let admitted = self.admitted_start();
+        if STYLES[self.style].0.is_none() || admitted as i64 == self.start {
+            return summary;
+        }
+        let adjusted = strings
+            .text("pageNumbering.startAdjusted")
+            .replace("{value}", &admitted.to_string());
+        format!("{summary}. {adjusted}")
     }
 }
 
@@ -791,7 +818,7 @@ impl Viewer {
             cx,
         )
         .compact()
-        .invalid(numbering.start < 1)
+        .invalid(numbering.refused())
         .disabled(!numbering.numbers(self.page as u32));
 
         let start_label = text(cx, "pageNumbering.startAt");
@@ -1138,6 +1165,102 @@ mod tests {
         assert_eq!(shown(cx), (None, Some(10.)));
         apply(cx);
         assert_eq!(label(3, cx).as_deref(), Some("10"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Letters start at 104 at most and Roman numbers at 3999. A number that needs a higher start
+    /// is refused, never printed as another one.
+    #[gpui::test]
+    fn a_number_the_style_cannot_start_from_is_refused(cx: &mut gpui::TestAppContext) {
+        use crate::shell::commands::{Action, Origin};
+        use gpui::{EntityInputHandler, VisualTestContext};
+        let (dir, view, cx) = crate::viewport::tab::tests::editable_tab("printed-limit", cx);
+        let settle = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                cx.update(|window, cx| {
+                    window.refresh();
+                    let _ = window.draw(cx);
+                });
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |viewer, cx| {
+                let page = viewer.pages()[0];
+                let doc = viewer.document.as_mut().unwrap();
+                doc.pages = vec![page; 12];
+                doc.pages_generation = doc.pages_generation.wrapping_add(1);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                let mut meta = edits.metadata().clone();
+                meta.labels = Some(metadata::normalize(&[], 12));
+                edits.set_metadata(meta).unwrap();
+                viewer.commit_edits(edits, cx);
+                viewer.run_action(Action::NumberPages, Origin::Toolbar, window, cx);
+            });
+        });
+        settle(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                viewer.position_page(5);
+                cx.notify();
+            });
+        });
+        settle(cx);
+        let (printed, start) = cx.update(|_, cx| {
+            let sidebar = view.read(cx).tab.sidebar.as_ref().unwrap();
+            let state = sidebar.numbering.as_ref().unwrap();
+            (state.printed.clone(), state.start.clone())
+        });
+        // Types the number in the style and applies: what the form says, and pages 1 and 5 after.
+        let number =
+            |style: &str, field: &Entity<NumberField>, value: &str, cx: &mut VisualTestContext| {
+                let style = STYLES
+                    .iter()
+                    .position(|(name, _)| *name == Some(style))
+                    .unwrap();
+                cx.update(|window, cx| {
+                    view.update(cx, |viewer, _| {
+                        let sidebar = viewer.tab.sidebar.as_mut().unwrap();
+                        sidebar.numbering.as_mut().unwrap().style = style;
+                    });
+                    let field = field.read(cx).field().clone();
+                    field.update(cx, |field, cx| {
+                        field.select_all_text(window, cx);
+                        field.replace_text_in_range(None, value, window, cx);
+                    });
+                });
+                settle(cx);
+                let said = cx.update(|_, cx| {
+                    let viewer = view.read(cx);
+                    let state = viewer.tab.sidebar.as_ref().unwrap().numbering.as_ref();
+                    let numbering = viewer.numbering_snapshot(state.unwrap(), cx).unwrap();
+                    numbering.summary("", true, cx)
+                });
+                cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.apply_sidebar_numbering(cx)));
+                settle(cx);
+                let labels = cx.update(|_, cx| {
+                    let labels = &view.read(cx).document.as_ref().unwrap().labels;
+                    [1, 5].map(|page| labels.label(page).unwrap_or_else(|| page.to_string()))
+                });
+                (said, labels)
+            };
+
+        let (said, labels) = number("a", &printed, "110", cx);
+        assert_eq!(labels, ["1", "5"], "{said}");
+        assert!(said.contains("cannot be printed as 110"), "{said}");
+        assert!(said.contains("104"), "{said}");
+        let (said, labels) = number("R", &printed, "4004", cx);
+        assert_eq!(labels, ["1", "5"], "{said}");
+        assert!(said.contains("3999"), "{said}");
+
+        // The highest number that fits is printed as typed.
+        let (said, labels) = number("a", &printed, "108", cx);
+        assert_eq!(labels, ["zzzz", "ddddd"], "{said}");
+
+        // A typed start is brought into the range as in Stable, and the form says so.
+        let (said, labels) = number("a", &start, "106", cx);
+        assert_eq!(labels, ["zzzz", "ddddd"], "{said}");
+        assert!(said.contains("Start adjusted to 104"), "{said}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

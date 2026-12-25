@@ -2050,6 +2050,8 @@ export default {
         printedAs: 'Numéro imprimé sur la page affichée',
         startAt: 'Commencer à',
         startsTooEarly: 'La page {page} ne peut porter le numéro {number} que si la plage commence à la page {first} ou après.',
+        startsTooHigh:
+            'La page {page} ne peut pas porter le numéro {number} : la numérotation commencerait à {start}, mais ce style commence au plus à {max}.',
         startAdjusted: 'La valeur de départ a été ajustée à {value} pour ce style de numérotation.',
         clear: 'Effacer',
         applyNumbering: 'Appliquer la numérotation',

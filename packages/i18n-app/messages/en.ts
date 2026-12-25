@@ -2014,6 +2014,8 @@ export default {
         printedAs: 'The page on screen is printed as',
         startAt: 'Start At',
         startsTooEarly: 'Page {page} can be printed as {number} only if the range starts at page {first} or later.',
+        startsTooHigh:
+            'Page {page} cannot be printed as {number}: the numbering would start at {start}, but this style starts at {max} at most.',
         startAdjusted: 'Start adjusted to {value} to fit this numbering style.',
         clear: 'Clear',
         applyNumbering: 'Apply numbering',

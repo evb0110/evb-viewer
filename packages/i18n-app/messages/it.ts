@@ -2040,6 +2040,8 @@ export default {
         printedAs: 'Numero stampato sulla pagina visualizzata',
         startAt: 'Inizia da',
         startsTooEarly: 'La pagina {page} può avere il numero {number} solo se l’intervallo inizia dalla pagina {first} o dopo.',
+        startsTooHigh:
+            'La pagina {page} non può avere il numero {number}: la numerazione inizierebbe da {start}, ma questo stile può iniziare al massimo da {max}.',
         startAdjusted: 'Il valore iniziale è stato adattato a {value} per questo stile di numerazione.',
         clear: 'Cancella',
         applyNumbering: 'Applica numerazione',
