@@ -1,0 +1,9 @@
+desktop/src/viewport/controls/combine.rs
+  ai_agent 146-148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "f4cacd636007bde4281734cc6480ade3aeba03db",
+  "prompts": {}
+}
