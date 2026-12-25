@@ -129,7 +129,7 @@ impl DocCache {
             return Err(io::Error::other("preview cache byte budget reached"));
         }
         if let Some(path) = path {
-            fsio::write_atomic(&path, &jpeg)?;
+            fsio::write_private(&path, &jpeg)?;
         }
         self.stored_bytes.store(projected, Ordering::Relaxed);
         Ok(Arc::from(jpeg))
@@ -221,9 +221,9 @@ pub(crate) fn open_document_with_hash(
         ));
     }
     let _root = ROOT.lock().unwrap_or_else(|e| e.into_inner());
-    fs::create_dir_all(root)?;
+    fsio::private_dir(root)?;
     let dir = root.join(hash);
-    fs::create_dir_all(&dir)?;
+    fsio::private_dir(&dir)?;
     if !is_current(&dir)
         && let Ok(entries) = fs::read_dir(&dir)
     {
@@ -244,7 +244,7 @@ pub(crate) fn open_document_with_hash(
         width: PREVIEW_WIDTH_PX,
     };
     let meta_bytes = serde_json::to_vec(&meta).map_err(io::Error::other)?;
-    fsio::write_atomic(&dir.join(META_NAME), &meta_bytes)?;
+    fsio::write_private(&dir.join(META_NAME), &meta_bytes)?;
     prune(
         root,
         now,
@@ -282,6 +282,7 @@ pub(crate) fn remove_other_versions(root: &Path) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
+    fsio::keep_private(root);
     for entry in entries.flatten() {
         let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
         if is_dir
@@ -760,6 +761,27 @@ mod tests {
 
         assert!(!old.exists() && !unmarked.exists());
         assert!(current.join("p000001.jpg").exists() && foreign.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_users_cannot_read_the_previews() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("preview-cache");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let hash = format!("{:064x}", 7u64);
+        let opened = open_document_with_hash(&root, &hash, 10, 1_000).unwrap();
+        let rgba = synthetic_page_rgba(128, 166);
+        opened.cache.write_page_bgra(1, 128, 166, &rgba).unwrap();
+        let folder = root.join(hash);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&root), mode(&folder)), (0o700, 0o700));
+        for file in ["p000001.jpg", META_NAME] {
+            assert_eq!(mode(&folder.join(file)), 0o600, "{file}");
+        }
     }
 
     #[test]
