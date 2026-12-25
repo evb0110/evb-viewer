@@ -1607,7 +1607,18 @@ mod tests {
         assert!(footer.bottom() <= area.bottom() + px(1.0), "{footer:?}");
 
         // The open Number Pages form keeps room for its fields.
-        cx.update(|_, cx| view.update(cx, |viewer, cx| viewer.toggle_sidebar_numbering(cx)));
+        cx.update(|_, cx| {
+            view.update(cx, |viewer, cx| {
+                let labels = crate::history::metadata::normalize(&[], viewer.pages().len() as u32);
+                let (_, mut edits) = viewer.edit_snapshot().unwrap();
+                edits.import_metadata(crate::history::metadata::Metadata {
+                    labels: Some(labels),
+                    ..Default::default()
+                });
+                viewer.commit_edits(edits, cx);
+                viewer.toggle_sidebar_numbering(cx);
+            })
+        });
         cx.run_until_parked();
         let fields = cx.debug_bounds("sidebar-number-pages-body").unwrap();
         assert!(fields.size.height >= px(64.0), "{fields:?}");
