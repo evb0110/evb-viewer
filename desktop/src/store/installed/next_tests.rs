@@ -1,6 +1,7 @@
 use super::{Chosen, inspection, next::*, prepare_in, resolve, space, tests::kill_child_at};
 use crate::{
     output::{Cut, Recovered},
+    pilot_edit::{PilotEdit, Unrecovered},
     stable_import,
     store::{
         Store,
@@ -125,11 +126,28 @@ impl Pair {
         run_in(&self.next, &self.profile, &mut chosen, free, exports)
     }
 
+    /// The documents that do not simply open: the start leaves them out, or their file is another version.
     fn refused(&self) -> Vec<String> {
-        inspection::inspect(&self.root)
-            .refused
-            .into_iter()
-            .collect()
+        let checked = inspection::inspect(&self.root);
+        checked.refused.union(&checked.changed).cloned().collect()
+    }
+
+    /// What recovery answers for the draft of the whiteboard.
+    fn recover_board(&self) -> Result<(), Unrecovered> {
+        let store = Store {
+            root: self.root.clone(),
+            refused: Default::default(),
+            owner: None,
+        };
+        let page = |index| {
+            (index < 3).then_some(crate::layout::PageBox {
+                view_box: [0., 0., 600., 800.],
+                rotation: 0,
+                user_unit: 1.,
+            })
+        };
+        let directory = DocumentDirectory::open(&store, "board").unwrap();
+        PilotEdit::recover(self.board(), &store, directory, "tab", page).map(drop)
     }
 
     fn board(&self) -> PathBuf {
@@ -1733,10 +1751,15 @@ fn a_draft_opens_on_no_whiteboard_of_another_size_or_date() {
     let date = fs::metadata(&board).unwrap().modified().unwrap();
     put(&board, DRAWN, date);
     assert!(pair.refused().is_empty());
+    assert_eq!(pair.recover_board(), Ok(()));
+    let stored = work_in(&pair.root);
     put(&board, DRAWN, date - Duration::from_secs(2));
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
     put(&board, b"%PDF-1.7 drawn by hand, and more", date);
     assert_eq!(pair.refused(), ["board"]);
+    assert_eq!(pair.recover_board(), Err(Unrecovered::OtherPages));
+    assert_eq!(work_in(&pair.root), stored);
 }
 
 /// Recovery compares the identity of a large file with the journal, and a copy has another one.

@@ -86,6 +86,17 @@ test('Next releases keep a separate install, updater and profile on every target
     assert.equal(info.LSUIElement, undefined);
 });
 
+test('the Mac bundle names every language of the app', () => {
+    const require = createRequire(import.meta.url);
+    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+    const plist = builder('plist');
+    const info = plist.parse(plist.build(macBundleInfo(rehearsal('darwin', 'arm64'), shipping)));
+    assert.equal(info.CFBundleDevelopmentRegion, 'en');
+    // The Store package names the same languages with their regions.
+    const store = shipping.appx.languages.map((language) => (language.startsWith('pt-') ? language : language.split('-')[0]));
+    assert.deepEqual(info.CFBundleLocalizations.toSorted(), store.toSorted());
+});
+
 test('Next can open every Stable file type and never claims to be its default', () => {
     const extensions = shipping.fileAssociations.map(({ ext }) => ext);
     const info = macBundleInfo(rehearsal('darwin', 'arm64'), shipping);
@@ -167,7 +178,9 @@ test('setup keeps a complete app: the old folder moves aside only for a complete
             'Call evbCheckPackage',
             '${if} $R0 != "true"\n    Goto evbUnpackFailed',
             'evbRecord "${EVB_REPAIR_KEY}" NewApp "$R1"',
-            '${if} $installMode != "all"\n    !insertmacro evbArm\n',
+            '${if} $installMode != "all"\n  ${andIf} $evbRepair == "false"',
+            'DeleteRegValue SHELL_CONTEXT "${EVB_REPAIR_KEY}" Tries',
+            '!insertmacro evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"\n',
             '!insertmacro evbFlushRegistry',
             '${if} $evbFlushed == "false"',
             'Goto evbNotArmed',
@@ -202,6 +215,8 @@ test('setup and the uninstaller delete nothing but shipped names, and a user fil
         );
         assert.deepEqual(deletions, [
             ['evbClearFunctions', 'Delete "$evbClearFrom\\$R3"'],
+            // The program of a recorded folder, before anything else in it.
+            ['evbClearFunctions', 'Delete "$R3\\${APP_EXECUTABLE_FILENAME}"'],
             // The file of Windows' own making that proves the disk is written.
             ['evbClearFunctions', 'Delete "$R0"'],
             ['customRemoveFiles', 'Delete "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'],
@@ -320,12 +335,12 @@ test('setup reads its whole record back before it moves anything, and keeps olde
 test('nothing starts by itself with administrator rights', () => {
     for (const macros of setupMacros()) {
         const script = Object.values(macros).join('\n');
-        const entries = script.split('\n').filter((line) => /WriteReg.*EVB_(RUN_ONCE|REPAIR_ENTRY|ASK_ENTRY)/u.test(line));
+        const entries = script.split('\n').filter((line) => /WriteReg.*EVB_(RUN_ONCE|REPAIR_ENTRY|AGAIN_ENTRY|ASK_ENTRY)/u.test(line));
         assert.deepEqual(
             entries.map((line) => line.trim()),
-            ['WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}" "$R2"'],
+            ['WriteRegStr SHELL_CONTEXT "${EVB_RUN_ONCE}" "${ENTRY}" "$R2"'],
         );
-        assert.match(macros.evbArm, /EVB_REPAIR_ARGUMENTS\} \/currentuser/u);
+        assert.match(macros.evbArm, /\$\{ARGUMENTS\} \/currentuser/u);
         // An entry that an earlier build left goes before anything else happens.
         inOrder(macros.customSectionStart, [
             '${if} $installMode == "all"\n    !insertmacro evbForgetEntries',
@@ -333,6 +348,7 @@ test('nothing starts by itself with administrator rights', () => {
         ]);
         inOrder(macros.evbForgetEntries, [
             'SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_REPAIR_ENTRY}"',
+            'SHELL_CONTEXT "${EVB_RUN_ONCE}" "${EVB_AGAIN_ENTRY}"',
             'HKCU "${EVB_RUN_ONCE}" "${EVB_ASK_ENTRY}"',
         ]);
     }
@@ -391,13 +407,99 @@ test('the folder just set aside is cleared before an older one', () => {
     }
 });
 
+test('setup deletes nothing beside a program that runs, and asks to close it', () => {
+    for (const macros of setupMacros()) {
+        const clearing = macros.evbClearFunctions.slice(macros.evbClearFunctions.indexOf('Function ${UN}evbClearFolders'));
+        // Nothing is deleted through a link, and only a proven absence frees the rest.
+        inOrder(clearing, [
+            '!insertmacro evbFileType $R0\n          ${if} $R0 == "folder"\n',
+            '${if} $R5 == "file"\n              Delete "$R3\\${APP_EXECUTABLE_FILENAME}"',
+            '!insertmacro evbFileType $R5',
+            '${if} $R5 == "none"\n',
+            'Call ${UN}evbClearFolder\n',
+            '${endIf}\n          ${endIf}\n',
+        ]);
+        assert.equal(clearing.split('Delete "$R3\\').length, 2);
+        inOrder(macros.customSectionStart, [
+            'Rename "$R1" "$R0"',
+            '${ifNot} ${FileExists} "$R0\\*.*"\n    ${andIf} ${FileExists} "$R1\\*.*"',
+            '!insertmacro evbAskToClose evbReturn',
+            'evbClearAgain:\n    !insertmacro evbClearFolders',
+            '${if} ${FileExists} "$R3\\${APP_EXECUTABLE_FILENAME}"',
+            'nsProcess::FindProcess',
+            '!insertmacro evbAskToClose evbClearAgain',
+        ]);
+        inOrder(macros.evbAskToClose, ['"$(appCannotBeClosed)" /SD IDCANCEL IDRETRY ${AGAIN}', 'evbGiveUp', 'SetErrorLevel 2', 'Quit']);
+    }
+});
+
+test('a repair that gives up runs again at the next sign-in, five times in all', () => {
+    for (const macros of setupMacros()) {
+        // Windows deletes the entry that has run, so the next one has the other name.
+        inOrder(macros.customSectionStart, [
+            '"--evb-repair"',
+            'StrCpy $R5 "${EVB_AGAIN_ENTRY}"',
+            '"--evb-repeat"',
+            'StrCpy $R5 "${EVB_REPAIR_ENTRY}"',
+            'StrCpy $evbFlushed "true"',
+            'evbRecord "${EVB_REPAIR_KEY}" Tries "$R4"',
+            '${if} $installMode == "all"',
+            '${orIf} $R4 >= ${EVB_REPAIR_TRIES}',
+            '${orIf} $evbFlushed == "false"\n      StrCpy $evbLast "true"',
+            '${elseif} $R5 == "${EVB_AGAIN_ENTRY}"',
+            'evbArm "${EVB_AGAIN_ENTRY}" "${EVB_AGAIN_ARGUMENTS}"',
+            'evbArm "${EVB_REPAIR_ENTRY}" "${EVB_REPAIR_ARGUMENTS}"',
+            '!insertmacro evbFlushRegistry\n    ${if} $evbFlushed == "false"\n      StrCpy $evbLast "true"',
+            'Rename "$R1" "$R0"',
+        ]);
+        assert.match(macros.evbForgetRepair, /EVB_REPAIR_KEY\}" Tries/u);
+    }
+});
+
+test('where the first repair command has room, the second has too', () => {
+    const script = readFileSync(new URL('../../build/installer.nsh', import.meta.url), 'utf8');
+    const define = (name) => script.match(new RegExp(`^!define ${name} "(.+)"$`, 'mu'))[1];
+    const [first, second] = ['EVB_REPAIR_ARGUMENTS', 'EVB_AGAIN_ARGUMENTS'].map(define);
+    assert.notEqual(first, second);
+    assert.equal(first.length, second.length);
+    // The longest path of a setup without a short name. The Windows test uses it too.
+    assert.equal(259 - `"" ${first} /currentuser`.length, 218);
+    for (const { evbArm } of setupMacros()) {
+        inOrder(evbArm, ['${if} $R3 >= 260', '/SHORT', '${if} $R3 < 260\n    WriteRegStr']);
+    }
+});
+
+test('a repair without a next one says so in a window, in every setup language', () => {
+    const require = createRequire(import.meta.url);
+    const builder = createRequire(createRequire(require.resolve('electron-builder')).resolve('app-builder-lib'));
+    const { createAddLangsMacro, LangConfigurator } = builder('./targets/nsis/nsisLang.js');
+    let languages;
+    createAddLangsMacro(
+        { macro: (_, lines) => (languages = lines.map((line) => line.match(/"(\w+)"/u)[1].toUpperCase())) },
+        new LangConfigurator({}),
+    );
+    for (const macros of setupMacros()) {
+        const texts = [...macros.evbUnfinishedTexts.matchAll(/LangString evbUnfinished \$\{LANG_(\w+)\} "([^"]+)"/gu)];
+        assert.deepEqual(texts.map(([, language]) => language).sort(), [...languages].sort());
+        assert.equal(new Set(texts.map(([, , text]) => text)).size, texts.length);
+        assert.ok(texts.every(([, , text]) => text.includes('${PRODUCT_NAME}')));
+        // With /SD a silent setup would not show it.
+        inOrder(macros.evbGiveUp, ['${if} $evbLast == "true"', 'MessageBox', '$(evbUnfinished)', '$EXEPATH']);
+        assert.doesNotMatch(macros.evbGiveUp, /\/SD/u);
+        // Every end that keeps the record.
+        inOrder(macros.customCheckAppRunning, ['evb_update_app_still_running:', 'evbGiveUp', 'Abort']);
+        inOrder(macros.customReplace, ['evbStop:', 'evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp', 'Quit']);
+        inOrder(macros.customAfterReplace, ['evbForgetRepair\n  ${else}\n    !insertmacro evbGiveUp']);
+    }
+});
+
 test('a repair restores a moved folder and respects a removal', () => {
     for (const macros of setupMacros()) {
         inOrder(macros.customSectionStart, [
             '"--evb-repair"',
             'Rename "$R1" "$R0"',
             '!insertmacro evbProve "$R0"',
-            '${if} $evbProven == "true"\n    !insertmacro evbClearFolders',
+            '${if} $evbProven == "true"\n    evbClearAgain:\n    !insertmacro evbClearFolders',
             '${ifNot} ${FileExists} "$R0\\${APP_EXECUTABLE_FILENAME}"',
             '${orIfNot} ${FileExists} "$R1\\*.*"',
             '!insertmacro quitSuccess',
@@ -619,7 +721,7 @@ test('a signed EVB Viewer comes only from the protected stable workflow', () => 
 
 test('a private feed drill never shares a version or a build with a release', () => {
     const stable = (patch) => packagePlan({ identity: 'stable', platform: 'win32', arch: 'x64', env: {}, ...patch });
-    const drill = { version: '0.1.60001', unsigned: true, drill: true };
+    const drill = { version: '999.0.1', unsigned: true, drill: true };
     for (const [platform, arch] of targets) {
         const plan = stable({ ...drill, platform, arch });
         assert.equal(plan.expected.rehearsal, true);
@@ -633,7 +735,7 @@ test('a private feed drill never shares a version or a build with a release', ()
         { ...drill, drill: false },
         { ...drill, unsigned: false },
         { ...drill, version: '0.1.638' },
-        { ...drill, version: '0.1.65536' },
+        { ...drill, version: '999.0.65536' },
         { ...drill, identity: 'next' },
     ]) {
         assert.throws(() => stable(patch));

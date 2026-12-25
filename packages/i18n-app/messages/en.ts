@@ -2767,8 +2767,10 @@ export default {
                 'The unsaved changes to {fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.',
             changedWhileClosedDescription:
                 '{fileName} changed while the app was closed. Your unsaved changes are shown on the new version. Check that they are in the right place, then use Save As.',
+            earlierVersionShownDescription:
+                '{fileName} changed while the app was closed. You see the earlier version with your unsaved changes, not the new file. To keep your changes, use Save As.',
             changesDoNotFitDescription:
-                '{fileName} changed while the app was closed, and your unsaved changes do not fit its pages, so they are not shown. They are kept. To get them back, put the earlier version of the file in its place and restart the app.',
+                '{fileName} changed while the app was closed, and your unsaved changes could not be matched to its pages, so they are not shown. They are kept in {path}. To get them back, put the earlier version of the file in its place and restart the app.',
         },
         settings: {
             load: 'Failed to load settings',
