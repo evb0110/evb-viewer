@@ -528,7 +528,6 @@ struct LayoutEvidenceOutput {
     /// the rotated analysis plane itself.
     layout_normalized: Option<GrayImage>,
     calibration: PageCalibration,
-    compute_picture_mask: bool,
     /// Producer-authored tone on the page plane; each leaf qualifies its part.
     trusted_mrc_tone_mask: Option<BinaryImage>,
     content_evidence_complete: bool,
@@ -631,7 +630,6 @@ fn prepare_layout_evidence(input: LayoutEvidenceInput<'_, '_>) -> LayoutEvidence
         illumination_preparation,
         layout_normalized,
         calibration,
-        compute_picture_mask,
         trusted_mrc_tone_mask,
         content_evidence_complete,
     }
@@ -1871,6 +1869,41 @@ fn manual_protected_mask(
     protected
 }
 
+/// The options as one leaf sees them. Operator zones are page-normalized, so
+/// they move onto the leaf's own raster, and zones on the other leaf go away.
+/// Points past the leaf's edge stay: painting a zone clips it to the raster.
+fn options_for_leaf<'a>(
+    options: &'a CleanupOptions,
+    leaf: Rect,
+    page: Rect,
+) -> Cow<'a, CleanupOptions> {
+    if leaf == page
+        || (options.manual_zones.picture.is_empty() && options.manual_zones.fill.is_empty())
+    {
+        return Cow::Borrowed(options);
+    }
+    let on_leaf = |polygon: &mut crate::NormalizedZonePolygon| {
+        let (mut left, mut top) = (f64::INFINITY, f64::INFINITY);
+        let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for point in &mut polygon.points {
+            point.x = (point.x * page.width - leaf.x) / leaf.width;
+            point.y = (point.y * page.height - leaf.y) / leaf.height;
+            left = left.min(point.x);
+            right = right.max(point.x);
+            top = top.min(point.y);
+            bottom = bottom.max(point.y);
+        }
+        left < 1.0 && right > 0.0 && top < 1.0 && bottom > 0.0
+    };
+    let mut options = options.clone();
+    options
+        .manual_zones
+        .picture
+        .retain_mut(|zone| on_leaf(&mut zone.polygon));
+    options.manual_zones.fill.retain_mut(on_leaf);
+    Cow::Owned(options)
+}
+
 fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact> {
     let ArtifactInput {
         source,
@@ -1946,7 +1979,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         illumination_preparation,
         layout_normalized,
         calibration,
-        compute_picture_mask,
         trusted_mrc_tone_mask,
         content_evidence_complete,
     } = prepare_layout_evidence(LayoutEvidenceInput {
@@ -2137,16 +2169,12 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
     );
     timings.split_ms += split_started.elapsed().as_secs_f64() * 1_000.0;
     let mode_recommendation_started = Instant::now();
-    // Auto evidence is read from each output leaf, so a gutter, a fold shadow
-    // or a discarded offcut cannot speak for the pages. Operator zones are
-    // page-normalized, so an operator-edited page keeps the full-page domain.
+    // Evidence is read from each output leaf, so a gutter, a fold shadow or a
+    // discarded offcut cannot speak for the pages, and an operator zone on one
+    // leaf cannot change the other.
     let page = Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64);
     let leaf_regions = output_regions(full_width, full_height, &split, options.layout);
-    let domain_specs: Vec<(Rect, PageHalf)> = if options.manual_zones.picture.is_empty()
-        && options.manual_zones.fill.is_empty()
-        && size.0 > 0
-        && size.1 > 0
-    {
+    let domain_specs: Vec<(Rect, PageHalf)> = if size.0 > 0 && size.1 > 0 {
         leaf_regions
             .iter()
             .map(|&(region, half)| {
@@ -2167,9 +2195,6 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         (scale_x, scale_y),
         (full_width, full_height),
     );
-    // Keep acquisition-edge detection leaf-local even when manual picture or
-    // fill zones keep the rest of analysis on the full-page domain, so editing
-    // one leaf never alters the other leaf's scanner-bar verdict.
     let acquisition_edge_mask = (!options.ocr_mode && size.0 > 0 && size.1 > 0)
         .then(|| {
             let acq_domains: Vec<Rect> = leaf_regions
@@ -2231,6 +2256,8 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .map(|p| Arc::new(p.tone_mask.clone()));
     struct LeafPlanes<'a> {
         half: PageHalf,
+        options: Cow<'a, CleanupOptions>,
+        compute_picture_mask: bool,
         rotated: Cow<'a, GrayImage>,
         layout: Option<Cow<'a, GrayImage>>,
         rgb: Option<Cow<'a, RgbImage>>,
@@ -2244,8 +2271,15 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .iter()
         .map(|&(domain, half)| {
             let crop = (domain != page).then_some(domain);
+            let options = options_for_leaf(options, domain, page);
             LeafPlanes {
                 half,
+                compute_picture_mask: needs_picture_mask(
+                    &options,
+                    render_policy,
+                    content_evidence_complete,
+                ),
+                options,
                 rotated: domain_plane(&rotated, crop, crop_gray),
                 layout: layout_normalized
                     .as_ref()
@@ -2279,11 +2313,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 acquisition_edge_mask: planes.acq.as_deref(),
                 effective_dpi,
                 calibration,
-                compute_picture_mask,
+                compute_picture_mask: planes.compute_picture_mask,
                 content_evidence_complete,
                 prepare_quality_raster,
                 render_policy,
-                options,
+                options: &planes.options,
                 timings: &mut leaf_timings,
             });
             (leaf, leaf_timings)
@@ -2314,11 +2348,11 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                     acquisition_edge_mask: planes.acq.as_deref(),
                     effective_dpi,
                     calibration,
-                    compute_picture_mask,
+                    compute_picture_mask: planes.compute_picture_mask,
                     content_evidence_complete,
                     prepare_quality_raster,
                     render_policy,
-                    options,
+                    options: &planes.options,
                     timings,
                 })
             })
@@ -2330,6 +2364,7 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
         .iter_mut()
         .zip(&leaf_planes)
         .map(|(leaf, planes)| {
+            let options: &CleanupOptions = &planes.options;
             let rotated = &planes.rotated;
             let layout = &planes.layout;
             let rgb = &planes.rgb;

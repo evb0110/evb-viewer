@@ -9,6 +9,7 @@ use evb_scan_cleanup::{
     io::{png, raster::decode_image_bytes},
     job::{self, Page, Rasters},
     protocol::manifest_v3::DocumentCanvas,
+    LayoutMode,
 };
 use serde_json::{json, Value as V};
 use std::collections::BTreeSet;
@@ -150,6 +151,12 @@ fn sendable(error: Box<dyn std::error::Error>) -> NativeError {
     NativeError::new(code, message)
 }
 
+/// Whether the user chose to leave one half of the sheet out. Every other cut is
+/// automatic or keeps both halves, so it may lose no comment.
+fn keeps_one_half(layout: &LayoutMode) -> bool {
+    matches!(layout, LayoutMode::KeepLeft | LayoutMode::KeepRight)
+}
+
 fn render_and_export_page(
     work: PreparedPage<'_>,
     options: &ConvertOptions,
@@ -203,6 +210,7 @@ fn render_and_export_page(
     if settings["readingOrder"] == "rtl" {
         outputs.reverse();
     }
+    let sole_output = outputs.len() == 1 && !keeps_one_half(&p.options.layout);
     let mut leaves = Vec::with_capacity(outputs.len());
     let mut leaf_files = Vec::new();
     let mut diagnostic_masks = Vec::new();
@@ -305,13 +313,16 @@ fn render_and_export_page(
         leaf["warningEvents"] = m["warningEvents"].clone();
         if keep {
             let placement = &m["sourcePdfPlacement"];
-            leaf["split"] = export::split(index, &m["half"], &m["rotationDegrees"], placement)
-                .map_err(sendable)?;
+            leaf["split"] =
+                export::split(index, &m["rotationDegrees"], placement).map_err(sendable)?;
             leaf["overlay"] = export::link(index, placement);
         } else {
             let (pdf, size) = export::write(&o, export_workers).map_err(sendable)?;
             leaf["overlay"] =
                 export::overlay(index, view, s.annotated, m, &size).map_err(sendable)?;
+            if sole_output && !leaf["overlay"]["sourceRegion"].is_null() {
+                leaf["overlay"]["sourceRegion"]["soleOutput"] = json!(true);
+            }
             let file = format!("leaf-{n}-{ordinal}.pdf");
             leaf["file"] = json!(file);
             leaf_files.push((file, pdf));
@@ -1001,10 +1012,18 @@ pub fn convert(host: &impl Host, options: &ConvertOptions) -> Result<Report> {
                     let mut outputs = vec![];
                     for out in plan["outputs"].as_array().into_iter().flatten() {
                         let placement = &out["pdfPlacement"];
+                        let mut split =
+                            export::split(p.index, &plan["rotationDegrees"], placement)?;
+                        if keeps_one_half(&p.options.layout) {
+                            let media = conversion.records[p.index]["alternateView"] == true;
+                            let view = conversion.sheets[p.index].view(media);
+                            split["keptRegion"] =
+                                export::region(view, out, &plan["rotationDegrees"]);
+                        }
                         let mut leaf = json!({
                             "half": out["half"],
                             "rotationDegrees": plan["rotationDegrees"],
-                            "split": export::split(p.index, &out["half"], &plan["rotationDegrees"], placement)?,
+                            "split": split,
                             "overlay": export::link(p.index, placement),
                             "lossless": true,
                             "scaledRaster": placement["contentScaled"] == true && conversion.sheets[p.index].detected,

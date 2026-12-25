@@ -1846,6 +1846,7 @@ pub(crate) fn append_source_annotations<F: Fn(&Object) -> Result<Option<Object>>
     let view = resolve_page_view(target, target_page_id)?;
     let output_view = instruction.filter_to_output_page.then_some(view);
     let filter = match (instruction.source_region, output_view) {
+        (Some(region), Some(_)) if region.sole_output => None,
         (Some(region), Some(_)) => Some((region.matrix, validate_crop_rect(region.rect)?)),
         (_, view) => view.map(|view| (instruction.matrix, view)),
     };

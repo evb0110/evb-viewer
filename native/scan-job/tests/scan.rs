@@ -3154,3 +3154,136 @@ fn margin_reuse_cases(
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+/// The comments and marks in the whole output file, after `layout` cut one half
+/// off a two-page sheet. Both halves carry a note and a highlight.
+fn comments_after(
+    layout: &str,
+    lossless: bool,
+) -> std::result::Result<Vec<String>, Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!(
+        "scan-kept-half-{layout}-{lossless}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir)?;
+    // Print on both halves of a 720 x 480 pt sheet with an empty gutter.
+    let (width, height) = (1_500_usize, 1_000_usize);
+    let mut rgb = vec![246_u8; width * height * 3];
+    for row in 0..28 {
+        for column in 0..34 {
+            for half in [110, 860] {
+                let (left, top) = (half + column * 16, 90 + row * 30);
+                for y in top..top + 14 {
+                    for x in left..left + 10 {
+                        if x < left + 3 || y < top + 3 {
+                            rgb[(y * width + x) * 3..][..3].fill(30);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut image = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+        rgb.len()
+    )
+    .into_bytes();
+    image.extend_from_slice(&rgb);
+    image.extend_from_slice(b"\nendstream");
+    let content = "q 720 0 0 480 0 0 cm /Im0 Do Q";
+    let note = |x: i32, name: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Text /P 3 0 R /Rect [{x} 300 {} 318] /Contents ({name}) >>",
+            x + 18
+        )
+        .into_bytes()
+    };
+    let mark = |x: i32, name: &str| {
+        let right = x + 90;
+        format!("<< /Type /Annot /Subtype /Highlight /P 3 0 R /C [1 1 0] /Rect [{x} 200 {right} 214] /QuadPoints [{x} 214 {right} 214 {x} 200 {right} 200] /Contents ({name}) >>")
+            .into_bytes()
+    };
+    let pdf = write_pdf_objects(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 720 480] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R] >>".to_vec(),
+            ),
+            (4, image),
+            (
+                5,
+                format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+                    .into_bytes(),
+            ),
+            (6, note(120, "left note")),
+            (7, mark(120, "left mark")),
+            (8, note(500, "right note")),
+            (9, mark(500, "right mark")),
+        ],
+        1,
+    );
+    let src = dir.join("sheet.pdf");
+    fs::write(&src, pdf)?;
+    let host = Files {
+        dir: dir.clone(),
+        src,
+    };
+    let report = convert(
+        &host,
+        &ConvertOptions {
+            settings: serde_json::json!({
+                "layoutMode": layout,
+                "outputMode": "color",
+                "crop": true,
+                "matchPageSize": false,
+                "preserveOriginalQuality": lossless,
+                "marginsMm": { "leftMm": 0, "topMm": 0, "rightMm": 0, "bottomMm": 0 },
+                "pageOverrides": {}
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(report.summary.unwrap().output_pages, 1, "{layout}");
+    assert_ne!(report.output_mappings[0]["half"], "full", "{layout}");
+    let output = host.scratch("output")?.unwrap();
+    // Every object of the file, so a mark that no page lists counts too.
+    let mut names = lopdf::Document::load_mem(&output)?
+        .objects
+        .values()
+        .filter_map(|object| object.as_dict().ok()?.get(b"Contents").ok()?.as_str().ok())
+        .map(|text| String::from_utf8_lossy(text).into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    fs::remove_dir_all(dir)?;
+    Ok(names)
+}
+
+#[test]
+fn a_refused_half_leaves_no_comment_or_mark_in_the_file() -> Result<(), Box<dyn std::error::Error>>
+{
+    for lossless in [false, true] {
+        for (layout, kept) in [("keep-left", "left"), ("keep-right", "right")] {
+            assert_eq!(
+                comments_after(layout, lossless)?,
+                [format!("{kept} mark"), format!("{kept} note")],
+                "{layout}, lossless {lossless}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_automatic_offcut_loses_no_comment() -> Result<(), Box<dyn std::error::Error>> {
+    for lossless in [false, true] {
+        assert_eq!(
+            comments_after("page-with-offcut", lossless)?,
+            ["left mark", "left note", "right mark", "right note"],
+            "lossless {lossless}"
+        );
+    }
+    Ok(())
+}
