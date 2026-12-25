@@ -1319,6 +1319,13 @@ impl Viewer {
             .id("sidebar-tabs")
             .debug_selector(|| "sidebar-tabs".into())
             .role(Role::TabList)
+            .aria_label(
+                cx.global::<Settings>()
+                    .active
+                    .strings
+                    .text("sidebar.panelLabel")
+                    .to_owned(),
+            )
             .flex()
             .flex_none()
             .items_center()

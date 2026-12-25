@@ -16,8 +16,8 @@ use crate::{
     store::{
         self, Store, StoreError,
         directory::{
-            Change, DocumentDirectory, DraftGuard, DraftResult, Init, Mutation, Name, SaveOptions,
-            SaveResult, Source,
+            Change, DocumentDirectory, DraftGuard, DraftResult, DraftsAfter, Init, Mutation, Name,
+            SaveOptions, SaveResult, Source,
         },
         kept_notices::{KeptCause, KeptOriginal},
         publication::Expected,
@@ -696,6 +696,8 @@ pub struct SaveTicket {
     written: Vec<Entity>,
     /// The metadata parts the working bytes lack (M18).
     metadata: serde_json::Map<String, Value>,
+    /// Recovered metadata this Save cannot write, and the edits' generation: the commit keeps it.
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: Arc<[PageBox]>,
     /// Repair PDF and Save (M18): the bytes are rebuilt and validated before they publish.
     repair: bool,
@@ -1334,6 +1336,10 @@ impl PilotEdit {
             Self::with_opened(source, Some(store.clone()), None)
         };
         edits.unpublished = directory.snapshot().needs_publication();
+        // On a failure the file counts as changed, and the edits still come back.
+        if let Err(error) = directory.follow_renumbered() {
+            log::warn!("Could not follow a renumbered file: {error}");
+        }
         let slot = Arc::get_mut(&mut edits.document).expect("new edits have one owner");
         slot.changed_since_crash = directory.snapshot().current.is_none()
             && slot.fact.as_deref().is_some_and(|fact| {
@@ -1375,19 +1381,13 @@ impl PilotEdit {
         let mut notes = NoteDrafts::new();
         if let Some(drafts) = directory.drafts().map_err(|error| error.to_string())? {
             edits.baseline = Baseline::Recovering;
-            let recovered = if crate::version::product_name() == crate::version::NEXT_NAME
-                && drafts["annotationRecovery"]["payload"]["native"] == 1
-            {
-                recovery::legacy(&drafts, tab, &page)?
-            } else {
-                recovery::decode(
-                    &drafts,
-                    &directory.path(""),
-                    directory.snapshot(),
-                    tab,
-                    &page,
-                )?
-            };
+            let recovered = recovery::decode(
+                &drafts,
+                &directory.path(""),
+                directory.snapshot(),
+                tab,
+                &page,
+            )?;
             edits.generation = recovered.generation;
             Arc::make_mut(&mut edits.history).recover(recovered.entities, recovered.changed_fields);
             Arc::make_mut(&mut edits.history).recover_metadata(recovered.metadata);
@@ -2547,6 +2547,11 @@ impl PilotEdit {
             deletes,
             written,
             metadata,
+            waiting: self
+                .history
+                .metadata()
+                .waiting()
+                .map(|parts| (parts.clone(), self.generation)),
             pages,
             repair,
             optimize_lossless,
@@ -2733,6 +2738,7 @@ impl SaveTicket {
             deletes,
             written,
             metadata,
+            waiting,
             pages,
             repair,
             optimize_lossless,
@@ -2772,6 +2778,7 @@ impl SaveTicket {
                     &deletes,
                     &written,
                     &metadata,
+                    waiting,
                     &pages,
                     repair,
                     optimize_lossless,
@@ -2908,6 +2915,7 @@ fn publish(
     deletes: &[Removal],
     written: &[Entity],
     metadata: &serde_json::Map<String, Value>,
+    waiting: Option<(crate::history::metadata::Recovered, u64)>,
     pages: &[PageBox],
     repair: bool,
     optimize_lossless: bool,
@@ -3008,11 +3016,21 @@ fn publish(
     let target_destination = save_as
         .map(Path::to_path_buf)
         .or_else(|| state.destination.as_ref().map(PathBuf::from));
+    let next = document.snapshot().next;
+    let drafts = waiting.map_or(DraftsAfter::Clear, |(parts, generation)| {
+        DraftsAfter::Replace(recovery::encode_waiting(
+            parts,
+            generation,
+            document.id(),
+            next,
+        ))
+    });
     let saved = document.save(SaveOptions {
         expected,
         byte_revision: Some(state.byte_revision),
-        commit: output.as_deref().map(|output| {
-            Mutation::new(Change::Rewrite {
+        commit: output.as_deref().map(|output| Mutation {
+            drafts,
+            ..Mutation::new(Change::Rewrite {
                 source: Source::Path(output),
                 imported: false,
                 open_only: false,

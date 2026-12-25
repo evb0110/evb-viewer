@@ -87,7 +87,8 @@ fn choose(
         return Ok((root, None));
     }
     let other = store_dir(profile, state)?.0.join(STORE);
-    let work = match resolve(profile, state).and_then(|other| last_work(&other)) {
+    let mut patience = inspection::Patience::default();
+    let work = match resolve(profile, state).and_then(|other| patience.read(|| last_work(&other))) {
         Ok(None) => return Ok((root, None)),
         Ok(Some(work)) => work,
         Err(error) => {
@@ -95,14 +96,15 @@ fn choose(
             return Ok((root, Some(other)));
         }
     };
-    let dir = root.parent().expect("namespace contains document-store");
-    Ok(
-        match last_work(&root).map_err(|error| fsio::at(dir, error))? {
-            None => (other, None),
-            Some(own) if work > own => (other, Some(root)),
-            Some(_) => (root, Some(other)),
-        },
-    )
+    Ok(match patience.read(|| last_work(&root)) {
+        Ok(None) => (other, None),
+        Ok(Some(own)) if own >= work => (root, Some(other)),
+        Ok(Some(_)) => (other, Some(root)),
+        Err(error) => {
+            stderr_line!("evb-viewer-next: the document store is left alone: {error}");
+            (other, Some(root))
+        }
+    })
 }
 
 /// When a store that holds documents, or windows that show some, was last used.
@@ -133,6 +135,10 @@ fn last_work(root: &Path) -> io::Result<Option<SystemTime>> {
         for name in fsio::list(&windows)? {
             last = last.max(Some(windows.join(name).symlink_metadata()?.modified()?));
         }
+    }
+    // An earlier start can have moved the work aside because it could not be read.
+    for folder in left_out::unread_folders(root) {
+        last = last.max(Some(folder.symlink_metadata()?.modified()?));
     }
     Ok(last)
 }
@@ -231,7 +237,8 @@ impl Activation {
 }
 
 /// The store format is already shared. Do not copy back, rename or run
-/// recovery on anything until the entire candidate has been inspected.
+/// recovery on anything until the entire candidate has been inspected. Only
+/// what an earlier start could not read returns to its place before that.
 /// A crash can leave a pending receipt, never authority to skip inspection.
 fn prepare_in(
     profile: &Path,
@@ -280,7 +287,11 @@ fn prepare_in(
         Err(error) if fsio::is_missing(&error) => (None, false),
         Err(error) => return Err(error),
     };
-    let checked = inspection::inspect(&root).map_err(in_store)?;
+    let returned = left_out::take_back(&root);
+    let mut checked = inspection::inspect(&root);
+    if returned {
+        checked.settle_unclaimed();
+    }
     let free_bytes = free(profile)?.min(free(namespace).map_err(in_store)?);
     // Reserve room for a second set of the claimed checkpoints and
     // the two small atomic receipts. No document copies are required.
@@ -336,14 +347,7 @@ fn prepare_in(
         .is_none()
         .then_some(Activation { path, receipt });
     // The intent is on disk and everything was inspected, so records may move now.
-    let mut refused = checked.refused;
-    let kept = left_out::keep(
-        &root,
-        &checked.left_out,
-        &checked.unread_windows,
-        aside.as_deref(),
-    );
-    refused.extend(kept.map_err(in_store)?);
+    let refused = left_out::keep(&root, checked, aside.as_deref());
     Ok(Prepared {
         root,
         refused,

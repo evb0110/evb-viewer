@@ -2500,6 +2500,8 @@ export default {
             chooseName: 'Choisissez un nouveau nom de fichier pour enregistrer une copie.',
             noPendingEdits: 'Aucune modification en attente d’enregistrement.',
             reopenFailed: 'Le fichier a été enregistré mais n’a pas pu être rouvert. Vos modifications restent disponibles dans l’éditeur.',
+            savedWithoutRecovered:
+                'Enregistré, sauf les modifications récupérées des signets, des libellés de page ou de la page d’ouverture. Ce PDF n’a pas pu être lu entièrement. Ces modifications sont conservées et une nouvelle tentative aura lieu au prochain démarrage.',
             savedLostRights:
                 'Enregistré. Les droits d’accès de ce fichier n’ont pas pu être conservés. Il a maintenant les droits d’accès de son dossier.',
             savedOtherKept:
@@ -2683,6 +2685,12 @@ export default {
             windowLeftOut: 'Les onglets d’une ancienne fenêtre n’ont pas pu être rouverts. Leurs informations sont conservées dans {path}.',
             storeLeftOut:
                 'Du travail d’une session précédente se trouve aussi à un second emplacement, que l’application n’a pas ouvert. Il est conservé dans {path}.',
+            folderLeftOut:
+                'Certaines données de récupération de sessions précédentes n’ont pas pu être lues. Elles sont conservées dans {path}.',
+            protectionLeftOut:
+                'L’enregistrement qui protège un fichier signé était endommagé. À l’enregistrement de ce document, EVB Viewer demandera un nouveau fichier. L’enregistrement endommagé est conservé dans {path}.',
+            secretsNotCarried:
+                'Les secrets de l’assistant enregistrés par la version précédente ne peuvent pas être lus. Saisissez-les de nouveau dans les réglages pour : {accounts}.',
             graphicsDriverFailed:
                 'Le pilote graphique a échoué et l’application affiche désormais sans lui. Vos documents ne sont pas affectés, mais le défilement peut être plus lent. Mettre à jour le pilote graphique aide souvent.',
             documentNotReopenedTitle: 'Document non rouvert',
