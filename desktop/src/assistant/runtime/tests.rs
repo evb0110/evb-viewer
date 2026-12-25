@@ -250,7 +250,7 @@ fn only_a_saved_change_stops_the_running_provider(cx: &mut gpui::TestAppContext)
     let values = vec![("env:KEY".to_owned(), "replacement".to_owned())];
     let told = cx.update(|cx| store_values("codex", values, |_| {}, cx));
     cx.run_until_parked();
-    assert!(answer(told).is_err());
+    assert!(outcome(told).is_err());
     let bad_name = |i: &mut Instance| i.environment[0].name = "1BAD".into();
     assert!(
         cx.update(|cx| edit_instance("codex", bad_name, cx))
@@ -267,7 +267,7 @@ fn only_a_saved_change_stops_the_running_provider(cx: &mut gpui::TestAppContext)
     cx.update(shutdown);
 }
 
-fn answer(mut told: Saved) -> Result<(), Refused> {
+fn outcome(mut told: Saved) -> Result<(), Refused> {
     told.try_recv().unwrap().expect("no answer yet")
 }
 
@@ -321,7 +321,7 @@ fn the_keyring_is_only_used_off_the_ui_thread_and_in_order(cx: &mut gpui::TestAp
     *memory.mode.lock().unwrap() = Mode::Locked;
     let refused = cx.update(|cx| save("locked", cx));
     cx.run_until_parked();
-    assert!(answer(refused).is_err());
+    assert!(outcome(refused).is_err());
     assert_eq!(file(), before);
     *memory.mode.lock().unwrap() = Mode::Normal;
 
@@ -332,7 +332,7 @@ fn the_keyring_is_only_used_off_the_ui_thread_and_in_order(cx: &mut gpui::TestAp
         both
     });
     cx.run_until_parked();
-    assert_eq!((answer(first), answer(second)), (Ok(()), Ok(())));
+    assert_eq!((outcome(first), outcome(second)), (Ok(()), Ok(())));
     assert_eq!(stored(), ["second"]);
     assert!(file().contains("KEY") && !file().contains("second"));
     cx.read(|cx| {
