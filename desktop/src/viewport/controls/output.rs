@@ -2352,14 +2352,10 @@ mod tests {
             else {
                 panic!("DjVu dialog open")
             };
+            assert_eq!(out.djvu_info_error(), Some("Unable to open DjVu document"));
             assert_eq!(
-                out.djvu_info_error(),
-                Some(
-                    cx.global::<Settings>()
-                        .active
-                        .strings
-                        .text("errors.djvu.open")
-                )
+                cx.global::<Settings>().active.strings.text("errors.djvu.convert"),
+                "Conversion failed",
             );
         });
         let body_open = cx.debug_bounds("dialog-body").expect("dialog body");

@@ -859,6 +859,88 @@ mod print_tests {
     }
 
     #[test]
+    fn separate_tiffs_preserve_every_rendered_sample_and_independent_file_range() {
+        let bitonal = format!("q 24 0 0 48 0 0 cm BI /W 100 /H 200 /BPC 1 /CS /G ID\n{} EI Q 0 g 0 0 6 6 re f", "A".repeat(13 * 200));
+        let pdf = build_raw_pdf("", &[
+            ("/MediaBox [0 0 24 24]", "0.5 g 0 0 24 24 re f"),
+            ("/MediaBox [0 0 36 18]", "1 0 0 rg 0 0 36 18 re f"),
+            ("/MediaBox [0 0 24 48]", &bitonal),
+            ("/MediaBox [0 0 48 24]", "0 g 0 0 12 24 re f 0.5 g 12 0 12 24 re f 0 1 0 rg 24 0 12 24 re f"),
+        ]);
+        let png = png_pages(&pdf, &[1, 2, 3, 4], false);
+        let (event, output) = run_selection("separate-tiff-samples", &pdf, "tiff", None, false);
+        assert_eq!(event["type"], "result", "{event}");
+        let files = event["result"]["report"]["files"].as_array().unwrap();
+        let output = output.unwrap();
+        assert_eq!(files.len(), 4);
+        let mut end = 0usize;
+        for (i, (file, png)) in files.iter().zip(&png).enumerate() {
+            assert_eq!(file["suffix"], json!(format!("-{:03}", i + 1)));
+            assert_eq!(file["offset"], json!(end));
+            let length = file["length"].as_u64().unwrap() as usize;
+            let bytes = &output[end..end + length];
+            end += length;
+            assert_eq!(&bytes[..4], b"MM\x00*");
+            let word = |at| u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap());
+            let long = |at| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+            let ifd = long(4) as usize;
+            assert_eq!(ifd, 8);
+            let count = word(ifd) as usize;
+            let fields: std::collections::HashMap<u16, usize> = (0..count).map(|j| { let at = ifd + 2 + 12 * j; (word(at), at) }).collect();
+            assert_eq!(long(ifd + 2 + count * 12), 0);
+            let width = long(fields[&256] + 8) as usize;
+            let height = long(fields[&257] + 8) as usize;
+            assert_eq!(word(fields[&259] + 8), 8);
+            assert_eq!(word(fields[&262] + 8), 2);
+            assert_eq!(word(fields[&277] + 8), 4);
+            assert_eq!(word(fields[&284] + 8), 1);
+            assert_eq!(word(fields[&296] + 8), 2);
+            assert_eq!(word(fields[&317] + 8), 2);
+            assert_eq!(word(fields[&338] + 8), 2);
+            let bits = long(fields[&258] + 8) as usize;
+            assert_eq!(long(fields[&258] + 4), 4);
+            assert_eq!((0..4).map(|j| word(bits + 2 * j)).collect::<Vec<_>>(), [8; 4]);
+            for tag in [282, 283] {
+                let at = long(fields[&tag] + 8) as usize;
+                let ppi = long(at) as f64 / long(at + 4) as f64;
+                // PNG records density in integral pixels per metre. Compare the equivalent
+                // TIFF density with the corresponding independent PNG density.
+                let phys = png.windows(4).position(|w| w == b"pHYs").unwrap();
+                let ppm_offset = phys + if tag == 282 { 4 } else { 8 };
+                let ppm = u32::from_be_bytes(png[ppm_offset..ppm_offset+4].try_into().unwrap());
+                assert!((ppi - f64::from(ppm) * 0.0254).abs() < 0.02);
+            }
+            let rows = long(fields[&278] + 8) as usize;
+            let strips = height.div_ceil(rows);
+            assert_eq!(long(fields[&273] + 4) as usize, strips);
+            assert_eq!(long(fields[&279] + 4) as usize, strips);
+            let tag_long = |tag, j| { let at = fields[&tag]; if strips == 1 { long(at + 8) } else { long(long(at + 8) as usize + 4 * j) } };
+            let mut rgba = Vec::new();
+            for j in 0..strips {
+                let start = tag_long(273, j) as usize;
+                let n = tag_long(279, j) as usize;
+                rgba.extend(evb_raster_io::inflate_tiff_strip(&bytes[start..start+n], width*4, rows.min(height-j*rows), 4, false).unwrap());
+            }
+            let rgb = decode_png(png, DecodeLimits { max_pixels: 100_000, max_dimension: 500, max_compressed_bytes: 100_000 }).unwrap().rgb;
+            assert_eq!((width, height), (rgb.width(), rgb.height()));
+            let has = |pixel: [u8; 3]| rgb.data().chunks_exact(3).any(|p| p == pixel);
+            match i {
+                0 => assert!(rgb.data().chunks_exact(3).any(|p| p[0] == p[1] && p[1] == p[2] && (1..255).contains(&p[0]))),
+                1 => assert!(has([255, 0, 0])),
+                2 => assert!(has([0, 0, 0]) && has([255, 255, 255])),
+                3 => assert!(has([0, 255, 0]) && has([0, 0, 0]) && has([255, 255, 255])),
+                _ => unreachable!(),
+            }
+            assert_eq!(rgba.len(), width*height*4);
+            for (actual, expected) in rgba.chunks_exact(4).zip(rgb.data().chunks_exact(3)) {
+                assert_eq!(&actual[..3], expected);
+                assert_eq!(actual[3], 255);
+            }
+        }
+        assert_eq!(end, output.len());
+    }
+
+    #[test]
     fn separate_pictures_keep_their_resolution_next_to_a_wide_page() {
         use std::io::{Cursor, Read};
 
